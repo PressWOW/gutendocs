@@ -1,0 +1,90 @@
+import { parseFragment } from 'parse5';
+
+export const escape = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+export const attribute = (text) => escape(text).replaceAll('"', '&quot;');
+
+export function block(name, attrs, parts, children = []) {
+  return { name: name.includes('/') ? name : 'core/' + name, attrs, parts, children };
+}
+
+export function surround(open, close, children) {
+  if (!children.length) return [open + close];
+  return [open, ...Array(children.length - 1).fill('\n\n'), close];
+}
+
+export function opening(node, single = false) {
+  const json = Object.keys(node.attrs).length
+    ? ' ' +
+      JSON.stringify(node.attrs)
+        .replaceAll('\\\\', '\\u005c')
+        .replaceAll('--', '\\u002d\\u002d')
+        .replaceAll('<', '\\u003c')
+        .replaceAll('>', '\\u003e')
+        .replaceAll('&', '\\u0026')
+        .replaceAll('\\"', '\\u0022')
+    : '';
+  return '<!-- wp:' + node.name.replace(/^core\//, '') + json + (single ? ' /-->' : ' -->');
+}
+
+// Core scans serialized HTML for delimiters even inside <pre> and <code>.
+export function literalHTML(html) {
+  return html.replace(/<!--(?=\s*\/?wp:)/gi, '&lt;!--');
+}
+
+export function markup(node, children = node.children.map((child) => markup(child))) {
+  const body = node.parts.map((part, i) => part + (children[i] ?? '')).join('');
+  if (node.single ?? !body) return opening(node, true);
+  return opening(node) + '\n' + body + '\n<!-- /wp:' + node.name.replace(/^core\//, '') + ' -->';
+}
+
+export function stable(value) {
+  if (Array.isArray(value)) return value.map(stable);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, stable(value[key])]),
+  );
+}
+
+// Gutenberg changes inter-block whitespace and the line breaks around inner HTML.
+export function shape(node) {
+  return JSON.stringify([
+    node.name,
+    stable(node.attrs),
+    node.parts.map((part, i) => {
+      if (!part.trim()) return '';
+      if (i > 0) part = part.replace(/^\s+(?=<)/, '');
+      if (i < node.children.length) part = part.replace(/(?<=>)\s+$/, '');
+      return part.replaceAll('\r\n', '\n');
+    }),
+  ]);
+}
+
+export function equivalent(a, b) {
+  return (
+    a.length === b.length &&
+    a.every((node, i) => shape(node) === shape(b[i]) && equivalent(node.children, b[i].children))
+  );
+}
+
+/** Replace URL attribute values only, retaining original HTML spelling elsewhere. */
+export function rewrite(html, resolve) {
+  if (!resolve || !/\b(?:src|href)\s*=/i.test(html)) return html;
+  const edits = [];
+  function walk(node) {
+    for (const { name, value } of node.attrs ?? []) {
+      if (!['src', 'href'].includes(name)) continue;
+      const url = resolve(value, name);
+      if (!url || url === value) continue;
+      const location = node.sourceCodeLocation.attrs[name];
+      edits.push({ ...location, text: name + '="' + attribute(url) + '"' });
+    }
+    node.childNodes?.forEach(walk);
+  }
+  walk(parseFragment(html, { sourceCodeLocationInfo: true }));
+  for (const edit of edits.sort((a, b) => b.startOffset - a.startOffset)) {
+    html = html.slice(0, edit.startOffset) + edit.text + html.slice(edit.endOffset);
+  }
+  return html;
+}

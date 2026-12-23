@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseDocument, serializeDocument } from '../../src/content/index.js';
+
+const header = '---\ntitle: Test\n---\n';
+const parse = (body) => parseDocument(Buffer.from(header + body));
+const save = (doc, postContent) => serializeDocument(doc, { postContent }).toString();
+const blocks = (doc) => doc.postContent.split('\n\n');
+
+test('byte spans and edits preserve BOM, CRLF, indentation, escaped text and final newline state', () => {
+  for (const ending of ['', '\r\n', '\r\n\r\n']) {
+    const source =
+      '\uFEFF---\r\ntitle: Café # note\r\n---\r\n\r\n😃 ä\r\n\r\n\r\n  A __small__ change \\*\r\n\r\n+ One\r\n+ Two' +
+      ending;
+    const doc = parseDocument(Buffer.from(source));
+    const span = doc.spans.body.children[1];
+    assert.equal(doc.buffer.subarray(span.start, span.end).toString(), 'A __small__ change \\*');
+    assert.strictEqual(serializeDocument(doc), doc.buffer);
+    assert.deepEqual(
+      serializeDocument(doc, { postContent: doc.postContent.replace('small', 'größer') }),
+      Buffer.from(source.replace('small', 'größer')),
+    );
+  }
+});
+
+test('stable duplicate matches and moved subtrees preserve original syntax and independent separators', () => {
+  const doc = parse('__Same__\n\n\n**Same**\n\nHeading\n=======\n\n\n\n+ One\n+ Two\n');
+  const [first, second, heading] = blocks(doc);
+  const list = doc.postContent.slice(doc.postContent.indexOf('<!-- wp:list -->'));
+  assert.equal(
+    save(doc, [heading, first, second, list].join('\n\n')),
+    header + 'Heading\n=======\n\n\n__Same__\n\n**Same**\n\n\n\n+ One\n+ Two\n',
+  );
+  assert.equal(
+    save(doc, [first, second.replace('Same', 'New'), heading, list].join('\n\n')),
+    doc.buffer.toString().replace('**Same**', '**New**'),
+  );
+});
+
+test('list moves and edits keep markers, sublists and indentation', () => {
+  const doc = parse('1)  Alpha\n    + nested\n1)  Beta\n1)  Gamma\n');
+  const beta = '<!-- wp:list-item -->\n<li>Beta</li>\n<!-- /wp:list-item -->';
+  const gamma = beta.replace('Beta', 'Gamma');
+  const reordered = doc.postContent.replace(beta + '\n\n' + gamma, gamma + '\n\n' + beta);
+  assert.equal(save(doc, reordered), header + '1)  Alpha\n    + nested\n1)  Gamma\n1)  Beta\n');
+  assert.equal(
+    save(doc, reordered.replace('nested', 'inner')),
+    header + '1)  Alpha\n    + inner\n1)  Gamma\n1)  Beta\n',
+  );
+});
+
+test('new and deleted blocks, verified Markdown and fallback preserve surrounding content', () => {
+  const doc = parse('First\n\nEnd\n');
+  const [first, end] = blocks(doc);
+  const middle = parse('### New **bold**').postContent;
+  assert.equal(save(doc, [first, middle, end].join('\n\n')), header + 'First\n\n### New **bold**\n\nEnd\n');
+  assert.equal(save(doc, end), header + 'End\n');
+  const rich =
+    '<!-- wp:paragraph {"className":"special"} -->\n<p class="special">Styled</p>\n<!-- /wp:paragraph -->';
+  assert.equal(save(doc, rich + '\n\n' + end), header + rich + '\n\nEnd\n');
+  const group = '<!-- wp:group -->\n<div class="wp-block-group">' + middle + '</div>\n<!-- /wp:group -->';
+  assert.match(save(doc, group), /<div class="wp-block-group">\n\n### New \*\*bold\*\*\n\n<\/div>/);
+});
+
+test('full-file verification refuses a merge of neighboring lists', () => {
+  const doc = parse('- First\n\nBreak\n\n- Second');
+  const postContent = doc.postContent.replace(parse('Break').postContent + '\n\n', '');
+  assert.throws(() => save(doc, postContent), /adjacent blocks/);
+});
+
+test('editor whitespace normalization around inner blocks is a no-op', () => {
+  const doc = parse('<!-- wp:group -->\n<div class="wp-block-group">\n\nHello\n\n</div>\n<!-- /wp:group -->');
+  assert.strictEqual(
+    serializeDocument(doc, { postContent: doc.postContent.replaceAll('\n\n', '') }),
+    doc.buffer,
+  );
+});
+
+test('editing the first duplicate leaves the second occurrence untouched', () => {
+  const doc = parse('__Same__\n\n**Same**');
+  assert.equal(save(doc, doc.postContent.replace('Same', 'New')), header + '__New__\n\n**Same**');
+});
+
+test('list insertions and deletions use neighboring syntax', () => {
+  const doc = parse('+  One\n+  Two');
+  assert.equal(save(doc, parse('- One\n- New\n- Two').postContent), header + '+  One\n+  New\n+  Two');
+  assert.equal(save(doc, parse('- Two').postContent), header + '+  Two');
+});
+
+test('new inline formatting uses Markdown and preserves list conventions', () => {
+  for (const body of ['Before here', '+  Before here\n+  Other', '> Before here']) {
+    const doc = parse(body);
+    assert.equal(
+      save(doc, doc.postContent.replace('Before', '<strong>Before</strong>')),
+      header + body.replace('Before', '**Before**'),
+    );
+  }
+});
+
+test('new directives use deterministic attributes and longer outer delimiters', () => {
+  const doc = parseDocument(Buffer.from(header), { directives: { note: 'gd/note' } });
+  const nested =
+    '<!-- wp:gd/note {"z":1,"a":2} -->\n<!-- wp:gd/note {"title":"Inner"} -->\n' +
+    parse('Hi').postContent +
+    '\n<!-- /wp:gd/note -->\n<!-- /wp:gd/note -->';
+  assert.equal(save(doc, nested), header + '::::note {"a":2,"z":1}\n:::note[Inner]\nHi\n:::\n::::\n');
+});
