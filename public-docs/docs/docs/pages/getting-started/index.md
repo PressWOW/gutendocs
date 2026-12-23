@@ -61,6 +61,8 @@ To bind the editor to a specific address without opening a browser:
 gutendocs edit --host 0.0.0.0 --port 8080 --no-open
 ```
 
+The document sidebar has a Gutendocs panel for SEO title, description, `noindex`, social image, and RSS feed inclusion, with the inherited value shown next to each override. The WordPress Featured Image control is available on pages, posts, and custom types. [Authoring](../authoring/index.md) shows how those fields map to frontmatter.
+
 | Option | Effect |
 | --- | --- |
 | `--host HOST` | Interface to bind. Default `0.0.0.0`, so other devices on your network can reach the editor. |
@@ -78,6 +80,10 @@ gutendocs build
 The first build fetches the current WordPress release, so it may run for a while with no output before it prints a line like `Built N pages, M assets, indexed N pages -> dist/`.
 
 The build writes finished pages, resized images, and the Pagefind search index to the output folder, `dist/` by default. Pages with `status: draft` in their frontmatter are left out. The build never contacts a deploy target, so it’s safe to run in CI on every push.
+
+The build writes search and social metadata for each page. Set `siteUrl` in `gutendocs.json` to add canonical URLs and, by default, a sitemap linked from `robots.txt`. Gutendocs writes RSS 2.0 feeds only when at least one eligible entry has feeds enabled. Feeds are on by default for posts and off for pages.
+
+Drafts and entries with `seo.noindex: true` stay out of `sitemap.xml` and feeds even in an `--include-drafts` preview. Without `siteUrl`, the build skips canonical URLs, the sitemap, and feeds, omits the sitemap line in `robots.txt`, and prints a note explaining why. [Configuration](../configuration/index.md) covers each setting.
 
 To preview draft pages as well:
 

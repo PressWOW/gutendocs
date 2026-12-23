@@ -86,6 +86,13 @@ function isSameOriginUrl(url, playgroundOrigin) {
   );
 }
 
+function isConfiguredSiteUrl(url, siteUrl) {
+  if (!siteUrl) return false;
+  const normalizedSiteUrl = siteUrl.endsWith('/') ? siteUrl : `${siteUrl}/`;
+  const withoutTrailingSlash = normalizedSiteUrl.slice(0, -1);
+  return url === withoutTrailingSlash || url.startsWith(normalizedSiteUrl);
+}
+
 function hasDisallowedBackendPath(urlOrPath) {
   const { pathPart, raw } = splitUrlParts(urlOrPath);
   return BACKEND_ENDPOINT_RE.test(pathPart) || LEAKED_SESSION_TOKEN_RE.test(raw);
@@ -740,6 +747,37 @@ export class AssetPipeline {
   }
 
   /**
+   * Collect and emit a local static asset referenced by its normalized `paths.docs`-relative
+   * POSIX path (e.g. `assets/social.jpg` or `guides/assets/install.jpg`), reusing `collectStaticAsset`.
+   *
+   * @param {string} docsRelativePath
+   * @param {{ sourceFile?: string, fromOutputRelPath?: string }} [options]
+   * @returns {Promise<string>} emitted staging relative POSIX path (e.g. `assets/social-abcdef123456.jpg`)
+   */
+  async collectDocsAsset(docsRelativePath, { sourceFile = docsRelativePath, fromOutputRelPath } = {}) {
+    void fromOutputRelPath;
+    const normalized = String(docsRelativePath ?? '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '');
+    if (!normalized) {
+      throw new BuildError(`Empty docs asset path referenced in "${sourceFile}".`, {
+        stage: 'assets',
+        path: sourceFile,
+        target: String(docsRelativePath ?? ''),
+        hint: 'Provide a valid local image path inside paths.docs.',
+      });
+    }
+    const encoded = normalized
+      .split('/')
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+    return this.collectStaticAsset(encoded, {
+      sourceFile,
+      docRelDir: '',
+    });
+  }
+
+  /**
    * Collect and emit a static asset (recursively rewriting CSS dependencies if `.css`).
    *
    * @param {string} rawUrl
@@ -1340,9 +1378,26 @@ export class AssetPipeline {
           );
         }
 
-        // Only reject backend endpoints on non-external URLs so external hyperlinks like
-        // https://example.com/wp-json/ stay valid.
-        if (!isExternal && BACKEND_ENDPOINT_RE.test(splitUrlParts(trimmed).pathPart)) {
+        const relTokens =
+          tag === 'link'
+            ? (getAttr(node, 'rel') ?? '')
+                .toLowerCase()
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean)
+            : [];
+        const isManagedHeadLink =
+          tag === 'link' &&
+          attrName === 'href' &&
+          (relTokens.includes('canonical') ||
+            (relTokens.includes('alternate') &&
+              (getAttr(node, 'type') ?? '').toLowerCase().trim() === 'application/rss+xml'));
+        const isAllowedSiteUrlLink =
+          isManagedHeadLink && isConfiguredSiteUrl(trimmed, this.config?.siteUrl);
+
+        // Only reject backend endpoints on non-external URLs (or managed siteUrl links) so external
+        // hyperlinks like https://example.com/wp-json/ stay valid.
+        if ((!isExternal || isAllowedSiteUrlLink) && BACKEND_ENDPOINT_RE.test(splitUrlParts(trimmed).pathPart)) {
           throw new BuildError(
             `Forbidden WordPress backend endpoint "${trimmed}" in "${sourceFile}".`,
             {
@@ -1354,9 +1409,9 @@ export class AssetPipeline {
           );
         }
 
-        // External runtime dependencies are forbidden on non-hyperlink tags
+        // External runtime dependencies are forbidden on non-hyperlink tags (except managed siteUrl head links)
         const isHyperlink = (tag === 'a' || tag === 'area') && attrName === 'href';
-        if (!isHyperlink && isExternal) {
+        if (!isHyperlink && !isAllowedSiteUrlLink && isExternal) {
           throw new BuildError(
             `External runtime dependency "${trimmed}" on <${tag}> in "${sourceFile}".`,
             {
@@ -1379,6 +1434,64 @@ export class AssetPipeline {
                 path: sourceFile,
                 target: trimmed,
                 hint: 'Ensure all internal .md links resolve to published documents.',
+              },
+            );
+          }
+        }
+      }
+
+      // Validate managed URL-bearing <meta> content attributes (og:url, og:image, twitter:image)
+      if (tag === 'meta') {
+        const metaProp = (getAttr(node, 'property') ?? '').toLowerCase().trim();
+        const metaName = (getAttr(node, 'name') ?? '').toLowerCase().trim();
+        const contentVal = (getAttr(node, 'content') ?? '').trim();
+        const isManagedUrlMeta =
+          metaProp === 'og:url' ||
+          metaProp === 'og:image' ||
+          metaName === 'twitter:image' ||
+          metaProp === 'twitter:image';
+        if (isManagedUrlMeta && contentVal) {
+          if (isSameOriginUrl(contentVal, this.playgroundOrigin) || LOOPBACK_URL_RE.test(contentVal)) {
+            throw new BuildError(
+              `Leaked local Playground/session URL "${contentVal}" in "${sourceFile}".`,
+              {
+                stage: 'validate',
+                path: sourceFile,
+                target: contentVal,
+                hint: 'Canonical and social metadata must use the configured siteUrl and never local session origins.',
+              },
+            );
+          }
+          if (LEAKED_SESSION_TOKEN_RE.test(contentVal)) {
+            throw new BuildError(
+              `Leaked Gutendocs session token in "${contentVal}" in "${sourceFile}".`,
+              {
+                stage: 'validate',
+                path: sourceFile,
+                target: contentVal,
+                hint: 'Static output must never contain Gutendocs edit session tokens or internal auth endpoints.',
+              },
+            );
+          }
+          if (BACKEND_ENDPOINT_RE.test(splitUrlParts(contentVal).pathPart)) {
+            throw new BuildError(
+              `Forbidden WordPress backend endpoint "${contentVal}" in "${sourceFile}".`,
+              {
+                stage: 'validate',
+                path: sourceFile,
+                target: contentVal,
+                hint: 'Remove references to /wp-admin, /wp-json, xmlrpc.php, or wp-login.php.',
+              },
+            );
+          }
+          if (EXTERNAL_HTTP_RE.test(contentVal) && !isConfiguredSiteUrl(contentVal, this.config?.siteUrl)) {
+            throw new BuildError(
+              `Unconfigured external metadata URL "${contentVal}" on <meta> in "${sourceFile}".`,
+              {
+                stage: 'validate',
+                path: sourceFile,
+                target: contentVal,
+                hint: 'Social metadata URLs must originate from the configured siteUrl.',
               },
             );
           }

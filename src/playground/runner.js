@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildPostContent, discoverBlocks as discoverBlockRegistry } from '../blocks/index.js';
 import { getContentTypes } from '../config/index.js';
+import { exportBootstrapMetadataSchema } from '../content/metadata.js';
 import { DocumentStore } from './documents.js';
 import { loadContentAdapter } from './fallback-content.js';
 import { FileIpcServer, IPC_PROTOCOL_VERSION } from './ipc.js';
@@ -449,6 +450,7 @@ export async function startPlaygroundSession({
       ipcDir: '/gutendocs-ipc',
       blocksDir: '/wordpress/wp-content/mu-plugins/gutendocs-blocks',
       mediaBasePath: '/wp-content/gutendocs-media',
+      metadataFields: exportBootstrapMetadataSchema(),
       contentTypes: contentTypes.map((ct) => ({
         folder: ct.folder,
         type: ct.type,
@@ -477,6 +479,11 @@ export async function startPlaygroundSession({
         parentKey: doc.parentKey,
         baseHash: doc.baseHash,
         metadata: doc.metadata,
+        overrides: doc.overrides ?? {},
+        inherited: doc.inherited ?? {},
+        effective: doc.effective ?? {},
+        provenance: doc.provenance ?? {},
+        featuredImage: doc.featuredImage ?? null,
         postContent:
           mode === 'build' && doc.parsedDocument?.tree
             ? buildPostContent(doc.parsedDocument, {
@@ -544,14 +551,22 @@ export async function startPlaygroundSession({
               baseHash: envelope.baseHash ?? null,
               includeDocument: Boolean(envelope.payload?.includeDocument),
             });
-          case 'save':
+          case 'save': {
+            const payload = envelope.payload ?? {};
+            const hasOverrides = Object.prototype.hasOwnProperty.call(payload, 'overrides');
+            const hasFeaturedImage = Object.prototype.hasOwnProperty.call(payload, 'featuredImage');
             return store.save({
               key: envelope.key,
-              newKey: envelope.payload?.newKey ?? null,
+              newKey: payload.newKey ?? null,
               baseHash: envelope.baseHash ?? null,
-              metadata: envelope.payload?.metadata ?? {},
-              postContent: envelope.payload?.postContent ?? '',
+              metadata: payload.metadata ?? {},
+              postContent: payload.postContent ?? '',
+              hasOverrides,
+              ...(hasOverrides ? { overrides: payload.overrides } : {}),
+              hasFeaturedImage,
+              ...(hasFeaturedImage ? { featuredImage: payload.featuredImage } : {}),
             });
+          }
           case 'delete':
             return store.delete({
               key: envelope.key,

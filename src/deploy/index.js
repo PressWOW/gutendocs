@@ -40,7 +40,8 @@ const DEFAULT_PROJECT_PATHS = Object.freeze({
   output: 'dist',
 });
 
-const ALLOWED_TARGET_KEYS = new Set(['plugin', 'options']);
+const ALLOWED_TARGET_KEYS = new Set(['plugin', 'options', 'redirects']);
+const ALLOWED_REDIRECT_FORMATS = new Set(['auto', 'html', 'htaccess', '_redirects']);
 
 /**
  * Recursively freeze a plain value clone so adapters cannot mutate caller data.
@@ -186,6 +187,7 @@ async function loadProjectConfig(projectRoot) {
  * @returns {Promise<{
  *   target: string,
  *   plugin: string,
+ *   redirects: 'auto' | 'html' | 'htaccess' | '_redirects',
  *   builtin: boolean,
  *   sourcePath: string,
  *   adapter: { version: 1, validate: Function, deploy: Function, resolveDestinationKey?: Function },
@@ -253,7 +255,7 @@ export async function resolveDeployTarget({
   for (const key of Object.keys(targetObj)) {
     if (!ALLOWED_TARGET_KEYS.has(key)) {
       throw new DeployError(
-        `Unknown property "${key}" on deploy target "${targetName}" (allowed: plugin, options).`,
+        `Unknown property "${key}" on deploy target "${targetName}" (allowed: plugin, options, redirects).`,
         {
           code: 'INVALID_TARGET',
           stage: 'config',
@@ -262,6 +264,22 @@ export async function resolveDeployTarget({
         },
       );
     }
+  }
+
+  let redirects = /** @type {'auto' | 'html' | 'htaccess' | '_redirects'} */ ('auto');
+  if (targetObj.redirects !== undefined) {
+    if (typeof targetObj.redirects !== 'string' || !ALLOWED_REDIRECT_FORMATS.has(targetObj.redirects)) {
+      throw new DeployError(
+        `Invalid "redirects" value (${JSON.stringify(targetObj.redirects)}) on deploy target "${targetName}" (allowed: auto, html, htaccess, _redirects).`,
+        {
+          code: 'INVALID_TARGET',
+          stage: 'config',
+          target: targetName,
+          extraSecrets,
+        },
+      );
+    }
+    redirects = /** @type {'auto' | 'html' | 'htaccess' | '_redirects'} */ (targetObj.redirects);
   }
 
   const pluginSlug = assertValidSlug(targetObj.plugin, `plugin for target "${targetName}"`, 'config');
@@ -363,6 +381,7 @@ export async function resolveDeployTarget({
   return {
     target: targetName,
     plugin: pluginSlug,
+    redirects,
     builtin: loaded.builtin,
     sourcePath: loaded.sourcePath,
     adapter: loaded.adapter,

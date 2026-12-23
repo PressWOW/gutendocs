@@ -7,7 +7,7 @@ Pages are Markdown files with YAML frontmatter. A writer can edit a page visuall
 
 ## Folder structure
 
-The folder under `docs/` sets the content type. `pages` never appears in the URL, while other types keep their folder, so a post stays under `/posts/`. A file named `index.md` owns its folder’s URL. File and folder names use lowercase slug segments: letters, digits, and interior hyphens. Two names are reserved and cannot be used as folders or routes: `assets` and a top-level `pagefind` folder.
+The folder under `docs/` sets the content type. `pages` never appears in the URL, while other types keep their folder, so a post stays under `/posts/`. A file named `index.md` owns its folder’s URL. File and folder names use lowercase slug segments: letters, digits, and interior hyphens. The names `assets` and a top-level `pagefind` folder are reserved, along with generated output paths (`sitemap.xml`, `robots.txt`, `feed.xml`, and `<folder>/feed.xml`).
 
 A page file and a folder with the same name cannot both own the same URL:
 
@@ -29,7 +29,7 @@ Don’t create both `guide.md` and `guide/index.md`. Both claim `/guide/`. Use `
 
 ## Frontmatter
 
-Every file starts with YAML frontmatter. Only four fields exist:
+Every file starts with YAML frontmatter. `title` is the only required field. The rest set position and status, or override the SEO and feed values the entry inherits from `gutendocs.json`.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
@@ -37,6 +37,12 @@ Every file starts with YAML frontmatter. Only four fields exist:
 | `order` | no | Sort position among siblings, a signed integer (defaults to `0`). Lower numbers come first. |
 | `parent` | no | Path to the parent page without `.md` (for example, `parent: getting-started/index`). Omit it to place the page under the nearest enclosing `index` page, or set `parent: null` for a top-level page. `parent` controls navigation only; it doesn’t change the page URL. |
 | `status` | no | `publish` (default) or `draft`. Drafts are skipped by `gutendocs build` unless you pass `--include-drafts`. |
+| `seo.title` | no | Title for search results and social cards. Falls back to `title` when no layer sets it. |
+| `seo.description` | no | Plain-text description for search results and social cards. Omitted from the page when no layer sets it. |
+| `seo.noindex` | no | Boolean. Set `true` to keep the entry out of search indexes, `sitemap.xml`, and RSS feeds. Default `false`. |
+| `seo.image` | no | Social card image, as a path relative to this file. Takes priority over `featuredImage` for social cards. |
+| `featuredImage` | no | Featured Image for the entry, as a path relative to this file. Used for social cards when `seo.image` is not set. |
+| `feed` | no | Boolean. Include this entry in RSS feeds, or keep it out. Inherits from config when omitted. |
 
 ```md title="docs/pages/guide/install.md"
 ---
@@ -44,6 +50,11 @@ title: Install
 order: 10
 parent: guide/index
 status: publish
+seo:
+  title: Install the client
+  description: Set up your first project.
+featuredImage: ./assets/install.jpg
+feed: false
 ---
 
 ## Requirements
@@ -51,9 +62,30 @@ status: publish
 You need Node.js 24 or newer.
 ```
 
+All SEO and feed fields are optional. Leave a field out to inherit the value from `contentTypes` for the folder, from `defaults`, or from the built-in fallback, in that order. Set a field to override only that field. `false` counts as a value, so `feed: false` on an entry in a feed-enabled section keeps that entry out, and `seo.noindex: false` indexes an entry in a section that defaults to `noindex`. [Configuration](../configuration/index.md) lists each fallback.
+
+Gutendocs saves only the values you set on the entry. Inherited values never appear in the file. If you hand-edit YAML, Gutendocs keeps the parts you did not touch as they are: comments, unknown keys, quoting, and LF or CRLF line endings stay in place, and a change touches only the field range it needs to.
+
+Site-wide settings have no frontmatter form. `siteUrl`, `defaults`, `contentTypes`, `sitemap`, and `robots` live in `gutendocs.json` only.
+
 The theme renders frontmatter `title` as the page’s `<h1>`, so start section headings in the Markdown body at `##`.
 
 Navigation comes from this tree, not from a separate menu file. The sidebar follows `parent` and `order`. Previous and next links use the same order, and each page gets an on-page table of contents from its own headings.
+
+## SEO, feeds, and Featured Images in Gutenberg
+
+Run `gutendocs edit` and open a page, post, or custom type entry. The document sidebar has one panel named Gutendocs. It holds the SEO fields for the entry and the feed control, and nothing else. There is no score, no extra metabox, and no separate save control. The regular editor save applies content, sidebar fields, and Featured Image together.
+
+Inside the panel:
+
+- SEO title, description, `noindex`, and social image show the value the entry will use. A field you have not set on this entry is marked as inherited and shows where it comes from.
+- The feed control has three states: Inherit, On, and Off. Inherit follows `contentTypes` and `defaults`. On and Off set `feed` on this entry.
+- Each field you override has a Reset action. Reset removes that override from the frontmatter, so the inherited value applies again. It writes no replacement value into the file.
+- Set a field, save, and the file gains only that field. Clear it with Reset, save, and the field leaves the file.
+
+Use the Featured Image control that WordPress itself provides. It is enabled for `page`, `post`, and every custom post type you register. Pick an image and Gutendocs stores a portable path relative to the entry file in `featuredImage`, for example `./assets/install.jpg`. It never stores a database attachment ID or a temporary editor address, so the file stays valid when the repository moves to another machine.
+
+Clear the Featured Image in the editor to remove `featuredImage` from the frontmatter. The image file stays on disk, so other entries can still use it and you can set it again later.
 
 ## Markdown and Gutenberg blocks together
 

@@ -2,7 +2,12 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import * as parse5 from 'parse5';
 import { discoverBlocks } from '../blocks/index.js';
-import { getContentTypes } from '../config/index.js';
+import {
+  extractConfigAssets,
+  getContentTypes,
+  resolveMetadataAsset,
+} from '../config/index.js';
+import { extractMetadataAssets } from '../content/metadata.js';
 import {
   loadContentAdapter,
   scanProjectDocuments,
@@ -10,7 +15,14 @@ import {
 } from '../playground/index.js';
 import { AssetPipeline, stripWordPressCoreNoise } from './assets.js';
 import { emitClientScript, resolveSearchResultUrl } from './client.js';
+import {
+  getResolvedMetadata,
+  planDiscovery,
+  validateReservedOutputCollisions,
+  writeDiscovery,
+} from './discovery.js';
 import { BuildError } from './errors.js';
+import { applyDocumentHead, stripManagedHead } from './head.js';
 import {
   appendHtmlFragment,
   escapeAttr,
@@ -109,6 +121,36 @@ export async function runBuild({
       },
     );
   }
+
+  // Validate all config-level and document-level metadata assets (including shadowed defaults)
+  // and reserved output collisions before starting WordPress Playground.
+  for (const asset of extractConfigAssets(config)) {
+    resolveMetadataAsset(config, asset.rawPath, {
+      entryPath: null,
+      field: asset.field,
+      file: config.configPath,
+      line: asset.line,
+      column: asset.column,
+    });
+  }
+  for (const doc of allDocuments) {
+    for (const asset of extractMetadataAssets(doc.parsedDocument ?? doc)) {
+      resolveMetadataAsset(config, asset.rawPath, {
+        entryPath: doc.relPath,
+        field: asset.field,
+        file: doc.absPath ?? doc.relPath,
+        line: asset.line,
+        column: asset.column,
+      });
+    }
+  }
+  validateReservedOutputCollisions(config, allDocuments);
+
+  const resolvedByKey = new Map();
+  for (const doc of includedDocuments) {
+    resolvedByKey.set(doc.key, getResolvedMetadata(config, doc));
+  }
+  const discoveryPlan = planDiscovery(config, includedDocuments);
 
   const navigation = buildNavigation(allDocuments, {
     contentTypes,
@@ -234,10 +276,15 @@ export async function runBuild({
     for (const { doc, rawHtml } of renderedPages) {
       const outputRelPath = routeToOutputRelPath(doc.route);
       const rootRel = siteRootRelativePath(outputRelPath);
+      const resolved = resolvedByKey.get(doc.key) ?? getResolvedMetadata(config, doc);
       const ast = parse5.parse(rawHtml);
 
       // Strip known WordPress core dynamic-only head/emoji/speculationrules tags
       stripWordPressCoreNoise(ast, session.playgroundOrigin);
+
+      // Strip managed SEO/social/discovery head tags before asset rewriting so obsolete
+      // WordPress/theme head URLs are never fetched or retained
+      stripManagedHead(ast);
 
       // Extract headings, preserve/deduplicate IDs, and build ToC HTML
       const { tocHtml } = extractTocAndStampHeadings(ast);
@@ -263,6 +310,16 @@ export async function runBuild({
       await assetPipeline.rewriteDocument(ast, {
         doc,
         fromOutputRelPath: outputRelPath,
+      });
+
+      // Emit managed SEO, social card, canonical, and RSS discovery head tags
+      await applyDocumentHead(ast, {
+        config,
+        doc,
+        resolved,
+        assetPipeline,
+        plan: discoveryPlan,
+        outputRelPath,
       });
 
       // Attach lazy client script when search slot or mobile sidebar toggle is present
@@ -291,14 +348,17 @@ export async function runBuild({
     const wordpressVersion = session.wordpressVersion || config.wordpress;
     const warnings = Array.isArray(session.warnings) ? [...session.warnings] : [];
 
-    // 5. Shut down Playground cleanly before indexing and atomic swap
+    // 5. Shut down Playground cleanly before discovery output, indexing, and atomic swap
     await session.stop();
     session = null;
 
-    // 6. Run Pagefind search indexer against the completed HTML staging tree
+    // 6. Write generated discovery files (sitemap.xml, RSS feeds, robots.txt) exclusively to staging
+    writeDiscovery(stagingDir, discoveryPlan);
+
+    // 7. Run Pagefind search indexer against the completed HTML staging tree
     const searchResult = await buildPagefindIndex(stagingDir);
 
-    // 7. Validate staging tree, swap atomically into paths.output with rollback, and write .gutendocs/build-manifest.json
+    // 8. Validate staging tree, swap atomically into paths.output with rollback, and write .gutendocs/build-manifest.json
     const manifest = await atomicSwapWithManifest({
       projectRoot: config.projectRoot,
       outputDir: config.paths.output,
@@ -325,6 +385,12 @@ export async function runBuild({
       for (const warning of warnings) {
         stderr.write(`${warning}\n`);
       }
+    }
+
+    if (!config.siteUrl && stdout) {
+      stdout.write(
+        'No siteUrl configured. Skipping canonical and social URLs, sitemap and RSS.\n',
+      );
     }
 
     if (stdout) {
@@ -359,6 +425,8 @@ export const buildSite = runBuild;
 export default runBuild;
 
 export {
+  applyDocumentHead,
+  applySlotsAndPagefind,
   AssetPipeline,
   atomicSwapWithManifest,
   BuildError,
@@ -367,12 +435,15 @@ export {
   createStagingDirectory,
   emitClientScript,
   extractTocAndStampHeadings,
+  planDiscovery,
   renderPrevNextHtml,
   renderSearchSlotHtml,
   renderSidebarHtml,
   resolveSearchResultUrl,
   ResponsiveImageProcessor,
+  stripManagedHead,
   stripWordPressCoreNoise,
+  validateReservedOutputCollisions,
   validateStagingTree,
-  applySlotsAndPagefind,
+  writeDiscovery,
 };

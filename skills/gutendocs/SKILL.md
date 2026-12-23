@@ -1,6 +1,6 @@
 ---
 name: gutendocs
-description: Author, edit, extend, build, and prepare releases for documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg-saved block markup), frontmatter, built-in documentation blocks, custom blocks, themes, plugins, or gutendocs.json, or when running gutendocs init, edit, build, or deploy.
+description: Author, edit, extend, build, and prepare releases for documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg-saved block markup), frontmatter, SEO metadata, featured images, social cards, sitemap.xml, robots.txt, RSS feeds, built-in documentation blocks, custom blocks, themes, plugins, or gutendocs.json, or when running gutendocs init, edit, build, or deploy.
 ---
 
 # Gutendocs
@@ -11,7 +11,7 @@ Writers edit pages visually in the WordPress block editor (Gutenberg); developer
 
 ## Workflow
 
-1. Read `gutendocs.json` at the project root first to find the configured `paths` (default `docs/` and `dist/`), `postTypes`, and `deploy` targets. Never assume default paths without checking.
+1. Read `gutendocs.json` at the project root first to find the configured `paths` (default `docs/` and `dist/`), `siteUrl`, `postTypes`, `defaults`, `contentTypes`, and `deploy` targets. Never assume default paths or inherited metadata without checking.
 2. Make surgical edits only to the requested files and sections under `paths.docs`. Preserve untouched Markdown, Gutenberg block comments and wrapper HTML, existing frontmatter style and unknown keys, and any uncommitted local edits in the working tree.
 3. Run `gutendocs build` after your edits to verify them:
    - Fix build errors caused by your own edits.
@@ -41,7 +41,7 @@ dist/                      Build output - gitignore it, never edit it
 
 Rules:
 
-- File and folder names are lowercase slugs: lowercase letters, digits, and interior hyphens, for example `getting-started.md`. Nested folders build nested routes; a terminal `index.md` owns its containing directory route. Do not use `assets` or `pagefind` as page or top-level folder slugs (both are reserved by the build output), and place `.md` files only under `pages/`, `posts/`, or configured `postTypes` folders (files elsewhere under `paths.docs` are ignored).
+- File and folder names are lowercase slugs: lowercase letters, digits, and interior hyphens, for example `getting-started.md`. Nested folders build nested routes; a terminal `index.md` owns its containing directory route. Do not use `assets` or `pagefind` as page or top-level folder slugs, and do not collide with reserved output paths (`sitemap.xml`, `robots.txt`, `feed.xml`, or `<folder>/feed.xml`). Place `.md` files only under `pages/`, `posts/`, or configured `postTypes` folders (files elsewhere under `paths.docs` are ignored).
 - Keep media next to the document that uses it and reference it with a relative path. Do not use absolute paths, session URLs, or URLs copied from the editor.
 - Add these lines to `.gitignore`. `gutendocs init` adds them for a new project:
 
@@ -65,12 +65,13 @@ Minimal config:
 }
 ```
 
-Full config showing every optional path and a custom post type:
+Full config showing optional paths, custom post types, SEO defaults, discovery settings, and deploy targets:
 
 ```json
 {
   "version": 1,
   "title": "Docs",
+  "siteUrl": "https://docs.example.org/",
   "wordpress": "latest",
   "theme": "gutendocs",
   "paths": {
@@ -83,6 +84,22 @@ Full config showing every optional path and a custom post type:
   "postTypes": {
     "guides": { "type": "guide", "label": "Guides", "hierarchical": true }
   },
+  "defaults": {
+    "seo": {
+      "noindex": false,
+      "image": "assets/social.png"
+    },
+    "feed": false
+  },
+  "contentTypes": {
+    "pages": { "seo": { "description": "Product documentation." } },
+    "posts": { "feed": true },
+    "guides": { "feed": true }
+  },
+  "sitemap": true,
+  "robots": {
+    "rules": ["User-agent: *", "Allow: /"]
+  },
   "deploy": {
     "default": { "plugin": "folder", "options": { "path": "../site" } }
   }
@@ -92,15 +109,22 @@ Full config showing every optional path and a custom post type:
 Config rules, enforced by validation before anything runs:
 
 - `version` must be `1` and `title` a nonblank string. Unknown top-level keys and duplicate JSON keys at any depth are rejected.
+- `siteUrl` (optional) is an absolute `http://` or `https://` deployment URL with an optional subpath prefix (for example `https://example.org/manual/`), normalized with a trailing slash. Credentials, query strings, fragments, backslashes, dot segments, and loopback hosts (`localhost`, `127.x`, `::1`, `0.0.0.0`) are rejected. Omit `siteUrl` for local-only builds; URL-dependent head tags, `sitemap.xml`, RSS feeds, discovery links, and the `robots.txt` `Sitemap:` line are skipped cleanly with one note (never leaking `localhost`).
 - `wordpress` is `"latest"` (default) or an exact stable release such as `"6.8"` or `"6.8.1"`.
-- `theme` is a lowercase slug under the themes directory. Default: `"gutendocs"`, the bundled theme.
+- `theme` is a lowercase slug under the themes directory. Default: `"gutendocs"`, the bundled pure-block theme (no PHP).
 - `paths` accepts only `docs`, `plugins`, `themes`, `blocks`, and `output`. Each value is a nonblank relative directory inside the project root using forward slashes. Omitted keys keep the defaults shown above. Absolute paths, `..` segments, `.`, symlink escapes, overlaps with `.git/` or `.gutendocs/`, collisions between path keys, and an output directory that overlaps any input directory (including `deploy-plugins/`) are rejected.
-- `postTypes` maps a docs folder slug to `{ "type", "label", "hierarchical" }`. `type` is a unique WordPress post type key starting with a lowercase letter or digit (at most 20 lowercase letters, digits, underscores, or hyphens, and not a reserved WordPress core type); `label` is nonblank; `hierarchical` is optional and defaults to `false`. Built-in folder slugs `pages`, `page`, `posts`, and `post` cannot be redefined. Files for the example above live in `docs/guides/`.
+- `postTypes` registers custom content types only, mapping a docs folder slug to `{ "type", "label", "hierarchical" }`. `type` is a unique WordPress post type key starting with a lowercase letter or digit (at most 20 lowercase letters, digits, underscores, or hyphens, and not a reserved WordPress core type); `label` is nonblank; `hierarchical` is optional and defaults to `false`. Built-in folder slugs `pages`, `page`, `posts`, and `post` cannot be redefined. Files for the example above live in `docs/guides/`.
+- `defaults` (optional) sets site-wide defaults for `seo` (`title`, `description`, `noindex`, `image`) and `feed` (boolean).
+- `contentTypes` (optional) overrides `seo.*` and `feed` per docs folder (`pages`, `posts`, and custom folders registered in `postTypes`). Unknown folders or entry-only fields (`title`, `order`, `parent`, `status`, `featuredImage`) are rejected.
+- Inheritance resolves leaf by leaf: built-in fallback -> `defaults` -> `contentTypes[folder]` -> per-entry frontmatter. Built-in fallbacks: `seo.title` falls back to entry `title`; `seo.description` and `seo.image` are absent; `seo.noindex` is `false`; `feed` is `true` for `posts` and `false` elsewhere. An explicit `false` overrides `true`; omitting a key inherits. Never serialize inherited defaults into frontmatter.
+- Config-level `seo.image` paths resolve from `paths.docs` and must point to a regular image file inside `paths.docs` (`.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.gif`, or `.svg`; no URLs, leading slashes, symlinks, or hidden segments).
+- `sitemap` (optional, default `true`): boolean controlling `sitemap.xml` generation when `siteUrl` is set.
+- `robots` (optional): defaults to `["User-agent: *", "Allow: /"]`, accepts `false` to disable `robots.txt`, or `{ "rules": [...] }` with a non-empty array of single-line strings. Do not include manual `Sitemap:` directives; Gutendocs appends `Sitemap:` automatically when both `siteUrl` and `sitemap` are enabled.
 - `deploy` maps a target name to `{ "plugin", "options" }`. See Deploy targets below.
 
 ## Frontmatter
 
-Every document starts with YAML frontmatter. Only four fields exist: `title`, `order`, `parent`, and `status`.
+Every document starts with YAML frontmatter. Write only explicit overrides; omit fields that should inherit from `gutendocs.json` or built-in defaults.
 
 ```markdown
 ---
@@ -121,6 +145,11 @@ title: Install
 order: 10
 parent: getting-started
 status: publish
+seo:
+  title: Install Gutendocs
+  description: Set up your first Gutendocs project.
+featuredImage: ./guide/architecture.png
+feed: false
 ---
 
 ## Prerequisites
@@ -132,7 +161,14 @@ Follow the steps below.
 - `order` (optional, default `0`): signed integer. Siblings sort by `order`, then by stem.
 - `parent` (optional): stem of another document of the same type, relative to that type's folder, without `.md`. Include `/index` for a folder's `index.md` - for example `parent: guide/index` for `docs/pages/guide/index.md` and `parent: guide/install` for `docs/pages/guide/install.md`. Because `docs/pages/index.md` exists at the root, omitting `parent` on a root-level sibling page (for example `docs/pages/getting-started.md`) infers `parent: index` and nests it under the home page in navigation. Set `parent: null` for top-level sibling pages unless nesting under home is intended. A missing parent or a parent cycle is an error. Parent changes navigation only, never the URL.
 - `status` (optional, default `publish`): `publish` or `draft`. Drafts are excluded from `gutendocs build` unless `--include-drafts` is passed.
-- Do not add other frontmatter keys, YAML tags, anchors, aliases, duplicate keys, database IDs, post IDs, or WordPress fields. When editing an existing file, preserve its existing quoting and any pre-existing unknown frontmatter keys unless asked to change them.
+- `seo` (optional mapping): explicit per-entry overrides for `seo.title` (single-line plain text; defaults to `title`), `seo.description` (single-line plain text, no HTML tags), `seo.noindex` (boolean; default `false`), and `seo.image` (relative local image path).
+- `featuredImage` (optional): relative path from the owning document to a regular local image file inside `docs/` (for example `./hero.png` or `./guide/architecture.png`). Never store SQLite attachment IDs, absolute paths, external URLs, symlinks, or temporary editor URLs.
+- `feed` (optional boolean): explicitly includes (`true`) or excludes (`false`) the document from RSS feeds, overriding `contentTypes[folder]` and `defaults`.
+- Do not add other frontmatter keys, duplicate keys, YAML tags, anchors, aliases, database IDs, post IDs, or WordPress fields, and do not use `null` except for `parent: null`. When editing an existing file, preserve its existing quoting, comments, line endings, and any pre-existing unknown frontmatter keys unless asked to change them.
+
+### Editing metadata in Gutenberg
+
+In `gutendocs edit`, writers edit SEO fields (`seo.title`, `seo.description`, `seo.noindex`, `seo.image`) and the `Inherit / On / Off` RSS feed toggle in the **Gutendocs** document sidebar panel, which shows inherited values and per-field Reset actions. WordPress's native **Featured Image** control works on `page`, `post`, and every custom post type registered in `postTypes`. Saving writes content, sidebar overrides, and Featured Image atomically with minimal byte-preserving YAML diffs (keeping unknown keys, comments, and CRLF). Clearing Featured Image removes `featuredImage` from frontmatter without deleting the image file.
 
 ## Authoring Markdown
 
@@ -254,6 +290,17 @@ Run `gutendocs build`.
 - Block attributes are a single JSON object in the opening comment. Keep wrapper tags on their own lines when Markdown sits inside a block.
 - Unknown blocks are kept opaque. Do not invent block names, attributes, or wrapper markup, and do not reformat or rewrite untouched Gutenberg blocks during a targeted edit.
 
+## Static build outputs
+
+`gutendocs build` generates HTML `<head>` metadata and discovery files from the resolved config and frontmatter after theme rendering (keeping themes PHP-free):
+
+- `<head>` tags: replaces conflicting managed tags and emits escaped `<title>`, optional `<meta name="description">`, `<meta name="robots">` (`index,follow` or `noindex,follow`), OpenGraph (`og:title`, optional `og:description`, `og:type` as `article` for `posts` and `website` elsewhere), and Twitter card (`twitter:card`, `twitter:title`, optional `twitter:description`).
+- Social image fallback: entry `seo.image` -> entry `featuredImage` -> `contentTypes[folder].seo.image` -> `defaults.seo.image`. When `siteUrl` is set and an image resolves, the build exports the asset, emits absolute `og:image` and `twitter:image`, and sets `twitter:card` to `summary_large_image`; otherwise it uses `summary`.
+- With `siteUrl`: emits absolute `rel="canonical"` and `og:url`, writes `sitemap.xml` (unless `sitemap: false`), appends `Sitemap: <siteUrl>sitemap.xml` to `robots.txt` when `sitemap.xml` is written, and writes RSS 2.0 feeds at `feed.xml` and `<folder>/feed.xml` for each non-empty set of entries with effective `feed: true` (using stable absolute permalinks as GUIDs, deterministic route order, and no invented dates). Adds `<link rel="alternate" type="application/rss+xml">` discovery tags only for feeds actually written.
+- Without `siteUrl`: omits canonical and social URLs, `sitemap.xml`, RSS feeds, discovery links, and the `robots.txt` `Sitemap:` line, printing one concise build note and never leaking `localhost`. `robots.txt` is still written unless `robots: false`.
+- Eligibility: only published, indexable (`seo.noindex: false`) canonical entries appear in `sitemap.xml` and RSS feeds, even during `gutendocs build --include-drafts` previews.
+- Reserved output paths: `assets`, `pagefind`, `sitemap.xml`, `robots.txt`, `feed.xml`, and `<folder>/feed.xml` (for `pages`, `posts`, and every configured `postTypes` folder) are always reserved and cannot be used as document routes.
+
 ## Extending Gutendocs
 
 ### Custom blocks: blocks/<slug>/
@@ -268,7 +315,7 @@ One folder per block. No PHP and no build step.
 
 ### Themes: themes/<slug>/
 
-A theme is a WordPress block theme folder (`style.css`, `theme.json`, `templates/`, `parts/`). Select it with the `theme` slug in `gutendocs.json`. Omit `theme` to use the bundled `gutendocs` theme.
+A theme is a WordPress block theme folder (`style.css`, `theme.json`, `templates/`, `parts/`). Select it with the `theme` slug in `gutendocs.json`. Omit `theme` to use the bundled `gutendocs` theme, which contains no PHP.
 
 ### WordPress plugins: plugins/
 
@@ -307,7 +354,10 @@ gutendocs deploy [target] [--dry-run] [--skip-build] [--delete]
 
 - Do not silently edit unrelated files to fix pre-existing build errors during a scoped task. Report the failing file, line, and error to the user instead.
 - Do not run a live `gutendocs deploy` when asked to prepare, check, or verify a release. Stop at `--dry-run` unless the user expressly asks to publish.
-- Do not commit SQLite or WordPress database IDs, and do not write them into Markdown. IDs are derived per session and are never source data.
+- Do not commit SQLite or WordPress database IDs, and do not write them into Markdown (including `featuredImage` or `seo.image`). IDs are derived per session and are never source data.
+- Do not copy inherited SEO or `feed` defaults from `gutendocs.json` into frontmatter; write only explicit overrides.
+- Do not set `siteUrl` to `localhost` or a loopback address, and do not add manual `Sitemap:` lines to `robots.rules`.
+- Do not use reserved output paths (`assets`, `pagefind`, `sitemap.xml`, `robots.txt`, `feed.xml`, `<folder>/feed.xml`) as document routes.
 - Do not use synced patterns or database references: never emit `core/block` or a `core/navigation` block with a `ref` attribute. Detach such blocks before saving.
 - Do not emit MDX or JSX. No components, imports, expressions, or `{}` placeholders in Markdown.
 - Do not create `llms.txt`, `llms-full.txt`, or `.md` output twins in the build output. The static HTML site is the only output.

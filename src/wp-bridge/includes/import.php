@@ -35,7 +35,7 @@ function gutendocs_register_content_types(): void {
 		}
 
 		$hierarchical = ! empty( $ct['hierarchical'] );
-		$supports     = array( 'title', 'editor', 'revisions', 'custom-fields' );
+		$supports     = array( 'title', 'editor', 'revisions', 'custom-fields', 'thumbnail' );
 		if ( $hierarchical ) {
 			$supports[] = 'page-attributes';
 		}
@@ -559,22 +559,23 @@ function gutendocs_bootstrap_import(): void {
 			}
 			update_post_meta( $inserted_id, '_gutendocs_base_hash', $base_hash );
 			update_post_meta( $inserted_id, '_gutendocs_metadata', wp_json_encode( $metadata ) );
-			update_post_meta(
-				$inserted_id,
-				'_gutendocs_last_confirmed',
-				wp_json_encode(
-					array(
-						'key'          => $key,
-						'baseHash'     => $base_hash,
-						'post_title'   => $post_title,
-						'post_name'    => $slug,
-						'post_content' => $post_content,
-						'post_status'  => $post_status,
-						'menu_order'   => $menu_order,
-						'post_parent'  => $post_parent,
-					)
-				)
+
+			$confirmed_post = array(
+				'key'          => $key,
+				'baseHash'     => $base_hash,
+				'post_title'   => $post_title,
+				'post_name'    => $slug,
+				'post_content' => $post_content,
+				'post_status'  => $post_status,
+				'menu_order'   => $menu_order,
+				'post_parent'  => $post_parent,
+				'metadata'     => $metadata,
 			);
+			if ( function_exists( 'gutendocs_apply_document_metadata_projection' ) ) {
+				gutendocs_apply_document_metadata_projection( (int) $inserted_id, $doc, $confirmed_post );
+			} else {
+				update_post_meta( $inserted_id, '_gutendocs_last_confirmed', wp_json_encode( $confirmed_post ) );
+			}
 
 			$key_to_id[ $key ] = $inserted_id;
 			if ( $is_build_mode ) {

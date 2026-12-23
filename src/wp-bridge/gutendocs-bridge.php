@@ -83,6 +83,7 @@ function gutendocs_is_importing(): bool {
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/ipc.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/auth.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/import.php';
+require_once GUTENDOCS_BRIDGE_DIR . '/includes/document-metadata.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/admin-cleanup.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/sync.php';
 
@@ -153,6 +154,7 @@ if ( 'build' === gutendocs_bridge_mode() ) {
 
 // Register internal health probe and (in edit mode only) one-time internal login & origin forwarding.
 gutendocs_register_auth_hooks();
+gutendocs_register_document_metadata_hooks();
 
 // Edit-mode-only hooks: admin decluttering and write-through sync/conflict guards.
 if ( 'edit' === gutendocs_bridge_mode() ) {

@@ -33,6 +33,8 @@ The first build fetches the current WordPress release, so it may run for a while
 
 Open `dist/`. Each page becomes a folder with an `index.html`, so `guide.md` is served at `/guide/`. The home page `docs/pages/index.md` is served at `/`. Images get resized copies with a `srcset`, and the search index is written to the same folder.
 
+Each page’s `<head>` includes a title and social card tags. A description appears only if you set one for the page or in `gutendocs.json`. When you publish, set `siteUrl` in `gutendocs.json` to add canonical URLs and, by default, a link to `sitemap.xml` in `robots.txt`. To include the Guide page in RSS feeds, also add `feed: true` to its frontmatter. See [Configuration](../configuration/index.md).
+
 Preview the build over HTTP:
 
 ```sh title="preview.sh"

@@ -179,7 +179,34 @@ function validateFrontmatterMetadata(parsed, filePath) {
   if (parent !== undefined) {
     metadata.parent = parent;
   }
-  return metadata;
+  const authored = { ...parsed, title: parsed.title.trim() };
+  return { metadata, authored };
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function applyPartialMetadataPatch(baseMeta, patch) {
+  const next = isPlainObject(baseMeta) ? structuredClone(baseMeta) : {};
+  if (!isPlainObject(patch)) {
+    return next;
+  }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) {
+      delete next[key];
+    } else if (isPlainObject(value)) {
+      const mergedChild = applyPartialMetadataPatch(next[key], value);
+      if (Object.keys(mergedChild).length === 0) {
+        delete next[key];
+      } else {
+        next[key] = mergedChild;
+      }
+    } else {
+      next[key] = Array.isArray(value) ? [...value] : value;
+    }
+  }
+  return next;
 }
 
 export const fallbackContentAdapter = {
@@ -204,11 +231,12 @@ export const fallbackContentAdapter = {
     const yamlText = match[1];
     const bodyText = match[2] ?? '';
     const parsedYaml = YAML.parse(yamlText, { uniqueKeys: true });
-    const metadata = validateFrontmatterMetadata(parsedYaml, filePath);
+    const { metadata, authored } = validateFrontmatterMetadata(parsedYaml, filePath);
     const postContent = markdownToBasicBlocks(bodyText);
 
     return {
       metadata,
+      authored,
       postContent,
       _source: {
         buffer: rawBuffer,
@@ -221,11 +249,13 @@ export const fallbackContentAdapter = {
   },
 
   serializeDocument(document, { metadata, postContent }) {
+    const mergedMeta = applyPartialMetadataPatch(document?.metadata ?? {}, metadata);
+
     // Byte-preserving no-op check when nothing changed
     if (document?._source?.buffer) {
       const sameContent =
         String(postContent ?? '').trim() === String(document._source.postContent ?? '').trim();
-      const sameMeta = JSON.stringify(document.metadata) === JSON.stringify(metadata);
+      const sameMeta = JSON.stringify(document.metadata) === JSON.stringify(mergedMeta);
       if (sameContent && sameMeta) {
         return Buffer.from(document._source.buffer);
       }
@@ -234,13 +264,13 @@ export const fallbackContentAdapter = {
     const eol = document?._source?.eol ?? '\n';
     const hasBom = document?._source?.hasBom === true;
 
-    const cleanMeta = { ...metadata };
-    if (cleanMeta.order === 0 && (!document?.metadata || document.metadata.order === undefined)) {
+    const cleanMeta = { ...mergedMeta };
+    if (cleanMeta.order === 0 && (!document?.authored || document.authored.order === undefined)) {
       delete cleanMeta.order;
     }
     if (
       cleanMeta.status === 'publish' &&
-      (!document?.metadata || document.metadata.status === undefined)
+      (!document?.authored || document.authored.status === undefined)
     ) {
       delete cleanMeta.status;
     }

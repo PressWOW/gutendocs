@@ -53,6 +53,9 @@
       if (typeof result.gutendocs.baseHash === 'string' && result.gutendocs.baseHash.length > 0) {
         state.baseHash = result.gutendocs.baseHash;
       }
+      if (result.gutendocs.inherited || result.gutendocs.effective || result.gutendocs.provenance) {
+        window.dispatchEvent(new CustomEvent('gutendocs:snapshot-updated', { detail: result.gutendocs }));
+      }
       clearConflictNotice();
     }
   }
@@ -112,10 +115,29 @@
       const editorDispatch = wp.data.dispatch('core/editor');
       const blockEditorDispatch = wp.data.dispatch('core/block-editor');
       if (editorDispatch && editorDispatch.editPost) {
-        editorDispatch.editPost({
+        const patch = {
           title: data.title,
           status: data.status,
-        });
+        };
+        if (typeof data.featured_media === 'number') {
+          patch.featured_media = data.featured_media;
+        }
+        if (data.overrides && typeof data.overrides === 'object' && !Array.isArray(data.overrides)) {
+          const editorSelect = wp.data.select('core/editor');
+          const currentMeta =
+            editorSelect && editorSelect.getEditedPostAttribute
+              ? editorSelect.getEditedPostAttribute('meta')
+              : null;
+          patch.meta = Object.assign(
+            {},
+            currentMeta && typeof currentMeta === 'object' && !Array.isArray(currentMeta) ? currentMeta : {},
+            { _gutendocs_overrides: data.overrides },
+          );
+        }
+        editorDispatch.editPost(patch);
+      }
+      if (data && (data.inherited || data.effective || data.provenance)) {
+        window.dispatchEvent(new CustomEvent('gutendocs:snapshot-updated', { detail: data }));
       }
       if (blockEditorDispatch && blockEditorDispatch.resetBlocks && wp.blocks && wp.blocks.parse) {
         blockEditorDispatch.resetBlocks(wp.blocks.parse(data.content || ''));

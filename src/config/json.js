@@ -4,26 +4,48 @@
  */
 
 export class JsonParseError extends Error {
-  constructor(message, { key = null } = {}) {
+  constructor(message, { key = null, line = 1, column = 1 } = {}) {
     super(message);
     this.name = 'JsonParseError';
     this.key = key;
+    this.line = line;
+    this.column = column;
   }
 }
 
+function offsetToLineColumn(source, offset) {
+  const limit = Math.max(0, Math.min(offset, source.length));
+  let line = 1;
+  let lastNewline = -1;
+  for (let i = 0; i < limit; i += 1) {
+    if (source.charCodeAt(i) === 0x0a) {
+      line += 1;
+      lastNewline = i;
+    }
+  }
+  return { line, column: limit - lastNewline };
+}
+
 /**
- * Parse a JSON string and throw JsonParseError on syntax errors or duplicate object keys.
+ * Parse a JSON string, rejecting duplicate keys and recording 1-based { line, column }
+ * positions for every dotted object key path.
  *
  * @param {string} text
- * @returns {unknown}
+ * @returns {{ value: unknown, locations: Map<string, { line: number, column: number }> }}
  */
-export function parseStrictJson(text) {
+export function parseStrictJsonWithLocations(text) {
   if (typeof text !== 'string') {
     throw new JsonParseError('JSON input must be a string.');
   }
   const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   let pos = 0;
   const len = source.length;
+  const locations = new Map();
+
+  function errorAt(offset, message, extra = {}) {
+    const { line, column } = offsetToLineColumn(source, offset);
+    throw new JsonParseError(message, { ...extra, line, column });
+  }
 
   function skipWs() {
     while (pos < len) {
@@ -38,7 +60,7 @@ export function parseStrictJson(text) {
 
   function parseString() {
     if (source.charCodeAt(pos) !== 0x22) {
-      throw new JsonParseError(`Expected string at offset ${pos}.`);
+      errorAt(pos, `Expected string at offset ${pos}.`);
     }
     const start = pos;
     pos += 1;
@@ -54,17 +76,17 @@ export function parseStrictJson(text) {
         return JSON.parse(source.slice(start, pos));
       }
       if (ch < 0x20) {
-        throw new JsonParseError(`Unescaped control character in string at offset ${pos}.`);
+        errorAt(pos, `Unescaped control character in string at offset ${pos}.`);
       }
       pos += 1;
     }
-    throw new JsonParseError('Unterminated JSON string.');
+    errorAt(start, 'Unterminated JSON string.');
   }
 
   function parseValue(pathPrefix) {
     skipWs();
     if (pos >= len) {
-      throw new JsonParseError('Unexpected end of JSON input.');
+      errorAt(pos, 'Unexpected end of JSON input.');
     }
     const ch = source.charCodeAt(pos);
     if (ch === 0x7b) {
@@ -81,21 +103,21 @@ export function parseStrictJson(text) {
         pos += 4;
         return true;
       }
-      throw new JsonParseError(`Unexpected token at offset ${pos}.`);
+      errorAt(pos, `Unexpected token at offset ${pos}.`);
     }
     if (ch === 0x66) {
       if (source.slice(pos, pos + 5) === 'false') {
         pos += 5;
         return false;
       }
-      throw new JsonParseError(`Unexpected token at offset ${pos}.`);
+      errorAt(pos, `Unexpected token at offset ${pos}.`);
     }
     if (ch === 0x6e) {
       if (source.slice(pos, pos + 4) === 'null') {
         pos += 4;
         return null;
       }
-      throw new JsonParseError(`Unexpected token at offset ${pos}.`);
+      errorAt(pos, `Unexpected token at offset ${pos}.`);
     }
     if (ch === 0x2d || (ch >= 0x30 && ch <= 0x39)) {
       const start = pos;
@@ -118,10 +140,10 @@ export function parseStrictJson(text) {
       try {
         return JSON.parse(raw);
       } catch {
-        throw new JsonParseError(`Invalid number "${raw}" at offset ${start}.`);
+        errorAt(start, `Invalid number "${raw}" at offset ${start}.`);
       }
     }
-    throw new JsonParseError(`Unexpected character "${source[pos]}" at offset ${pos}.`);
+    errorAt(pos, `Unexpected character "${source[pos]}" at offset ${pos}.`);
   }
 
   function parseObject(pathPrefix) {
@@ -135,17 +157,19 @@ export function parseStrictJson(text) {
     }
     while (pos < len) {
       skipWs();
+      const keyOffset = pos;
       const key = parseString();
       const qualifiedKey = pathPrefix ? `${pathPrefix}.${key}` : key;
       if (seen.has(key)) {
-        throw new JsonParseError(`Duplicate key "${qualifiedKey}" in JSON object.`, {
+        errorAt(keyOffset, `Duplicate key "${qualifiedKey}" in JSON object.`, {
           key: qualifiedKey,
         });
       }
       seen.add(key);
+      locations.set(qualifiedKey, offsetToLineColumn(source, keyOffset));
       skipWs();
       if (source.charCodeAt(pos) !== 0x3a) {
-        throw new JsonParseError(`Expected ":" after key "${qualifiedKey}" at offset ${pos}.`);
+        errorAt(pos, `Expected ":" after key "${qualifiedKey}" at offset ${pos}.`);
       }
       pos += 1;
       const value = parseValue(qualifiedKey);
@@ -167,9 +191,9 @@ export function parseStrictJson(text) {
         pos += 1;
         return result;
       }
-      throw new JsonParseError(`Expected "," or "}" in object at offset ${pos}.`);
+      errorAt(pos, `Expected "," or "}" in object at offset ${pos}.`);
     }
-    throw new JsonParseError('Unterminated JSON object.');
+    errorAt(pos, 'Unterminated JSON object.');
   }
 
   function parseArray(pathPrefix) {
@@ -182,7 +206,10 @@ export function parseStrictJson(text) {
     }
     let idx = 0;
     while (pos < len) {
-      result.push(parseValue(`${pathPrefix}[${idx}]`));
+      skipWs();
+      const itemKey = `${pathPrefix}[${idx}]`;
+      locations.set(itemKey, offsetToLineColumn(source, pos));
+      result.push(parseValue(itemKey));
       idx += 1;
       skipWs();
       const next = source.charCodeAt(pos);
@@ -194,15 +221,25 @@ export function parseStrictJson(text) {
         pos += 1;
         return result;
       }
-      throw new JsonParseError(`Expected "," or "]" in array at offset ${pos}.`);
+      errorAt(pos, `Expected "," or "]" in array at offset ${pos}.`);
     }
-    throw new JsonParseError('Unterminated JSON array.');
+    errorAt(pos, 'Unterminated JSON array.');
   }
 
   const parsed = parseValue('');
   skipWs();
   if (pos !== len) {
-    throw new JsonParseError(`Unexpected trailing content at offset ${pos}.`);
+    errorAt(pos, `Unexpected trailing content at offset ${pos}.`);
   }
-  return parsed;
+  return { value: parsed, locations };
+}
+
+/**
+ * Parse a JSON string and throw JsonParseError on syntax errors or duplicate object keys.
+ *
+ * @param {string} text
+ * @returns {unknown}
+ */
+export function parseStrictJson(text) {
+  return parseStrictJsonWithLocations(text).value;
 }

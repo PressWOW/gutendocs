@@ -42,6 +42,21 @@ The flow diagram above is an SVG, so the build passes it through as-is. The edit
 
 When you upload an image while editing a page in Gutenberg, Gutendocs saves the file to `./assets/<filename>` beside the page and writes a relative `./assets/...` reference into the Markdown file. Commit the new file under `assets/` together with the page change, or the next build will fail on the missing image.
 
+## Featured and social card images
+
+Two frontmatter fields point at an image beside the entry:
+
+| Field | Use |
+| --- | --- |
+| `featuredImage` | The entry Featured Image, set with the WordPress Featured Image control or by hand. |
+| `seo.image` | A dedicated social card image. It wins over `featuredImage` when both are set. |
+
+Store the file beside the entry, or in a subfolder of it, and write the path relative to the entry file, for example `featuredImage: ./assets/install.jpg`. The frontmatter holds that relative path only. It holds no attachment ID, so the reference survives a move to another machine.
+
+During the build, the social card for an entry uses the first image set in this order: entry `seo.image`, entry `featuredImage`, `contentTypes[folder].seo.image`, then `defaults.seo.image`. The chosen file is copied into the output like any other asset. [Configuration](../configuration/index.md) covers the config layers and the card output.
+
+Clearing the Featured Image in Gutenberg removes `featuredImage` from the frontmatter and leaves the image file in place.
+
 ## Image references that fail the build
 
 Use relative paths for images. These references fail `gutendocs build`:

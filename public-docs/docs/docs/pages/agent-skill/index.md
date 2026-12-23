@@ -21,13 +21,15 @@ Writers edit pages visually in Gutenberg and developers and agents edit the same
 
 ## What the skill covers
 
-The skill tells the agent to read `gutendocs.json` at the project root first. Custom `paths`, `postTypes`, and `deploy` targets in that file set where content lives and where a deploy goes, so the agent uses the configured values instead of assuming the defaults (`docs/` for content and `dist/` for build output).
+The agent reads `gutendocs.json` at the project root first. `paths` and `postTypes` tell it where to find content, and `deploy` lists publishing targets. `siteUrl` sets the public address. `defaults` and `contentTypes` set site-wide and per-folder SEO and feed settings. `sitemap` and `robots` control `sitemap.xml` and `robots.txt`.
 
 For edits, the skill sets these rules:
 
 - Make targeted edits to the requested files and sections only. Preserve Gutenberg block comments and wrapper HTML, existing frontmatter style and unknown keys, and any uncommitted local edits in the working tree.
 - Run `gutendocs build` after editing and fix errors the edit caused. If the build reports a pre-existing error in an unrelated file, leave that file untouched and report the file, line, and error as an existing blocker.
-- Use only the four frontmatter fields: `title` (required), `order`, `parent`, and `status` (`publish` or `draft`). For a top-level sibling page under `docs/pages/`, such as `docs/pages/getting-started.md`, set `parent: null`. Omitting `parent` there infers `parent: index` and nests the page under the home page (`docs/pages/index.md`) in navigation.
+- Give each page a `title`. Use `order` and `parent` to position it in navigation and `status` to mark it as `publish` or `draft`. For a top-level sibling page under `docs/pages/`, such as `docs/pages/getting-started.md`, set `parent: null`. If you omit `parent` there, Gutendocs infers `parent: index` and nests the page under the home page (`docs/pages/index.md`).
+- Write only explicit overrides for `seo.title`, `seo.description`, `seo.noindex`, `seo.image`, and `feed` in frontmatter. Omitted fields inherit values from the folder’s `contentTypes` settings, then from `defaults` in `gutendocs.json`.
+- Set `featuredImage` on the entry itself using a path relative to its Markdown file. Social cards use the entry’s `seo.image` first, then its Featured Image, then the configured image.
 - Use the built-in documentation directives: callouts (`note`, `tip`, `warning`, `danger`), `tabs` with `tab` children, `steps`, `cards` with `card` children, and `since` for a version badge. A fenced code block with a language and `title="..."` becomes the enhanced code block with a filename header and copy button.
 - Project blocks in `blocks/<slug>/` can add a `gutendocs.json` file with a static `render` setting, so `gutendocs build` writes the block's static HTML without PHP. Blocks have no PHP and no build step.
 - Run the CLI as `gutendocs init`, `gutendocs edit`, `gutendocs build`, and `gutendocs deploy`. When asked to prepare, check, or verify a release, stop at `gutendocs deploy [target] --dry-run` (with `--skip-build` after a separate `gutendocs build`) and report the plan. Run a live `gutendocs deploy` only when expressly asked to publish.
@@ -40,7 +42,7 @@ A fresh `gutendocs init` project has one page, `docs/pages/index.md`. This promp
 1. Run `gutendocs init` in the project, or check that `.agents/skills/gutendocs/SKILL.md` already exists in an older project.
 2. Open your coding agent in the project root and confirm it has loaded the skill.
 3. Ask for the change in reader terms: "Add a top-level Getting started page with a short note callout and a steps block for the first build, and link to it from the home page."
-4. Read `git diff` and check that only the requested files changed, with Gutenberg block markup and any local edits you had already made left intact.
+4. Open `docs/pages/getting-started.md` and check for `parent: null`, the note, and the build steps. Open `docs/pages/index.md` and check that the new link points to `getting-started.md` and that existing blocks and local edits are intact. In a Git repository, you can also run `git status` to list untracked files and `git diff` to review unstaged changes to tracked files. `git diff` skips the contents of untracked files.
 5. Run `gutendocs build` yourself, then preview the result over local HTTP, for example `python3 -m http.server -d dist`, and open the local URL it prints.
 6. Run `gutendocs edit` again and open the changed pages in Gutenberg to confirm they load cleanly before the next round of edits.
 :::
@@ -58,7 +60,7 @@ Writers and agents edit the same Markdown files, so only one should work on a pa
 2. The writer clicks Save. Gutendocs writes the change back to the Markdown file in place. Frontmatter and blocks the writer didn't touch stay unchanged.
 3. The writer stops `gutendocs edit` with `Ctrl+C`. Only then does the coding agent edit the file.
 4. The coding agent makes a targeted Markdown edit and stops.
-5. The developer reads `git diff`, runs `gutendocs build`, and checks the built page over local HTTP (for example `python3 -m http.server -d dist`, and open the local URL it prints).
+5. The developer reads each new or changed Markdown file, runs `gutendocs build`, and previews the result with `python3 -m http.server -d dist` at the address printed in the terminal.
 6. The developer reopens `gutendocs edit` and confirms the updated page loads cleanly in Gutenberg before the next round of edits.
 :::
 
@@ -68,7 +70,7 @@ If a file changes on disk while it's open in Gutenberg, the editor detects the c
 
 Re-running `gutendocs init` in your working project will not update a customized skill, because `init` preserves an existing `.agents/skills/gutendocs/SKILL.md`. To see what a newer CLI version ships, compare against a separate project instead of touching the installed file:
 
-1. Confirm the intended Gutendocs CLI version is installed: `gutendocs --version`.
+1. For a packaged release, check the CLI version with `gutendocs --version`. The current GitHub source install reports `0.0.0` for every commit. If you followed [Getting started](../getting-started/index.md), run `git -C ../gutendocs rev-parse --short HEAD` from your project and compare the result with the commit you intend to use. Adjust `../gutendocs` if you cloned the repository elsewhere.
 2. Initialize a separate, empty project outside the working project, for example `gutendocs init ../gutendocs-skill-check`. Leave your working project's `.agents/skills/gutendocs/SKILL.md` in place without removing or moving it.
 3. Compare the fresh bundled file in the temporary project against the copy in your working project: `diff -u .agents/skills/gutendocs/SKILL.md ../gutendocs-skill-check/.agents/skills/gutendocs/SKILL.md`.
 4. If you stop here, delete the temporary `../gutendocs-skill-check` folder. Your working project stays completely untouched.

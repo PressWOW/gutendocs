@@ -1,4 +1,5 @@
 import { fail, normalizeSlug, normalizeStem, validateMetadata } from './metadata.js';
+import { matchReservedPath } from './registry.js';
 
 /** Map a file under docsRoot to its immutable source identity and public route. */
 export function documentIdentity(
@@ -15,7 +16,8 @@ export function documentIdentity(
   const stem = normalizeStem(parts.join('/'), path);
   if (parts.at(-1) === 'index') parts.pop();
   if (folder !== 'pages') parts.unshift(folder);
-  if (reserved.includes(parts[0])) fail(path, 1, 'Reserved asset route');
+  const routeRel = parts.join('/');
+  if (matchReservedPath(routeRel, reserved)) fail(path, 1, 'Reserved asset route');
   return { path, folder, type, stem, route: '/' + parts.map((part) => part + '/').join('') };
 }
 
@@ -23,10 +25,10 @@ export function documentIdentity(
 export function validateTree(documents, options) {
   const routes = new Map(),
     byStem = new Map();
-  const entries = documents.map(({ path, metadata, lines }) => {
+  const entries = documents.map(({ path, metadata, lines, locations }) => {
     const item = {
       ...documentIdentity(path, options),
-      metadata: validateMetadata(metadata, path, lines),
+      metadata: validateMetadata(metadata, path, locations ?? lines),
       lines,
     };
     const conflict = routes.get(item.route);

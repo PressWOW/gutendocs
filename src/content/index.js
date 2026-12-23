@@ -1,11 +1,40 @@
 import { isUtf8 } from 'node:buffer';
 import { posix } from 'node:path';
 import { equivalent, markup, rewrite } from './blocks.js';
-import { fail, frontmatter, patchMetadata, validateMetadata } from './metadata.js';
+import {
+  DEFAULT_METADATA_REGISTRY,
+  fail,
+  frontmatter,
+  patchMetadata,
+  validateMetadata,
+} from './metadata.js';
 import { parseTree } from './mixed.js';
 import { patchBody, visitAligned } from './patch.js';
+import {
+  buildRegistryTrie,
+  deleteNestedLeaf,
+  getNestedLeaf,
+  hasOwn,
+  isPlainObject,
+  setNestedLeaf,
+} from './registry.js';
 
-export { normalizeSlug, normalizeStem, validateMetadata } from './metadata.js';
+export {
+  createMetadataRegistry,
+  DEFAULT_METADATA_REGISTRY,
+  exportBootstrapMetadataSchema,
+  extractMetadataAssets,
+  frontmatter,
+  metadataLocation,
+  normalizeAliasRoute,
+  normalizeSlug,
+  normalizeStem,
+  patchMetadata,
+  selectOverrides,
+  validateMetadata,
+  validateMetadataDiagnostics,
+} from './metadata.js';
+export { sortDiagnostics } from './registry.js';
 export { documentIdentity, validateTree } from './routes.js';
 
 /** Map directive slugs to names or {name, defaults?, validate?(attrs)} descriptors. */
@@ -75,10 +104,15 @@ function visit(node, callback) {
  * Treat the returned snapshot and original buffer as immutable until save.
  */
 export function parseDocument(buffer, options = {}) {
-  const { path = '<document>', resolveAssetUrl } = options;
+  const {
+    path = '<document>',
+    resolveAssetUrl,
+    registry = DEFAULT_METADATA_REGISTRY,
+    collectDiagnostics = false,
+  } = options;
   if (!Buffer.isBuffer(buffer) || !isUtf8(buffer)) fail(path, 1, 'Expected a UTF-8 Buffer');
   const source = buffer.toString();
-  const header = frontmatter(source, path);
+  const header = frontmatter(source, path, { registry, collectDiagnostics });
   const ctx = context(source, path, createDirectiveRegistry(options.directives), options.fencedCode);
   const urls = new Map();
   if (resolveAssetUrl)
@@ -93,18 +127,22 @@ export function parseDocument(buffer, options = {}) {
       }
       return preview;
     };
-  const tree = parseTree(ctx, header.end);
+  const tree = header.fatal
+    ? { name: null, start: header.end, end: source.length, children: [] }
+    : parseTree(ctx, header.end);
   const postContent = tree.children.map((child) => markup(child)).join('\n\n');
   return {
     ...ctx,
     buffer,
     header,
     metadata: header.metadata,
+    authored: header.authored,
     lines: header.lines,
+    locations: header.locations,
     tree,
     urls,
     postContent,
-    diagnostics: [],
+    diagnostics: header.diagnostics,
     spans: spans(source, header, tree),
     eol: source.includes('\r\n') ? '\r\n' : '\n',
   };
@@ -141,14 +179,116 @@ function restoreUrls(doc, tree, submitted, editor, restore) {
 }
 
 /**
- * Return the original Buffer for a no-op. Metadata is a partial update.
+ * Partial nested leaf merge onto current authored metadata:
+ * - Omitted leaf: unchanged
+ * - Own property with `undefined`: removes leaf (or entire container's registered leaves)
+ * - `null`: only valid for nullable fields (`parent`); preserved so validateMetadata enforces it
+ * - `false`: explicit override
+ * - Arrays: replace wholesale (`[]` is explicit)
+ * - Never materializes omitted v1 defaults (`order: 0`, `status: 'publish'`)
+ */
+function mergeAuthoredPatch(document, patch, registry) {
+  const currentAuthored = document.authored ?? document.header?.authored ?? {};
+  const nextAuthored = structuredClone(currentAuthored);
+  if (patch === undefined) {
+    return nextAuthored;
+  }
+  if (!isPlainObject(patch)) {
+    return patch;
+  }
+
+  const trie = buildRegistryTrie(registry);
+
+  function applyNode(trieNode, patchObj, prefix) {
+    for (const [seg, child] of trieNode.children) {
+      if (!hasOwn(patchObj, seg)) continue;
+      const fullPath = prefix ? `${prefix}.${seg}` : seg;
+      const incoming = patchObj[seg];
+
+      if (child.kind === 'container') {
+        if (incoming === undefined) {
+          for (const field of registry.values()) {
+            if (field.path.startsWith(`${fullPath}.`)) {
+              deleteNestedLeaf(nextAuthored, field.path);
+            }
+          }
+        } else if (!isPlainObject(incoming)) {
+          // Pass invalid container value through so validateMetadata reports it
+          setNestedLeaf(nextAuthored, fullPath, incoming);
+        } else {
+          applyNode(child, incoming, fullPath);
+        }
+        continue;
+      }
+
+      // Registered leaf
+      const field = child.field;
+      if (incoming === undefined) {
+        deleteNestedLeaf(nextAuthored, fullPath);
+        continue;
+      }
+
+      const wasAuthored = getNestedLeaf(currentAuthored, fullPath).found;
+      if (
+        (fullPath === 'order' || fullPath === 'status') &&
+        !wasAuthored &&
+        incoming === field.defaultValue
+      ) {
+        // Keep omitted v1 default unmaterialized
+        continue;
+      }
+
+      setNestedLeaf(nextAuthored, fullPath, Array.isArray(incoming) ? [...incoming] : incoming);
+    }
+  }
+
+  applyNode(trie, patch, '');
+  return nextAuthored;
+}
+
+function stableAuthoredSnapshot(authored, registry) {
+  const out = {};
+  for (const field of registry.values()) {
+    const entry = getNestedLeaf(authored, field.path);
+    if (!entry.found || entry.value === undefined) continue;
+    setNestedLeaf(out, field.path, Array.isArray(entry.value) ? [...entry.value] : entry.value);
+  }
+  return out;
+}
+
+/**
+ * Return the original Buffer for a no-op. Metadata is a partial nested leaf update.
  * restoreAssetUrl(editorUrl, ownerPath) can resolve new uploads or ambiguous URLs.
  * No disk operations take place, including on verification failure.
  */
 export function serializeDocument(document, options = {}) {
   const { path, source, header } = document;
   const { postContent = document.postContent, restoreAssetUrl } = options;
-  const metadata = validateMetadata({ ...document.metadata, ...options.metadata }, path, document.lines);
+  const registry = header.registry ?? DEFAULT_METADATA_REGISTRY;
+
+  const mergedAuthored = mergeAuthoredPatch(document, options.metadata, registry);
+  const metadata = validateMetadata(
+    mergedAuthored,
+    path,
+    document.locations ?? document.lines,
+    registry,
+  );
+
+  // Sync all validated/normalized registered values onto nextAuthored while keeping sparse authored shape
+  const nextAuthored = structuredClone(mergedAuthored);
+  for (const field of registry.values()) {
+    const authoredEntry = getNestedLeaf(nextAuthored, field.path);
+    if (!authoredEntry.found || authoredEntry.value === undefined) continue;
+    const validatedEntry = getNestedLeaf(metadata, field.path);
+    if (validatedEntry.found && validatedEntry.value !== undefined) {
+      setNestedLeaf(
+        nextAuthored,
+        field.path,
+        Array.isArray(validatedEntry.value) ? [...validatedEntry.value] : validatedEntry.value,
+      );
+    }
+  }
+
   const directives = createDirectiveRegistry(options.directives ?? document.directives);
   const editor = context(postContent, path, directives);
   const submitted = parseTree(editor, 0, true);
@@ -158,7 +298,7 @@ export function serializeDocument(document, options = {}) {
     }
   });
   const same = equivalent(document.tree.children, submitted.children);
-  const front = patchMetadata(document, metadata);
+  const front = patchMetadata(document, nextAuthored);
   if (same && front === source.slice(0, header.end)) return document.buffer;
   let body = source.slice(header.end);
   if (!same) {
@@ -169,13 +309,16 @@ export function serializeDocument(document, options = {}) {
     body = patchBody({ ...document, tree, directives }, submitted);
   }
   const result = Buffer.from(front + body);
-  const checked = parseDocument(result, { path, directives, fencedCode: document.fencedCode });
+  const checked = parseDocument(result, { path, directives, fencedCode: document.fencedCode, registry });
   const expected =
     same && document.preview
       ? parseTree(context(source, path, directives, document.fencedCode), header.end)
       : submitted;
+  const expectedAuthored = stableAuthoredSnapshot(nextAuthored, registry);
+  const checkedAuthored = stableAuthoredSnapshot(checked.authored, registry);
   if (
     JSON.stringify(checked.metadata) !== JSON.stringify(metadata) ||
+    JSON.stringify(checkedAuthored) !== JSON.stringify(expectedAuthored) ||
     !equivalent(checked.tree.children, expected.children)
   ) {
     fail(

@@ -12,7 +12,26 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { getContentTypes } from '../config/index.js';
+import {
+  getContentTypes,
+  getReservedOutputPaths,
+  resolveEntryMetadata,
+  resolveMetadataAsset,
+} from '../config/index.js';
+import {
+  DEFAULT_METADATA_REGISTRY,
+  exportBootstrapMetadataSchema,
+  normalizeAliasRoute,
+  selectOverrides,
+} from '../content/metadata.js';
+import {
+  computeDocsRelativeAssetPath,
+  getNestedLeaf,
+  hasOwn,
+  isPlainObject,
+  setNestedLeaf,
+  UNSAFE_PROPERTY_NAMES,
+} from '../content/registry.js';
 import {
   allocateDeterministicPostIds,
   compareUtf8Bytes,
@@ -23,17 +42,309 @@ import {
 } from './ids.js';
 
 export class DocumentStoreError extends Error {
-  constructor(message, { stage = 'documents', path: filePath = null, hint = null } = {}) {
+  constructor(
+    message,
+    { stage = 'documents', path: filePath = null, hint = null, code = null, diagnostics = [] } = {},
+  ) {
     super(message);
     this.name = 'DocumentStoreError';
     this.stage = stage;
     this.path = filePath;
     this.hint = hint;
+    this.code = code;
+    this.diagnostics = Array.isArray(diagnostics) ? diagnostics : [];
   }
 }
 
 export function sha256Hex(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
+}
+
+const CACHED_OVERRIDE_DESCRIPTORS = Object.freeze(
+  exportBootstrapMetadataSchema(DEFAULT_METADATA_REGISTRY).filter(
+    (desc) => desc?.binding?.kind === 'override',
+  ),
+);
+
+function buildOverrideSchemaTree(descriptors) {
+  const root = Object.create(null);
+  for (const desc of descriptors) {
+    const parts = String(desc.path).split('.');
+    let cursor = root;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const seg = parts[i];
+      if (!cursor[seg] || cursor[seg].__leaf) {
+        cursor[seg] = Object.create(null);
+      }
+      cursor = cursor[seg];
+    }
+    cursor[parts[parts.length - 1]] = { __leaf: true, descriptor: desc };
+  }
+  return root;
+}
+
+const CACHED_OVERRIDE_SCHEMA_TREE = buildOverrideSchemaTree(CACHED_OVERRIDE_DESCRIPTORS);
+
+function mirrorResolvedAssetToStage(config, stagedMediaDir, docsRelPath) {
+  if (!stagedMediaDir || !docsRelPath) return;
+  const srcAbs = path.join(config.paths.docs, ...docsRelPath.split('/'));
+  if (!existsSync(srcAbs)) return;
+  const srcBytes = readFileSync(srcAbs);
+  const dstAbs = path.join(stagedMediaDir, ...docsRelPath.split('/'));
+  if (existsSync(dstAbs)) {
+    try {
+      const dstBytes = readFileSync(dstAbs);
+      if (Buffer.compare(srcBytes, dstBytes) === 0) {
+        return;
+      }
+    } catch {
+      // Rewrite below if unreadable
+    }
+  }
+  writeAtomicFile(dstAbs, srcBytes);
+}
+
+function validateEntryRelativeAsset(
+  config,
+  rawPath,
+  { entryPath, field, file = null, allowPendingEntryDir = false },
+) {
+  if (!allowPendingEntryDir) {
+    return resolveMetadataAsset(config, rawPath, { entryPath, field, file });
+  }
+  const pure = computeDocsRelativeAssetPath(rawPath, entryPath, field);
+  if (!pure.ok) {
+    throw Object.assign(new Error(pure.message), { code: pure.code, hint: pure.fix });
+  }
+  return resolveMetadataAsset(config, pure.docsRelativePath, {
+    entryPath: null,
+    field,
+    file,
+  });
+}
+
+function computePortableRelativeAssetPath(
+  entryRelPath,
+  docsRelativePath,
+  field = 'featuredImage',
+  existingRawValue = null,
+) {
+  if (typeof existingRawValue === 'string' && existingRawValue.trim().length > 0) {
+    const existingCheck = computeDocsRelativeAssetPath(existingRawValue.trim(), entryRelPath, field);
+    if (existingCheck.ok && existingCheck.docsRelativePath === docsRelativePath) {
+      return existingRawValue;
+    }
+  }
+  const entryDir = path.posix.dirname(entryRelPath);
+  const rel = path.posix.relative(entryDir, docsRelativePath);
+  const portable = rel.startsWith('../') || rel.startsWith('./') ? rel : `./${rel}`;
+  const verified = computeDocsRelativeAssetPath(portable, entryRelPath, field);
+  if (!verified.ok || verified.docsRelativePath !== docsRelativePath) {
+    throw new Error(verified.message || `Cannot compute portable relative path for "${docsRelativePath}".`);
+  }
+  return portable;
+}
+
+function resolveDocumentMetadataState(
+  config,
+  folder,
+  entryRelPath,
+  absPath,
+  parsed,
+  { allowPendingEntryDir = false, stagedMediaDir = null } = {},
+) {
+  const authoredInput = parsed.authored ?? parsed.metadata;
+  const resolved = resolveEntryMetadata(config, folder, authoredInput, {
+    entryPath: entryRelPath,
+    registry: DEFAULT_METADATA_REGISTRY,
+  });
+
+  let featuredImage = null;
+  if (
+    typeof resolved.authored?.featuredImage === 'string' &&
+    resolved.authored.featuredImage.length > 0
+  ) {
+    featuredImage = validateEntryRelativeAsset(config, resolved.authored.featuredImage, {
+      entryPath: entryRelPath,
+      field: 'featuredImage',
+      file: absPath,
+      allowPendingEntryDir,
+    });
+    mirrorResolvedAssetToStage(config, stagedMediaDir, featuredImage);
+  }
+
+  if (
+    typeof resolved.authored?.seo?.image === 'string' &&
+    resolved.authored.seo.image.length > 0
+  ) {
+    const seoImageDocsRel = validateEntryRelativeAsset(config, resolved.authored.seo.image, {
+      entryPath: entryRelPath,
+      field: 'seo.image',
+      file: absPath,
+      allowPendingEntryDir,
+    });
+    mirrorResolvedAssetToStage(config, stagedMediaDir, seoImageDocsRel);
+  }
+
+  const overrides = selectOverrides(resolved.authored, DEFAULT_METADATA_REGISTRY);
+  return {
+    resolved,
+    snapshot: {
+      overrides: isPlainObject(overrides) ? overrides : {},
+      inherited: isPlainObject(resolved.inherited) ? resolved.inherited : {},
+      effective: isPlainObject(resolved.effective) ? resolved.effective : {},
+      provenance: isPlainObject(resolved.provenance) ? resolved.provenance : {},
+      featuredImage,
+    },
+  };
+}
+
+function buildDocumentSnapshot(parsed, state) {
+  return {
+    metadata: parsed.metadata,
+    postContent: parsed.postContent,
+    ...state.snapshot,
+  };
+}
+
+function validateAndNormalizeIncomingOverrides(
+  incomingOverrides,
+  { config, dstRelPath, dstRoute, srcRelPath = null, existingAuthored = null },
+) {
+  if (!isPlainObject(incomingOverrides)) {
+    return { ok: false, message: 'Invalid overrides payload: expected a JSON object.' };
+  }
+
+  const normalized = {};
+  const isDirectoryMove =
+    Boolean(srcRelPath) &&
+    path.posix.dirname(srcRelPath) !== path.posix.dirname(dstRelPath);
+
+  function walk(node, treeNode, prefix) {
+    for (const key of Object.keys(node)) {
+      if (UNSAFE_PROPERTY_NAMES.has(key)) {
+        return `Unsafe override property "${prefix ? `${prefix}.${key}` : key}" is not allowed.`;
+      }
+      const fieldPath = prefix ? `${prefix}.${key}` : key;
+      const spec = treeNode[key];
+      if (!spec) {
+        return `Unknown override field "${fieldPath}".`;
+      }
+      const rawVal = node[key];
+      if (rawVal === null || rawVal === undefined) {
+        return `Invalid value for override "${fieldPath}": null or undefined is not allowed (omit the key to reset).`;
+      }
+
+      if (!spec.__leaf) {
+        if (!isPlainObject(rawVal)) {
+          return `Invalid value for override group "${fieldPath}": expected an object.`;
+        }
+        const childErr = walk(rawVal, spec, fieldPath);
+        if (childErr) {
+          return childErr;
+        }
+        continue;
+      }
+
+      const desc = spec.descriptor;
+      if (desc.type === 'string') {
+        if (typeof rawVal !== 'string' || rawVal.trim().length === 0) {
+          return `Invalid value for "${fieldPath}": expected a nonblank string.`;
+        }
+        const trimmed = rawVal.trim();
+        if (desc.panel?.control === 'image') {
+          let finalImagePath = trimmed;
+          try {
+            validateEntryRelativeAsset(config, trimmed, {
+              entryPath: dstRelPath,
+              field: fieldPath,
+              allowPendingEntryDir: true,
+            });
+          } catch (err) {
+            const prevImg = getNestedLeaf(existingAuthored ?? {}, fieldPath);
+            if (isDirectoryMove && prevImg.found && typeof prevImg.value === 'string' && prevImg.value.trim() === trimmed) {
+              try {
+                const docsRel = resolveMetadataAsset(config, prevImg.value, {
+                  entryPath: srcRelPath,
+                  field: fieldPath,
+                });
+                finalImagePath = computePortableRelativeAssetPath(dstRelPath, docsRel, fieldPath, prevImg.value);
+                resolveMetadataAsset(config, docsRel, {
+                  entryPath: null,
+                  field: fieldPath,
+                });
+              } catch (rebaseErr) {
+                return `Invalid "${fieldPath}": ${rebaseErr.message}`;
+              }
+            } else {
+              return `Invalid "${fieldPath}": ${err.message}`;
+            }
+          }
+          setNestedLeaf(normalized, fieldPath, finalImagePath);
+        } else {
+          setNestedLeaf(normalized, fieldPath, trimmed);
+        }
+      } else if (desc.type === 'boolean') {
+        if (typeof rawVal !== 'boolean') {
+          return `Invalid value for "${fieldPath}": expected a boolean.`;
+        }
+        setNestedLeaf(normalized, fieldPath, rawVal);
+      } else if (desc.type === 'integer') {
+        if (!Number.isSafeInteger(rawVal)) {
+          return `Invalid value for "${fieldPath}": expected a safe integer.`;
+        }
+        setNestedLeaf(normalized, fieldPath, rawVal);
+      } else if (desc.type === 'string[]') {
+        if (!Array.isArray(rawVal)) {
+          return `Invalid value for "${fieldPath}": expected an array of strings.`;
+        }
+        if (desc.items?.type === 'route') {
+          const reserved = getReservedOutputPaths(config);
+          const seen = new Set();
+          const routes = [];
+          for (const item of rawVal) {
+            if (typeof item !== 'string') {
+              return `Invalid route in "${fieldPath}": expected a string.`;
+            }
+            let route;
+            try {
+              route = normalizeAliasRoute(item, reserved);
+            } catch (err) {
+              return `Invalid route "${item}" in "${fieldPath}": ${err.message}`;
+            }
+            const lower = route.toLowerCase();
+            if (lower === dstRoute.toLowerCase()) {
+              return `Invalid alias "${route}" in "${fieldPath}": cannot redirect a document to its own canonical route.`;
+            }
+            if (seen.has(lower)) {
+              return `Duplicate alias "${route}" in "${fieldPath}".`;
+            }
+            seen.add(lower);
+            routes.push(route);
+          }
+          setNestedLeaf(normalized, fieldPath, routes);
+        } else {
+          const items = [];
+          for (const item of rawVal) {
+            if (typeof item !== 'string' || item.trim().length === 0) {
+              return `Invalid item in "${fieldPath}": expected a nonblank string.`;
+            }
+            items.push(item.trim());
+          }
+          setNestedLeaf(normalized, fieldPath, items);
+        }
+      } else {
+        return `Unsupported override field type "${desc.type}" for "${fieldPath}".`;
+      }
+    }
+    return null;
+  }
+
+  const errorMessage = walk(incomingOverrides, CACHED_OVERRIDE_SCHEMA_TREE, '');
+  if (errorMessage) {
+    return { ok: false, message: errorMessage };
+  }
+  return { ok: true, normalized };
 }
 
 function writeAtomicFile(targetPath, buffer, mode = null) {
@@ -162,10 +473,28 @@ export function scanProjectDocuments(
         throw new DocumentStoreError(`Failed to parse "${ct.folder}/${relPosix}": ${err.message}`, {
           path: fullPath,
           hint: 'Fix the frontmatter or Markdown syntax in this document.',
+          code: err.code ?? null,
+          diagnostics: err.diagnostics ?? [],
         });
       }
 
       const key = `${ct.folder}/${stem}`;
+      const relPath = `${ct.folder}/${relPosix}`;
+      let metaState;
+      try {
+        metaState = resolveDocumentMetadataState(config, ct.folder, relPath, fullPath, parsed);
+      } catch (err) {
+        throw new DocumentStoreError(
+          `Invalid metadata or asset reference in "${relPath}": ${err.message}`,
+          {
+            path: fullPath,
+            hint: err.hint ?? 'Fix the frontmatter metadata or local asset path in this document.',
+            code: err.code ?? null,
+            diagnostics: err.diagnostics ?? [],
+          },
+        );
+      }
+
       const doc = {
         key,
         folder: ct.folder,
@@ -174,12 +503,18 @@ export function scanProjectDocuments(
         stem,
         slug: stemToSlug(stem),
         route,
-        relPath: `${ct.folder}/${relPosix}`,
+        relPath,
         absPath: fullPath,
         baseHash,
         metadata: parsed.metadata,
         postContent: parsed.postContent,
         parsedDocument: parsed,
+        resolved: metaState.resolved,
+        overrides: metaState.snapshot.overrides,
+        inherited: metaState.snapshot.inherited,
+        effective: metaState.snapshot.effective,
+        provenance: metaState.snapshot.provenance,
+        featuredImage: metaState.snapshot.featuredImage,
         parentStem: null,
         parentKey: null,
         postId: null,
@@ -536,10 +871,16 @@ export class DocumentStore {
             path: resolved.absPath,
             ...this.parseOptions,
           });
-          response.document = {
-            metadata: parsed.metadata,
-            postContent: parsed.postContent,
-          };
+          const entryRelPath = `${resolved.folder}/${resolved.stem}.md`;
+          const metaState = resolveDocumentMetadataState(
+            this.config,
+            resolved.folder,
+            entryRelPath,
+            resolved.absPath,
+            parsed,
+            { stagedMediaDir: this.stagedMediaDir },
+          );
+          response.document = buildDocumentSnapshot(parsed, metaState);
         } catch (err) {
           response.parseError = err.message;
         }
@@ -558,10 +899,16 @@ export class DocumentStore {
           path: resolved.absPath,
           ...this.parseOptions,
         });
-        response.document = {
-          metadata: parsed.metadata,
-          postContent: parsed.postContent,
-        };
+        const entryRelPath = `${resolved.folder}/${resolved.stem}.md`;
+        const metaState = resolveDocumentMetadataState(
+          this.config,
+          resolved.folder,
+          entryRelPath,
+          resolved.absPath,
+          parsed,
+          { stagedMediaDir: this.stagedMediaDir },
+        );
+        response.document = buildDocumentSnapshot(parsed, metaState);
       } catch (err) {
         return {
           status: 'error',
@@ -576,7 +923,17 @@ export class DocumentStore {
   /**
    * Save (create, update, or sibling-rename) a document atomically after verifying baseHash.
    */
-  async save({ key, newKey = null, baseHash = null, metadata, postContent }) {
+  async save({
+    key,
+    newKey = null,
+    baseHash = null,
+    metadata,
+    postContent,
+    hasOverrides = false,
+    overrides = undefined,
+    hasFeaturedImage = false,
+    featuredImage = undefined,
+  }) {
     if (this.readOnly) {
       return {
         status: 'error',
@@ -584,6 +941,9 @@ export class DocumentStore {
         message: 'Source writes are disabled in read-only mode.',
       };
     }
+
+    const overridesProvided = Boolean(hasOverrides) || overrides !== undefined;
+    const featuredImageProvided = Boolean(hasFeaturedImage) || featuredImage !== undefined;
 
     return this.enqueue(async () => {
       const src = this.resolveKey(key);
@@ -614,6 +974,9 @@ export class DocumentStore {
         };
       }
 
+      const srcRelPath = `${src.folder}/${src.stem}.md`;
+      const dstRelPath = `${dst.folder}/${dst.stem}.md`;
+
       // Create path (baseHash === null)
       if (baseHash === null) {
         if (existsSync(dst.absPath)) {
@@ -635,7 +998,22 @@ export class DocumentStore {
           }
         }
 
-        const cleanMetadata = this._normalizeWriteMetadata(null, metadata, dst);
+        const patchResult = this._buildWriteMetadataPatch({
+          existingParsed: null,
+          incomingMeta: metadata,
+          src,
+          dst,
+          srcRelPath,
+          dstRelPath,
+          overridesProvided,
+          overrides,
+          featuredImageProvided,
+          featuredImage,
+        });
+        if (!patchResult.ok) {
+          return { status: 'invalid', currentHash: null, message: patchResult.message };
+        }
+        const cleanMetadata = patchResult.patch;
         const parentError = this._validateExplicitParent(dst, cleanMetadata);
         if (parentError) {
           return { status: 'invalid', currentHash: null, message: parentError };
@@ -661,20 +1039,44 @@ export class DocumentStore {
         }
 
         const buf = Buffer.isBuffer(serialized) ? serialized : Buffer.from(serialized, 'utf8');
+        let parsed;
+        let metaState;
+        try {
+          parsed = this.contentAdapter.parseDocument(buf, {
+            path: dst.absPath,
+            ...this.parseOptions,
+          });
+          metaState = resolveDocumentMetadataState(
+            this.config,
+            dst.folder,
+            dstRelPath,
+            dst.absPath,
+            parsed,
+            { allowPendingEntryDir: true, stagedMediaDir: this.stagedMediaDir },
+          );
+        } catch (err) {
+          return { status: 'invalid', currentHash: null, message: err.message };
+        }
+
         writeAtomicFile(dst.absPath, buf);
         const newHash = sha256Hex(buf);
-        const parsed = this.contentAdapter.parseDocument(buf, {
-          path: dst.absPath,
-          ...this.parseOptions,
-        });
-
-        this._updateTrackedDoc(dst, newHash, parsed);
+        const tracked = this._updateTrackedDoc(dst, newHash, parsed, metaState);
         return {
           status: 'ok',
           key: dst.key,
           slug: stemToSlug(dst.stem),
           currentHash: newHash,
           written: true,
+          document: buildDocumentSnapshot(parsed, {
+            resolved: tracked.resolved,
+            snapshot: {
+              overrides: tracked.overrides,
+              inherited: tracked.inherited,
+              effective: tracked.effective,
+              provenance: tracked.provenance,
+              featuredImage: tracked.featuredImage,
+            },
+          }),
         };
       }
 
@@ -703,10 +1105,28 @@ export class DocumentStore {
         path: src.absPath,
         ...this.parseOptions,
       });
-      const cleanMetadata = this._normalizeWriteMetadata(existingParsed.metadata, metadata, dst);
+      const patchResult = this._buildWriteMetadataPatch({
+        existingParsed,
+        incomingMeta: metadata,
+        src,
+        dst,
+        srcRelPath,
+        dstRelPath,
+        overridesProvided,
+        overrides,
+        featuredImageProvided,
+        featuredImage,
+      });
+      if (!patchResult.ok) {
+        return { status: 'invalid', currentHash: diskHash, message: patchResult.message };
+      }
+      const cleanMetadata = patchResult.patch;
 
       // Verify explicit parent exists and does not introduce a cycle
-      const parentError = this._validateExplicitParent(dst, cleanMetadata, src.key);
+      const effectiveParentMeta = hasOwn(cleanMetadata, 'parent')
+        ? cleanMetadata
+        : { parent: existingParsed.metadata?.parent };
+      const parentError = this._validateExplicitParent(dst, effectiveParentMeta, src.key);
       if (parentError) {
         return { status: 'invalid', currentHash: diskHash, message: parentError };
       }
@@ -724,6 +1144,26 @@ export class DocumentStore {
 
       const nextBuf = Buffer.isBuffer(serialized) ? serialized : Buffer.from(serialized, 'utf8');
       const nextHash = sha256Hex(nextBuf);
+
+      // Verify reparsed metadata and local asset references BEFORE writing to disk
+      let parsedNext;
+      let nextMetaState;
+      try {
+        parsedNext = this.contentAdapter.parseDocument(nextBuf, {
+          path: dst.absPath,
+          ...this.parseOptions,
+        });
+        nextMetaState = resolveDocumentMetadataState(
+          this.config,
+          dst.folder,
+          dstRelPath,
+          dst.absPath,
+          parsedNext,
+          { allowPendingEntryDir: dst.key !== src.key, stagedMediaDir: this.stagedMediaDir },
+        );
+      } catch (err) {
+        return { status: 'invalid', currentHash: diskHash, message: err.message };
+      }
 
       // Sibling rename path
       if (dst.key !== src.key) {
@@ -816,11 +1256,7 @@ export class DocumentStore {
 
         this.byKey.delete(src.key);
         this.documents = this.documents.filter((d) => d.key !== src.key);
-        const parsedNext = this.contentAdapter.parseDocument(nextBuf, {
-          path: dst.absPath,
-          ...this.parseOptions,
-        });
-        this._updateTrackedDoc(dst, nextHash, parsedNext);
+        this._updateTrackedDoc(dst, nextHash, parsedNext, nextMetaState);
 
         return {
           status: 'ok',
@@ -830,26 +1266,25 @@ export class DocumentStore {
           currentHash: nextHash,
           written: true,
           affectedReferences: affected,
+          document: buildDocumentSnapshot(parsedNext, nextMetaState),
         };
       }
 
       // Same-file update: skip disk write on byte-identical result
       if (Buffer.compare(diskBytes, nextBuf) === 0) {
+        this._updateTrackedDoc(src, diskHash, parsedNext, nextMetaState);
         return {
           status: 'ok',
           key: src.key,
           slug: stemToSlug(src.stem),
           currentHash: diskHash,
           written: false,
+          document: buildDocumentSnapshot(parsedNext, nextMetaState),
         };
       }
 
       writeAtomicFile(src.absPath, nextBuf, diskStat.mode & 0o777);
-      const parsedNext = this.contentAdapter.parseDocument(nextBuf, {
-        path: src.absPath,
-        ...this.parseOptions,
-      });
-      this._updateTrackedDoc(src, nextHash, parsedNext);
+      this._updateTrackedDoc(src, nextHash, parsedNext, nextMetaState);
 
       return {
         status: 'ok',
@@ -857,6 +1292,7 @@ export class DocumentStore {
         slug: stemToSlug(src.stem),
         currentHash: nextHash,
         written: true,
+        document: buildDocumentSnapshot(parsedNext, nextMetaState),
       };
     });
   }
@@ -1060,36 +1496,177 @@ export class DocumentStore {
     return null;
   }
 
-  _normalizeWriteMetadata(existingMeta, incomingMeta, resolvedTarget) {
-    const merged = { ...(existingMeta ?? {}) };
-    merged.title = incomingMeta.title.trim();
+  _buildWriteMetadataPatch({
+    existingParsed,
+    incomingMeta,
+    src,
+    dst,
+    srcRelPath,
+    dstRelPath,
+    overridesProvided,
+    overrides,
+    featuredImageProvided,
+    featuredImage,
+  }) {
+    const patch = {
+      title: incomingMeta.title.trim(),
+    };
 
     if (incomingMeta.status === 'draft' || incomingMeta.status === 'publish') {
-      merged.status = incomingMeta.status;
+      patch.status = incomingMeta.status;
     }
     if (Number.isInteger(incomingMeta.order)) {
-      merged.order = incomingMeta.order;
+      patch.order = incomingMeta.order;
     }
 
-    if (Object.prototype.hasOwnProperty.call(incomingMeta, 'parent')) {
+    if (hasOwn(incomingMeta, 'parent')) {
       if (incomingMeta.parent === null) {
-        merged.parent = null;
+        patch.parent = null;
       } else if (typeof incomingMeta.parent === 'string' && incomingMeta.parent.trim() !== '') {
-        merged.parent = incomingMeta.parent.trim();
+        patch.parent = incomingMeta.parent.trim();
       } else {
-        delete merged.parent;
+        patch.parent = undefined;
       }
     }
 
-    // Preserve unknown metadata keys from existingMeta without inventing arbitrary WP fields
-    if (!resolvedTarget.contentType.hierarchical && merged.parent === undefined) {
-      delete merged.parent;
+    const existingAuthored = existingParsed
+      ? (existingParsed.authored ?? existingParsed.metadata ?? {})
+      : {};
+    const isDirectoryMove =
+      Boolean(existingParsed) &&
+      dst.key !== src.key &&
+      path.posix.dirname(srcRelPath) !== path.posix.dirname(dstRelPath);
+
+    if (overridesProvided) {
+      const validation = validateAndNormalizeIncomingOverrides(overrides, {
+        config: this.config,
+        dstRelPath,
+        dstRoute: dst.route,
+        srcRelPath: existingParsed ? srcRelPath : null,
+        existingAuthored,
+      });
+      if (!validation.ok) {
+        return validation;
+      }
+      const prevOverrides = selectOverrides(existingAuthored, DEFAULT_METADATA_REGISTRY);
+      for (const desc of CACHED_OVERRIDE_DESCRIPTORS) {
+        const nextLeaf = getNestedLeaf(validation.normalized, desc.path);
+        const prevLeaf = getNestedLeaf(prevOverrides, desc.path);
+        if (nextLeaf.found) {
+          setNestedLeaf(patch, desc.path, nextLeaf.value);
+        } else if (prevLeaf.found) {
+          setNestedLeaf(patch, desc.path, undefined);
+        }
+      }
+    } else if (isDirectoryMove) {
+      const prevSeoImg = getNestedLeaf(existingAuthored, 'seo.image');
+      if (prevSeoImg.found && typeof prevSeoImg.value === 'string' && prevSeoImg.value.trim().length > 0) {
+        try {
+          const docsRel = resolveMetadataAsset(this.config, prevSeoImg.value, {
+            entryPath: srcRelPath,
+            field: 'seo.image',
+          });
+          resolveMetadataAsset(this.config, docsRel, {
+            entryPath: null,
+            field: 'seo.image',
+          });
+          const rebased = computePortableRelativeAssetPath(dstRelPath, docsRel, 'seo.image', prevSeoImg.value);
+          if (rebased !== prevSeoImg.value) {
+            setNestedLeaf(patch, 'seo.image', rebased);
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            message: `Cannot move "${src.key}" to "${dst.key}": unable to rebase seo.image ("${prevSeoImg.value}"): ${err.message}`,
+          };
+        }
+      }
     }
-    return merged;
+
+    if (featuredImageProvided) {
+      if (featuredImage === null) {
+        if (hasOwn(existingAuthored, 'featuredImage')) {
+          patch.featuredImage = undefined;
+        }
+      } else if (typeof featuredImage === 'string' && featuredImage.trim().length > 0) {
+        let docsRelPath;
+        try {
+          docsRelPath = resolveMetadataAsset(this.config, featuredImage.trim(), {
+            entryPath: null,
+            field: 'featuredImage',
+          });
+        } catch (err) {
+          return {
+            ok: false,
+            message: `Invalid featuredImage "${featuredImage}": ${err.message}`,
+          };
+        }
+        const existingRaw =
+          typeof existingAuthored.featuredImage === 'string' ? existingAuthored.featuredImage : null;
+        let portablePath;
+        try {
+          portablePath = computePortableRelativeAssetPath(
+            dstRelPath,
+            docsRelPath,
+            'featuredImage',
+            existingRaw,
+          );
+        } catch (err) {
+          return {
+            ok: false,
+            message: `Invalid featuredImage "${featuredImage}": ${err.message}`,
+          };
+        }
+        patch.featuredImage = portablePath;
+      } else {
+        return {
+          ok: false,
+          message: 'Invalid featuredImage: expected a docs-relative image path or null.',
+        };
+      }
+    } else if (isDirectoryMove) {
+      if (
+        typeof existingAuthored.featuredImage === 'string' &&
+        existingAuthored.featuredImage.trim().length > 0
+      ) {
+        try {
+          const docsRel = resolveMetadataAsset(this.config, existingAuthored.featuredImage, {
+            entryPath: srcRelPath,
+            field: 'featuredImage',
+          });
+          resolveMetadataAsset(this.config, docsRel, {
+            entryPath: null,
+            field: 'featuredImage',
+          });
+          const rebased = computePortableRelativeAssetPath(
+            dstRelPath,
+            docsRel,
+            'featuredImage',
+            existingAuthored.featuredImage,
+          );
+          if (rebased !== existingAuthored.featuredImage) {
+            patch.featuredImage = rebased;
+          }
+        } catch (err) {
+          return {
+            ok: false,
+            message: `Cannot move "${src.key}" to "${dst.key}": unable to rebase featuredImage ("${existingAuthored.featuredImage}"): ${err.message}`,
+          };
+        }
+      }
+    }
+
+    return { ok: true, patch };
   }
 
-  _updateTrackedDoc(resolved, hash, parsed) {
+  _updateTrackedDoc(resolved, hash, parsed, metaState = null) {
     const prev = this.byKey.get(resolved.key);
+    const relPath = `${resolved.folder}/${resolved.stem}.md`;
+    const state =
+      metaState ??
+      resolveDocumentMetadataState(this.config, resolved.folder, relPath, resolved.absPath, parsed, {
+        stagedMediaDir: this.stagedMediaDir,
+      });
     const updated = {
       ...(prev ?? {}),
       key: resolved.key,
@@ -1099,12 +1676,18 @@ export class DocumentStore {
       stem: resolved.stem,
       slug: stemToSlug(resolved.stem),
       route: resolved.route,
-      relPath: `${resolved.folder}/${resolved.stem}.md`,
+      relPath,
       absPath: resolved.absPath,
       baseHash: hash,
       metadata: parsed.metadata,
       postContent: parsed.postContent,
       parsedDocument: parsed,
+      resolved: state.resolved,
+      overrides: state.snapshot.overrides,
+      inherited: state.snapshot.inherited,
+      effective: state.snapshot.effective,
+      provenance: state.snapshot.provenance,
+      featuredImage: state.snapshot.featuredImage,
     };
     this.byKey.set(resolved.key, updated);
     const idx = this.documents.findIndex((d) => d.key === resolved.key);
@@ -1113,6 +1696,7 @@ export class DocumentStore {
     } else {
       this.documents.push(updated);
     }
+    return updated;
   }
 }
 
