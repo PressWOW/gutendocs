@@ -1,0 +1,8 @@
+.wp-block-gutendocs-since > span {
+  display: inline-block;
+  padding: .15em .7em;
+  border-radius: 1em;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: .85em;
+  font-weight: 600;
+}

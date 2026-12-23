@@ -1,0 +1,24 @@
+{
+  "apiVersion": 3,
+  "name": "gutendocs/card",
+  "title": "Card",
+  "icon": "index-card",
+  "category": "design",
+  "attributes": {
+    "title": {
+      "type": "string"
+    },
+    "href": {
+      "type": "string"
+    }
+  },
+  "parent": [
+    "gutendocs/cards"
+  ],
+  "supports": {
+    "html": false,
+    "customClassName": false
+  },
+  "editorScript": "file:./editor.js",
+  "style": "file:./style.css"
+}

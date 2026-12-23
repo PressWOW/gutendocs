@@ -1,0 +1,17 @@
+{
+  "apiVersion": 3,
+  "name": "gutendocs/steps",
+  "title": "Steps",
+  "icon": "editor-ol",
+  "category": "design",
+  "attributes": {},
+  "allowedBlocks": [
+    "core/list"
+  ],
+  "supports": {
+    "html": false,
+    "customClassName": false
+  },
+  "editorScript": "file:./editor.js",
+  "style": "file:./style.css"
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "gutendocs/tabs",
+  "version": "1.0.0",
+  "title": "Tabs",
+  "category": "design",
+  "icon": "table-row-after",
+  "description": "Display tabbed content panels with accessible navigation and synchronized selection.",
+  "allowedBlocks": [
+    "gutendocs/tab"
+  ],
+  "attributes": {},
+  "supports": {
+    "html": false,
+    "customClassName": false
+  },
+  "editorScript": "file:./editor.js",
+  "style": "file:./style.css",
+  "viewScript": "file:./view.js"
+}

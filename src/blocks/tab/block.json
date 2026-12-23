@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "gutendocs/tab",
+  "version": "1.0.0",
+  "title": "Tab",
+  "category": "design",
+  "parent": [
+    "gutendocs/tabs"
+  ],
+  "icon": "media-default",
+  "description": "A single tab panel inside a Tabs block.",
+  "attributes": {
+    "label": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    }
+  },
+  "supports": {
+    "html": false,
+    "reusable": false,
+    "customClassName": false
+  },
+  "editorScript": "file:./editor.js",
+  "style": "file:./style.css"
+}

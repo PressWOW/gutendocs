@@ -1,0 +1,3 @@
+.wp-block-gutendocs-steps ol { padding-inline-start: 2rem; }
+.wp-block-gutendocs-steps li { padding: .5rem; }
+.wp-block-gutendocs-steps li::marker { font-weight: 750; font-size: 1.15em; }

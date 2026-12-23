@@ -1,0 +1,8 @@
+.wp-block-gutendocs-card {
+  padding: 1.25rem;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: .65rem;
+  overflow-wrap: anywhere;
+}
+.wp-block-gutendocs-card:focus-within { border-color: currentColor; }
+.wp-block-gutendocs-card > :last-child { margin-bottom: 0; }

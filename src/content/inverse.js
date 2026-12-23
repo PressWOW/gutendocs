@@ -61,7 +61,13 @@ function table(figure) {
 }
 
 /** Propose Markdown. The caller verifies every proposal against the editor tree. */
-export function propose(node, children, old) {
+export function propose(node, children, old, fencedCode) {
+  if (node.name === fencedCode) {
+    const { language, title, content } = node.attrs;
+    if (typeof content !== 'string' || typeof title !== 'string' || typeof language !== 'string') return;
+    const ticks = fence(content, 3);
+    return ticks + language + ' title="' + title + '"\n' + content + '\n' + ticks;
+  }
   const el = parseFragment(node.parts.join('')).childNodes.find((n) => n.tagName);
   if (!el) return;
   switch (node.name) {

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "gutendocs/code",
+  "version": "1.0.0",
+  "title": "Code Block",
+  "category": "text",
+  "icon": "editor-code",
+  "description": "Display code with a filename header, horizontal scrolling, and a copy button.",
+  "attributes": {
+    "language": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "content": {
+      "type": "string"
+    }
+  },
+  "supports": {
+    "html": false,
+    "customClassName": false
+  },
+  "editorScript": "file:./editor.js",
+  "style": "file:./style.css",
+  "viewScript": "file:./view.js"
+}

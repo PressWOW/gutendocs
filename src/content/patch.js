@@ -239,7 +239,7 @@ export function patchBody(doc, submitted) {
       const candidate = joinChildren(old.children, matches, items, eol);
       if (verifies(candidate, node)) return candidate;
     }
-    const clean = propose(node, children, old);
+    const clean = propose(node, children, old, doc.fencedCode);
     if (node.name === 'core/list-item' && clean !== undefined) return clean;
     if (clean !== undefined && verifies(clean, node)) return newline(clean);
     if (children.length) {

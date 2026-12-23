@@ -1,0 +1,11 @@
+.wp-block-gutendocs-callout {
+  --tone: #3572c7;
+  border-inline-start: .25rem solid var(--tone);
+  background: color-mix(in srgb, var(--tone) 9%, transparent);
+  border-radius: .35rem;
+  padding: 1rem 1.25rem;
+}
+.wp-block-gutendocs-callout[data-tone="tip"] { --tone: #148466; }
+.wp-block-gutendocs-callout[data-tone="warning"] { --tone: #c58008; }
+.wp-block-gutendocs-callout[data-tone="danger"] { --tone: #d33b46; }
+.wp-block-gutendocs-callout > :last-child { margin-bottom: 0; }

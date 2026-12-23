@@ -1,0 +1,5 @@
+.wp-block-gutendocs-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+}

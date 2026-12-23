@@ -27,11 +27,12 @@ export function createDirectiveRegistry(entries = {}) {
   return registry;
 }
 
-function context(source, path, directives) {
+function context(source, path, directives, fencedCode) {
   return {
     source,
     path,
     directives,
+    fencedCode,
     error(offset, reason) {
       fail(path, source.slice(0, offset).split('\n').length, reason);
     },
@@ -78,7 +79,7 @@ export function parseDocument(buffer, options = {}) {
   if (!Buffer.isBuffer(buffer) || !isUtf8(buffer)) fail(path, 1, 'Expected a UTF-8 Buffer');
   const source = buffer.toString();
   const header = frontmatter(source, path);
-  const ctx = context(source, path, createDirectiveRegistry(options.directives));
+  const ctx = context(source, path, createDirectiveRegistry(options.directives), options.fencedCode);
   const urls = new Map();
   if (resolveAssetUrl)
     ctx.preview = (url, attr) => {
@@ -162,15 +163,17 @@ export function serializeDocument(document, options = {}) {
   let body = source.slice(header.end);
   if (!same) {
     const tree = document.preview
-      ? parseTree(context(source, path, document.directives), header.end)
+      ? parseTree(context(source, path, document.directives, document.fencedCode), header.end)
       : document.tree;
     if (document.preview || restoreAssetUrl) restoreUrls(document, tree, submitted, editor, restoreAssetUrl);
     body = patchBody({ ...document, tree, directives }, submitted);
   }
   const result = Buffer.from(front + body);
-  const checked = parseDocument(result, { path, directives });
+  const checked = parseDocument(result, { path, directives, fencedCode: document.fencedCode });
   const expected =
-    same && document.preview ? parseTree(context(source, path, directives), header.end) : submitted;
+    same && document.preview
+      ? parseTree(context(source, path, directives, document.fencedCode), header.end)
+      : submitted;
   if (
     JSON.stringify(checked.metadata) !== JSON.stringify(metadata) ||
     !equivalent(checked.tree.children, expected.children)

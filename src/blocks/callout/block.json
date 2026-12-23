@@ -1,0 +1,27 @@
+{
+  "apiVersion": 3,
+  "name": "gutendocs/callout",
+  "title": "Callout",
+  "icon": "info-outline",
+  "category": "design",
+  "attributes": {
+    "tone": {
+      "type": "string",
+      "enum": [
+        "note",
+        "tip",
+        "warning",
+        "danger"
+      ]
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "supports": {
+    "html": false,
+    "customClassName": false
+  },
+  "editorScript": "file:./editor.js",
+  "style": "file:./style.css"
+}

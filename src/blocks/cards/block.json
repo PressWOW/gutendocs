@@ -1,0 +1,17 @@
+{
+  "apiVersion": 3,
+  "name": "gutendocs/cards",
+  "title": "Cards",
+  "icon": "grid-view",
+  "category": "design",
+  "attributes": {},
+  "allowedBlocks": [
+    "gutendocs/card"
+  ],
+  "supports": {
+    "html": false,
+    "customClassName": false
+  },
+  "editorScript": "file:./editor.js",
+  "style": "file:./style.css"
+}

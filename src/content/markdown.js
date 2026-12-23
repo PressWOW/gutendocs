@@ -108,6 +108,13 @@ export function markdown(ctx, start, end) {
       case 'blockquote':
         return container('quote', {}, '<blockquote class="wp-block-quote">', '</blockquote>', children);
       case 'code':
+        if (ctx.fencedCode && n.lang && /^title="[^"\r\n]+"$/.test(n.meta)) {
+          return leaf(ctx.fencedCode, '', {
+            language: n.lang,
+            title: n.meta.slice(7, -1),
+            content: n.value.replaceAll('\r\n', '\n'),
+          });
+        }
         return leaf(
           'code',
           '<pre class="wp-block-code"><code>' + escape(n.value.replaceAll('\r\n', '\n')) + '</code></pre>',
