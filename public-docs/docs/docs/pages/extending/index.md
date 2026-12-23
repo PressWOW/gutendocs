@@ -1,6 +1,8 @@
 ---
 title: Extending Gutendocs
 order: 50
+seo:
+  description: Add custom blocks, themes, WordPress plugins, and deploy adapters to a Gutendocs project, with the contract each one follows.
 ---
 
 Gutendocs has four extension points. Project code is trusted code: Gutendocs runs what you put in these folders, so review extensions as you review your own application code.

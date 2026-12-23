@@ -1,6 +1,8 @@
 ---
 title: Built-in blocks
 order: 40
+seo:
+  description: Callouts, tabs, enhanced code, steps, cards, and version badges, each shown live with the Markdown syntax that creates it.
 ---
 
 Gutendocs ships with six blocks for common documentation patterns: callouts, tabs, enhanced code, steps, cards, and version badges. Each block below renders live, paired with the Markdown syntax that creates it. Directives open with at least three colons plus the block name and close with the same number of colons. Nested directives use more colons on the outside than on the inside.

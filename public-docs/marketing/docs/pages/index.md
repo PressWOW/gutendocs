@@ -1,6 +1,9 @@
 ---
 title: Write documentation visually or in Markdown
 order: 0
+seo:
+  title: "Gutendocs: Write documentation visually or in Markdown"
+  description: Writers edit in Gutenberg and developers and agents edit Markdown. Both edit the same files and publish a searchable static site.
 ---
 
 Writers use the WordPress block editor. Developers and AI agents edit Markdown. With Gutendocs, both edit the same files.

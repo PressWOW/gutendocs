@@ -2,6 +2,8 @@
 title: Images and assets
 order: 10
 parent: authoring/index
+seo:
+  description: Store images beside the page that uses them, write relative references, and let the build resize rasters and copy assets.
 ---
 
 Store each image beside the Markdown file that uses it, and reference it with a relative path. Gutendocs resolves the reference against the file’s own folder, copies the image into the build output, and rewrites the URL for the finished page.

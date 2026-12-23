@@ -1,6 +1,8 @@
 ---
 title: Authoring
 order: 30
+seo:
+  description: Write pages as Markdown files with frontmatter, edit them in Gutenberg, and set SEO, Featured Image, and feed fields.
 ---
 
 Pages are Markdown files with YAML frontmatter. A writer can edit a page visually with `gutendocs edit` in Gutenberg. A developer or coding agent can edit the same file in a text editor. Take turns on a page rather than editing it in two places at once, and stop `gutendocs edit` before a file edit. Saving in Gutenberg updates the Markdown file, and sections that were not changed keep their exact text.

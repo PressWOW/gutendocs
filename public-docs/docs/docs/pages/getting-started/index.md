@@ -1,6 +1,8 @@
 ---
 title: Getting started
 order: 10
+seo:
+  description: Install Gutendocs from source, create your first project, edit it in Gutenberg or Markdown, build it, and deploy it.
 ---
 
 Start from an empty folder with Node.js 24 or newer and Git. You don’t need PHP, a database, or a WordPress installation. Gutendocs fetches WordPress on demand when you edit or build, and it isn’t stored in your project.

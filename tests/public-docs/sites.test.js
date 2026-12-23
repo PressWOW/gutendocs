@@ -23,9 +23,16 @@ import * as parse5 from 'parse5';
 
 const execFileAsync = promisify(execFile);
 import { discoverBlocks } from '../../src/blocks/index.js';
-import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
+import { planDiscovery } from '../../src/build/discovery.js';
+import {
+  findElements,
+  getAttr,
+  hasAttr,
+  hasClass,
+  routeToOutputRelPath,
+} from '../../src/build/html-utils.js';
 import { runCli } from '../../src/cli/index.js';
-import { loadConfig } from '../../src/config/index.js';
+import { joinSiteUrl, loadConfig, resolveEntryMetadata } from '../../src/config/index.js';
 import { parseDocument, serializeDocument, validateTree } from '../../src/content/index.js';
 import {
   BUILD_MANIFEST_RELATIVE_PATH,
@@ -40,12 +47,20 @@ const SITES = [
     name: 'marketing',
     root: path.join(repoRoot, 'public-docs', 'marketing'),
     title: 'Gutendocs',
+    siteUrl: 'https://gutendocs.com/',
+    defaultSocialImage: 'assets/editor-session.png',
+    expectedDefaultFeed: false,
+    expectedPagesFeed: undefined,
     deployPath: '~/public_html/gutendocs.com',
   },
   {
     name: 'docs',
     root: path.join(repoRoot, 'public-docs', 'docs'),
     title: 'Gutendocs Docs',
+    siteUrl: 'https://docs.gutendocs.com/',
+    defaultSocialImage: 'pages/authoring/editor-session.png',
+    expectedDefaultFeed: undefined,
+    expectedPagesFeed: true,
     deployPath: '~/public_html/docs.gutendocs.com',
   },
 ];
@@ -161,6 +176,164 @@ function closestTabsAncestor(node) {
   return null;
 }
 
+const DISCOVERY_LEAK_RE =
+  /(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|\/wp-admin|\/wp-json|xmlrpc\.php|wp-login\.php|playground\.wordpress\.net|gutendocs_login|x-gutendocs-(?:internal|login|proxy)-secret)/i;
+
+function extractXmlTagValues(xml, tagName) {
+  const re = new RegExp(`<${tagName}\\b[^>]*>([^<]*)</${tagName}>`, 'g');
+  return [...xml.matchAll(re)].map((match) => match[1]);
+}
+
+function extractRssPermalinkGuids(xml) {
+  return [...xml.matchAll(/<guid\s+isPermaLink="true">([^<]+)<\/guid>/g)].map((match) => match[1]);
+}
+
+function collectHeadMetadata(ast, label) {
+  const headEl = findElements(ast, (n) => n.tagName === 'head')[0];
+  assert.ok(headEl, `${label}: missing <head> element`);
+
+  const titles = findElements(headEl, (n) => n.tagName === 'title');
+  assert.equal(titles.length, 1, `${label}: expected exactly one <title> inside <head>`);
+  const title = textContent(titles[0]).trim();
+
+  const metaByName = new Map();
+  const metaByProperty = new Map();
+  for (const el of findElements(headEl, (n) => n.tagName === 'meta')) {
+    const name = (getAttr(el, 'name') || '').toLowerCase().trim();
+    const property = (getAttr(el, 'property') || '').toLowerCase().trim();
+    const content = getAttr(el, 'content');
+    if (name) {
+      if (name === 'description' || name === 'robots' || name.startsWith('twitter:')) {
+        assert.equal(
+          metaByName.has(name),
+          false,
+          `${label}: duplicate <meta name="${name}"> in <head>`,
+        );
+      }
+      metaByName.set(name, content);
+    }
+    if (property) {
+      if (property.startsWith('og:')) {
+        assert.equal(
+          metaByProperty.has(property),
+          false,
+          `${label}: duplicate <meta property="${property}"> in <head>`,
+        );
+      }
+      metaByProperty.set(property, content);
+    }
+  }
+
+  const canonicalHrefs = [];
+  const rssHrefs = [];
+  for (const el of findElements(headEl, (n) => n.tagName === 'link')) {
+    const relTokens = (getAttr(el, 'rel') || '')
+      .toLowerCase()
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const type = (getAttr(el, 'type') || '').toLowerCase().trim();
+    if (relTokens.includes('canonical')) {
+      canonicalHrefs.push(getAttr(el, 'href'));
+    }
+    if (relTokens.includes('alternate') && type === 'application/rss+xml') {
+      rssHrefs.push(getAttr(el, 'href'));
+    }
+  }
+
+  return { title, metaByName, metaByProperty, canonicalHrefs, rssHrefs };
+}
+
+function assertExportedSocialPng(distDir, siteUrl, imageUrl, expectedRelPathRe, label) {
+  assert.ok(
+    typeof imageUrl === 'string' && imageUrl.startsWith(siteUrl),
+    `${label}: social image URL "${imageUrl}" must start with "${siteUrl}"`,
+  );
+  const relPath = imageUrl.slice(siteUrl.length);
+  assert.match(
+    relPath,
+    expectedRelPathRe,
+    `${label}: social image path "${relPath}" must match ${expectedRelPathRe}`,
+  );
+  const absPath = path.join(distDir, ...relPath.split('/'));
+  assert.ok(
+    existsSync(absPath) && statSync(absPath).isFile(),
+    `${label}: exported social image missing at ${relPath}`,
+  );
+  const dims = readPngDimensions(absPath);
+  assert.ok(dims.width > 0 && dims.height > 0, `${label}: social image ${relPath} must have non-zero PNG dimensions`);
+  return relPath;
+}
+
+function assertPageHeadSeo({
+  ast,
+  distDir,
+  siteUrl,
+  expectedCanonical,
+  expectedTitle,
+  expectedDescription,
+  expectedOgType = 'website',
+  expectedRobots = 'index,follow',
+  expectedSocialImageRe,
+  expectedRssHrefs,
+  label,
+}) {
+  const head = collectHeadMetadata(ast, label);
+  assert.ok(expectedTitle.length > 0, `${label}: expectedTitle must be non-empty`);
+  assert.equal(head.title, expectedTitle, `${label}: <title> mismatch`);
+  assert.ok(expectedDescription.length > 0, `${label}: expectedDescription must be non-empty`);
+  assert.equal(head.metaByName.get('description'), expectedDescription, `${label}: meta description mismatch`);
+  assert.equal(head.metaByName.get('robots'), expectedRobots, `${label}: meta robots mismatch`);
+  assert.deepEqual(head.canonicalHrefs, [expectedCanonical], `${label}: canonical link mismatch`);
+  assert.equal(head.metaByProperty.get('og:url'), expectedCanonical, `${label}: og:url mismatch`);
+  assert.equal(head.metaByProperty.get('og:title'), expectedTitle, `${label}: og:title mismatch`);
+  assert.equal(head.metaByProperty.get('og:description'), expectedDescription, `${label}: og:description mismatch`);
+  assert.equal(head.metaByProperty.get('og:type'), expectedOgType, `${label}: og:type mismatch`);
+  const ogImage = head.metaByProperty.get('og:image');
+  assertExportedSocialPng(distDir, siteUrl, ogImage, expectedSocialImageRe, label);
+  assert.equal(head.metaByName.get('twitter:card'), 'summary_large_image', `${label}: twitter:card mismatch`);
+  assert.equal(head.metaByName.get('twitter:title'), expectedTitle, `${label}: twitter:title mismatch`);
+  assert.equal(head.metaByName.get('twitter:description'), expectedDescription, `${label}: twitter:description mismatch`);
+  assert.equal(head.metaByName.get('twitter:image'), ogImage, `${label}: twitter:image mismatch`);
+  assert.deepEqual(head.rssHrefs, expectedRssHrefs, `${label}: RSS discovery link mismatch`);
+  return head;
+}
+
+function resolveSitePageMetadata(site) {
+  const { config, documents, tree } = loadSite(site);
+  const parsedByPath = new Map(documents.map((doc) => [doc.path, doc]));
+  const docsPrefix = `${config.relativePaths.docs}/`;
+  const pages = tree.map((entry) => {
+    const parsed = parsedByPath.get(entry.path);
+    const relPath = entry.path.startsWith(docsPrefix)
+      ? entry.path.slice(docsPrefix.length)
+      : entry.path;
+    const outputRelPath = routeToOutputRelPath(entry.route);
+    const canonicalUrl = joinSiteUrl(config.siteUrl, entry.route);
+    const resolved = resolveEntryMetadata(config, entry.folder, parsed.authored, {
+      entryPath: relPath,
+    });
+    return {
+      entry,
+      parsed,
+      relPath,
+      outputRelPath,
+      canonicalUrl,
+      resolved,
+      scanDoc: {
+        key: entry.path,
+        folder: entry.folder,
+        relPath,
+        route: entry.route,
+        metadata: entry.metadata,
+        parsedDocument: parsed,
+        resolved,
+      },
+    };
+  });
+  return { config, pages };
+}
+
 function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
   const emittedFiles = listFilesRecursive(distDir);
   assert.equal(
@@ -184,7 +357,13 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
 
   for (const rel of emittedFiles) {
     if (rel.startsWith('pagefind/')) continue;
-    if (rel.endsWith('.html') || rel.endsWith('.css') || rel.endsWith('.js')) {
+    if (
+      rel.endsWith('.html') ||
+      rel.endsWith('.css') ||
+      rel.endsWith('.js') ||
+      rel.endsWith('.xml') ||
+      rel.endsWith('.txt')
+    ) {
       const content = readFileSync(path.join(distDir, ...rel.split('/')), 'utf8');
       assert.doesNotMatch(content, leakRe, `${siteName}: leaked session/WP URL in ${rel}`);
     }
@@ -512,6 +691,27 @@ for (const site of SITES) {
     const { config } = loadSite(site);
     assert.equal(config.version, 1);
     assert.equal(config.title, site.title);
+    assert.equal(config.siteUrl, site.siteUrl);
+    assert.equal(config.defaults?.seo?.image, site.defaultSocialImage);
+    const defaultSocialImageAbs = path.resolve(
+      config.paths.docs,
+      ...config.defaults.seo.image.split('/'),
+    );
+    assert.ok(
+      defaultSocialImageAbs.startsWith(config.paths.docs + path.sep),
+      `${site.name}: defaults.seo.image must stay inside paths.docs`,
+    );
+    assert.ok(
+      existsSync(defaultSocialImageAbs) && statSync(defaultSocialImageAbs).isFile(),
+      `${site.name}: defaults.seo.image missing at ${config.defaults.seo.image}`,
+    );
+    readPngDimensions(defaultSocialImageAbs);
+    if (site.name === 'marketing') {
+      assert.equal(config.defaults?.feed, false);
+    }
+    if (site.name === 'docs') {
+      assert.equal(config.contentTypes?.pages?.feed, true);
+    }
     assert.deepEqual(Object.keys(config.deploy), ['live']);
     assert.equal(config.deploy.live.plugin, 'rsync');
     assert.equal(config.deploy.live.options.host, 'hetzner');
@@ -586,6 +786,105 @@ for (const site of SITES) {
     }
   });
 }
+
+test('marketing and docs: GD-14 metadata resolution and planDiscovery match configured SEO, sitemap, robots, and RSS rules', () => {
+  // Marketing: 2 pages, distinct descriptions, default social image, no RSS feeds
+  const marketing = resolveSitePageMetadata(SITES[0]);
+  assert.equal(marketing.pages.length, 2);
+  const marketingDescriptions = marketing.pages.map((p) => (p.resolved.effective.seo.description || '').trim());
+  assert.ok(marketingDescriptions.every(Boolean), 'marketing: every page must resolve a non-empty seo.description');
+  assert.equal(new Set(marketingDescriptions).size, 2, 'marketing: seo.description values must be distinct');
+  for (const page of marketing.pages) {
+    assert.equal(page.resolved.socialImage?.docsRelativePath, 'assets/editor-session.png');
+    assert.equal(page.resolved.effective.feed, false);
+  }
+  const marketingByRoute = new Map(marketing.pages.map((p) => [p.entry.route, p]));
+  assert.equal(
+    marketingByRoute.get('/').resolved.effective.seo.title,
+    'Gutendocs: Write documentation visually or in Markdown',
+  );
+  assert.notEqual(
+    marketingByRoute.get('/').resolved.effective.seo.title,
+    marketingByRoute.get('/').entry.metadata.title,
+  );
+  assert.equal(
+    marketingByRoute.get('/licensing/').resolved.effective.seo.title,
+    'Licensing and commercial terms',
+  );
+
+  const marketingPlan = planDiscovery(
+    marketing.config,
+    marketing.pages.map((p) => p.scanDoc),
+  );
+  assert.deepEqual([...marketingPlan.files.keys()], ['sitemap.xml', 'robots.txt']);
+  assert.equal(marketingPlan.feeds.size, 0);
+  const marketingSitemap = marketingPlan.files.get('sitemap.xml');
+  assert.doesNotMatch(marketingSitemap, DISCOVERY_LEAK_RE);
+  assert.deepEqual(extractXmlTagValues(marketingSitemap, 'loc'), [
+    'https://gutendocs.com/',
+    'https://gutendocs.com/licensing/',
+  ]);
+  const marketingRobots = marketingPlan.files.get('robots.txt');
+  assert.doesNotMatch(marketingRobots, DISCOVERY_LEAK_RE);
+  assert.ok(
+    marketingRobots.trim().split('\n').includes('Sitemap: https://gutendocs.com/sitemap.xml'),
+    'marketing robots.txt must include Sitemap directive',
+  );
+
+  // Docs: 10 pages, 10 distinct descriptions, default social image, 9 guide items in RSS (excluding /licensing/)
+  const docs = resolveSitePageMetadata(SITES[1]);
+  assert.equal(docs.pages.length, 10);
+  const docsDescriptions = docs.pages.map((p) => (p.resolved.effective.seo.description || '').trim());
+  assert.ok(docsDescriptions.every(Boolean), 'docs: every page must resolve a non-empty seo.description');
+  assert.equal(new Set(docsDescriptions).size, 10, 'docs: all 10 seo.description values must be distinct');
+  for (const page of docs.pages) {
+    assert.equal(page.resolved.socialImage?.docsRelativePath, 'pages/authoring/editor-session.png');
+    if (page.entry.route === '/licensing/') {
+      assert.equal(page.resolved.effective.feed, false);
+    } else {
+      assert.equal(page.resolved.effective.feed, true);
+    }
+  }
+
+  const expectedDocsSitemapUrls = [
+    'https://docs.gutendocs.com/',
+    'https://docs.gutendocs.com/agent-skill/',
+    'https://docs.gutendocs.com/authoring/',
+    'https://docs.gutendocs.com/authoring/images/',
+    'https://docs.gutendocs.com/blocks/',
+    'https://docs.gutendocs.com/configuration/',
+    'https://docs.gutendocs.com/extending/',
+    'https://docs.gutendocs.com/getting-started/',
+    'https://docs.gutendocs.com/getting-started/first-build/',
+    'https://docs.gutendocs.com/licensing/',
+  ];
+  const expectedDocsFeedUrls = expectedDocsSitemapUrls.filter(
+    (url) => url !== 'https://docs.gutendocs.com/licensing/',
+  );
+
+  const docsPlan = planDiscovery(
+    docs.config,
+    docs.pages.map((p) => p.scanDoc),
+  );
+  assert.deepEqual([...docsPlan.files.keys()], ['sitemap.xml', 'feed.xml', 'pages/feed.xml', 'robots.txt']);
+  const docsSitemap = docsPlan.files.get('sitemap.xml');
+  assert.doesNotMatch(docsSitemap, DISCOVERY_LEAK_RE);
+  assert.deepEqual(extractXmlTagValues(docsSitemap, 'loc'), expectedDocsSitemapUrls);
+  const docsRobots = docsPlan.files.get('robots.txt');
+  assert.doesNotMatch(docsRobots, DISCOVERY_LEAK_RE);
+  assert.ok(
+    docsRobots.trim().split('\n').includes('Sitemap: https://docs.gutendocs.com/sitemap.xml'),
+    'docs robots.txt must include Sitemap directive',
+  );
+  for (const feedRel of ['feed.xml', 'pages/feed.xml']) {
+    const feedXml = docsPlan.files.get(feedRel);
+    assert.ok(feedXml.includes('<rss version="2.0">'), `docs ${feedRel} must be RSS 2.0`);
+    assert.doesNotMatch(feedXml, DISCOVERY_LEAK_RE);
+    assert.doesNotMatch(feedXml, /<(?:pubDate|lastBuildDate)\b/i);
+    assert.equal(feedXml.includes('https://docs.gutendocs.com/licensing/'), false);
+    assert.deepEqual(extractRssPermalinkGuids(feedXml), expectedDocsFeedUrls);
+  }
+});
 
 test('docs: covers the full v1 documentation tree', () => {
   const docs = SITES[1];
@@ -867,7 +1166,9 @@ test(
         const stderr = createBufferStream();
         const exitCode = await runCli(['build'], { cwd: marketingProject, stdout, stderr });
         assert.equal(exitCode, 0, stderr.toString());
-        assert.match(stdout.toString(), /Built 2 pages, \d+ assets?, indexed 2 pages -> dist\//);
+        const stdoutText = stdout.toString();
+        assert.match(stdoutText, /Built 2 pages, \d+ assets?, indexed 2 pages -> dist\//);
+        assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
         const distDir = path.join(marketingProject, 'dist');
         const { emittedFiles } = assertCleanBuiltHtmlAndLinks(distDir, 'marketing');
@@ -875,6 +1176,32 @@ test(
         // Expected routes
         assert.equal(existsSync(path.join(distDir, 'index.html')), true);
         assert.equal(existsSync(path.join(distDir, 'licensing', 'index.html')), true);
+
+        // GD-14 discovery files: sitemap.xml and robots.txt present; RSS feeds omitted
+        const sitemapPath = path.join(distDir, 'sitemap.xml');
+        assert.equal(existsSync(sitemapPath), true, 'marketing dist/sitemap.xml must exist');
+        const sitemapXml = readFileSync(sitemapPath, 'utf8');
+        assert.doesNotMatch(sitemapXml, DISCOVERY_LEAK_RE, 'marketing sitemap.xml must not leak local/WP URLs');
+        assert.deepEqual(extractXmlTagValues(sitemapXml, 'loc'), [
+          'https://gutendocs.com/',
+          'https://gutendocs.com/licensing/',
+        ]);
+
+        const robotsPath = path.join(distDir, 'robots.txt');
+        assert.equal(existsSync(robotsPath), true, 'marketing dist/robots.txt must exist');
+        const robotsTxt = readFileSync(robotsPath, 'utf8');
+        assert.doesNotMatch(robotsTxt, DISCOVERY_LEAK_RE, 'marketing robots.txt must not leak local/WP URLs');
+        const robotsLines = robotsTxt.trim().split('\n');
+        assert.ok(robotsLines.includes('User-agent: *'));
+        assert.ok(robotsLines.includes('Allow: /'));
+        assert.ok(robotsLines.includes('Sitemap: https://gutendocs.com/sitemap.xml'));
+
+        assert.equal(existsSync(path.join(distDir, 'feed.xml')), false, 'marketing dist/feed.xml must not exist');
+        assert.equal(
+          existsSync(path.join(distDir, 'pages', 'feed.xml')),
+          false,
+          'marketing dist/pages/feed.xml must not exist',
+        );
 
         // Manifest valid & outside dist/
         assert.equal(existsSync(path.join(marketingProject, BUILD_MANIFEST_RELATIVE_PATH)), true);
@@ -887,6 +1214,48 @@ test(
         const homeAst = parse5.parse(readFileSync(path.join(distDir, 'index.html'), 'utf8'));
         const licensingAst = parse5.parse(
           readFileSync(path.join(distDir, 'licensing', 'index.html'), 'utf8'),
+        );
+
+        // GD-14 <head> SEO, canonical, social card PNG, and absence of RSS discovery links
+        const marketingMetaByOutput = new Map(
+          resolveSitePageMetadata(SITES[0]).pages.map((p) => [p.outputRelPath, p]),
+        );
+        const homeMeta = marketingMetaByOutput.get('index.html');
+        const licensingMeta = marketingMetaByOutput.get('licensing/index.html');
+        assert.equal(
+          homeMeta.resolved.effective.seo.title,
+          'Gutendocs: Write documentation visually or in Markdown',
+        );
+        assert.equal(
+          licensingMeta.resolved.effective.seo.title,
+          'Licensing and commercial terms',
+        );
+        const homeHead = assertPageHeadSeo({
+          ast: homeAst,
+          distDir,
+          siteUrl: 'https://gutendocs.com/',
+          expectedCanonical: 'https://gutendocs.com/',
+          expectedTitle: homeMeta.resolved.effective.seo.title,
+          expectedDescription: homeMeta.resolved.effective.seo.description,
+          expectedSocialImageRe: /^assets\/editor-session-[a-f0-9]+\.png$/,
+          expectedRssHrefs: [],
+          label: 'marketing: index.html',
+        });
+        const licensingHead = assertPageHeadSeo({
+          ast: licensingAst,
+          distDir,
+          siteUrl: 'https://gutendocs.com/',
+          expectedCanonical: 'https://gutendocs.com/licensing/',
+          expectedTitle: licensingMeta.resolved.effective.seo.title,
+          expectedDescription: licensingMeta.resolved.effective.seo.description,
+          expectedSocialImageRe: /^assets\/editor-session-[a-f0-9]+\.png$/,
+          expectedRssHrefs: [],
+          label: 'marketing: licensing/index.html',
+        });
+        assert.notEqual(
+          homeHead.metaByName.get('description'),
+          licensingHead.metaByName.get('description'),
+          'marketing pages must emit distinct meta descriptions',
         );
 
         const workflowImg = findElements(homeAst, (n) => n.tagName === 'img').find((img) =>
@@ -956,7 +1325,9 @@ test(
         const stderr = createBufferStream();
         const exitCode = await runCli(['build'], { cwd: docsProject, stdout, stderr });
         assert.equal(exitCode, 0, stderr.toString());
-        assert.match(stdout.toString(), /Built 10 pages, \d+ assets?, indexed 10 pages -> dist\//);
+        const stdoutText = stdout.toString();
+        assert.match(stdoutText, /Built 10 pages, \d+ assets?, indexed 10 pages -> dist\//);
+        assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
         const distDir = path.join(docsProject, 'dist');
         const { emittedFiles } = assertCleanBuiltHtmlAndLinks(distDir, 'docs');
@@ -981,6 +1352,96 @@ test(
             `docs missing built route ${relPage}`,
           );
         }
+
+        // GD-14 discovery files: sitemap.xml (10 URLs), robots.txt, feed.xml & pages/feed.xml (9 guides, no /licensing/)
+        const expectedDocsSitemapUrls = [
+          'https://docs.gutendocs.com/',
+          'https://docs.gutendocs.com/agent-skill/',
+          'https://docs.gutendocs.com/authoring/',
+          'https://docs.gutendocs.com/authoring/images/',
+          'https://docs.gutendocs.com/blocks/',
+          'https://docs.gutendocs.com/configuration/',
+          'https://docs.gutendocs.com/extending/',
+          'https://docs.gutendocs.com/getting-started/',
+          'https://docs.gutendocs.com/getting-started/first-build/',
+          'https://docs.gutendocs.com/licensing/',
+        ];
+        const expectedDocsFeedUrls = expectedDocsSitemapUrls.filter(
+          (url) => url !== 'https://docs.gutendocs.com/licensing/',
+        );
+
+        const sitemapPath = path.join(distDir, 'sitemap.xml');
+        assert.equal(existsSync(sitemapPath), true, 'docs dist/sitemap.xml must exist');
+        const sitemapXml = readFileSync(sitemapPath, 'utf8');
+        assert.doesNotMatch(sitemapXml, DISCOVERY_LEAK_RE, 'docs sitemap.xml must not leak local/WP URLs');
+        assert.deepEqual(extractXmlTagValues(sitemapXml, 'loc'), expectedDocsSitemapUrls);
+
+        const robotsPath = path.join(distDir, 'robots.txt');
+        assert.equal(existsSync(robotsPath), true, 'docs dist/robots.txt must exist');
+        const robotsTxt = readFileSync(robotsPath, 'utf8');
+        assert.doesNotMatch(robotsTxt, DISCOVERY_LEAK_RE, 'docs robots.txt must not leak local/WP URLs');
+        const robotsLines = robotsTxt.trim().split('\n');
+        assert.ok(robotsLines.includes('User-agent: *'));
+        assert.ok(robotsLines.includes('Allow: /'));
+        assert.ok(robotsLines.includes('Sitemap: https://docs.gutendocs.com/sitemap.xml'));
+
+        for (const feedRel of ['feed.xml', 'pages/feed.xml']) {
+          const feedPath = path.join(distDir, ...feedRel.split('/'));
+          assert.equal(existsSync(feedPath), true, `docs dist/${feedRel} must exist`);
+          const feedXml = readFileSync(feedPath, 'utf8');
+          assert.ok(feedXml.includes('<rss version="2.0">'), `docs ${feedRel} must be RSS 2.0`);
+          assert.doesNotMatch(feedXml, DISCOVERY_LEAK_RE, `docs ${feedRel} must not leak local/WP URLs`);
+          assert.doesNotMatch(
+            feedXml,
+            /<(?:pubDate|lastBuildDate)\b/i,
+            `docs ${feedRel} must not invent <pubDate> or <lastBuildDate>`,
+          );
+          assert.equal(
+            feedXml.includes('https://docs.gutendocs.com/licensing/'),
+            false,
+            `docs ${feedRel} must exclude /licensing/`,
+          );
+          assert.equal(
+            (feedXml.match(/<item>/g) || []).length,
+            9,
+            `docs ${feedRel} must contain exactly 9 guide items`,
+          );
+          assert.deepEqual(extractRssPermalinkGuids(feedXml), expectedDocsFeedUrls);
+        }
+
+        // GD-14 <head> SEO, canonical, social card PNG, and RSS discovery links across all 10 pages
+        const docsMetaByOutput = new Map(
+          resolveSitePageMetadata(SITES[1]).pages.map((p) => [p.outputRelPath, p]),
+        );
+        const expectedDocsRssHrefs = [
+          'https://docs.gutendocs.com/feed.xml',
+          'https://docs.gutendocs.com/pages/feed.xml',
+        ];
+        const emittedDescriptions = new Set();
+        for (const relPage of expectedPages) {
+          const pageMeta = docsMetaByOutput.get(relPage);
+          assert.ok(pageMeta, `docs metadata missing for ${relPage}`);
+          const pageAst = parse5.parse(
+            readFileSync(path.join(distDir, ...relPage.split('/')), 'utf8'),
+          );
+          const head = assertPageHeadSeo({
+            ast: pageAst,
+            distDir,
+            siteUrl: 'https://docs.gutendocs.com/',
+            expectedCanonical: pageMeta.canonicalUrl,
+            expectedTitle: pageMeta.resolved.effective.seo.title,
+            expectedDescription: pageMeta.resolved.effective.seo.description,
+            expectedSocialImageRe: /^assets\/editor-session-[a-f0-9]+\.png$/,
+            expectedRssHrefs: expectedDocsRssHrefs,
+            label: `docs: ${relPage}`,
+          });
+          emittedDescriptions.add(head.metaByName.get('description'));
+        }
+        assert.equal(
+          emittedDescriptions.size,
+          expectedPages.length,
+          'docs: all 10 built pages must emit distinct meta descriptions',
+        );
 
         // Manifest valid & outside dist/
         assert.equal(existsSync(path.join(docsProject, BUILD_MANIFEST_RELATIVE_PATH)), true);

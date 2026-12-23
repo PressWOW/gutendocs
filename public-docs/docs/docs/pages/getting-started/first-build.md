@@ -2,6 +2,8 @@
 title: Your first build
 order: 10
 parent: getting-started/index
+seo:
+  description: Add a second page, link it to the home page, run gutendocs build, and read the output in dist/ before you preview it.
 ---
 
 Before starting, finish [Getting started](index.md) so you have a project with a home page. Here you add a second page, link the two pages together, and read the build output.

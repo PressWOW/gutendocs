@@ -1,6 +1,8 @@
 ---
 title: Configuration
 order: 20
+seo:
+  description: "Every gutendocs.json field: siteUrl, defaults, contentTypes, sitemap, robots, paths, post types, themes, and deploy targets."
 ---
 
 One file configures a project: `gutendocs.json` in the project root. `gutendocs init` writes only the two required fields. Add other fields as you need them; every optional field has a default. Unknown keys are rejected with an error that names the key.

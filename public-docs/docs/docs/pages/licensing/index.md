@@ -1,6 +1,9 @@
 ---
 title: Licensing and commercial terms
 order: 70
+seo:
+  description: Who can use Gutendocs for free, who needs a commercial license, and when each release converts to Apache-2.0.
+feed: false
 ---
 
 Gutendocs is source-available, not OSI-approved open source. The license files in the repository are the binding texts:

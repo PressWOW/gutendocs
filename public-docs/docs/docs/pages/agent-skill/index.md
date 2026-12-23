@@ -1,6 +1,8 @@
 ---
 title: Agent skill
 order: 60
+seo:
+  description: Teach a coding agent to write Gutendocs pages with the bundled skill, review its edits file by file, and update the skill safely.
 ---
 
 Writers edit pages visually in Gutenberg and developers and agents edit the same Markdown files, one at a time. A Gutendocs project includes a skill file that teaches coding agents how to write pages and run the CLI, so they use valid frontmatter and block syntax instead of guessing. `gutendocs init` installs it at:

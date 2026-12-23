@@ -1,6 +1,14 @@
 {
   "version": 1,
   "title": "Gutendocs",
+  "siteUrl": "https://gutendocs.com/",
+  "defaults": {
+    "seo": {
+      "description": "Write documentation in Gutenberg or Markdown, edit the same files either way, and publish a searchable static site.",
+      "image": "assets/editor-session.png"
+    },
+    "feed": false
+  },
   "deploy": {
     "live": {
       "plugin": "rsync",

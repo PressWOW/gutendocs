@@ -1,6 +1,8 @@
 ---
 title: Gutendocs documentation
 order: 0
+seo:
+  description: Start with Gutendocs, write in Gutenberg or Markdown, build a static site, and find the guide for each part of the workflow.
 ---
 
 Gutendocs is a static documentation generator that lets you write visually in the WordPress block editor (Gutenberg) or directly in Markdown.

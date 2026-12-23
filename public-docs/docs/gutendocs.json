@@ -1,6 +1,16 @@
 {
   "version": 1,
   "title": "Gutendocs Docs",
+  "siteUrl": "https://docs.gutendocs.com/",
+  "defaults": {
+    "seo": {
+      "description": "Guides for installing, writing, building, and extending Gutendocs documentation sites with Gutenberg and Markdown.",
+      "image": "pages/authoring/editor-session.png"
+    }
+  },
+  "contentTypes": {
+    "pages": { "feed": true }
+  },
   "deploy": {
     "live": {
       "plugin": "rsync",

@@ -1,6 +1,8 @@
 ---
 title: Licensing and commercial terms
 order: 10
+seo:
+  description: Gutendocs is source-available under Business Source License 1.1, with the WordPress PHP layer under GPL-2.0-or-later.
 ---
 
 Gutendocs is source-available, not OSI-approved open source. You can read the source and use it under the terms below, and every release becomes Apache-2.0 three years after it ships. This page summarizes the terms in plain language. The license texts in the repository are binding:
