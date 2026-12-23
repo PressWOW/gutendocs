@@ -68,17 +68,63 @@ add_action( 'init', 'gutendocs_register_blocks', 20 );
 // Disable WordPress fuzzy 404-to-301 permalink guessing so missing routes return a real 404.
 add_filter( 'do_redirect_guess_404_permalink', '__return_false' );
 
-// Return a real 404 when a non-empty frontend path matches no WordPress rewrite rule
-// (prevents static front page from silently capturing unmatched paths under /posts/%postname%/).
-add_action(
-	'parse_request',
-	static function ( WP $wp ): void {
-		if ( ! is_admin() && '' !== $wp->request && '' === $wp->matched_rule ) {
-			$wp->query_vars = array( 'error' => '404' );
-		}
-	},
-	1
-);
+// Return a real 404 when a non-empty frontend path matches no WordPress rewrite rule;
+// in read-only build mode, resolve frozen canonical Gutendocs routes directly regardless of post_parent hierarchy.
+if ( 'build' === gutendocs_bridge_mode() ) {
+	add_filter( 'page_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
+	add_filter( 'post_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
+	add_filter( 'post_type_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
+
+	add_action(
+		'parse_request',
+		static function ( WP $wp ): void {
+			if ( is_admin() || '' === $wp->request ) {
+				return;
+			}
+			$route_map     = get_option( 'gutendocs_route_map', array() );
+			$request_route = gutendocs_normalize_route( (string) $wp->request );
+			if ( is_array( $route_map ) && isset( $route_map[ $request_route ] ) ) {
+				$entry     = $route_map[ $request_route ];
+				$post_id   = isset( $entry['id'] ) ? (int) $entry['id'] : 0;
+				$post_type = isset( $entry['type'] ) ? (string) $entry['type'] : 'page';
+				if ( $post_id > 0 ) {
+					$wp->query_vars = 'page' === $post_type
+						? array( 'page_id' => $post_id )
+						: array( 'p' => $post_id, 'post_type' => $post_type );
+					$wp->matched_rule = 'gutendocs_canonical_route';
+					$GLOBALS['gutendocs_matched_canonical_route'] = $request_route;
+					return;
+				}
+			}
+			if ( '' === $wp->matched_rule ) {
+				$wp->query_vars = array( 'error' => '404' );
+			}
+		},
+		1
+	);
+
+	add_filter(
+		'redirect_canonical',
+		static function ( $redirect_url ) {
+			if ( ! empty( $GLOBALS['gutendocs_matched_canonical_route'] ) ) {
+				return false;
+			}
+			return $redirect_url;
+		},
+		10,
+		1
+	);
+} else {
+	add_action(
+		'parse_request',
+		static function ( WP $wp ): void {
+			if ( ! is_admin() && '' !== $wp->request && '' === $wp->matched_rule ) {
+				$wp->query_vars = array( 'error' => '404' );
+			}
+		},
+		1
+	);
+}
 
 // Register internal health probe and (in edit mode only) one-time internal login & origin forwarding.
 gutendocs_register_auth_hooks();

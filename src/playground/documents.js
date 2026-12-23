@@ -113,10 +113,14 @@ function collectMarkdownFiles(rootDir, currentDir = rootDir, acc = []) {
  * @param {{ parseDocument: Function, serializeDocument: Function }} contentAdapter
  * @param {{ includeDrafts?: boolean }} [options]
  */
-export function scanProjectDocuments(config, contentAdapter, { includeDrafts = true } = {}) {
+export function scanProjectDocuments(
+  config,
+  contentAdapter,
+  { includeDrafts = true, parseOptions = {} } = {},
+) {
   const contentTypes = getContentTypes(config);
   const typeByFolder = new Map(contentTypes.map((ct) => [ct.folder, ct]));
-  const docs = [];
+  const allDocs = [];
   const routeOwners = new Map();
   const stemOwnersByFolder = new Map();
 
@@ -153,17 +157,12 @@ export function scanProjectDocuments(config, contentAdapter, { includeDrafts = t
       const baseHash = sha256Hex(buffer);
       let parsed;
       try {
-        parsed = contentAdapter.parseDocument(buffer, { path: fullPath });
+        parsed = contentAdapter.parseDocument(buffer, { path: fullPath, ...parseOptions });
       } catch (err) {
         throw new DocumentStoreError(`Failed to parse "${ct.folder}/${relPosix}": ${err.message}`, {
           path: fullPath,
           hint: 'Fix the frontmatter or Markdown syntax in this document.',
         });
-      }
-
-      const status = parsed.metadata?.status ?? 'publish';
-      if (!includeDrafts && status === 'draft') {
-        continue;
       }
 
       const key = `${ct.folder}/${stem}`;
@@ -188,12 +187,12 @@ export function scanProjectDocuments(config, contentAdapter, { includeDrafts = t
 
       routeOwners.set(routeKey, doc);
       folderStems.set(stem, doc);
-      docs.push(doc);
+      allDocs.push(doc);
     }
   }
 
-  // Resolve explicit or inferred parents within each type folder
-  for (const doc of docs) {
+  // Resolve explicit or inferred parents across the FULL document graph first
+  for (const doc of allDocs) {
     const folderStems = stemOwnersByFolder.get(doc.folder);
     const hasExplicitParent = Object.prototype.hasOwnProperty.call(doc.metadata, 'parent');
 
@@ -248,9 +247,9 @@ export function scanProjectDocuments(config, contentAdapter, { includeDrafts = t
     }
   }
 
-  // Detect parent cycles
-  const docByKey = new Map(docs.map((d) => [d.key, d]));
-  for (const doc of docs) {
+  // Detect parent cycles across the full graph
+  const allByKey = new Map(allDocs.map((d) => [d.key, d]));
+  for (const doc of allDocs) {
     const visited = new Set([doc.key]);
     let cursor = doc.parentKey;
     while (cursor) {
@@ -264,7 +263,31 @@ export function scanProjectDocuments(config, contentAdapter, { includeDrafts = t
         );
       }
       visited.add(cursor);
-      cursor = docByKey.get(cursor)?.parentKey ?? null;
+      cursor = allByKey.get(cursor)?.parentKey ?? null;
+    }
+  }
+
+  // Filter drafts when `!includeDrafts` and promote published children past hidden draft parents
+  const docs = includeDrafts
+    ? allDocs
+    : allDocs.filter((doc) => (doc.metadata?.status ?? 'publish') !== 'draft');
+  const docByKey = new Map(docs.map((d) => [d.key, d]));
+
+  if (!includeDrafts) {
+    for (const doc of docs) {
+      let cursor = doc.parentKey;
+      const visited = new Set([doc.key]);
+      let promoted = null;
+      while (cursor && !visited.has(cursor)) {
+        visited.add(cursor);
+        if (docByKey.has(cursor)) {
+          promoted = docByKey.get(cursor);
+          break;
+        }
+        cursor = allByKey.get(cursor)?.parentKey ?? null;
+      }
+      doc.parentKey = promoted ? promoted.key : null;
+      doc.parentStem = promoted ? promoted.stem : null;
     }
   }
 
@@ -306,11 +329,12 @@ export function scanProjectDocuments(config, contentAdapter, { includeDrafts = t
  * Handles conflict detection, atomic file writes, journaled renames, recoverable deletes, and adjacent media staging.
  */
 export class DocumentStore {
-  constructor({ config, contentAdapter, includeDrafts = true, readOnly = false }) {
+  constructor({ config, contentAdapter, includeDrafts = true, readOnly = false, parseOptions = {} }) {
     this.config = config;
     this.contentAdapter = contentAdapter;
     this.includeDrafts = includeDrafts;
     this.readOnly = readOnly;
+    this.parseOptions = parseOptions;
     this.contentTypes = getContentTypes(config);
     this.typeByFolder = new Map(this.contentTypes.map((ct) => [ct.folder, ct]));
     this.typeByWpType = new Map(this.contentTypes.map((ct) => [ct.type, ct]));
@@ -333,13 +357,16 @@ export class DocumentStore {
    * Recover any interrupted rename journal entries on startup, then scan the project.
    */
   initialize() {
-    this._recoverInterruptedJournals();
+    if (!this.readOnly) {
+      this._recoverInterruptedJournals();
+    }
     return this.rescan();
   }
 
   rescan() {
     const scanned = scanProjectDocuments(this.config, this.contentAdapter, {
       includeDrafts: this.includeDrafts,
+      parseOptions: this.parseOptions,
     });
     this.documents = scanned.documents;
     this.byKey = scanned.byKey;
@@ -505,7 +532,10 @@ export class DocumentStore {
       };
       if (includeDocument) {
         try {
-          const parsed = this.contentAdapter.parseDocument(buffer, { path: resolved.absPath });
+          const parsed = this.contentAdapter.parseDocument(buffer, {
+            path: resolved.absPath,
+            ...this.parseOptions,
+          });
           response.document = {
             metadata: parsed.metadata,
             postContent: parsed.postContent,
@@ -524,7 +554,10 @@ export class DocumentStore {
     };
     if (includeDocument) {
       try {
-        const parsed = this.contentAdapter.parseDocument(buffer, { path: resolved.absPath });
+        const parsed = this.contentAdapter.parseDocument(buffer, {
+          path: resolved.absPath,
+          ...this.parseOptions,
+        });
         response.document = {
           metadata: parsed.metadata,
           postContent: parsed.postContent,
@@ -614,10 +647,14 @@ export class DocumentStore {
             `---\ntitle: ${JSON.stringify(cleanMetadata.title)}\n---\n`,
             'utf8',
           );
-          const seedDoc = this.contentAdapter.parseDocument(seedBuffer, { path: dst.absPath });
+          const seedDoc = this.contentAdapter.parseDocument(seedBuffer, {
+            path: dst.absPath,
+            ...this.parseOptions,
+          });
           serialized = this.contentAdapter.serializeDocument(seedDoc, {
             metadata: cleanMetadata,
             postContent: String(postContent ?? ''),
+            ...this.parseOptions,
           });
         } catch (err) {
           return { status: 'invalid', currentHash: null, message: err.message };
@@ -626,7 +663,10 @@ export class DocumentStore {
         const buf = Buffer.isBuffer(serialized) ? serialized : Buffer.from(serialized, 'utf8');
         writeAtomicFile(dst.absPath, buf);
         const newHash = sha256Hex(buf);
-        const parsed = this.contentAdapter.parseDocument(buf, { path: dst.absPath });
+        const parsed = this.contentAdapter.parseDocument(buf, {
+          path: dst.absPath,
+          ...this.parseOptions,
+        });
 
         this._updateTrackedDoc(dst, newHash, parsed);
         return {
@@ -659,7 +699,10 @@ export class DocumentStore {
         };
       }
 
-      const existingParsed = this.contentAdapter.parseDocument(diskBytes, { path: src.absPath });
+      const existingParsed = this.contentAdapter.parseDocument(diskBytes, {
+        path: src.absPath,
+        ...this.parseOptions,
+      });
       const cleanMetadata = this._normalizeWriteMetadata(existingParsed.metadata, metadata, dst);
 
       // Verify explicit parent exists and does not introduce a cycle
@@ -673,6 +716,7 @@ export class DocumentStore {
         serialized = this.contentAdapter.serializeDocument(existingParsed, {
           metadata: cleanMetadata,
           postContent: String(postContent ?? ''),
+          ...this.parseOptions,
         });
       } catch (err) {
         return { status: 'invalid', currentHash: diskHash, message: err.message };
@@ -772,7 +816,10 @@ export class DocumentStore {
 
         this.byKey.delete(src.key);
         this.documents = this.documents.filter((d) => d.key !== src.key);
-        const parsedNext = this.contentAdapter.parseDocument(nextBuf, { path: dst.absPath });
+        const parsedNext = this.contentAdapter.parseDocument(nextBuf, {
+          path: dst.absPath,
+          ...this.parseOptions,
+        });
         this._updateTrackedDoc(dst, nextHash, parsedNext);
 
         return {
@@ -798,7 +845,10 @@ export class DocumentStore {
       }
 
       writeAtomicFile(src.absPath, nextBuf, diskStat.mode & 0o777);
-      const parsedNext = this.contentAdapter.parseDocument(nextBuf, { path: src.absPath });
+      const parsedNext = this.contentAdapter.parseDocument(nextBuf, {
+        path: src.absPath,
+        ...this.parseOptions,
+      });
       this._updateTrackedDoc(src, nextHash, parsedNext);
 
       return {

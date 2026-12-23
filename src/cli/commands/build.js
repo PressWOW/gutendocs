@@ -1,5 +1,4 @@
-import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { runBuild } from '../../build/index.js';
 import { loadConfig } from '../../config/index.js';
 
 export function parseBuildArgs(args) {
@@ -17,21 +16,9 @@ export function parseBuildArgs(args) {
   return { includeDrafts };
 }
 
-async function resolveDefaultBuildHandler() {
-  const buildIndexUrl = new URL('../../build/index.js', import.meta.url);
-  if (existsSync(fileURLToPath(buildIndexUrl))) {
-    const mod = await import(buildIndexUrl.href);
-    const fn = mod.runBuild ?? mod.buildSite ?? mod.default;
-    if (typeof fn === 'function') {
-      return fn;
-    }
-  }
-  return null;
-}
-
 /**
  * Execute `gutendocs build [--include-drafts]`.
- * Resolves and validates `gutendocs.json` (including optional `paths`) before invoking the build pipeline.
+ * Resolves and validates `gutendocs.json` (including optional `paths`) before invoking the static build pipeline.
  */
 export async function runBuildCommand({
   args = [],
@@ -42,15 +29,7 @@ export async function runBuildCommand({
 }) {
   const { includeDrafts } = parseBuildArgs(args);
   const config = loadConfig(cwd);
-
-  const handler = buildHandler ?? (await resolveDefaultBuildHandler());
-  if (!handler) {
-    const err = new Error('Static build pipeline (src/build/index.js) is not installed yet.');
-    err.stage = 'build';
-    err.path = config.paths.output;
-    err.hint = 'Ensure the GD-7 static build module is present before running "gutendocs build".';
-    throw err;
-  }
+  const handler = buildHandler ?? runBuild;
 
   return handler({
     config,

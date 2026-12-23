@@ -1,0 +1,1106 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+import * as parse5 from 'parse5';
+import sharp from 'sharp';
+import { validateConfig } from '../../src/config/index.js';
+import { verifyBuildManifest } from '../../src/deploy/manifest.js';
+import { DocumentStore, fallbackContentAdapter, sha256Hex } from '../../src/playground/index.js';
+import {
+  AssetPipeline,
+  atomicSwapWithManifest,
+  BuildError,
+  buildNavigation,
+  buildPagefindIndex,
+  createStagingDirectory,
+  extractTocAndStampHeadings,
+  renderPrevNextHtml,
+  renderSearchSlotHtml,
+  renderSidebarHtml,
+  resolveSearchResultUrl,
+  ResponsiveImageProcessor,
+  runBuild,
+  stripWordPressCoreNoise,
+  validateStagingTree,
+  applySlotsAndPagefind,
+} from '../../src/build/index.js';
+import { buildClientScriptSource } from '../../src/build/client.js';
+import { isApngBuffer } from '../../src/build/images.js';
+import {
+  findElements,
+  getAttr,
+  hasAttr,
+  relativeFileHref,
+  relativePageHref,
+  routeToOutputRelPath,
+  siteRootRelativePath,
+} from '../../src/build/html-utils.js';
+import { renderCustomThemePage, renderThemeTemplate } from '../theme/fixture.js';
+
+function sha256(buf) {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+function withTempDir(fn) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-build-unit-'));
+  return Promise.resolve()
+    .then(() => fn(dir))
+    .finally(() => rmSync(dir, { recursive: true, force: true }));
+}
+
+/**
+ * Create a minimal valid 2-frame animated GIF buffer (2x2 px).
+ */
+function createAnimatedGifBuffer() {
+  return Buffer.from(
+    [
+      // Header GIF89a
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
+      // Logical Screen Descriptor: 2x2, GCT flag=1 (2 colors)
+      0x02, 0x00, 0x02, 0x00, 0x80, 0x00, 0x00,
+      // Global Color Table: black, white
+      0x00, 0x00, 0x00, 0xff, 0xff, 0xff,
+      // NETSCAPE2.0 looping extension
+      0x21, 0xff, 0x0b,
+      0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30,
+      0x03, 0x01, 0x00, 0x00, 0x00,
+      // Frame 1 Graphic Control Extension
+      0x21, 0xf9, 0x04, 0x04, 0x0a, 0x00, 0x00, 0x00,
+      // Frame 1 Image Descriptor (0,0 2x2)
+      0x2c, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00,
+      // LZW min code size 2 + 4 pixels
+      0x02, 0x02, 0x44, 0x01, 0x00,
+      // Frame 2 Graphic Control Extension
+      0x21, 0xf9, 0x04, 0x04, 0x0a, 0x00, 0x00, 0x00,
+      // Frame 2 Image Descriptor (0,0 2x2)
+      0x2c, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00,
+      // LZW min code size 2 + 4 pixels
+      0x02, 0x02, 0x4c, 0x01, 0x00,
+      // Trailer
+      0x3b,
+    ],
+  );
+}
+
+test('relative URL helpers work identically at domain root / and nested subpath /docs/', () => {
+  assert.equal(routeToOutputRelPath('/'), 'index.html');
+  assert.equal(routeToOutputRelPath('/guide/install/'), 'guide/install/index.html');
+
+  assert.equal(siteRootRelativePath('index.html'), './');
+  assert.equal(siteRootRelativePath('guide/index.html'), '../');
+  assert.equal(siteRootRelativePath('guide/install/index.html'), '../../');
+
+  const homeToInstall = relativePageHref('index.html', '/guide/install/');
+  const installToHome = relativePageHref('guide/install/index.html', '/');
+  const installToSibling = relativePageHref('guide/install/index.html', '/guide/config/', '#env');
+  const installToSelfHash = relativePageHref('guide/install/index.html', '/guide/install/', '#steps');
+  const installToAsset = relativeFileHref('guide/install/index.html', 'assets/logo-123456789abc.svg');
+
+  assert.equal(homeToInstall, 'guide/install/');
+  assert.equal(installToHome, '../../');
+  assert.equal(installToSibling, '../config/#env');
+  assert.equal(installToSelfHash, '#steps');
+  assert.equal(installToAsset, '../../assets/logo-123456789abc.svg');
+
+  // Verify exact browser URL resolution at BOTH root `/` and nested subpath `/v2/docs/`
+  for (const base of ['https://example.com/', 'https://example.com/v2/docs/']) {
+    const homeUrl = new URL(base);
+    const installUrl = new URL(homeToInstall, homeUrl);
+    assert.equal(installUrl.href, `${base}guide/install/`);
+    assert.equal(new URL(installToHome, installUrl).href, base);
+    assert.equal(new URL(installToSibling, installUrl).href, `${base}guide/config/#env`);
+    assert.equal(new URL(installToSelfHash, installUrl).href, `${base}guide/install/#steps`);
+    assert.equal(new URL(installToAsset, installUrl).href, `${base}assets/logo-123456789abc.svg`);
+
+    // Pagefind search result URL resolution under both root and nested subpath
+    assert.equal(
+      resolveSearchResultUrl('/guide/install/', homeUrl.href, siteRootRelativePath('index.html')),
+      `${base}guide/install/`,
+    );
+    assert.equal(
+      resolveSearchResultUrl('/posts/release-notes/', installUrl.href, siteRootRelativePath('guide/install/index.html')),
+      `${base}posts/release-notes/`,
+    );
+    assert.equal(
+      resolveSearchResultUrl('/index.html', installUrl.href, siteRootRelativePath('guide/install/index.html')),
+      base,
+    );
+  }
+});
+
+test('navigation builds depth-first tree, promotes children past hidden draft parents, and sorts by order then stem', () => {
+  const docs = [
+    { key: 'pages/index', folder: 'pages', stem: 'index', route: '/', parentKey: null, metadata: { title: 'Home', order: 0, status: 'publish' } },
+    { key: 'pages/section/index', folder: 'pages', stem: 'section/index', route: '/section/', parentKey: 'pages/index', metadata: { title: 'Draft Section', order: 1, status: 'draft' } },
+    { key: 'pages/section/zeta', folder: 'pages', stem: 'section/zeta', route: '/section/zeta/', parentKey: 'pages/section/index', metadata: { title: 'Zeta', order: 5, status: 'publish' } },
+    { key: 'pages/section/alpha', folder: 'pages', stem: 'section/alpha', route: '/section/alpha/', parentKey: 'pages/section/index', metadata: { title: 'Alpha', order: 5, status: 'publish' } },
+    { key: 'pages/early', folder: 'pages', stem: 'early', route: '/early/', parentKey: 'pages/index', metadata: { title: 'Early', order: -1, status: 'publish' } },
+  ];
+
+  const navWithoutDrafts = buildNavigation(docs, {
+    contentTypes: [{ folder: 'pages', label: 'Pages' }],
+    includeDrafts: false,
+  });
+
+  // Draft parent `pages/section/index` is excluded; its children are promoted under `pages/index`
+  // Sibling order under `pages/index`: early (order -1), section/alpha (order 5, stem alpha), section/zeta (order 5, stem zeta)
+  assert.deepEqual(
+    navWithoutDrafts.flatOrder.map((n) => n.key),
+    ['pages/index', 'pages/early', 'pages/section/alpha', 'pages/section/zeta'],
+  );
+  assert.equal(navWithoutDrafts.effectiveParentByKey.get('pages/section/alpha'), 'pages/index');
+  assert.equal(navWithoutDrafts.effectiveParentByKey.get('pages/section/zeta'), 'pages/index');
+
+  const sidebarForAlpha = renderSidebarHtml(navWithoutDrafts, {
+    currentRoute: '/section/alpha/',
+    currentOutputRelPath: 'section/alpha/index.html',
+  });
+  assert.match(sidebarForAlpha, /href="\.\.\/\.\.\/"/);
+  assert.match(sidebarForAlpha, /href="\.\.\/\.\.\/early\/"/);
+  assert.match(sidebarForAlpha, /href="\.\/" aria-current="page"/);
+  assert.match(sidebarForAlpha, /href="\.\.\/zeta\/"/);
+  assert.doesNotMatch(sidebarForAlpha, /Draft Section/);
+
+  const prevNextAlpha = renderPrevNextHtml(navWithoutDrafts, {
+    currentKey: 'pages/section/alpha',
+    currentOutputRelPath: 'section/alpha/index.html',
+  });
+  assert.match(prevNextAlpha, /rel="prev" href="\.\.\/\.\.\/early\/"/);
+  assert.match(prevNextAlpha, /rel="next" href="\.\.\/zeta\/"/);
+
+  // With drafts included, `pages/section/index` stays parent of alpha and zeta
+  const navWithDrafts = buildNavigation(docs, {
+    contentTypes: [{ folder: 'pages', label: 'Pages' }],
+    includeDrafts: true,
+  });
+  assert.deepEqual(
+    navWithDrafts.flatOrder.map((n) => n.key),
+    ['pages/index', 'pages/early', 'pages/section/index', 'pages/section/alpha', 'pages/section/zeta'],
+  );
+});
+
+test('ToC preserves unique heading IDs, deduplicates collisions, and omits empty ToC cleanly', () => {
+  const html = renderThemeTemplate('page', {
+    siteTitle: 'Docs',
+    title: 'Headings Test',
+    contentHtml: [
+      '<h2>Setup</h2>',
+      '<h2 id="setup">Explicit Setup</h2>',
+      '<h2 id="custom-id">Overview</h2>',
+      '<h2 id="custom-id">Overview Duplicate</h2>',
+      '<h3>Install</h3>',
+      '<h3>Install</h3>',
+      '<h2 id="gd-main-content">Collides With Main</h2>',
+    ].join('\n'),
+  });
+
+  const ast = parse5.parse(html);
+  const { entries, tocHtml } = extractTocAndStampHeadings(ast);
+
+  // Explicit unique ID `id="setup"` on the second heading MUST stay `setup`, while the un-ID'd
+  // first heading gets `setup-2` (two-pass allocation).
+  assert.deepEqual(
+    entries.map((e) => ({ level: e.level, id: e.id, text: e.text })),
+    [
+      { level: 2, id: 'setup-2', text: 'Setup' },
+      { level: 2, id: 'setup', text: 'Explicit Setup' },
+      { level: 2, id: 'custom-id', text: 'Overview' },
+      { level: 2, id: 'custom-id-2', text: 'Overview Duplicate' },
+      { level: 3, id: 'install', text: 'Install' },
+      { level: 3, id: 'install-2', text: 'Install' },
+      { level: 2, id: 'gd-main-content-2', text: 'Collides With Main' },
+    ],
+  );
+  assert.match(tocHtml, /href="#setup"/);
+  assert.match(tocHtml, /href="#setup-2"/);
+  assert.match(tocHtml, /href="#custom-id"/);
+  assert.match(tocHtml, /href="#custom-id-2"/);
+  assert.match(tocHtml, /href="#install"/);
+  assert.match(tocHtml, /href="#install-2"/);
+  assert.match(tocHtml, /href="#gd-main-content-2"/);
+
+  // Page with no h2-h4 headings yields empty ToC and hides the slot cleanly
+  const noHeadingsAst = parse5.parse(
+    renderThemeTemplate('page', {
+      siteTitle: 'Docs',
+      title: 'Minimal Page',
+      contentHtml: '<p>Just one paragraph.</p>',
+    }),
+  );
+  const emptyToc = extractTocAndStampHeadings(noHeadingsAst);
+  assert.equal(emptyToc.tocHtml, '');
+
+  const slotInfo = applySlotsAndPagefind(noHeadingsAst, {
+    slots: { sidebar: '<ul><li><a href="./">Home</a></li></ul>', toc: '', 'prev-next': '', search: renderSearchSlotHtml() },
+    indexable: true,
+  });
+  assert.deepEqual([...slotInfo.omitted].sort(), ['prev-next', 'toc']);
+  const tocSlot = findElements(noHeadingsAst, (n) => getAttr(n, 'data-gutendocs') === 'toc')[0];
+  assert.equal(hasAttr(tocSlot, 'hidden'), true);
+});
+
+test('custom theme omitting outer <article> with nested card/callout/header/footer picks <main> for data-pagefind-body and preserves in-article landmarks', () => {
+  const ast = parse5.parse(
+    renderCustomThemePage({
+      title: 'Custom Minimal',
+      contentHtml: '<p>Searchable custom body.</p>',
+      includeSlots: [],
+    }),
+  );
+  const result = applySlotsAndPagefind(ast, {
+    slots: { sidebar: '<ul></ul>', toc: '<ol></ol>', 'prev-next': '<a></a>', search: renderSearchSlotHtml() },
+    indexable: true,
+  });
+  assert.deepEqual(result.populated, []);
+  assert.deepEqual(result.omitted, []);
+  assert.equal(result.hasSearchSlot, false);
+  assert.equal(findElements(ast, (n) => hasAttr(n, 'data-pagefind-body')).length, 1);
+  assert.ok(findElements(ast, (n) => n.tagName === 'header' && hasAttr(n, 'data-pagefind-ignore')).length === 1);
+
+  // Bare theme with <main> (no outer <article>) containing a gutendocs/card <article> + in-article <header>/<footer>/<aside>
+  const bareWithCardHtml = [
+    '<!doctype html><html><body>',
+    '<header class="site-hdr"><p>Site Header</p></header>',
+    '<main id="main">',
+    '<h1>Bare Title</h1>',
+    '<div class="wp-block-post-content">',
+    '<p>Primary prose text.</p>',
+    '<aside class="wp-block-gutendocs-callout"><strong>Note</strong><p>Callout text</p></aside>',
+    '<article class="wp-block-gutendocs-card"><strong>Card</strong><p>Card body</p></article>',
+    '<header class="article-subhead">Subhead</header>',
+    '<footer class="article-subfoot">Subfoot</footer>',
+    '</div>',
+    '</main>',
+    '<footer class="site-ftr"><p>Site Footer</p></footer>',
+    '</body></html>',
+  ].join('');
+  const bareAst = parse5.parse(bareWithCardHtml);
+  applySlotsAndPagefind(bareAst, { slots: {}, indexable: true });
+
+  const bodyNodes = findElements(bareAst, (n) => hasAttr(n, 'data-pagefind-body'));
+  assert.equal(bodyNodes.length, 1);
+  assert.equal(bodyNodes[0].tagName, 'main', '<main> must receive data-pagefind-body, not nested card <article>');
+
+  const cardNode = findElements(bareAst, (n) => (getAttr(n, 'class') ?? '').includes('wp-block-gutendocs-card'))[0];
+  assert.equal(hasAttr(cardNode, 'data-pagefind-body'), false);
+
+  // In-article <aside>, <header>, <footer> must NOT receive data-pagefind-ignore
+  for (const cls of ['wp-block-gutendocs-callout', 'article-subhead', 'article-subfoot']) {
+    const el = findElements(bareAst, (n) => (getAttr(n, 'class') ?? '').includes(cls))[0];
+    assert.equal(hasAttr(el, 'data-pagefind-ignore'), false, `in-article .${cls} must remain indexable`);
+  }
+  // Outer site header & footer MUST receive data-pagefind-ignore
+  for (const cls of ['site-hdr', 'site-ftr']) {
+    const el = findElements(bareAst, (n) => (getAttr(n, 'class') ?? '').includes(cls))[0];
+    assert.equal(hasAttr(el, 'data-pagefind-ignore'), true, `outer .${cls} must be ignored by Pagefind`);
+  }
+});
+
+test('ResponsiveImageProcessor generates EXIF-oriented variants (480/960/1440), deduplicates, keeps originals untouched, and passes SVG/animated GIF through', async () => {
+  await withTempDir(async (dir) => {
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+
+    // Large 1800x1000 PNG -> should emit 480w, 960w, 1440w + original 1800w
+    const largePng = await sharp({
+      create: { width: 1800, height: 1000, channels: 3, background: { r: 30, g: 80, b: 160 } },
+    })
+      .png()
+      .toBuffer();
+
+    // Small 320x200 PNG -> should emit ONLY original (no variants >= 480)
+    const smallPng = await sharp({
+      create: { width: 320, height: 200, channels: 3, background: { r: 200, g: 50, b: 50 } },
+    })
+      .png()
+      .toBuffer();
+
+    // EXIF-rotated JPEG (raw 1000x600 with Orientation 6 -> displayed 600x1000 -> only 480w variant!)
+    const rotatedJpeg = await sharp({
+      create: { width: 1000, height: 600, channels: 3, background: { r: 20, g: 140, b: 80 } },
+    })
+      .jpeg()
+      .withMetadata({ orientation: 6 })
+      .toBuffer();
+
+    const svgBuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="64" height="32"/></svg>');
+    const animGifBuf = createAnimatedGifBuffer();
+
+    const processor = new ResponsiveImageProcessor({ stagingDir });
+
+    const largeRes = await processor.processImage({ buffer: largePng, filename: 'hero.png' });
+    assert.equal(largeRes.kind, 'raster');
+    assert.equal(largeRes.width, 1800);
+    assert.equal(largeRes.height, 1000);
+    assert.deepEqual(largeRes.variants.map((v) => v.width), [480, 960, 1440]);
+
+    // Verify original in staging is byte-for-byte identical to source buffer
+    const stagedLargeOrig = readFileSync(path.join(stagingDir, ...largeRes.originalRelPath.split('/')));
+    assert.equal(sha256(stagedLargeOrig), sha256(largePng));
+
+    // Verify deduplication: processing identical bytes under a second filename produces no duplicate files
+    const emittedBefore = processor.emittedFiles.size;
+    const largeResDup = await processor.processImage({ buffer: largePng, filename: 'copy-of-hero.png' });
+    assert.equal(largeResDup.originalRelPath, largeRes.originalRelPath);
+    assert.equal(processor.emittedFiles.size, emittedBefore);
+
+    // Small raster has no srcset variants
+    const smallRes = await processor.processImage({ buffer: smallPng, filename: 'icon.png' });
+    assert.equal(smallRes.kind, 'raster');
+    assert.equal(smallRes.width, 320);
+    assert.equal(smallRes.height, 200);
+    assert.deepEqual(smallRes.variants, []);
+
+    // EXIF orientation 6 swaps width/height to 600x1000 and generates oriented 480w variant (480x800)
+    const rotatedRes = await processor.processImage({ buffer: rotatedJpeg, filename: 'portrait.jpg' });
+    assert.equal(rotatedRes.width, 600);
+    assert.equal(rotatedRes.height, 1000);
+    assert.deepEqual(rotatedRes.variants.map((v) => v.width), [480]);
+    const variantMeta = await sharp(
+      path.join(stagingDir, ...rotatedRes.variants[0].relPath.split('/')),
+    ).metadata();
+    assert.equal(variantMeta.width, 480);
+    assert.equal(variantMeta.height, 800);
+
+    // SVG passthrough intact
+    const svgRes = await processor.processImage({ buffer: svgBuf, filename: 'diagram.svg' });
+    assert.equal(svgRes.kind, 'svg');
+    assert.deepEqual(svgRes.variants, []);
+    assert.deepEqual(readFileSync(path.join(stagingDir, ...svgRes.originalRelPath.split('/'))), svgBuf);
+
+    // Animated GIF passthrough intact (no raster distortion)
+    const gifRes = await processor.processImage({ buffer: animGifBuf, filename: 'spinner.gif' });
+    assert.equal(gifRes.kind, 'animated');
+    assert.deepEqual(gifRes.variants, []);
+    assert.deepEqual(readFileSync(path.join(stagingDir, ...gifRes.originalRelPath.split('/'))), animGifBuf);
+  });
+});
+
+test('AssetPipeline rewrites CSS url()/@import recursively and rejects broken links, external runtime deps, leaked localhost, wp-admin, and wp-json', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig({ version: 1, title: 'Asset Test' }, { projectRoot: dir });
+    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+
+    // Local mock HTTP server mimicking Playground static theme CSS + font asset
+    const fontBytes = Buffer.from('FAKE-WOFF2-FONT');
+    const server = http.createServer((req, res) => {
+      if (req.url === '/wp-content/themes/test/style.css') {
+        res.writeHead(200, { 'Content-Type': 'text/css' });
+        res.end('@import "./extra.css"; body { background: url("../fonts/inter.woff2"); }');
+        return;
+      }
+      if (req.url === '/wp-content/themes/test/extra.css') {
+        res.writeHead(200, { 'Content-Type': 'text/css' });
+        res.end('.ok { color: #12161f; }');
+        return;
+      }
+      if (req.url === '/wp-content/themes/fonts/inter.woff2') {
+        res.writeHead(200, { 'Content-Type': 'font/woff2' });
+        res.end(fontBytes);
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      const docs = [
+        { key: 'pages/index', relPath: 'pages/index.md', route: '/', absPath: path.join(dir, 'docs', 'pages', 'index.md') },
+        { key: 'pages/guide', relPath: 'pages/guide.md', route: '/guide/', absPath: path.join(dir, 'docs', 'pages', 'guide.md') },
+      ];
+      const allDocs = [
+        ...docs,
+        { key: 'pages/secret-draft', relPath: 'pages/secret-draft.md', route: '/secret-draft/', absPath: path.join(dir, 'docs', 'pages', 'secret-draft.md') },
+      ];
+
+      function makePipeline() {
+        const imageProcessor = new ResponsiveImageProcessor({ stagingDir });
+        return new AssetPipeline({
+          config,
+          stagingDir,
+          playgroundOrigin: origin,
+          documents: docs,
+          allDocuments: allDocs,
+          imageProcessor,
+        });
+      }
+
+      // 1. Valid page with recursive CSS + external hyperlink + internal .md link
+      const validHtml = `<!doctype html><html><head><link rel="stylesheet" href="${origin}/wp-content/themes/test/style.css"></head><body><a href="guide.md#top">Guide</a><a href="https://example.org/docs">External</a></body></html>`;
+      const ast = parse5.parse(validHtml);
+      const pipeline = makePipeline();
+      await pipeline.rewriteDocument(ast, { doc: docs[0], fromOutputRelPath: 'index.html' });
+      const outHtml = parse5.serialize(ast);
+      pipeline.validateFinalPage(ast, outHtml, { doc: docs[0] });
+
+      assert.match(outHtml, /href="guide\/#top"/);
+      assert.match(outHtml, /href="https:\/\/example\.org\/docs"/);
+      const cssMatch = outHtml.match(/href="(assets\/style-[a-f0-9]+\.css)"/);
+      assert.ok(cssMatch, 'stylesheet should be emitted as content-addressed asset');
+      const cssOut = readFileSync(path.join(stagingDir, cssMatch[1]), 'utf8');
+      assert.match(cssOut, /@import "extra-[a-f0-9]+\.css"/);
+      assert.match(cssOut, /url\("inter-[a-f0-9]+\.woff2"\)/);
+
+      // 2. Broken internal link fails with source file + target
+      const badCases = [
+        { html: '<a href="missing.md">Broken</a>', pattern: /missing\.md/ },
+        { html: '<a href="secret-draft.md">Draft</a>', pattern: /draft/i },
+        { html: '<a href="http://127.0.0.1:9999/leaked">Leaked</a>', pattern: /Leaked local session URL/i },
+        { html: '<a href="/wp-admin/edit.php">Admin</a>', pattern: /backend endpoint/i },
+        { html: '<a href="/wp-json/wp/v2/pages">API</a>', pattern: /backend endpoint/i },
+        { html: '<a href="/wp-login.php">Login</a>', pattern: /backend endpoint/i },
+        { html: '<a href="/xmlrpc.php">XMLRPC</a>', pattern: /backend endpoint/i },
+        { html: '<script src="https://cdn.example.com/app.js"></script>', pattern: /External runtime dependency/i },
+        { html: '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">', pattern: /External runtime dependency/i },
+        { html: '<img src="https://cdn.example.com/photo.png" alt="x">', pattern: /External runtime dependency/i },
+        { html: '<div id="wpadminbar">Admin Bar</div>', pattern: /admin chrome/i },
+      ];
+
+      for (const bad of badCases) {
+        const badAst = parse5.parse(`<!doctype html><html><body>${bad.html}</body></html>`);
+        const p = makePipeline();
+        await assert.rejects(
+          async () => {
+            await p.rewriteDocument(badAst, { doc: docs[0], fromOutputRelPath: 'index.html' });
+            p.validateFinalPage(badAst, parse5.serialize(badAst), { doc: docs[0] });
+          },
+          (err) => err instanceof BuildError && err.path === 'pages/index.md' && bad.pattern.test(err.message),
+          `Expected BuildError matching ${bad.pattern} for ${bad.html}`,
+        );
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+test('staging validation blocks .md, llms.txt, llms-full.txt, .gutendocs/, secrets, and symlinks; failed rebuild rolls back atomically', async () => {
+  await withTempDir(async (dir) => {
+    const outputDir = path.join(dir, 'dist');
+    mkdirSync(outputDir, { recursive: true });
+    writeFileSync(path.join(outputDir, 'index.html'), '<h1>Previous Good Build</h1>', 'utf8');
+
+    // Forbidden file checks
+    for (const forbiddenRel of [
+      'docs/index.md',
+      'llms.txt',
+      'llms-full.txt',
+      '.gutendocs/build-manifest.json',
+      '.env',
+      'keys/server.key',
+    ]) {
+      const badStage = createStagingDirectory(outputDir);
+      try {
+        const abs = path.join(badStage, ...forbiddenRel.split('/'));
+        mkdirSync(path.dirname(abs), { recursive: true });
+        writeFileSync(abs, 'forbidden', 'utf8');
+        assert.throws(() => validateStagingTree(badStage), BuildError, `Should reject ${forbiddenRel}`);
+      } finally {
+        rmSync(badStage, { recursive: true, force: true });
+      }
+    }
+
+    // Symlink check
+    const symStage = createStagingDirectory(outputDir);
+    try {
+      writeFileSync(path.join(symStage, 'index.html'), '<h1>OK</h1>');
+      symlinkSync(path.join(symStage, 'index.html'), path.join(symStage, 'link.html'));
+      assert.throws(() => validateStagingTree(symStage), BuildError);
+    } finally {
+      rmSync(symStage, { recursive: true, force: true });
+    }
+
+    // Atomic rollback on swap failure leaves previous dist/ completely intact
+    const goodStage = createStagingDirectory(outputDir);
+    writeFileSync(path.join(goodStage, 'index.html'), '<h1>New Build</h1>', 'utf8');
+
+    await assert.rejects(
+      () =>
+        atomicSwapWithManifest({
+          projectRoot: dir,
+          outputDir,
+          stagingDir: goodStage,
+          wordpressVersion: '6.9.1',
+          preview: false,
+          afterSwapHook: () => {
+            throw new Error('Simulated disk failure after swap');
+          },
+        }),
+      /Simulated disk failure/,
+    );
+
+    assert.equal(readFileSync(path.join(outputDir, 'index.html'), 'utf8'), '<h1>Previous Good Build</h1>');
+    assert.equal(existsSync(goodStage), false, 'failed staging directory must be cleaned up');
+
+    // Successful swap writes manifest verified by GD-10 verifyBuildManifest()
+    const okStage = createStagingDirectory(outputDir);
+    writeFileSync(path.join(okStage, 'index.html'), '<h1>Fresh Build</h1>', 'utf8');
+    const manifest = await atomicSwapWithManifest({
+      projectRoot: dir,
+      outputDir,
+      stagingDir: okStage,
+      wordpressVersion: '6.9.1',
+      preview: false,
+    });
+    assert.equal(manifest.version, 1);
+    assert.equal(manifest.preview, false);
+    assert.equal(readFileSync(path.join(outputDir, 'index.html'), 'utf8'), '<h1>Fresh Build</h1>');
+
+    const verified = await verifyBuildManifest({ projectRoot: dir, outputDir });
+    assert.equal(verified.files.length, 1);
+    assert.equal(verified.files[0].path, 'index.html');
+  });
+});
+
+test('Pagefind indexes data-pagefind-body article content and ignores data-pagefind-ignore chrome', async () => {
+  await withTempDir(async (dir) => {
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(path.join(stagingDir, 'guide'), { recursive: true });
+
+    const pageHtml = renderThemeTemplate('page', {
+      siteTitle: 'Search Docs',
+      title: 'Installation',
+      contentHtml: '<p>Unique article term: zephyr-quasar-42.</p>',
+    });
+    const ast = parse5.parse(pageHtml);
+    applySlotsAndPagefind(ast, {
+      slots: {
+        sidebar: '<ul><li><a href="../">Sidebar Chrome Token: hidden-nav-99</a></li></ul>',
+        toc: '<p class="gd-toc-title">On this page</p><ol><li><a href="#a">hidden-toc-88</a></li></ol>',
+        'prev-next': '<a rel="prev" href="../">hidden-prev-77</a>',
+        search: renderSearchSlotHtml(),
+      },
+      indexable: true,
+    });
+
+    writeFileSync(path.join(stagingDir, 'guide', 'index.html'), parse5.serialize(ast), 'utf8');
+
+    const result = await buildPagefindIndex(stagingDir);
+    assert.equal(result.indexedPages, 1);
+    assert.equal(existsSync(path.join(stagingDir, 'pagefind', 'pagefind.js')), true);
+
+    // Run real Pagefind WASM queries over local HTTP mounted under a nested subpath `/sub/docs/`
+    const server = http.createServer((req, res) => {
+      const cleanPath = (req.url || '/').split('?')[0].replace(/^\/sub\/docs\//, '');
+      const full = path.join(stagingDir, ...cleanPath.split('/'));
+      if (existsSync(full) && readFileSync(full)) {
+        res.writeHead(200);
+        res.end(readFileSync(full));
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    const subpathBase = `${origin}/sub/docs/`;
+
+    const prevLocation = globalThis.location;
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const origFetch = globalThis.fetch;
+
+    try {
+      globalThis.location = { origin, href: `${subpathBase}guide/` };
+      globalThis.window = { location: globalThis.location };
+      globalThis.document = {
+        currentScript: null,
+        querySelector: () => ({ getAttribute: () => 'en' }),
+      };
+      globalThis.fetch = (u, opts) => origFetch(new URL(u, subpathBase).href, opts);
+
+      const pfClient = await import(
+        `${path.join(stagingDir, 'pagefind', 'pagefind.js')}?run=${Date.now()}`
+      );
+      await pfClient.options({ basePath: '/sub/docs/pagefind/', baseUrl: '/sub/docs/' });
+      await pfClient.init();
+
+      const hitRes = await pfClient.search('zephyr-quasar-42');
+      assert.equal(hitRes.results.length, 1);
+      const hitData = await hitRes.results[0].data();
+      assert.equal(hitData.url, '/sub/docs/guide/');
+      assert.equal(
+        resolveSearchResultUrl(hitData.url, `${subpathBase}guide/`, '../'),
+        `${subpathBase}guide/`,
+        'subpath resolution must not double-prefix /sub/docs/',
+      );
+
+      // Chrome tokens inside sidebar, ToC, and prev-next must NOT be indexed
+      for (const ignoredToken of ['hidden-nav-99', 'hidden-toc-88', 'hidden-prev-77']) {
+        const missRes = await pfClient.search(ignoredToken);
+        assert.equal(missRes.results.length, 0, `Pagefind must ignore chrome token ${ignoredToken}`);
+      }
+
+      await pfClient.destroy?.();
+    } finally {
+      globalThis.fetch = origFetch;
+      globalThis.location = prevLocation;
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+test('runBuild fails cleanly on unexpected HTTP redirects, non-2xx responses, and empty published docs', async () => {
+  await withTempDir(async (dir) => {
+    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+    writeFileSync(path.join(dir, 'docs', 'pages', 'draft-only.md'), '---\ntitle: Draft\nstatus: draft\n---\n\nWIP.\n');
+    const cfg = validateConfig({ version: 1, title: 'Status Test' }, { projectRoot: dir });
+
+    // Zero published docs fails fast before spawning Playground
+    await assert.rejects(
+      () => runBuild({ config: cfg, includeDrafts: false, stdout: null }),
+      (err) => err instanceof BuildError && /No published documents/i.test(err.message),
+    );
+
+    writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHello.\n');
+    writeFileSync(path.join(dir, 'docs', 'pages', 'about.md'), '---\ntitle: About\n---\n\nAbout.\n');
+
+    let mode = 'redirect';
+    const server = http.createServer((req, res) => {
+      if (req.url === '/') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<!doctype html><html><body><article><h1>Home</h1></article></body></html>');
+        return;
+      }
+      if (mode === 'redirect') {
+        res.writeHead(301, { Location: '/moved/' });
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not Found');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const mockSession = async () => ({
+      mode: 'build',
+      loginSecret: null,
+      playgroundOrigin: origin,
+      wordpressVersion: '6.9.1',
+      stop: async () => {},
+    });
+
+    try {
+      await assert.rejects(
+        () => runBuild({ config: cfg, startSession: mockSession, stdout: null }),
+        (err) => err instanceof BuildError && err.stage === 'render' && /Unexpected redirect/i.test(err.message) && err.target === '/about/',
+      );
+
+      mode = 'not-found';
+      await assert.rejects(
+        () => runBuild({ config: cfg, startSession: mockSession, stdout: null }),
+        (err) => err instanceof BuildError && err.stage === 'render' && /HTTP 404/i.test(err.message) && err.target === '/about/',
+      );
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+test('client search script parses cleanly, wires Cmd/Ctrl+K + Escape + focus return, and APNG detector identifies acTL chunks', () => {
+  const source = buildClientScriptSource();
+  assert.doesNotThrow(() => new vm.Script(source));
+  assert.match(source, /metaKey \|\| event\.ctrlKey/);
+  assert.match(source, /event\.key === 'Escape'/);
+  assert.match(source, /restoreFocus/);
+  assert.match(source, /pagefind\/pagefind\.js/);
+
+  // Minimal PNG header + acTL chunk before IDAT -> true; regular PNG header + IDAT -> false
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.concat([Buffer.from([0, 0, 0, 0]), Buffer.from('IHDR'), Buffer.from([0, 0, 0, 0])]);
+  const actl = Buffer.concat([Buffer.from([0, 0, 0, 0]), Buffer.from('acTL'), Buffer.from([0, 0, 0, 0])]);
+  const idat = Buffer.concat([Buffer.from([0, 0, 0, 0]), Buffer.from('IDAT'), Buffer.from([0, 0, 0, 0])]);
+  assert.equal(isApngBuffer(Buffer.concat([pngSig, ihdr, actl, idat])), true);
+  assert.equal(isApngBuffer(Buffer.concat([pngSig, ihdr, idat])), false);
+});
+
+test('stripWordPressCoreNoise removes dynamic WP head/emoji/speculationrules/dns-prefetch noise while preserving user markup', () => {
+  const origin = 'http://127.0.0.1:43210';
+  const html = [
+    '<!doctype html><html><head>',
+    `<link rel="https://api.w.org/" href="${origin}/wp-json/">`,
+    `<link rel="EditURI" href="${origin}/xmlrpc.php?rsd">`,
+    '<link rel="dns-prefetch" href="//s.w.org">',
+    '<link rel="dns-prefetch" href="//127.0.0.1">',
+    `<link rel="canonical" href="${origin}/guide/">`,
+    `<style id="wp-block-paragraph-inline-css">p{margin:0}/*# sourceURL=${origin}/wp-includes/blocks/paragraph/style.min.css */</style>`,
+    '</head><body>',
+    '<article><p>Keep user content</p></article>',
+    '<script type="speculationrules">{"prefetch":[]}</script>',
+    '<script id="wp-emoji-settings" type="application/json">{}</script>',
+    '</body></html>',
+  ].join('');
+  const ast = parse5.parse(html);
+  stripWordPressCoreNoise(ast, origin);
+  const out = parse5.serialize(ast);
+  assert.doesNotMatch(out, /wp-json|xmlrpc|s\.w\.org|127\.0\.0\.1|speculationrules|wp-emoji-settings/);
+  assert.match(out, /Keep user content/);
+});
+
+test('AssetPipeline blocks symlink escapes, dotfiles/secrets, uppercase inline URL(), protocol-relative loopback, supports minified @import, allows external /wp-json/ links, and caches shared fetches', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig({ version: 1, title: 'Security Test' }, { projectRoot: dir });
+    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+
+    // Create outside secret file + symlink inside docs/pages/ pointing outside + dotfile/forbidden files inside docs/
+    const outsideSecret = path.join(dir, 'outside-secret.txt');
+    writeFileSync(outsideSecret, 'TOP_SECRET', 'utf8');
+    symlinkSync(outsideSecret, path.join(dir, 'docs', 'pages', 'leak.txt'));
+    writeFileSync(path.join(dir, 'docs', 'pages', '.env'), 'SECRET=1', 'utf8');
+    writeFileSync(path.join(dir, 'docs', 'pages', 'llms.txt'), 'forbidden', 'utf8');
+    writeFileSync(path.join(dir, 'docs', 'pages', 'private.key'), 'KEY', 'utf8');
+
+    let styleFetches = 0;
+    const server = http.createServer((req, res) => {
+      if (req.url === '/wp-content/themes/test/min.css') {
+        styleFetches += 1;
+        res.writeHead(200, { 'Content-Type': 'text/css' });
+        res.end('@import"extra.css";body{color:#000}');
+        return;
+      }
+      if (req.url === '/wp-content/themes/test/extra.css') {
+        res.writeHead(200, { 'Content-Type': 'text/css' });
+        res.end('.x{display:block}');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      const docs = [
+        { key: 'pages/index', relPath: 'pages/index.md', route: '/', absPath: path.join(dir, 'docs', 'pages', 'index.md') },
+        { key: 'pages/two', relPath: 'pages/two.md', route: '/two/', absPath: path.join(dir, 'docs', 'pages', 'two.md') },
+      ];
+      const imageProcessor = new ResponsiveImageProcessor({ stagingDir });
+      const pipeline = new AssetPipeline({
+        config,
+        stagingDir,
+        playgroundOrigin: origin,
+        documents: docs,
+        imageProcessor,
+      });
+
+      // 1. Minified @import"extra.css", external link containing /wp-json/, and cross-page fetch caching
+      for (const [doc, outRel] of [[docs[0], 'index.html'], [docs[1], 'two/index.html']]) {
+        const html = `<!doctype html><html><head><link rel="stylesheet" href="${origin}/wp-content/themes/test/min.css"></head><body><a href="https://developer.wordpress.org/wp-json/reference/">WP REST Docs</a></body></html>`;
+        const ast = parse5.parse(html);
+        await pipeline.rewriteDocument(ast, { doc, fromOutputRelPath: outRel });
+        const serialized = parse5.serialize(ast);
+        pipeline.validateFinalPage(ast, serialized, { doc });
+        assert.match(serialized, /href="https:\/\/developer\.wordpress\.org\/wp-json\/reference\/"/);
+      }
+      assert.equal(styleFetches, 1, 'shared stylesheet must be fetched only once across multiple pages');
+
+      // 2. Security rejections
+      const blockedCases = [
+        { html: '<a href="leak.txt">Symlink</a>', pattern: /Symbolic link/i },
+        { html: '<a href=".env">Dotenv</a>', pattern: /Forbidden static asset/i },
+        { html: '<a href="llms.txt">LLMs</a>', pattern: /Forbidden static asset/i },
+        { html: '<a href="private.key">Key</a>', pattern: /Forbidden static asset/i },
+        { html: '<div style="background: URL(\'https://cdn.example.com/bg.png\')">BG</div>', pattern: /External runtime dependency/i },
+        { html: '<a href="//127.0.0.1:8080/leak">Proto-rel loopback</a>', pattern: /Leaked local session URL/i },
+        { html: '<a href="//localhost/leak">Proto-rel localhost</a>', pattern: /Leaked local session URL/i },
+        { html: '<a href="https://example.com/?gutendocs_gateway_session=secret">Token leak</a>', pattern: /session token/i },
+      ];
+
+      for (const item of blockedCases) {
+        const ast = parse5.parse(`<!doctype html><html><body>${item.html}</body></html>`);
+        await assert.rejects(
+          async () => {
+            await pipeline.rewriteDocument(ast, { doc: docs[0], fromOutputRelPath: 'index.html' });
+            pipeline.validateFinalPage(ast, parse5.serialize(ast), { doc: docs[0] });
+          },
+          (err) => err instanceof BuildError && item.pattern.test(err.message),
+          `Expected BuildError matching ${item.pattern} for ${item.html}`,
+        );
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+test('read-only DocumentStore.initialize() never runs journal recovery or mutates docs/', async () => {
+  await withTempDir(async (dir) => {
+    const cfg = validateConfig({ version: 1, title: 'ReadOnly Test' }, { projectRoot: dir });
+    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+    mkdirSync(path.join(dir, '.gutendocs', 'journal'), { recursive: true });
+
+    const oldFile = path.join(dir, 'docs', 'pages', 'old.md');
+    const newFile = path.join(dir, 'docs', 'pages', 'new.md');
+    const bytes = Buffer.from('---\ntitle: Same\n---\n\nBody.\n');
+    writeFileSync(oldFile, bytes);
+    writeFileSync(newFile, bytes);
+    const journalPath = path.join(dir, '.gutendocs', 'journal', 'rename-pending.json');
+    writeFileSync(
+      journalPath,
+      JSON.stringify({
+        op: 'rename',
+        oldPath: oldFile,
+        newPath: newFile,
+        oldHash: sha256Hex(bytes),
+        newHash: sha256Hex(bytes),
+      }),
+    );
+
+    const store = new DocumentStore({
+      config: cfg,
+      contentAdapter: fallbackContentAdapter,
+      readOnly: true,
+    });
+    store.initialize();
+
+    assert.equal(existsSync(oldFile), true, 'read-only build must never unlink files in docs/');
+    assert.equal(existsSync(newFile), true);
+    assert.equal(existsSync(journalPath), true, 'read-only build must leave pending journals untouched');
+  });
+});
+
+test('atomicSwapWithManifest rejects dangling symlink at outputDir', async () => {
+  await withTempDir(async (dir) => {
+    const outputDir = path.join(dir, 'dist');
+    symlinkSync(path.join(dir, 'nonexistent-target'), outputDir);
+    const stagingDir = createStagingDirectory(outputDir);
+    writeFileSync(path.join(stagingDir, 'index.html'), '<h1>Hi</h1>');
+
+    await assert.rejects(
+      () =>
+        atomicSwapWithManifest({
+          projectRoot: dir,
+          outputDir,
+          stagingDir,
+          wordpressVersion: '6.9.1',
+          preview: false,
+        }),
+      (err) => err instanceof BuildError && /not a regular directory/i.test(err.message),
+    );
+    assert.equal(existsSync(stagingDir), false);
+  });
+});
+
+test('client search script runtime blocks DOM-XSS/javascript: URLs, supports Cmd/Ctrl+K + Escape + focus return, and retries after load failure', async () => {
+  const baseHref = 'https://example.com/sub/docs/guide/install/';
+  assert.equal(resolveSearchResultUrl('javascript:alert(1)', baseHref, '../../'), 'https://example.com/sub/docs/');
+  assert.equal(resolveSearchResultUrl('data:text/html,<script>', baseHref, '../../'), 'https://example.com/sub/docs/');
+  assert.equal(resolveSearchResultUrl('https://evil.example/phish', baseHref, '../../'), 'https://example.com/sub/docs/');
+  assert.equal(resolveSearchResultUrl('//evil.example/phish', baseHref, '../../'), 'https://example.com/sub/docs/');
+  assert.equal(resolveSearchResultUrl('/../outside/', baseHref, '../../'), 'https://example.com/sub/docs/');
+
+  // Execute buildClientScriptSource() in a sandboxed VM with a minimal DOM mock
+  function createMockEl(tag, attrs = {}) {
+    const listeners = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      attrs: { ...attrs },
+      children: [],
+      className: attrs.class || '',
+      value: '',
+      open: false,
+      focused: false,
+      _textContent: '',
+      get textContent() {
+        return this._textContent;
+      },
+      set textContent(v) {
+        this._textContent = String(v);
+        this.children = [];
+      },
+      set innerHTML(_v) {
+        throw new Error('innerHTML must NEVER be used in client search script');
+      },
+      getAttribute(k) {
+        return this.attrs[k] ?? null;
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = String(v);
+      },
+      removeAttribute(k) {
+        delete this.attrs[k];
+      },
+      hasAttribute(k) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, k);
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, event = {}) {
+        const ev = { preventDefault() {}, ...event };
+        for (const fn of listeners.get(type) ?? []) fn(ev);
+      },
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      focus() {
+        this.focused = true;
+        mockDoc.activeElement = this;
+      },
+      select() {},
+      querySelector(sel) {
+        if (sel === 'kbd') return kbdEl;
+        if (sel === '.gd-search-input') return inputEl;
+        if (sel === '.gd-search-results') return resultsEl;
+        return null;
+      },
+      showModal() {
+        this.open = true;
+      },
+      close() {
+        this.open = false;
+        this.dispatch('close');
+      },
+    };
+    return el;
+  }
+
+  const prevFocusedBtn = createMockEl('button');
+  const kbdEl = createMockEl('kbd');
+  const triggerEl = createMockEl('button');
+  const inputEl = createMockEl('input');
+  const resultsEl = createMockEl('div');
+  const dialogEl = createMockEl('dialog');
+  const docListeners = new Map();
+
+  const mockDoc = {
+    currentScript: { getAttribute: (k) => (k === 'data-gutendocs-root' ? '../../' : null) },
+    activeElement: prevFocusedBtn,
+    querySelector(sel) {
+      if (sel === '[data-gutendocs-search-trigger]') return triggerEl;
+      if (sel === '[data-gutendocs-search-modal]') return dialogEl;
+      return null;
+    },
+    getElementById() {
+      return null;
+    },
+    createElement(tag) {
+      return createMockEl(tag);
+    },
+    createTextNode(text) {
+      return { nodeName: '#text', textContent: String(text) };
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    dispatch(type, event = {}) {
+      const ev = { preventDefault() {}, ...event };
+      for (const fn of docListeners.get(type) ?? []) fn(ev);
+    },
+  };
+
+  let importAttempts = 0;
+  const mockPagefindModule = {
+    async options() {},
+    async init() {},
+    async debouncedSearch() {
+      return {
+        results: [
+          {
+            async data() {
+              return {
+                url: '/sub/docs/guide/config/',
+                meta: { title: 'Config' },
+                excerpt: 'Safe <mark>term</mark> and <img src=x onerror=alert(1)> tail',
+              };
+            },
+          },
+          {
+            async data() {
+              return {
+                url: 'javascript:alert(1)',
+                meta: { title: 'Evil' },
+                excerpt: '<script>evil()</script>clean <mark>hit</mark>',
+              };
+            },
+          },
+        ],
+      };
+    },
+  };
+
+  // Replace dynamic `import(entryUrl)` with a mock hook for VM testing
+  const testableSource = buildClientScriptSource().replace(
+    'import(entryUrl)',
+    '__mockImport(entryUrl)',
+  );
+
+  const context = vm.createContext({
+    URL,
+    navigator: { platform: 'Linux' },
+    window: { location: { href: baseHref } },
+    document: mockDoc,
+    __mockImport: async () => {
+      importAttempts += 1;
+      if (importAttempts === 1) {
+        throw new Error('Transient network error');
+      }
+      return mockPagefindModule;
+    },
+  });
+
+  vm.runInContext(testableSource, context);
+  assert.equal(kbdEl.textContent, 'Ctrl K');
+
+  // 1. Ctrl+K opens dialog, focuses input, and triggers lazy load (attempt 1 fails transiently)
+  mockDoc.dispatch('keydown', { ctrlKey: true, key: 'k' });
+  assert.equal(dialogEl.open, true);
+  assert.equal(mockDoc.activeElement, inputEl);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(importAttempts, 1);
+
+  // 2. Typing retries Pagefind load cleanly (attempt 2 succeeds) and renders safe DOM-only nodes
+  inputEl.value = 'term';
+  inputEl.dispatch('input');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(importAttempts, 2);
+  assert.equal(resultsEl.children.length, 2);
+
+  const firstLink = resultsEl.children[0];
+  assert.equal(firstLink.href, 'https://example.com/sub/docs/guide/config/');
+  const excerptChildren = firstLink.children[1].children;
+  assert.ok(excerptChildren.some((c) => c.tagName === 'MARK' && c.textContent === 'term'));
+  assert.equal(
+    excerptChildren.some((c) => c.tagName === 'IMG' || c.tagName === 'SCRIPT'),
+    false,
+    'excerpt must allow ONLY text and <mark> nodes',
+  );
+
+  const secondLink = resultsEl.children[1];
+  assert.equal(
+    secondLink.href,
+    'https://example.com/sub/docs/',
+    'javascript: search result URL must fall back safely to site root',
+  );
+
+  // 3. Escape closes dialog and restores focus to prevFocusedBtn
+  mockDoc.dispatch('keydown', { key: 'Escape' });
+  assert.equal(dialogEl.open, false);
+  assert.equal(mockDoc.activeElement, prevFocusedBtn);
+});

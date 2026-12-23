@@ -14,11 +14,12 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { buildPostContent, discoverBlocks as discoverBlockRegistry } from '../blocks/index.js';
 import { getContentTypes } from '../config/index.js';
 import { DocumentStore } from './documents.js';
 import { loadContentAdapter } from './fallback-content.js';
 import { FileIpcServer, IPC_PROTOCOL_VERSION } from './ipc.js';
-import { discoverBlocks, discoverPlugins, discoverThemes } from './plugins.js';
+import { discoverPlugins, discoverThemes } from './plugins.js';
 import { resolveWordPressVersion } from './wp-version.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -293,16 +294,33 @@ export async function startPlaygroundSession({
     bundledThemeDir,
     selectedTheme: config.theme,
   });
-  const blocks = discoverBlocks({
-    bundledBlocksDir,
-    projectBlocksDir: config.paths.blocks,
+  const blockRegistry = discoverBlockRegistry({
+    blocks: config.paths.blocks,
   });
+  const usedBlockSlugs = new Set();
+  const blocks = [];
+  for (const plugin of blockRegistry.blocks.values()) {
+    const baseSlug = path.basename(plugin.directory);
+    const stagedSlug = usedBlockSlugs.has(baseSlug) ? plugin.name.replace('/', '--') : baseSlug;
+    usedBlockSlugs.add(stagedSlug);
+    blocks.push({
+      slug: stagedSlug,
+      name: plugin.name,
+      dirPath: plugin.directory,
+      blockJson: plugin.metadata,
+    });
+  }
+  const parseOptions = {
+    directives: blockRegistry.directives,
+    fencedCode: blockRegistry.fencedCode,
+  };
 
   const store = new DocumentStore({
     config,
     contentAdapter,
     includeDrafts,
     readOnly: mode !== 'edit',
+    parseOptions,
   });
   store.initialize();
 
@@ -416,11 +434,12 @@ export async function startPlaygroundSession({
       protocolVersion: IPC_PROTOCOL_VERSION,
       sessionId,
       mode,
+      includeDrafts: Boolean(includeDrafts),
       title: config.title,
       theme: themeDiscovery.activeTheme.slug,
       wordpressVersion: wpVersionInfo.resolved,
       ipcDir: '/gutendocs-ipc',
-      blocksDir: '/wordpress/wp-content/gutendocs-blocks',
+      blocksDir: '/wordpress/wp-content/mu-plugins/gutendocs-blocks',
       mediaBasePath: '/wp-content/gutendocs-media',
       contentTypes: contentTypes.map((ct) => ({
         folder: ct.folder,
@@ -450,7 +469,10 @@ export async function startPlaygroundSession({
         parentKey: doc.parentKey,
         baseHash: doc.baseHash,
         metadata: doc.metadata,
-        postContent: doc.postContent,
+        postContent:
+          mode === 'build' && doc.parsedDocument?.tree
+            ? buildPostContent(doc.parsedDocument)
+            : doc.postContent,
       })),
     };
     if (mode === 'edit' && loginSecret && proxySecret) {
@@ -567,7 +589,7 @@ export async function startPlaygroundSession({
       '/gutendocs-ipc',
       '--mount-dir',
       stagedBlocksDir,
-      '/wordpress/wp-content/gutendocs-blocks',
+      '/wordpress/wp-content/mu-plugins/gutendocs-blocks',
       '--mount-dir',
       stagedMediaDir,
       '/wordpress/wp-content/gutendocs-media',

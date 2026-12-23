@@ -120,6 +120,33 @@ function gutendocs_folder_for_post_type( string $post_type ): ?string {
 }
 
 /**
+ * Normalize a canonical Gutendocs route to start and end with `/` (or `/` for root).
+ */
+function gutendocs_normalize_route( string $route ): string {
+	$trimmed = trim( str_replace( '\\', '/', $route ), '/' );
+	return '' === $trimmed ? '/' : '/' . $trimmed . '/';
+}
+
+/**
+ * Resolve a managed post's canonical Gutendocs permalink when `_gutendocs_route` meta is set.
+ *
+ * @param string      $permalink Default WordPress permalink.
+ * @param int|WP_Post $post      Post object or ID.
+ * @return string
+ */
+function gutendocs_filter_canonical_permalink( string $permalink, $post ): string {
+	$post_id = $post instanceof WP_Post ? (int) $post->ID : (int) $post;
+	if ( $post_id <= 0 ) {
+		return $permalink;
+	}
+	$route = get_post_meta( $post_id, '_gutendocs_route', true );
+	if ( ! is_string( $route ) || '' === $route ) {
+		return $permalink;
+	}
+	return home_url( gutendocs_normalize_route( $route ) );
+}
+
+/**
  * Write bootstrap status atomically to `/gutendocs-ipc/bootstrap-status.json`.
  *
  * @param array<string, mixed> $status Status payload.
@@ -290,15 +317,19 @@ function gutendocs_bootstrap_import(): void {
 		}
 
 		// 5. Import documents parents-first with deterministic post IDs
-		$documents    = (array) ( $config['documents'] ?? array() );
-		$key_to_id    = array();
-		$home_post_id = 0;
+		$documents       = (array) ( $config['documents'] ?? array() );
+		$key_to_id       = array();
+		$route_to_post   = array();
+		$home_post_id    = 0;
+		$is_build_mode   = 'build' === gutendocs_bridge_mode();
+		$publish_drafts  = $is_build_mode && ! empty( $config['includeDrafts'] );
 
 		foreach ( $documents as $doc ) {
 			$key        = (string) $doc['key'];
 			$wp_type    = (string) $doc['wpType'];
 			$post_id    = (int) $doc['postId'];
 			$slug       = (string) $doc['slug'];
+			$route      = gutendocs_normalize_route( (string) ( $doc['route'] ?? '/' ) );
 			$metadata   = isset( $doc['metadata'] ) && is_array( $doc['metadata'] ) ? $doc['metadata'] : array();
 			$parent_key = isset( $doc['parentKey'] ) && is_string( $doc['parentKey'] ) ? $doc['parentKey'] : null;
 
@@ -307,8 +338,11 @@ function gutendocs_bootstrap_import(): void {
 				$post_parent = (int) $key_to_id[ $parent_key ];
 			}
 
-			$post_title   = isset( $metadata['title'] ) ? (string) $metadata['title'] : $slug;
-			$post_status  = isset( $metadata['status'] ) && 'draft' === $metadata['status'] ? 'draft' : 'publish';
+			$post_title    = isset( $metadata['title'] ) ? (string) $metadata['title'] : $slug;
+			$source_status = isset( $metadata['status'] ) && 'draft' === $metadata['status'] ? 'draft' : 'publish';
+			// In read-only ephemeral build mode with explicit --include-drafts, import preview drafts
+			// as published so anonymous HTTP requests render them cleanly while preserving source metadata.
+			$post_status  = $publish_drafts ? 'publish' : $source_status;
 			$menu_order   = isset( $metadata['order'] ) ? (int) $metadata['order'] : 0;
 			$post_content = isset( $doc['postContent'] ) ? (string) $doc['postContent'] : '';
 
@@ -376,6 +410,9 @@ function gutendocs_bootstrap_import(): void {
 
 			$base_hash = (string) ( $doc['baseHash'] ?? '' );
 			update_post_meta( $inserted_id, '_gutendocs_key', $key );
+			if ( $is_build_mode ) {
+				update_post_meta( $inserted_id, '_gutendocs_route', $route );
+			}
 			update_post_meta( $inserted_id, '_gutendocs_base_hash', $base_hash );
 			update_post_meta( $inserted_id, '_gutendocs_metadata', wp_json_encode( $metadata ) );
 			update_post_meta(
@@ -396,9 +433,19 @@ function gutendocs_bootstrap_import(): void {
 			);
 
 			$key_to_id[ $key ] = $inserted_id;
+			if ( $is_build_mode ) {
+				$route_to_post[ $route ] = array(
+					'id'   => (int) $inserted_id,
+					'type' => $wp_type,
+				);
+			}
 			if ( 'pages/index' === $key ) {
 				$home_post_id = $inserted_id;
 			}
+		}
+
+		if ( $is_build_mode ) {
+			update_option( 'gutendocs_route_map', $route_to_post, false );
 		}
 
 		// 6. Configure static front page for pages/index
