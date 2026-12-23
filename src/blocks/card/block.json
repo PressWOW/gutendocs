@@ -17,6 +17,7 @@
   ],
   "supports": {
     "html": false,
+    "reusable": false,
     "customClassName": false
   },
   "editorScript": "file:./editor.js",

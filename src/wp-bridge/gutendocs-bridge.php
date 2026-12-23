@@ -14,7 +14,32 @@ defined( 'ABSPATH' ) || exit;
 
 define( 'GUTENDOCS_BRIDGE_DIR', __DIR__ );
 define( 'GUTENDOCS_BRIDGE_URL', WPMU_PLUGIN_URL . '/gutendocs-bridge' );
-define( 'GUTENDOCS_IPC_CONFIG_PATH', '/gutendocs-ipc/bridge-config.json' );
+if ( ! defined( 'GUTENDOCS_IPC_CONFIG_PATH' ) ) {
+	define( 'GUTENDOCS_IPC_CONFIG_PATH', '/gutendocs-ipc/bridge-config.json' );
+}
+
+/**
+ * Return an origin-safe URL for a bridge asset, resolved dynamically at call time so
+ * forwarded local and network gateway origins are always respected.
+ *
+ * @param string $path Optional relative path inside the bridge directory.
+ * @return string
+ */
+function gutendocs_bridge_url( string $path = '' ): string {
+	$trimmed = ltrim( $path, '/' );
+	if ( defined( 'WPMU_PLUGIN_URL' ) ) {
+		$base = rtrim( (string) WPMU_PLUGIN_URL, '/' ) . '/gutendocs-bridge';
+	} elseif ( function_exists( 'content_url' ) ) {
+		$base = rtrim( (string) content_url( 'mu-plugins/gutendocs-bridge' ), '/' );
+	} else {
+		$base = '/wp-content/mu-plugins/gutendocs-bridge';
+	}
+
+	$url = '' !== $trimmed ? $base . '/' . $trimmed : $base;
+	return function_exists( 'gutendocs_rewrite_origin_url' )
+		? (string) gutendocs_rewrite_origin_url( $url )
+		: $url;
+}
 
 /**
  * Load and cache the per-run bridge configuration written by Node outside the webroot.

@@ -67,6 +67,148 @@ function gutendocs_register_content_types(): void {
 }
 
 /**
+ * Return standard WordPress script dependencies for PHP-free lightweight Gutendocs blocks.
+ *
+ * @return array<int, string>
+ */
+function gutendocs_lightweight_block_script_deps(): array {
+	return array(
+		'wp-blocks',
+		'wp-element',
+		'wp-block-editor',
+		'wp-components',
+		'wp-i18n',
+	);
+}
+
+/**
+ * Resolve an origin-safe public URL for a staged lightweight block asset file.
+ *
+ * @param string $asset_file Absolute path to the asset file inside the staged blocks directory.
+ * @param string $blocks_dir Absolute path to the staged blocks root directory.
+ * @return string
+ */
+function gutendocs_resolve_block_asset_url( string $asset_file, string $blocks_dir ): string {
+	$normalized_asset = function_exists( 'wp_normalize_path' )
+		? wp_normalize_path( $asset_file )
+		: str_replace( '\\', '/', $asset_file );
+
+	$url = '';
+	if ( function_exists( 'get_block_asset_url' ) ) {
+		$resolved = get_block_asset_url( $normalized_asset );
+		if ( is_string( $resolved ) && '' !== $resolved ) {
+			$url = $resolved;
+		}
+	}
+
+	if ( '' === $url ) {
+		$real_root       = realpath( $blocks_dir );
+		$normalized_root = rtrim(
+			str_replace( '\\', '/', false !== $real_root ? $real_root : $blocks_dir ),
+			'/'
+		);
+		$relative = 0 === strpos( $normalized_asset, $normalized_root . '/' )
+			? substr( $normalized_asset, strlen( $normalized_root ) + 1 )
+			: basename( $normalized_asset );
+
+		if ( defined( 'WPMU_PLUGIN_URL' ) ) {
+			$base = rtrim( (string) WPMU_PLUGIN_URL, '/' ) . '/gutendocs-blocks';
+		} elseif ( function_exists( 'content_url' ) ) {
+			$base = rtrim( (string) content_url( 'mu-plugins/gutendocs-blocks' ), '/' );
+		} else {
+			$base = '/wp-content/mu-plugins/gutendocs-blocks';
+		}
+		$url = '' !== $relative ? $base . '/' . ltrim( $relative, '/' ) : $base;
+	}
+
+	return function_exists( 'gutendocs_rewrite_origin_url' )
+		? (string) gutendocs_rewrite_origin_url( $url )
+		: $url;
+}
+
+/**
+ * Pre-register editorScript handles for a PHP-free lightweight block before calling
+ * register_block_type() so WordPress core reuses the registered handle with required WP
+ * editor globals and footer loading instead of registering it in <head> without deps.
+ *
+ * @param string $block_path    Absolute path to the staged block directory.
+ * @param string $blocks_dir    Absolute path to the staged blocks root directory.
+ * @param string $fallback_name Fallback block name from bridge config if missing in metadata.
+ */
+function gutendocs_preregister_lightweight_block_scripts( string $block_path, string $blocks_dir, string $fallback_name = '' ): void {
+	$metadata_file = $block_path . '/block.json';
+	if ( ! is_file( $metadata_file ) || ! is_readable( $metadata_file ) ) {
+		return;
+	}
+
+	$raw_metadata = file_get_contents( $metadata_file );
+	if ( ! is_string( $raw_metadata ) ) {
+		return;
+	}
+
+	$metadata = json_decode( $raw_metadata, true );
+	if ( ! is_array( $metadata ) ) {
+		return;
+	}
+
+	$block_name = isset( $metadata['name'] ) && is_string( $metadata['name'] ) && '' !== $metadata['name']
+		? $metadata['name']
+		: $fallback_name;
+	if ( '' === $block_name || ! isset( $metadata['editorScript'] ) ) {
+		return;
+	}
+
+	$editor_scripts = is_array( $metadata['editorScript'] )
+		? array_values( $metadata['editorScript'] )
+		: array( $metadata['editorScript'] );
+
+	$real_block_dir = realpath( $block_path );
+	$deps           = gutendocs_lightweight_block_script_deps();
+
+	foreach ( $editor_scripts as $index => $entry ) {
+		if ( ! is_string( $entry ) || 0 !== strpos( $entry, 'file:' ) ) {
+			continue;
+		}
+
+		$relative_path = function_exists( 'remove_block_asset_path_prefix' )
+			? (string) remove_block_asset_path_prefix( $entry )
+			: ltrim( (string) preg_replace( '#^file:(?:\./)?#', '', $entry ), '/' );
+		if ( '' === $relative_path ) {
+			continue;
+		}
+
+		$candidate_file = $block_path . '/' . ltrim( $relative_path, '/' );
+		$real_file      = realpath( $candidate_file );
+		if ( false === $real_file || ! is_file( $real_file ) ) {
+			continue;
+		}
+		if ( false === $real_block_dir || 0 !== strpos( $real_file, $real_block_dir . DIRECTORY_SEPARATOR ) ) {
+			continue;
+		}
+
+		// Respect a sibling .asset.php file if one exists (lightweight blocks stay PHP-free).
+		$asset_file = preg_replace( '/\.js$/i', '.asset.php', $real_file );
+		if ( is_string( $asset_file ) && $asset_file !== $real_file && is_file( $asset_file ) ) {
+			continue;
+		}
+
+		$handle = function_exists( 'generate_block_asset_handle' )
+			? generate_block_asset_handle( $block_name, 'editorScript', (int) $index )
+			: str_replace( '/', '-', $block_name ) . '-editor-script' . ( $index > 0 ? '-' . ( $index + 1 ) : '' );
+
+		if ( function_exists( 'wp_script_is' ) && wp_script_is( $handle, 'registered' ) ) {
+			continue;
+		}
+
+		$mtime      = filemtime( $real_file );
+		$version    = false !== $mtime ? (string) $mtime : '1.0.0';
+		$script_url = gutendocs_resolve_block_asset_url( $real_file, $blocks_dir );
+
+		wp_register_script( $handle, $script_url, $deps, $version, true );
+	}
+}
+
+/**
  * Register lightweight Gutendocs blocks from the staged blocks directory.
  */
 function gutendocs_register_blocks(): void {
@@ -85,6 +227,8 @@ function gutendocs_register_blocks(): void {
 		}
 		$block_path = $blocks_dir . '/' . $slug;
 		if ( is_file( $block_path . '/block.json' ) ) {
+			$fallback_name = isset( $block['name'] ) ? (string) $block['name'] : '';
+			gutendocs_preregister_lightweight_block_scripts( $block_path, $blocks_dir, $fallback_name );
 			register_block_type( $block_path );
 		}
 	}

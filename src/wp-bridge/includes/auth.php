@@ -89,10 +89,13 @@ function gutendocs_get_forwarded_origin(): ?string {
 /**
  * Rewrite an internal WordPress URL's scheme+host+port to match the validated gateway origin.
  *
- * @param string $url Original WordPress URL.
- * @return string
+ * @param mixed $url Original WordPress URL.
+ * @return mixed
  */
-function gutendocs_rewrite_origin_url( string $url ): string {
+function gutendocs_rewrite_origin_url( $url ) {
+	if ( ! is_string( $url ) || '' === $url ) {
+		return $url;
+	}
 	$origin = gutendocs_get_forwarded_origin();
 	if ( null === $origin ) {
 		return $url;
@@ -113,20 +116,39 @@ function gutendocs_rewrite_origin_url( string $url ): string {
 }
 
 /**
+ * Rewrite WordPress upload directory URLs so media requests never leak the private Playground origin.
+ *
+ * @param mixed $uploads Upload directory configuration array.
+ * @return mixed
+ */
+function gutendocs_rewrite_upload_dir( $uploads ) {
+	if ( ! is_array( $uploads ) ) {
+		return $uploads;
+	}
+	if ( isset( $uploads['url'] ) && is_string( $uploads['url'] ) ) {
+		$uploads['url'] = gutendocs_rewrite_origin_url( $uploads['url'] );
+	}
+	if ( isset( $uploads['baseurl'] ) && is_string( $uploads['baseurl'] ) ) {
+		$uploads['baseurl'] = gutendocs_rewrite_origin_url( $uploads['baseurl'] );
+	}
+	return $uploads;
+}
+
+/**
  * Register health probe, dynamic gateway origin filters, and edit-only one-time internal login.
  */
 function gutendocs_register_auth_hooks(): void {
 	// Dynamic origin rewriting for trusted gateway requests in edit mode so both localhost
 	// and Tailscale/network hosts work seamlessly within the same running session.
-	if ( 'edit' === gutendocs_bridge_mode() && null !== gutendocs_get_forwarded_origin() ) {
-		$origin = gutendocs_get_forwarded_origin();
-		$parts  = wp_parse_url( $origin );
+	$origin = 'edit' === gutendocs_bridge_mode() ? gutendocs_get_forwarded_origin() : null;
+	if ( null !== $origin ) {
+		$parts = wp_parse_url( $origin );
 		if ( is_array( $parts ) && ! empty( $parts['host'] ) ) {
 			$_SERVER['HTTP_HOST']   = $parts['host'] . ( isset( $parts['port'] ) ? ':' . $parts['port'] : '' );
 			$_SERVER['SERVER_NAME'] = (string) $parts['host'];
-			if ( isset( $parts['port'] ) ) {
-				$_SERVER['SERVER_PORT'] = (string) $parts['port'];
-			}
+			$_SERVER['SERVER_PORT'] = isset( $parts['port'] )
+				? (string) $parts['port']
+				: ( 'https' === strtolower( (string) ( $parts['scheme'] ?? '' ) ) ? '443' : '80' );
 		}
 		add_filter( 'option_home', static fn() => $origin, 999 );
 		add_filter( 'option_siteurl', static fn() => $origin, 999 );
@@ -137,6 +159,14 @@ function gutendocs_register_auth_hooks(): void {
 		add_filter( 'plugins_url', 'gutendocs_rewrite_origin_url', 999 );
 		add_filter( 'rest_url', 'gutendocs_rewrite_origin_url', 999 );
 		add_filter( 'includes_url', 'gutendocs_rewrite_origin_url', 999 );
+		add_filter( 'script_loader_src', 'gutendocs_rewrite_origin_url', 999 );
+		add_filter( 'style_loader_src', 'gutendocs_rewrite_origin_url', 999 );
+		add_filter( 'script_module_loader_src', 'gutendocs_rewrite_origin_url', 999 );
+		add_filter( 'wp_get_attachment_url', 'gutendocs_rewrite_origin_url', 999 );
+		add_filter( 'theme_root_uri', 'gutendocs_rewrite_origin_url', 999 );
+		add_filter( 'stylesheet_directory_uri', 'gutendocs_rewrite_origin_url', 999 );
+		add_filter( 'template_directory_uri', 'gutendocs_rewrite_origin_url', 999 );
+		add_filter( 'upload_dir', 'gutendocs_rewrite_upload_dir', 999 );
 	}
 
 	// Internal health check and edit-only one-time login on init.

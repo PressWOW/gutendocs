@@ -33,6 +33,38 @@ export function redactSecrets(text) {
     .replace(/(x-gutendocs-(?:internal|login|proxy)-secret:\s*)[^\r\n]+/gi, '$1[REDACTED]');
 }
 
+/**
+ * Rewrite an upstream Location redirect header pointing at the private Playground loopback
+ * origin (`127.0.0.1:<playgroundPort>` or `localhost:<playgroundPort>`) to the active
+ * gateway origin, leaving relative URLs and unrelated origins intact.
+ *
+ * @param {string} locationValue
+ * @param {number|string} playgroundPort
+ * @param {string} forwardedOrigin
+ * @returns {string}
+ */
+export function rewritePlaygroundLocationHeader(locationValue, playgroundPort, forwardedOrigin) {
+  if (typeof locationValue !== 'string' || locationValue.length === 0) {
+    return locationValue;
+  }
+  const targetPort = String(playgroundPort);
+  const normalizedOrigin = String(forwardedOrigin).replace(/\/+$/, '');
+  try {
+    const parsed = new URL(locationValue);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return locationValue;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    if ((hostname === '127.0.0.1' || hostname === 'localhost') && port === targetPort) {
+      return `${normalizedOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+  } catch {
+    // Relative Location header (e.g. "/wp-admin/") — preserve unchanged.
+  }
+  return locationValue;
+}
+
 let cachedTailscaleStatus;
 function getTailscaleStatus() {
   if (cachedTailscaleStatus !== undefined) {
@@ -421,8 +453,8 @@ export async function startEditGateway({
         continue;
       }
       if (lower === 'location') {
-        // Rewrite any internal 127.0.0.1:<playgroundPort> redirects to the gateway's public origin
-        responseHeaders[k] = v.replace(session.playgroundOrigin, forwardedOrigin);
+        // Rewrite any internal 127.0.0.1/localhost:<playgroundPort> redirects to the gateway's active origin
+        responseHeaders[k] = rewritePlaygroundLocationHeader(v, session.playgroundPort, forwardedOrigin);
       } else {
         responseHeaders[k] = v;
       }

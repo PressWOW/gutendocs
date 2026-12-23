@@ -105,7 +105,7 @@ function gutendocs_enqueue_editor_sync_assets(): void {
 
 	wp_enqueue_script(
 		'gutendocs-editor-sync',
-		GUTENDOCS_BRIDGE_URL . '/assets/editor-sync.js',
+		gutendocs_bridge_url( 'assets/editor-sync.js' ),
 		array( 'wp-api-fetch', 'wp-data', 'wp-notices', 'wp-element', 'wp-components', 'wp-plugins', 'wp-editor', 'wp-blocks' ),
 		'1.0.0',
 		true

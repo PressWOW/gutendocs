@@ -124,3 +124,57 @@ test('opaque Gutenberg wrappers survive build imports', () => {
   );
   assert.equal(buildPostContent(doc), doc.postContent);
 });
+
+test('shared builtin-blocks fixture parses all 8 built-in blocks and preserves untouched Markdown byte-for-byte', () => {
+  const builtinFixtureBuf = readFileSync(
+    new URL('../fixtures/builtin-blocks/docs/pages/index.md', import.meta.url),
+  );
+  const doc = parseDocument(builtinFixtureBuf, registry);
+
+  // Collect all block names across the parsed tree
+  const found = new Set();
+  function walk(nodes) {
+    for (const node of nodes) {
+      found.add(node.name);
+      if (node.children?.length) walk(node.children);
+    }
+  }
+  walk(doc.tree.children);
+
+  for (const expectedBlock of [
+    'gutendocs/callout',
+    'gutendocs/tabs',
+    'gutendocs/tab',
+    'gutendocs/code',
+    'gutendocs/steps',
+    'gutendocs/cards',
+    'gutendocs/card',
+    'gutendocs/since',
+    'core/table',
+    'core/code',
+  ]) {
+    assert.ok(found.has(expectedBlock), `expected shared fixture to include ${expectedBlock}`);
+  }
+
+  // Exact byte-for-byte no-op round-trip
+  assert.deepEqual(serializeDocument(doc), builtinFixtureBuf);
+
+  // Targeted edit preserves untouched table and plain code fence byte-for-byte
+  const edited = serializeDocument(doc, {
+    postContent: doc.postContent.replace('Important note', 'Revised note'),
+  }).toString('utf8');
+  assert.match(edited, /:::note\[Revised note\]/);
+  assert.ok(edited.includes('| Table | GFM | Kept byte-for-byte |'));
+  assert.ok(edited.includes('```json\n{\n  "preserved": true\n}\n```'));
+
+  // Build HTML output contains semantic wrappers for all built-in blocks
+  const buildHtml = buildPostContent(doc);
+  assert.match(buildHtml, /wp-block-gutendocs-callout/);
+  assert.match(buildHtml, /wp-block-gutendocs-tabs/);
+  assert.match(buildHtml, /wp-block-gutendocs-tab/);
+  assert.match(buildHtml, /wp-block-gutendocs-code/);
+  assert.match(buildHtml, /wp-block-gutendocs-steps/);
+  assert.match(buildHtml, /wp-block-gutendocs-cards/);
+  assert.match(buildHtml, /wp-block-gutendocs-card/);
+  assert.match(buildHtml, /wp-block-gutendocs-since/);
+});

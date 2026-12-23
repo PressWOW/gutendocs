@@ -32,6 +32,7 @@ import {
   POST_ID_MAX,
   POST_ID_MIN,
   resolveWordPressVersion,
+  rewritePlaygroundLocationHeader,
   scanProjectDocuments,
   sha256Hex,
   WordPressVersionError,
@@ -585,4 +586,60 @@ test('shared tests/fixtures/nested-docs scans and round-trips cleanly with real 
     });
     assert.deepEqual(outBuf, readFileSync(doc.absPath));
   }
+});
+
+test('rewritePlaygroundLocationHeader rewrites both 127.0.0.1 and localhost playground redirects without touching other origins', () => {
+  assert.equal(
+    rewritePlaygroundLocationHeader(
+      'http://127.0.0.1:45678/wp-admin/post.php?post=101&action=edit#top',
+      45678,
+      'http://dev-1:4321',
+    ),
+    'http://dev-1:4321/wp-admin/post.php?post=101&action=edit#top',
+  );
+  assert.equal(
+    rewritePlaygroundLocationHeader(
+      'http://localhost:45678/wp-admin/',
+      45678,
+      'http://dev-1:4321',
+    ),
+    'http://dev-1:4321/wp-admin/',
+  );
+  assert.equal(
+    rewritePlaygroundLocationHeader(
+      'http://LOCALHOST:45678/wp-login.php?reauth=1',
+      45678,
+      'http://127.0.0.1:4321',
+    ),
+    'http://127.0.0.1:4321/wp-login.php?reauth=1',
+  );
+  // Different port must not be rewritten
+  assert.equal(
+    rewritePlaygroundLocationHeader('http://127.0.0.1:45679/other', 45678, 'http://dev-1:4321'),
+    'http://127.0.0.1:45679/other',
+  );
+  // External and relative locations stay untouched
+  assert.equal(
+    rewritePlaygroundLocationHeader('https://example.com/docs', 45678, 'http://dev-1:4321'),
+    'https://example.com/docs',
+  );
+  assert.equal(
+    rewritePlaygroundLocationHeader('/wp-admin/edit.php', 45678, 'http://dev-1:4321'),
+    '/wp-admin/edit.php',
+  );
+  // Default port 80, trailing slash on forwardedOrigin, non-HTTP schemes, and empty/malformed values
+  assert.equal(
+    rewritePlaygroundLocationHeader('http://127.0.0.1/wp-admin/', 80, 'http://dev-1:4321/'),
+    'http://dev-1:4321/wp-admin/',
+  );
+  assert.equal(
+    rewritePlaygroundLocationHeader('http://127.0.0.1/wp-admin/', 45678, 'http://dev-1:4321'),
+    'http://127.0.0.1/wp-admin/',
+  );
+  assert.equal(
+    rewritePlaygroundLocationHeader('ws://127.0.0.1:45678/socket', 45678, 'http://dev-1:4321'),
+    'ws://127.0.0.1:45678/socket',
+  );
+  assert.equal(rewritePlaygroundLocationHeader('', 45678, 'http://dev-1:4321'), '');
+  assert.equal(rewritePlaygroundLocationHeader(null, 45678, 'http://dev-1:4321'), null);
 });

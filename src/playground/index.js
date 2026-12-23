@@ -9,6 +9,7 @@ export {
   detectReachableHost,
   GatewayError,
   redactSecrets,
+  rewritePlaygroundLocationHeader,
   startEditGateway,
 } from './gateway.js';
 export {
