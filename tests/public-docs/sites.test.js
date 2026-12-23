@@ -686,6 +686,68 @@ test('docs: home routes readers by tool and walks through a sequential handoff',
   );
 });
 
+test('docs: agent skill guide covers discovery, starter prompt, review, and safe skill update', () => {
+  const docs = SITES[1];
+  const guide = readFileSync(
+    path.join(docs.root, 'docs', 'pages', 'agent-skill', 'index.md'),
+    'utf8',
+  );
+  // Skill discovery verification
+  assert.ok(guide.includes('Does your agent load the skill?'), 'agent skill guide must verify skill discovery');
+  assert.ok(
+    guide.includes('.agents/skills/gutendocs/SKILL.md'),
+    'agent skill guide must name the installed skill path',
+  );
+  assert.match(guide, /never overwrites an existing skill file/i, 'agent skill guide must state init preserves the skill');
+  // Starter-project prompt that works on a fresh gutendocs init project
+  assert.ok(
+    guide.includes(
+      'Add a top-level Getting started page with a short note callout and a steps block for the first build, and link to it from the home page.',
+    ),
+    'agent skill guide starter prompt must work verbatim on a fresh gutendocs init project',
+  );
+  assert.ok(guide.includes('parent: null'), 'agent skill guide must document parent: null for top-level sibling pages');
+  assert.doesNotMatch(
+    guide,
+    /Add an install page under Getting started and link it from the home page cards/,
+    'agent skill guide must not use the stale starter prompt',
+  );
+  // Result review flow
+  assert.ok(guide.includes('git diff'), 'agent skill guide must review results with git diff');
+  assert.ok(guide.includes('gutendocs build'), 'agent skill guide must review results with gutendocs build');
+  assert.ok(
+    guide.includes('python3 -m http.server -d dist'),
+    'agent skill guide must preview results over local HTTP',
+  );
+  assert.ok(guide.includes('gutendocs edit'), 'agent skill guide must reopen results in gutendocs edit');
+  // Separate-project comparison skill-update workflow without removing the installed skill
+  assert.ok(
+    guide.includes('Updating an existing skill without losing customizations'),
+    'agent skill guide must document updating an existing skill',
+  );
+  assert.ok(guide.includes('gutendocs --version'), 'skill update must confirm the installed CLI version');
+  assert.ok(
+    guide.includes('gutendocs init ../gutendocs-skill-check'),
+    'skill update must init a separate project outside the working project',
+  );
+  assert.ok(
+    guide.includes(
+      'diff -u .agents/skills/gutendocs/SKILL.md ../gutendocs-skill-check/.agents/skills/gutendocs/SKILL.md',
+    ),
+    'skill update must compare the installed skill against the fresh bundled skill',
+  );
+  assert.match(
+    guide,
+    /without removing or moving/i,
+    'skill update must leave the installed skill in the working project without removing or moving it',
+  );
+  assert.match(
+    guide,
+    /working project stays completely untouched/i,
+    'skill update must state deleting the temporary project leaves the working project untouched',
+  );
+});
+
 test('assertCleanBuiltHtmlAndLinks verifies cross-page #fragment targets', () => {
   const fixtureDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-anchor-check-'));
   try {

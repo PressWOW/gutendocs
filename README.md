@@ -37,7 +37,7 @@ gutendocs init my-docs
 cd my-docs
 ```
 
-`gutendocs init` creates the project config and content folders. It writes `gutendocs.json` and a starter page at `docs/pages/index.md`. It also adds an empty `docs/posts/` folder and the agent guide at `.agents/skills/gutendocs/SKILL.md`. A `.gitignore` keeps `dist/` and `.gutendocs/` out of Git. If a file already exists, `init` keeps it and writes only the missing files.
+`gutendocs init` creates the project config and content folders. It writes `gutendocs.json` and a starter page at `docs/pages/index.md`. It also adds an empty `docs/posts/` folder and the agent guide at `.agents/skills/gutendocs/SKILL.md`. A `.gitignore` keeps `dist/` and `.gutendocs/` out of Git. If a file already exists, `init` keeps it and writes only the missing files. The [Agent skill guide](https://docs.gutendocs.com/agent-skill/) explains how to check that your agent loads the skill and how to update it without losing customizations.
 
 Edit the starter page in Gutenberg:
 

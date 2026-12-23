@@ -3,57 +3,73 @@ title: Agent skill
 order: 60
 ---
 
-A Gutendocs project includes a skill file that teaches coding agents how to write pages and run the CLI, so they use valid frontmatter and block syntax instead of guessing. `gutendocs init` installs it at:
+Writers edit pages visually in Gutenberg and developers and agents edit the same Markdown files, one at a time. A Gutendocs project includes a skill file that teaches coding agents how to write pages and run the CLI, so they use valid frontmatter and block syntax instead of guessing. `gutendocs init` installs it at:
 
 ```text title="project skill path"
 .agents/skills/gutendocs/SKILL.md
 ```
 
+`gutendocs init` uses whichever Gutendocs CLI version is installed. It never overwrites an existing skill file, so re-running `init` adds the file if it is missing and leaves a customized file as it is.
+
 ## Does your agent load the skill?
 
 `.agents/skills/` is the Agent Skills convention, but not every coding agent looks there. Check how your agent discovers skills before you assume it has read this one:
 
-1. Look for the skill in your agent’s loaded or available skills after you open the project. Names and menus differ between agents.
+1. Look for the skill in your agent's loaded or available skills after you open the project. Names and menus differ between agents.
 2. If your agent uses a different folder or file, point it directly at `.agents/skills/gutendocs/SKILL.md` and ask it to follow that file.
-3. If you’re unsure, ask the agent which frontmatter fields and block directives it would use for a new page, and compare its answer with the skill file.
-
-Re-running `gutendocs init` in an existing project adds `.agents/skills/gutendocs/SKILL.md` if it’s missing. It doesn’t overwrite a skill file you’ve changed.
+3. If you're unsure, ask the agent which frontmatter fields and block directives it would use for a new page, and compare its answer with the skill file.
 
 ## What the skill covers
 
-The bundled skill gives the agent the same rules documented on this site:
+The skill tells the agent to read `gutendocs.json` at the project root first. Custom `paths`, `postTypes`, and `deploy` targets in that file set where content lives and where a deploy goes, so the agent uses the configured values instead of assuming the defaults (`docs/` for content and `dist/` for build output).
 
-- Pages live under `docs/pages/`, and `docs/pages/index.md` owns `/`.
-- Every Markdown file starts with YAML frontmatter containing at least `title`, plus `order`, `parent`, and `status` when needed.
-- Documentation patterns use the built-in directives: callouts (`note`, `tip`, `warning`, `danger`), `tabs` and `tab`, `steps`, `cards` and `card`, and `since`.
-- A fenced code block with `title="..."` becomes an enhanced code block.
-- `gutendocs edit` opens the local editor, `gutendocs build` writes the static site, and `gutendocs deploy` publishes to a configured target.
+For edits, the skill sets these rules:
+
+- Make targeted edits to the requested files and sections only. Preserve Gutenberg block comments and wrapper HTML, existing frontmatter style and unknown keys, and any uncommitted local edits in the working tree.
+- Run `gutendocs build` after editing and fix errors the edit caused. If the build reports a pre-existing error in an unrelated file, leave that file untouched and report the file, line, and error as an existing blocker.
+- Use only the four frontmatter fields: `title` (required), `order`, `parent`, and `status` (`publish` or `draft`). For a top-level sibling page under `docs/pages/`, such as `docs/pages/getting-started.md`, set `parent: null`. Omitting `parent` there infers `parent: index` and nests the page under the home page (`docs/pages/index.md`) in navigation.
+- Use the built-in documentation directives: callouts (`note`, `tip`, `warning`, `danger`), `tabs` with `tab` children, `steps`, `cards` with `card` children, and `since` for a version badge. A fenced code block with a language and `title="..."` becomes the enhanced code block with a filename header and copy button.
+- Project blocks in `blocks/<slug>/` can add a `gutendocs.json` file with a static `render` setting, so `gutendocs build` writes the block's static HTML without PHP. Blocks have no PHP and no build step.
+- Run the CLI as `gutendocs init`, `gutendocs edit`, `gutendocs build`, and `gutendocs deploy`. When asked to prepare, check, or verify a release, stop at `gutendocs deploy [target] --dry-run` (with `--skip-build` after a separate `gutendocs build`) and report the plan. Run a live `gutendocs deploy` only when expressly asked to publish.
 
 ## Working with an agent in a Gutendocs project
+
+A fresh `gutendocs init` project has one page, `docs/pages/index.md`. This prompt works on that starter project as written:
 
 :::steps
 1. Run `gutendocs init` in the project, or check that `.agents/skills/gutendocs/SKILL.md` already exists in an older project.
 2. Open your coding agent in the project root and confirm it has loaded the skill.
-3. Ask for the change in reader terms, for example: “Add an install page under Getting started and link it from the home page cards.”
-4. Review the agent’s diff like any other Git change; pages are plain Markdown files.
-5. Run `gutendocs build` and inspect the built pages before you deploy.
+3. Ask for the change in reader terms: "Add a top-level Getting started page with a short note callout and a steps block for the first build, and link to it from the home page."
+4. Read `git diff` and check that only the requested files changed, with Gutenberg block markup and any local edits you had already made left intact.
+5. Run `gutendocs build` yourself, then preview the result over local HTTP, for example `python3 -m http.server -d dist`, and open the local URL it prints.
+6. Run `gutendocs edit` again and open the changed pages in Gutenberg to confirm they load cleanly before the next round of edits.
 :::
 
 :::tip[Give the agent a page to imitate]
-Agents copy structure well. Point yours at a finished page in the same section and say “match this page’s frontmatter and heading structure.” Examples produce consistent pages more reliably than long instructions.
+Agents copy structure well. On a starter project, point yours at `docs/pages/index.md` and say "match this page's frontmatter and heading structure." A real page in the project gives more consistent results than a long description of the format.
 :::
 
 ## Handing a page between a writer, an agent, and a developer
 
-Writers and agents edit the same Markdown files, so only one should work on a page at a time. `gutendocs edit` picks up new Markdown files on startup, not while it’s running, so this order avoids stale copies and missed files:
+Writers and agents edit the same Markdown files, so only one should work on a page at a time. `gutendocs edit` picks up new Markdown files on startup, not while it's running, and newly added `.md` files appear only after restarting `gutendocs edit`. This order avoids stale copies and missed files:
 
 :::steps
-1. The writer runs `gutendocs edit` and edits the page in Gutenberg. The editor address carries a single-use launch token, so there’s no login screen. Reopening a used link shows “Launch token has already been used”; the writer runs `gutendocs edit` again for a fresh link.
-2. The writer clicks Save. Gutendocs writes the change back to the Markdown file in place. Frontmatter and blocks the writer didn’t touch stay unchanged.
+1. The writer runs `gutendocs edit` and edits the page in Gutenberg. The editor address carries a single-use launch token, so there's no login screen. Reopening a used link shows "Launch token has already been used"; the writer runs `gutendocs edit` again for a fresh link.
+2. The writer clicks Save. Gutendocs writes the change back to the Markdown file in place. Frontmatter and blocks the writer didn't touch stay unchanged.
 3. The writer stops `gutendocs edit` with `Ctrl+C`. Only then does the coding agent edit the file.
 4. The coding agent makes a targeted Markdown edit and stops.
 5. The developer reads `git diff`, runs `gutendocs build`, and checks the built page over local HTTP (for example `python3 -m http.server -d dist`, and open the local URL it prints).
 6. The developer reopens `gutendocs edit` and confirms the updated page loads cleanly in Gutenberg before the next round of edits.
 :::
 
-If a file changes on disk while it’s open in Gutenberg, the editor detects the change within about 3 seconds. It blocks a save from the stale editor copy with HTTP 409 instead of overwriting the file, and offers “Reload from disk” or “Overwrite disk with my edits”. Choose “Reload from disk” to keep the version on disk, which is the normal case after an agent edit. Choose overwrite only when you mean to discard the change on disk.
+If a file changes on disk while it's open in Gutenberg, the editor detects the change within about 3 seconds. It blocks a save from the stale editor copy with HTTP 409 instead of overwriting the file, and offers "Reload from disk" or "Overwrite disk with my edits". Choose "Reload from disk" to keep the version on disk, which is the normal case after an agent edit. Choose overwrite only when you mean to discard the change on disk.
+
+## Updating an existing skill without losing customizations
+
+Re-running `gutendocs init` in your working project will not update a customized skill, because `init` preserves an existing `.agents/skills/gutendocs/SKILL.md`. To see what a newer CLI version ships, compare against a separate project instead of touching the installed file:
+
+1. Confirm the intended Gutendocs CLI version is installed: `gutendocs --version`.
+2. Initialize a separate, empty project outside the working project, for example `gutendocs init ../gutendocs-skill-check`. Leave your working project's `.agents/skills/gutendocs/SKILL.md` in place without removing or moving it.
+3. Compare the fresh bundled file in the temporary project against the copy in your working project: `diff -u .agents/skills/gutendocs/SKILL.md ../gutendocs-skill-check/.agents/skills/gutendocs/SKILL.md`.
+4. If you stop here, delete the temporary `../gutendocs-skill-check` folder. Your working project stays completely untouched.
+5. To adopt changes, back up your local `.agents/skills/gutendocs/SKILL.md` first, or make sure it is committed in Git. Bring across only the upstream updates you want, keeping your project-specific instructions in place throughout. Then delete the temporary folder and confirm your coding agent discovers and loads the updated skill, using the checks under "Does your agent load the skill?" above.

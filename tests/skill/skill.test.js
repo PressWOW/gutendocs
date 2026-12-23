@@ -162,12 +162,130 @@ test('gutendocs init scaffolds the bundled skill and preserves a customized skil
 
     const customized = `${skill}\nLocal project note.\n`;
     writeFileSync(scaffolded, customized, 'utf8');
-    const again = await runCli(['init'], { cwd: path.join(dir, 'site'), stdout, stderr });
+    let rerunOut = '';
+    const again = await runCli(['init'], {
+      cwd: path.join(dir, 'site'),
+      stdout: { write(chunk) { rerunOut += String(chunk); } },
+      stderr,
+    });
     assert.equal(again, 0);
     assert.equal(readFileSync(scaffolded, 'utf8'), customized, 'init must not overwrite a customized skill');
+    assert.match(rerunOut, /Preserved:.*\.agents\/skills\/gutendocs\/SKILL\.md/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('safe skill update compares against a separate empty project without touching or losing customizations', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-skill-update-'));
+  const silent = { write() {} };
+  try {
+    const workingDir = path.join(dir, 'working-project');
+    assert.equal(await runCli(['init', 'working-project'], { cwd: dir, stdout: silent, stderr: silent }), 0);
+
+    const workingSkillPath = path.join(workingDir, '.agents', 'skills', 'gutendocs', 'SKILL.md');
+    const localNote = '## Local project instructions\n\nAlways use British English in customer-facing guides.\n';
+    const olderCustomizedSkill = `---
+name: gutendocs
+description: Older bundled Gutendocs skill description for testing non-destructive updates.
+---
+
+# Gutendocs
+
+Run \`gutendocs build\` after edits.
+
+${localNote}`;
+    writeFileSync(workingSkillPath, olderCustomizedSkill, 'utf8');
+
+    const snapshotProject = () =>
+      Object.fromEntries(
+        listFilesRecursive(workingDir).map((rel) => [rel, readFileSync(path.join(workingDir, ...rel.split('/')), 'utf8')]),
+      );
+    const beforeComparison = snapshotProject();
+
+    // 1. Compare against a separate empty project outside workingDir, then abandon the comparison.
+    const compareAbandonDir = path.join(dir, 'compare-abandon');
+    assert.equal(await runCli(['init', 'compare-abandon'], { cwd: dir, stdout: silent, stderr: silent }), 0);
+    const compareAbandonSkillPath = path.join(compareAbandonDir, '.agents', 'skills', 'gutendocs', 'SKILL.md');
+    assert.equal(readFileSync(compareAbandonSkillPath, 'utf8'), skill, 'separate empty project must receive current bundled skill');
+    assert.notEqual(readFileSync(compareAbandonSkillPath, 'utf8'), readFileSync(workingSkillPath, 'utf8'));
+
+    rmSync(compareAbandonDir, { recursive: true, force: true });
+    assert.deepEqual(
+      snapshotProject(),
+      beforeComparison,
+      'abandoning the separate-project comparison must leave the working project completely unchanged',
+    );
+
+    // 2. Compare again, back up the local customized skill, adopt chosen updates while retaining local instructions.
+    const compareUpdateDir = path.join(dir, 'compare-update');
+    assert.equal(await runCli(['init', 'compare-update'], { cwd: dir, stdout: silent, stderr: silent }), 0);
+    const freshBundledSkill = readFileSync(
+      path.join(compareUpdateDir, '.agents', 'skills', 'gutendocs', 'SKILL.md'),
+      'utf8',
+    );
+    assert.equal(freshBundledSkill, skill);
+
+    const backupPath = path.join(dir, 'SKILL.local-backup.md');
+    writeFileSync(backupPath, readFileSync(workingSkillPath, 'utf8'), 'utf8');
+    const mergedSkill = `${freshBundledSkill.trimEnd()}\n\n${localNote}`;
+    writeFileSync(workingSkillPath, mergedSkill, 'utf8');
+    rmSync(compareUpdateDir, { recursive: true, force: true });
+
+    const finalInstalled = readFileSync(workingSkillPath, 'utf8');
+    assert.equal(readFileSync(backupPath, 'utf8'), olderCustomizedSkill, 'backup must retain the pre-update customized skill');
+    assert.ok(finalInstalled.includes(localNote), 'project-specific local instructions must survive the update');
+    assert.match(finalInstalled, /leave that unrelated file untouched/i, 'chosen upstream guardrail update must be present');
+
+    // Updated skill must remain valid for Agent Skills discovery.
+    const fmMatch = /^---\n([\s\S]*?)\n---\n/.exec(finalInstalled);
+    assert.ok(fmMatch, 'updated customized skill must keep valid YAML frontmatter');
+    const parsedFm = parseYaml(fmMatch[1]);
+    assert.deepEqual(Object.keys(parsedFm).sort(), ['description', 'name']);
+    assert.equal(parsedFm.name, 'gutendocs');
+    assert.ok(typeof parsedFm.description === 'string' && parsedFm.description.trim().length >= 40);
+
+    // Re-running init in the working project must continue to preserve the updated customized skill.
+    let rerunOut = '';
+    assert.equal(
+      await runCli(['init'], {
+        cwd: workingDir,
+        stdout: { write(chunk) { rerunOut += String(chunk); } },
+        stderr: silent,
+      }),
+      0,
+    );
+    assert.equal(readFileSync(workingSkillPath, 'utf8'), finalInstalled);
+    assert.match(rerunOut, /Preserved:.*\.agents\/skills\/gutendocs\/SKILL\.md/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('skill guardrails preserve unrelated files, stop at dry-run, clarify sibling placement, and avoid host leaks', () => {
+  assert.doesNotMatch(skill, /fix every error/i, 'skill must not tell agents to fix every unrelated build error');
+  assert.doesNotMatch(skill, /fix all errors/i, 'skill must not tell agents to fix all unrelated build errors');
+  assert.match(
+    skill,
+    /unrelated file[\s\S]*?(?:untouched|without modifying)/i,
+    'skill must explicitly instruct leaving unrelated files untouched on pre-existing build errors',
+  );
+  assert.match(
+    skill,
+    /--dry-run[\s\S]*?(?:stop|expressly asks to publish)/i,
+    'skill must instruct stopping at --dry-run during release preparation unless expressly asked to publish',
+  );
+  assert.match(
+    skill,
+    /--delete[\s\S]*?prior tracked deployment state/i,
+    'skill must document that --delete requires prior tracked deployment state',
+  );
+  assert.match(
+    skill,
+    /parent:\s*null[\s\S]*?top-level sibling/i,
+    'skill must clarify setting parent: null for top-level sibling pages under docs/pages/',
+  );
+  assert.doesNotMatch(skill, /"host":\s*"hetzner"/i, 'skill must not contain project-specific hetzner host placeholders');
 });
 
 test('every config example in the skill validates with loadConfig/validateConfig', () => {
