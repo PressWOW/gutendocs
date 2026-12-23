@@ -1,0 +1,29 @@
+<!-- wp:template-part {"slug":"header","tagName":"header","className":"gd-site-header"} /-->
+
+<!-- wp:group {"className":"gd-layout","layout":{"type":"default"}} -->
+<div class="wp-block-group gd-layout">
+<!-- wp:template-part {"slug":"sidebar","tagName":"div","className":"gd-sidebar-slot"} /-->
+
+<!-- wp:group {"tagName":"main","anchor":"gd-main-content","className":"gd-main","layout":{"type":"default"}} -->
+<main id="gd-main-content" class="wp-block-group gd-main">
+<!-- wp:group {"tagName":"article","className":"gd-article","layout":{"type":"default"}} -->
+<article class="wp-block-group gd-article">
+<!-- wp:post-title {"level":1,"className":"gd-article-title"} /-->
+<!-- wp:post-content {"className":"gd-prose","layout":{"type":"constrained"}} /-->
+</article>
+<!-- /wp:group -->
+<!-- wp:html -->
+<nav class="gd-prev-next" aria-label="Page navigation" data-gutendocs="prev-next" data-pagefind-ignore></nav>
+<!-- /wp:html -->
+</main>
+<!-- /wp:group -->
+
+<!-- wp:html -->
+<aside class="gd-toc" aria-label="On this page" data-pagefind-ignore>
+<nav class="gd-toc-nav" aria-label="Table of contents" data-gutendocs="toc"></nav>
+</aside>
+<!-- /wp:html -->
+</div>
+<!-- /wp:group -->
+
+<!-- wp:template-part {"slug":"footer","tagName":"footer","className":"gd-site-footer"} /-->
