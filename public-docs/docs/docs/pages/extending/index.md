@@ -10,7 +10,7 @@ Gutendocs has four extension points. Project code is trusted code: Gutendocs run
 | `plugins/` | WordPress plugins | Anything that needs PHP, WordPress hooks, or server-side behavior during edit and build. |
 | `deploy-plugins/` | Deploy adapters | Publishing somewhere the built-in `folder`, `rsync`, and `sftp` adapters do not reach. |
 | `themes/` | Block themes | Your own layout, typography, and styling instead of the bundled theme. |
-| `blocks/` | Lightweight Gutendocs block plugins | A custom block with its own editor and front-end assets. Read the v1 limit below before you rely on one in a static build. |
+| `blocks/` | Lightweight Gutendocs block plugins | A custom block with its own editor and front-end assets. Add a `render` object to its `gutendocs.json` to control the static HTML. |
 
 If you moved the standard folders with `paths` in `gutendocs.json`, `plugins/`, `themes/`, and `blocks/` move with them. `deploy-plugins/` always stays in the project root.
 
@@ -117,12 +117,111 @@ One folder per block under `blocks/<slug>/`. No plugin header, no PHP, and no bu
 | `editor.js` | yes | Registers the block’s edit and save behavior with the editor’s `wp` globals. Reference it in `block.json` as the literal `"file:./editor.js"`. Node never executes this file; the editor does. |
 | `style.css` | no | Reader-facing styles, referenced in `block.json` as the literal `"file:./style.css"`. |
 | `view.js` | no | Front-end script, referenced in `block.json` as the literal `"file:./view.js"`. |
-| `gutendocs.json` | no | Markdown mapping, for example `{ "version": 1, "directive": "clue" }`. Omit it for a block you only insert from the editor. |
+| `gutendocs.json` | no | Markdown mapping and static output, for example `{ "version": 1, "directive": "clue" }`. Omit it for a block you only insert from the editor. |
 
-Attribute schemas in `block.json` validate what a directive receives. Duplicate block or directive names stop startup and name the offending folder. PHP files and `render` callbacks are not allowed in `blocks/`; symlinks are rejected. Put PHP in `plugins/` instead.
+Attribute schemas in `block.json` validate what a directive receives. Duplicate block or directive names stop startup and name the offending folder. PHP files and render callbacks are not allowed in `blocks/`; symlinks are rejected. Put PHP in `plugins/` instead.
 
-### Current v1 limit
+### A clue block
 
-In v1, a custom block in `blocks/` renders in a static build only when the page already contains its explicit block markup, for example `<!-- wp:your-namespace/your-block -->...<!-- /wp:your-namespace/your-block -->`. Even so, the build enqueues `style.css` and `view.js` for blocks in use.
+This block adds an aside with a title and a `tone` attribute. Readers see the title in bold, and the tone as a `data-level` attribute you can use for styling.
 
-A Markdown directive mapping in `gutendocs.json` doesn’t render your block’s wrapper HTML or directive attributes during `gutendocs build`. Writing `:::clue` outputs only the directive’s inner paragraphs. If you need a wrapper, attributes, or server-side output in the static site, write explicit block markup in the page, or add a small WordPress plugin in `plugins/` with a `render_block` filter that adds the wrapper during build. Don’t rely on `:::clue` alone for a published page until this limit is lifted.
+```text title="blocks/clue/"
+blocks/clue/
+  block.json
+  editor.js
+  style.css
+  view.js
+  gutendocs.json
+```
+
+```json title="blocks/clue/block.json"
+{
+  "apiVersion": 3,
+  "name": "my-docs/clue",
+  "title": "Clue",
+  "category": "design",
+  "attributes": {
+    "title": { "type": "string", "default": "" },
+    "tone": { "type": "string" }
+  },
+  "editorScript": "file:./editor.js",
+  "style": "file:./style.css",
+  "viewScript": "file:./view.js"
+}
+```
+
+The `render` object in `gutendocs.json` tells `gutendocs build` what HTML to write. It only runs during the build. Node never executes `editor.js`, so the build cannot copy the wrapper from `save()`.
+
+```json title="blocks/clue/gutendocs.json"
+{
+  "version": 1,
+  "directive": "clue",
+  "render": {
+    "tag": "aside",
+    "className": "my-clue",
+    "text": { "tag": "strong", "attribute": "title" },
+    "data": { "level": "tone" }
+  }
+}
+```
+
+In the editor, `edit()` previews the aside and provides the attribute controls. `save()` returns only the inner content, because WordPress stores the attributes in the block comment and `render` adds the wrapper again during the build.
+
+```js title="blocks/clue/editor.js"
+wp.blocks.registerBlockType('my-docs/clue', {
+  edit: (props) => wp.element.createElement(
+    'aside',
+    wp.blockEditor.useBlockProps({ className: 'my-clue' }),
+    wp.element.createElement('input', {
+      'aria-label': 'Clue title',
+      placeholder: 'Title',
+      value: props.attributes.title || '',
+      onChange: (event) => props.setAttributes({ title: event.target.value }),
+    }),
+    wp.element.createElement('input', {
+      'aria-label': 'Clue tone',
+      placeholder: 'Tone',
+      value: props.attributes.tone || '',
+      onChange: (event) => props.setAttributes({ tone: event.target.value || undefined }),
+    }),
+    wp.element.createElement('strong', null, props.attributes.title || ''),
+    wp.element.createElement(wp.blockEditor.InnerBlocks)
+  ),
+  save: () => wp.element.createElement(wp.blockEditor.InnerBlocks.Content)
+});
+```
+
+Write the block in a page with a directive. The short form puts the title in brackets:
+
+```markdown
+:::clue[Secret Hint]
+This is inside the custom clue directive.
+:::
+```
+
+Use JSON when you set more than one attribute:
+
+```markdown
+:::clue {"title": "Secret Hint", "tone": "important"}
+This is inside the custom clue directive.
+:::
+```
+
+The build writes this HTML and loads `style.css` and `view.js` for pages that use the block:
+
+```html
+<aside class="wp-block-my-docs-clue my-clue" data-level="important"><strong>Secret Hint</strong><p>This is inside the custom clue directive.</p></aside>
+```
+
+### The render object
+
+All keys in `render` are optional.
+
+- `tag` is the wrapper element: `div` (the default), `aside`, `section`, `article`, or `blockquote`.
+- `className` adds your classes after the generated `wp-block-<namespace>-<name>` class. In the example, `wp-block-my-docs-clue` comes first, then `my-clue`.
+- `text` writes one declared string attribute as plain text before the inner content. `tag` here can be `strong`, `span`, `em`, `small`, `p`, or `h2` to `h6`. The build omits the element when the attribute is empty.
+- `data` maps attribute names to `data-*` names without the `data-` prefix. Above, `tone` becomes `data-level`. Any declared attribute that `text` or `data` does not use becomes a `data-<kebab-key>` attribute on its own, so `hintLevel` becomes `data-hint-level`. The suffixes `gd`, `gutendocs`, `wp`, and `pagefind`, and suffixes that start with one of those words followed by a hyphen, are reserved and rejected.
+
+If you omit `render`, the build still writes a wrapper: a `div` with the generated `wp-block-<namespace>-<name>` class and the automatic `data-*` attributes. It also prints a warning that it used those defaults. Write `"render": {}` to accept the defaults without the warning.
+
+Blocks without `gutendocs.json` keep their saved markup in the build, as before. Blocks that need PHP or server-side output still belong in `plugins/`.

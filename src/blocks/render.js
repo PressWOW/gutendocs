@@ -1,6 +1,43 @@
-import { attribute, escape, markup } from '../content/blocks.js';
+import { BuildError } from '../build/errors.js';
+import { attribute, escape, markup, stable } from '../content/blocks.js';
 
 const string = (value) => (typeof value === 'string' ? value : '');
+
+function lineAt(source, offset) {
+  if (typeof source !== 'string' || !Number.isInteger(offset) || offset < 0) return null;
+  const limit = Math.min(offset, source.length);
+  let line = 1;
+  let index = -1;
+  while ((index = source.indexOf('\n', index + 1)) !== -1 && index < limit) {
+    line++;
+  }
+  return line;
+}
+
+function formatLocation(sourcePath, line) {
+  return line ? `${sourcePath}:${line}` : sourcePath;
+}
+
+function serializeDataValue(value) {
+  if (typeof value === 'string') return value;
+  return JSON.stringify(stable(value));
+}
+
+function renderLocalBlock(plan, resolvedAttrs, innerHtml) {
+  let openAttrs = ` class="${attribute(plan.classAttr)}"`;
+  for (const { attr, suffix } of plan.data) {
+    if (!Object.hasOwn(resolvedAttrs, attr) || resolvedAttrs[attr] === undefined) continue;
+    openAttrs += ` data-${suffix}="${attribute(serializeDataValue(resolvedAttrs[attr]))}"`;
+  }
+  let textHtml = '';
+  if (plan.text && Object.hasOwn(resolvedAttrs, plan.text.attribute)) {
+    const textValue = resolvedAttrs[plan.text.attribute];
+    if (typeof textValue === 'string' && textValue.length > 0) {
+      textHtml = `<${plan.text.tag}>${escape(textValue)}</${plan.text.tag}>`;
+    }
+  }
+  return `<${plan.tag}${openAttrs}>${textHtml}${innerHtml}</${plan.tag}>`;
+}
 
 function code(attrs) {
   const language = string(attrs.language).trim();
@@ -56,18 +93,52 @@ function cardTitle(attrs) {
 /**
  * Build import only. Keep WP delimiters for theme filters and asset enqueueing.
  * Editor imports always use the original document.postContent.
+ *
+ * @param {object} document Parsed document snapshot
+ * @param {{
+ *   blocks?: Map<string, object>,
+ *   onWarning?: (warning: { kind: string, blockName: string, path: string, line: number|null, message: string }) => void,
+ *   documentPath?: string,
+ * }} [options]
  */
-export function buildPostContent(document) {
+export function buildPostContent(document, options = {}) {
+  const { blocks = null, onWarning = null, documentPath } = options ?? {};
+  const sourcePath = documentPath ?? document.path ?? '<document>';
+  const seenWarnings = new Set();
   let group = 0;
+
+  function emitWarning(kind, blockName, node, buildMessage) {
+    if (!onWarning) return;
+    const dedupKey = `${blockName}\0${kind}`;
+    if (seenWarnings.has(dedupKey)) return;
+    seenWarnings.add(dedupKey);
+    const line = lineAt(document.source, node.start);
+    const location = formatLocation(sourcePath, line);
+    onWarning({ kind, blockName, path: sourcePath, line, message: buildMessage(location) });
+  }
+
   function render(node, panel = '') {
     const { attrs, children, name } = node;
+    const plugin = blocks?.get(name) ?? null;
+    const isMappedLocal = Boolean(plugin && !plugin.builtin && plugin.mapping && plugin.renderPlan);
+
     // A markup fallback can carry an author's own static wrapper.
     if (node.kind === 'block' && node.parts.some((part) => part.trim())) {
+      if (isMappedLocal) {
+        emitWarning(
+          'saved-wrapper',
+          name,
+          node,
+          (location) =>
+            `Warning [blocks]: Block "${name}" (${location}) contains raw Gutenberg wrapper HTML; preserving the saved wrapper verbatim instead of generating output from gutendocs.json. Move the wrapper to "render" in gutendocs.json with save: () => wp.element.createElement(wp.blockEditor.InnerBlocks.Content), or remove gutendocs.json to author it as a markup-only block.`,
+        );
+      }
       return markup(
         node,
         children.map((child) => render(child)),
       );
     }
+
     const body = () => children.map((child) => render(child)).join('\n\n');
     let html;
     switch (name) {
@@ -98,11 +169,44 @@ export function buildPostContent(document) {
           `<span class="wp-block-gutendocs-since"><span>${escape(string(attrs.version))}</span></span>` +
           body();
         break;
-      default:
-        return markup(
-          node,
-          children.map((child) => render(child)),
-        );
+      default: {
+        if (!isMappedLocal) {
+          return markup(
+            node,
+            children.map((child) => render(child)),
+          );
+        }
+        const validation = plugin.resolveAttributes(attrs);
+        if (!validation.ok) {
+          const line = lineAt(document.source, node.start);
+          const location = formatLocation(sourcePath, line);
+          const prefix =
+            validation.kind === 'missing-required'
+              ? `missing required attribute "${validation.key}"`
+              : validation.kind === 'unknown'
+                ? `unknown attribute "${validation.key}"`
+                : `invalid attribute "${validation.key}"`;
+          throw new BuildError(
+            `${location}: ${prefix} on block "${name}": ${validation.reason}`,
+            {
+              stage: 'build',
+              path: sourcePath,
+              hint: validation.hint,
+            },
+          );
+        }
+        if (!plugin.renderPlan.explicitRender) {
+          emitWarning(
+            'default-render',
+            name,
+            node,
+            (location) =>
+              `Warning [blocks]: Block "${name}" (${location}) omits "render" in gutendocs.json; using default <div> with class "${plugin.renderPlan.classAttr}" and automatic data-* attributes because editor.js save() is not executed during build. Add a "render" object in gutendocs.json to customize static output, or set "render": {} to silence this warning.`,
+          );
+        }
+        html = renderLocalBlock(plugin.renderPlan, validation.attrs, body());
+        break;
+      }
     }
     return markup({ ...node, parts: [html], single: false }, []);
   }

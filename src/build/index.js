@@ -72,7 +72,6 @@ export async function runBuild({
   bundledThemeDir,
   bundledBlocksDir,
 }) {
-  void stderr;
   if (!config || !config.paths?.docs || !config.paths?.output) {
     throw new BuildError('Invalid build configuration: missing resolved project paths.', {
       stage: 'config',
@@ -290,6 +289,7 @@ export async function runBuild({
     }
 
     const wordpressVersion = session.wordpressVersion || config.wordpress;
+    const warnings = Array.isArray(session.warnings) ? [...session.warnings] : [];
 
     // 5. Shut down Playground cleanly before indexing and atomic swap
     await session.stop();
@@ -317,8 +317,15 @@ export async function runBuild({
       renderedPages: renderedPages.length,
       processedAssets: assetPipeline.processedAssetCount,
       indexedPages: searchResult.indexedPages,
+      warnings,
       manifest,
     };
+
+    if (stderr) {
+      for (const warning of warnings) {
+        stderr.write(`${warning}\n`);
+      }
+    }
 
     if (stdout) {
       const pageLabel = summary.renderedPages === 1 ? 'page' : 'pages';

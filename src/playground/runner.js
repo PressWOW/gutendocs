@@ -430,6 +430,14 @@ export async function startPlaygroundSession({
 
     // 5. Write private runtime bridge config & import manifest into /gutendocs-ipc (OUTSIDE webroot)
     const contentTypes = getContentTypes(config);
+    const warnings = [];
+    const seenWarnings = new Set();
+    const recordBuildWarning = (warning) => {
+      const dedupKey = `${warning.blockName}\0${warning.kind}`;
+      if (seenWarnings.has(dedupKey)) return;
+      seenWarnings.add(dedupKey);
+      warnings.push(warning.message);
+    };
     const bridgeConfig = {
       protocolVersion: IPC_PROTOCOL_VERSION,
       sessionId,
@@ -471,7 +479,11 @@ export async function startPlaygroundSession({
         metadata: doc.metadata,
         postContent:
           mode === 'build' && doc.parsedDocument?.tree
-            ? buildPostContent(doc.parsedDocument)
+            ? buildPostContent(doc.parsedDocument, {
+                blocks: blockRegistry.blocks,
+                documentPath: doc.relPath,
+                onWarning: recordBuildWarning,
+              })
             : doc.postContent,
       })),
     };
@@ -749,6 +761,7 @@ export async function startPlaygroundSession({
       importedCount: bootstrapStatus.importedCount,
       homePostId: bootstrapStatus.homePostId ?? null,
       keyToPostId: bootstrapStatus.keyToPostId ?? {},
+      warnings,
       ipcDir,
       sessionDir,
       store,
