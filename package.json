@@ -1,0 +1,30 @@
+{
+  "name": "@presswow/gutendocs",
+  "version": "0.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "license": "SEE LICENSE IN LICENSE",
+  "bin": {
+    "gutendocs": "src/cli/index.js"
+  },
+  "files": [
+    "src/",
+    "skills/",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@wp-playground/cli": "3.1.71",
+    "mdast-util-from-markdown": "2.1.0",
+    "mdast-util-gfm-table": "2.0.1",
+    "micromark-extension-gfm-table": "2.1.2",
+    "parse5": "8.1.1",
+    "ssh2": "1.17.0",
+    "yaml": "2.9.1"
+  }
+}
