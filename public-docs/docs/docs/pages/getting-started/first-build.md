@@ -4,7 +4,7 @@ order: 10
 parent: getting-started/index
 ---
 
-This page assumes you ran the steps in [Getting Started](index.md) and have a project with a home page. Here you add a second page, link the two pages together, and read the build output.
+Before starting, finish [Getting started](index.md) so you have a project with a home page. Here you add a second page, link the two pages together, and read the build output.
 
 ## Add a page
 
@@ -21,7 +21,7 @@ order: 10
 Back to the [home page](index.md).
 ```
 
-Every page needs YAML frontmatter with at least a `title`. The `order` field controls where the page sits among its siblings in the sidebar. Link to other pages with relative `.md` links, the same paths you see in your file tree. Gutendocs rewrites them to the final URLs during the build and fails the build if a target does not exist, so a broken link cannot ship quietly.
+Every page needs YAML frontmatter with at least a `title`. The `order` field controls where the page sits among its siblings in the sidebar. Link to other pages with relative `.md` links, the same paths you see in your file tree. Gutendocs rewrites them to the final URLs and fails the build if a target doesn’t exist, so you can’t publish a broken link.
 
 ## Build and look at the output
 
@@ -29,14 +29,22 @@ Every page needs YAML frontmatter with at least a `title`. The `order` field con
 gutendocs build
 ```
 
-Open the output folder. Each page becomes a folder with an `index.html`, so `guide.md` is served at `/guide/`. The home page `docs/pages/index.md` owns `/`. Images get resized copies with a `srcset`, and the search index lands in the same output, ready to serve with the rest.
+The first build fetches the current WordPress release and can take 35 to 60 seconds with no output before it prints a line like `Built N pages, M assets, indexed N pages -> dist/`. Later builds are faster.
 
-:::note[Drafts stay home]
-Set `status: draft` in a page's frontmatter to keep it out of the build. `gutendocs build --include-drafts` builds drafts too, which is handy for a preview and wrong for production.
+Open `dist/`. Each page becomes a folder with an `index.html`, so `guide.md` is served at `/guide/`. The home page `docs/pages/index.md` is served at `/`. Images get resized copies with a `srcset`, and the search index is written to the same folder.
+
+Preview the build over HTTP:
+
+```sh title="preview.sh"
+python3 -m http.server -d dist
+```
+
+Open the `/guide/` page at the local URL printed in your terminal (port 8000 by default for Python), follow the link back to the home page, and try the search. On a machine without Python, `npx serve dist` does the same job.
+
+:::note[Excluding drafts]
+Set `status: draft` in a page’s frontmatter to keep it out of the build. `gutendocs build --include-drafts` builds drafts too, which is handy for a preview, not for production.
 :::
 
 ## What to commit
 
-Commit `gutendocs.json` and everything under `docs/`. Leave `dist/` and `.gutendocs/` out of Git, since `init` already added both to `.gitignore`. Your repository then holds the full source of the site, and anyone can rebuild it with two commands.
-
-Back to [Getting Started](index.md), or on to [Configuration](../configuration/index.md).
+Commit `gutendocs.json` and everything under `docs/`. Leave `dist/` and `.gutendocs/` out of Git, since `init` already added both to `.gitignore`. Your repository then holds the full source of the site, and anyone can rebuild it from scratch with `gutendocs build`.

@@ -2,18 +2,82 @@
 
 Gutendocs is a source-available static documentation generator built on Markdown, WordPress, and Gutenberg.
 
-Humans write and design visually in the WordPress block editor without installing PHP or managing a database. Developers and coding agents edit git-tracked Markdown files in the repository, with Gutenberg block delimiters only where needed and byte-preserving diffs handled in Node.js. Builds produce static HTML, responsive images, and Pagefind search ready to host anywhere.
+Writers edit pages visually in the Gutenberg block editor on their own machines. Developers and coding agents edit the same pages as Markdown files in Git. When a writer saves in Gutenberg, Gutendocs updates the Markdown file. The build produces static HTML with responsive images and built-in Pagefind search, ready to host anywhere.
 
-## Status
+- Website: [gutendocs.com](https://gutendocs.com)
+- Documentation: [docs.gutendocs.com](https://docs.gutendocs.com)
+- Source: [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs)
 
-This repository is in initial architecture and bootstrap. The CLI commands and runtime packages are not implemented yet.
+## Install
 
-## Planned CLI commands
+Gutendocs isn’t published on npm yet, so install it from the public GitHub repository. You need Node.js 24 or later and Git.
 
-- `gutendocs init [directory]` - Scaffold a project configuration, content folders, and bundled agent skill.
-- `gutendocs edit [--port N] [--no-open]` - Start WordPress locally via `@wp-playground/cli` (fetching current WordPress dynamically at runtime) and open wp-admin.
-- `gutendocs build` - Render static HTML, generate responsive image sizes, and build the Pagefind search index into `dist/`.
-- `gutendocs deploy [target] [--dry-run]` - Validate, build, and deploy output through a deployment adapter (v1: local folder, `rsync`, `sftp`).
+```sh
+git clone https://github.com/PressWOW/gutendocs.git
+cd gutendocs
+npm ci
+npm install --global .
+cd ..
+```
+
+Keep the cloned `gutendocs` folder. The global install links to it, so deleting it breaks the `gutendocs` command.
+
+Check the install:
+
+```sh
+gutendocs --help
+```
+
+## Quick start
+
+Create a project:
+
+```sh
+gutendocs init my-docs
+cd my-docs
+```
+
+`gutendocs init` creates the project config and content folders. It writes `gutendocs.json` and a starter page at `docs/pages/index.md`. It also adds an empty `docs/posts/` folder and the agent guide at `.agents/skills/gutendocs/SKILL.md`. A `.gitignore` keeps `dist/` and `.gutendocs/` out of Git. If a file already exists, `init` keeps it and writes only the missing files.
+
+Edit the starter page in Gutenberg:
+
+```sh
+gutendocs edit
+```
+
+The command opens the editor in your browser and signs you in automatically. Save to update the Markdown file.
+
+Build the site:
+
+```sh
+gutendocs build
+```
+
+The first build fetches the current WordPress release and can take 35 to 60 seconds without printing output until it finishes. Later builds are faster. Output goes to `dist/`.
+
+Preview the build over HTTP. Opening `dist/index.html` as a file breaks page links and search, so serve the folder instead:
+
+```sh
+python3 -m http.server -d dist
+```
+
+Open the local URL printed in your terminal (port 8000 by default for Python) in your browser.
+
+To publish, add a deploy target in `gutendocs.json`. Start with a local folder target or a dry run before you upload to a server. The [documentation](https://docs.gutendocs.com) covers configuration and deployment in full.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `gutendocs init [directory]` | Creates a project. With no argument, it uses the current folder. |
+| `gutendocs edit` | Opens the local Gutenberg editor for the project. |
+| `gutendocs edit --host 0.0.0.0 --port 8080 --no-open` | Binds the editor to a host and port without opening a browser. |
+| `gutendocs build` | Writes the static site to `dist/`. Draft pages are left out. |
+| `gutendocs build --include-drafts` | Builds draft pages as well. Use it for previews, not for production. |
+| `gutendocs deploy [target]` | Builds and publishes to the named target (or `default` if omitted). |
+| `gutendocs deploy <target> --dry-run` | Shows what would change without uploading anything. Run this before a real deploy. |
+| `gutendocs deploy <target> --skip-build` | Publishes the existing `dist/` output without building again. |
+| `gutendocs deploy <target> --delete` | Also removes previously deployed files that are no longer in the build. |
 
 ## Repository layout
 
@@ -21,19 +85,30 @@ This repository is in initial architecture and bootstrap. The CLI commands and r
 - `src/config/` - Project configuration validation and path resolution.
 - `src/content/` - Node.js Markdown-to-Gutenberg converter and byte-preserving diff engine.
 - `src/playground/` - Subprocess runner and message transport for `@wp-playground/cli`.
-- `src/blocks/` - Gutendocs block-plugin discovery, Markdown mappings, and built-in documentation blocks.
+- `src/blocks/` - Block-plugin discovery, Markdown mappings, and built-in documentation blocks.
 - `src/build/` - Static rendering, navigation, responsive images, and Pagefind integration.
 - `src/deploy/` - Deployment target resolution and adapters.
-- `src/theme/` - Bundled minimal pure-block WordPress theme (zero PHP).
+- `src/theme/` - Minimal WordPress block theme (zero PHP).
 - `src/wp-bridge/` - Isolated PHP must-use plugin and WordPress hooks (`GPL-2.0-or-later`).
 - `tests/` - Test suites.
 - `skills/gutendocs/` - Bundled agent skill for authoring docs and running Gutendocs.
-- `public-docs/marketing/` - Dogfooded `gutendocs.com` site.
-- `public-docs/docs/` - Dogfooded `docs.gutendocs.com` documentation site.
+- `public-docs/marketing/` - `gutendocs.com` site, built with Gutendocs.
+- `public-docs/docs/` - `docs.gutendocs.com` site, built with Gutendocs.
 
 ## License
 
-Gutendocs is **source-available** software, not OSI-approved open source.
+Gutendocs is source-available software, not OSI-approved open source.
 
-- Root repository (all first-party code outside `src/wp-bridge/`): Business Source License 1.1 (`BSL 1.1`), free for individuals, non-profits, and commercial organizations with under EUR 1,000,000 annual revenue and fewer than 10 employees (excluding competing hosted or managed services). Each release converts to `Apache-2.0` three years after its first public release date. See [LICENSE](LICENSE).
-- `src/wp-bridge/`: GNU General Public License version 2.0 or later (`GPL-2.0-or-later`). See [src/wp-bridge/LICENSE](src/wp-bridge/LICENSE).
+The licensor is EVERYWOW AG (operating under the PressWOW brand), Albulastrasse 57, 8048 Zurich, Switzerland.
+
+All first-party code outside `src/wp-bridge/` is under the Business Source License 1.1 (BSL 1.1). See [LICENSE](LICENSE).
+
+Free use covers individuals using Gutendocs for personal or non-commercial projects and registered non-profit organizations. It also covers commercial organizations that, together with their affiliates under common control, have less than EUR 1,000,000 in annual revenue and fewer than 10 employees.
+
+Free use excludes offering Gutendocs to third parties as a hosted or managed documentation service competing with EVERYWOW AG’s products or services. All other production use needs a commercial license.
+
+Each release converts to Apache-2.0 three years after its first public release date, or on the fourth anniversary of its first publicly available distribution, whichever comes first.
+
+`src/wp-bridge/` is under the GNU General Public License version 2.0 or later (GPL-2.0-or-later). See [src/wp-bridge/LICENSE](src/wp-bridge/LICENSE).
+
+For a commercial Gutendocs license, contact [EVERYWOW AG](https://www.everywow.ch/en/contact-us/) (PressWOW).

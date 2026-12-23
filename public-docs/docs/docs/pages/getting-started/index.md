@@ -1,28 +1,37 @@
 ---
-title: Getting Started
+title: Getting started
 order: 10
 ---
 
-This page takes you from an empty folder to a deployed site. You need Node.js 24 or newer and Git. You do not need PHP, a database, or a WordPress installation, because Gutendocs fetches WordPress on demand when you edit or build and never bundles it into your project.
+Start from an empty folder with Node.js 24 or newer and Git. You don’t need PHP, a database, or a WordPress installation. Gutendocs fetches WordPress on demand when you edit or build, and it isn’t stored in your project.
 
 ## Install the CLI
 
+Gutendocs isn’t published on npm yet. Install it from the public GitHub repository at [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs):
+
 ```sh title="install.sh"
-npm install --global @presswow/gutendocs
-gutendocs --help
+git clone https://github.com/PressWOW/gutendocs.git
+cd gutendocs
+npm ci
+npm install --global .
+cd ..
 ```
 
-The CLI has four commands: `init`, `edit`, `build`, and `deploy`. Running `gutendocs` with no command prints the same help as `--help`.
+Keep the cloned `gutendocs` folder. The global install links to it, so deleting it breaks the `gutendocs` command.
 
-## Create a project
+The CLI has four commands: `init`, `edit`, `build`, and `deploy`. Running `gutendocs` with no command prints the same help as `gutendocs --help`.
+
+## Quick start
 
 :::steps
-1. Run `gutendocs init my-docs` to create a project in a new `my-docs` folder. Run it with no argument to use the current folder.
-2. Open `my-docs/docs/pages/index.md`. That file is your home page, and the starter already shows a callout you can edit.
+1. Run `gutendocs init my-docs` to create a project in a new `my-docs` folder beside the `gutendocs` checkout, then run `cd my-docs`. Run `gutendocs init` with no argument to use the current folder.
+2. Open `my-docs/docs/pages/index.md`. That file is your home page, and it already includes a sample callout you can edit.
 3. Run `gutendocs edit` inside the project to open Gutenberg, or edit the Markdown directly.
 4. Run `gutendocs build` to write the static site to `dist/`.
-5. Add a deploy target to `gutendocs.json`, then run `gutendocs deploy live` to publish it.
+5. Preview `dist/` over HTTP, then add a deploy target to `gutendocs.json` and publish with a dry run first.
 :::
+
+## Create a project
 
 What `init` writes:
 
@@ -30,20 +39,25 @@ What `init` writes:
 | --- | --- |
 | `gutendocs.json` | Project config. Starts with only `version` and `title`; everything else has defaults. |
 | `docs/pages/index.md` | Starter home page with YAML frontmatter and a callout. |
-| `docs/posts/` | Empty folder for dated posts, ready when you need it. |
-| `.agents/skills/gutendocs/SKILL.md` | Guide that teaches coding agents how to work in this project. See [Agent Skill](../agent-skill/index.md). |
+| `docs/posts/` | Empty folder for dated posts. |
+| `.agents/skills/gutendocs/SKILL.md` | Guide that teaches coding agents how to work in this project. See [Agent skill](../agent-skill/index.md). |
 | `.gitignore` | Entries for `dist/` and `.gutendocs/` so build output stays out of Git. |
 
-If a file already exists, `init` keeps it and reports it as preserved instead of overwriting your work.
+Re-running `init` in an existing project is safe. It adds anything missing, including the agent skill, and keeps files that already exist without overwriting your changes.
 
 ## Edit visually
 
 ```sh title="edit.sh"
 gutendocs edit
-gutendocs edit --host 0.0.0.0 --port 8080 --no-open
 ```
 
-`gutendocs edit` starts the local editor and prints the address. By default it picks a free port, binds to `0.0.0.0`, and opens your browser. You land in wp-admin already logged in, with the menus you do not need for documentation hidden. Saving a page writes back to its Markdown file, so commit the file and the change is in Git like any other.
+`gutendocs edit` starts the local editor and opens it in your browser, with you already logged in. There’s no login screen: the editor address carries a single-use launch token. If you reopen a used link, the editor shows “Launch token has already been used”, so start `gutendocs edit` again for a fresh link. Saving a page in Gutenberg writes back to its Markdown file. Commit the file and the change is in Git like any other.
+
+To bind the editor to a specific address without opening a browser:
+
+```sh title="edit-server.sh"
+gutendocs edit --host 0.0.0.0 --port 8080 --no-open
+```
 
 | Option | Effect |
 | --- | --- |
@@ -51,49 +65,74 @@ gutendocs edit --host 0.0.0.0 --port 8080 --no-open
 | `--port N` | Port to listen on, 1 to 65535. Omit it to get a free port automatically. |
 | `--no-open` | Print the editor address without opening a browser. |
 
-:::warning[Editors and Git]
-While `gutendocs edit` is running, avoid editing the same Markdown file in another editor. Two writers on one file will fight, and Git will show you the conflict. Pick one place to edit at a time.
-:::
+Stop the editor with `Ctrl+C` before you hand a page to a coding agent or edit the same file elsewhere. New Markdown files created on disk are picked up when `gutendocs edit` starts, not while it’s running. If a file changes on disk while it’s open in Gutenberg, the editor detects the change within about three seconds and blocks the stale save instead of overwriting the file on disk. You can then reload the page from disk or overwrite the file with your editor changes. See [Agent skill](../agent-skill/index.md) for the full handoff workflow.
 
 ## Build the static site
 
 ```sh title="build.sh"
 gutendocs build
+```
+
+The first build fetches the current WordPress release and can take 35 to 60 seconds with no output before it prints a line like `Built N pages, M assets, indexed N pages -> dist/`. Later builds are faster.
+
+The build writes finished pages, resized images, and the Pagefind search index to the output folder, `dist/` by default. Pages with `status: draft` in their frontmatter are left out. The build never contacts a deploy target, so it’s safe to run in CI on every push.
+
+To preview draft pages as well:
+
+```sh title="build-drafts.sh"
 gutendocs build --include-drafts
 ```
 
-The build writes finished pages, resized images, and the Pagefind search index to the output folder, `dist/` by default. Pages with `status: draft` in their frontmatter are left out unless you pass `--include-drafts`. The build never contacts a deploy target, so it is safe to run in CI on every push.
+## Preview the build locally
+
+Serve `dist/` over HTTP. Opening `dist/index.html` directly as a file breaks page links and search.
+
+```sh title="preview.sh"
+python3 -m http.server -d dist
+```
+
+Open the local URL printed in your terminal (port 8000 by default for Python) in your browser and check that pages load and search works. On a machine without Python, `npx serve dist` does the same job.
 
 ## Deploy
 
-Add a target to `gutendocs.json` first. This site deploys over `rsync`:
+Add a target to `gutendocs.json` first. Start with a local folder target so you can see exactly what a deploy copies before anything leaves your machine:
 
 ```json title="gutendocs.json"
 {
   "version": 1,
-  "title": "Gutendocs Docs",
+  "title": "My docs",
   "deploy": {
-    "live": {
-      "plugin": "rsync",
-      "options": { "host": "hetzner", "path": "~/public_html/docs.gutendocs.com" }
+    "local-copy": {
+      "plugin": "folder",
+      "options": { "path": "../site-output" }
     }
   }
 }
 ```
 
+Start with a dry run. It shows what would change without copying or uploading anything:
+
+```sh title="deploy-dry-run.sh"
+gutendocs deploy local-copy --dry-run
+```
+
+When the dry run looks right, deploy for real:
+
 ```sh title="deploy.sh"
-gutendocs deploy live
-gutendocs deploy live --dry-run
-gutendocs deploy live --skip-build
+gutendocs deploy local-copy
+```
+
+To publish existing output without rebuilding:
+
+```sh title="deploy-skip-build.sh"
+gutendocs deploy local-copy --skip-build
 ```
 
 | Option | Effect |
 | --- | --- |
 | `[target]` | Target name from `gutendocs.json`. Defaults to a target named `default`. |
 | `--dry-run` | Show what would change without uploading anything. |
-| `--skip-build` | Deploy the existing output instead of building first. The build manifest is verified before anything uploads. |
-| `--delete` | Also remove files that were deployed before and are no longer in the build. Only files Gutendocs deployed itself are ever removed. |
+| `--skip-build` | Deploy the existing output instead of building first. Gutendocs verifies the build manifest before uploading. |
+| `--delete` | Remove previously deployed files that are no longer in the build. Gutendocs only removes files it deployed itself. |
 
-Credentials never go in `gutendocs.json`. The `rsync` and `sftp` adapters use your SSH agent, your SSH keys, or environment variables, and deploy logs redact secrets.
-
-Next: your first real build, in [Your first build](first-build.md), then [Configuration](../configuration/index.md).
+Credentials never go in `gutendocs.json`. The `rsync` and `sftp` adapters use your SSH agent, your SSH keys, or environment variables, and deploy logs redact secrets. [Configuration](../configuration/index.md) documents every adapter and option.

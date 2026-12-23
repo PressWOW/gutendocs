@@ -1,33 +1,44 @@
 ---
-title: Licensing and Commercial Terms
+title: Licensing and commercial terms
 order: 70
 ---
 
-Gutendocs is source-available, not OSI-approved open source. This page states the terms as they apply to using the tool. The license files in the repository are the binding texts.
+Gutendocs is source-available, not OSI-approved open source. The license files in the repository are the binding texts:
+
+- [LICENSE](https://github.com/PressWOW/gutendocs/blob/main/LICENSE) (Business Source License 1.1)
+- [src/wp-bridge/LICENSE](https://github.com/PressWOW/gutendocs/blob/main/src/wp-bridge/LICENSE) (GPL-2.0-or-later)
+
+The licensor is EVERYWOW AG (operating under the PressWOW brand), Albulastrasse 57, 8048 Zurich, Switzerland. The marketing site is at [gutendocs.com](https://gutendocs.com), and the source is at [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs).
 
 ## The split
 
 | Part | License | Where it lives |
 | --- | --- | --- |
-| CLI, Markdown converter, build pipeline, block and deploy systems, bundled theme, agent skill | Business Source License 1.1 (BSL 1.1) | Repository root `LICENSE` |
-| PHP layer that talks to WordPress | GPL-2.0-or-later | `src/wp-bridge/`, with its own `LICENSE` |
+| CLI, Markdown converter, build pipeline, block and deployment systems, bundled theme, and agent skill | Business Source License 1.1 (BSL 1.1) | Repository root `LICENSE` |
+| PHP layer that talks to WordPress | GPL-2.0-or-later | `src/wp-bridge/LICENSE` |
 
-The PHP layer is separate because it builds on WordPress, which is GPL-licensed. Everything you write with Gutendocs (your Markdown, your images, your custom blocks and themes) is yours; the licenses above cover the Gutendocs software itself, not your documentation.
+The PHP layer is separate because it builds on WordPress, which is GPL-licensed. Everything you write with Gutendocs (your Markdown, images, custom blocks, and themes) is yours; the licenses above cover the Gutendocs software itself, not your documentation.
 
 ## Free use
 
-Under the BSL 1.1 grant, Gutendocs is free for individuals, non-profits, and commercial organizations with under EUR 1,000,000 in annual revenue and fewer than 10 employees. Building and hosting your own documentation with it is exactly the intended use. The free grant excludes offering Gutendocs itself as a competing hosted or managed service.
+Under the BSL 1.1 additional use grant, you may use Gutendocs in production at no charge if you are:
+
+- an individual using Gutendocs for personal or non-commercial projects,
+- a registered non-profit organization, or
+- a commercial organization that, together with its affiliates under common control, has less than EUR 1,000,000 in annual revenue and fewer than 10 employees.
+
+In all cases, free use doesn’t include offering Gutendocs to third parties as a hosted or managed documentation service competing with EVERYWOW AG products or services. Building and hosting your own documentation is the intended use.
 
 ## Commercial licenses and support
 
-Organizations at or above EUR 1,000,000 in annual revenue, or with 10 or more employees, need a commercial license. Paid plans can add support, prioritized bugfixes, and direct developer access. If you are unsure which side of a threshold you are on, ask before you roll Gutendocs out across a large organization.
+All other production use needs a commercial license. Paid plans can include support, prioritized bug fixes, and direct developer access. If you’re unsure which side of a threshold you fall on, ask before rolling Gutendocs out across a large organization.
+
+For a commercial Gutendocs license, contact [EVERYWOW AG](https://www.everywow.ch/en/contact-us/) (PressWOW).
 
 ## Conversion to Apache-2.0
 
-Each Gutendocs release converts to Apache-2.0 three years after its release date. A release you already use under BSL 1.1 keeps its original terms for you until that date arrives, and converts automatically when it does.
+Each Gutendocs release converts to Apache-2.0 three years after the version’s first public release date, or on the fourth anniversary of its first publicly available distribution, whichever comes first. A release you already use under BSL 1.1 keeps its original terms for you until that date and converts automatically when it arrives.
 
 :::note[Why source-available]
-The terms let small teams use Gutendocs without paying, let the project fund its own development from the organizations that get the most value from it, and still guarantee that every release becomes Apache-2.0 on a fixed date. The source stays readable the whole time.
+The terms let small teams use Gutendocs without paying, let the project fund its own development through the organizations that get the most value from it, and still guarantee that every release becomes Apache-2.0 on a fixed date. The source stays readable the whole time.
 :::
-
-Back to the [home page](../index.md).

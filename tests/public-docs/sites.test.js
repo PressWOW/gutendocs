@@ -201,6 +201,19 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
     const abs = path.join(distDir, ...rel.split('/'));
     const ast = astByAbsPath.get(abs);
 
+    // Every built page must have a non-empty <html lang> and non-empty <head><title>
+    const htmlEl = findElements(ast, (n) => n.tagName === 'html')[0];
+    assert.ok(
+      htmlEl && (getAttr(htmlEl, 'lang') || '').trim().length > 0,
+      `${siteName}: ${rel} must set a non-empty <html lang> attribute`,
+    );
+    const headEl = findElements(ast, (n) => n.tagName === 'head')[0];
+    const titleEl = headEl ? findElements(headEl, (n) => n.tagName === 'title')[0] : null;
+    assert.ok(
+      titleEl && textContent(titleEl).trim().length > 0,
+      `${siteName}: ${rel} must render a non-empty <title> inside <head>`,
+    );
+
     // Every built page must render exactly one <h1> (frontmatter title, no duplicate body H1)
     const h1s = findElements(ast, (n) => n.tagName === 'h1');
     assert.equal(
@@ -208,6 +221,23 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
       1,
       `${siteName}: ${rel} must render exactly one <h1>, found ${h1s.length}`,
     );
+
+    // Headings must not skip levels (starting at <h1>, each subsequent heading <= prev + 1)
+    const headings = findElements(ast, (n) => /^h[1-6]$/.test(n.tagName || ''));
+    assert.ok(headings.length >= 1, `${siteName}: ${rel} must contain at least one heading`);
+    assert.equal(
+      Number(headings[0].tagName[1]),
+      1,
+      `${siteName}: ${rel} first heading must be <h1>, found <${headings[0].tagName}> ("${textContent(headings[0]).trim()}")`,
+    );
+    for (let i = 1; i < headings.length; i += 1) {
+      const prevLevel = Number(headings[i - 1].tagName[1]);
+      const currLevel = Number(headings[i].tagName[1]);
+      assert.ok(
+        currLevel <= prevLevel + 1,
+        `${siteName}: ${rel} skips heading level from <${headings[i - 1].tagName}> ("${textContent(headings[i - 1]).trim()}") to <${headings[i].tagName}> ("${textContent(headings[i]).trim()}")`,
+      );
+    }
 
     // Every tab group on any built page must use unique data-gd-tab-key values within the group
     for (const tabsGroup of findElements(ast, (n) => hasAttr(n, 'data-gd-tabs'))) {
@@ -225,9 +255,52 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
       );
     }
 
-    const idsOnPage = new Set(
-      findElements(ast, (n) => hasAttr(n, 'id')).map((n) => getAttr(n, 'id')),
+    // Every id attribute must be non-empty and unique; skip link target #gd-main-content must exist
+    const idsOnPage = new Set();
+    for (const el of findElements(ast, (n) => hasAttr(n, 'id'))) {
+      const id = (getAttr(el, 'id') || '').trim();
+      assert.ok(id.length > 0, `${siteName}: ${rel} has an empty id attribute on <${el.tagName}>`);
+      assert.equal(
+        idsOnPage.has(id),
+        false,
+        `${siteName}: ${rel} has duplicate id="${id}"`,
+      );
+      idsOnPage.add(id);
+    }
+    assert.ok(
+      idsOnPage.has('gd-main-content'),
+      `${siteName}: ${rel} is missing skip link target #gd-main-content`,
     );
+
+    // Every <img> must have a non-empty alt attribute
+    for (const img of findElements(ast, (n) => n.tagName === 'img')) {
+      const alt = getAttr(img, 'alt');
+      assert.ok(
+        typeof alt === 'string' && alt.trim().length > 0,
+        `${siteName}: ${rel} has <img> without non-empty alt text (src="${getAttr(img, 'src') || ''}")`,
+      );
+    }
+
+    // Every aria-controls / aria-labelledby ID reference must resolve within the document
+    for (const el of findElements(
+      ast,
+      (n) => hasAttr(n, 'aria-controls') || hasAttr(n, 'aria-labelledby'),
+    )) {
+      for (const attrName of ['aria-controls', 'aria-labelledby']) {
+        if (!hasAttr(el, attrName)) continue;
+        const refIds = (getAttr(el, attrName) || '').trim().split(/\s+/).filter(Boolean);
+        assert.ok(
+          refIds.length > 0,
+          `${siteName}: ${rel} has empty ${attrName} attribute on <${el.tagName}>`,
+        );
+        for (const refId of refIds) {
+          assert.ok(
+            idsOnPage.has(refId),
+            `${siteName}: ${rel} ${attrName}="${refId}" on <${el.tagName}> does not match any element id`,
+          );
+        }
+      }
+    }
 
     for (const el of findElements(ast, (n) => hasAttr(n, 'href') || hasAttr(n, 'src') || hasAttr(n, 'srcset'))) {
       const refs = [];
@@ -485,6 +558,18 @@ for (const site of SITES) {
       assert.doesNotMatch(readFileSync(file, 'utf8'), /lorem ipsum/i, `${file}: placeholder copy`);
     }
   });
+
+  test(`${site.name}: copyable Markdown docs never leak internal hosting targets`, () => {
+    const mdFiles = listFiles(path.join(site.root, 'docs'), '.md');
+    assert.ok(mdFiles.length > 0, `${site.name}: expected Markdown docs under docs/`);
+    for (const file of mdFiles) {
+      assert.doesNotMatch(
+        readFileSync(file, 'utf8'),
+        /\bhetzner\b|public_html\//i,
+        `${file}: must not leak internal hosting target details in copyable docs`,
+      );
+    }
+  });
 }
 
 test('docs: covers the full v1 documentation tree', () => {
@@ -550,6 +635,80 @@ test('marketing: links to docs site and public source repository', () => {
   assert.match(home, /https:\/\/github\.com\/PressWOW\/gutendocs/);
   assert.match(home, /source-available/);
   assert.match(home, /Business Source License 1\.1/);
+});
+
+test('docs: links to marketing site and public source repository', () => {
+  const docs = SITES[1];
+  const home = readFileSync(path.join(docs.root, 'docs', 'pages', 'index.md'), 'utf8');
+  assert.match(home, /https:\/\/gutendocs\.com/);
+  assert.match(home, /https:\/\/github\.com\/PressWOW\/gutendocs/);
+});
+
+test('README and public docs avoid stale bootstrap copy, unpublished npm install commands, and live deploy examples', () => {
+  const readmePath = path.join(repoRoot, 'README.md');
+  const readme = readFileSync(readmePath, 'utf8');
+  assert.doesNotMatch(readme, /not implemented yet/i, 'README.md contains stale "not implemented yet" text');
+  assert.doesNotMatch(
+    readme,
+    /initial architecture and bootstrap/i,
+    'README.md contains stale bootstrap description',
+  );
+  assert.doesNotMatch(readme, /Planned CLI commands/i, 'README.md contains stale "Planned CLI commands" heading');
+  assert.ok(
+    readme.includes('https://github.com/PressWOW/gutendocs.git'),
+    'README.md must document the public GitHub clone install route',
+  );
+
+  const mdFiles = [readmePath, ...SITES.flatMap((site) => listFiles(site.root, '.md'))];
+  for (const file of mdFiles) {
+    const content = readFileSync(file, 'utf8');
+    assert.doesNotMatch(
+      content,
+      /\b(?:npm\s+(?:i|install)\b[^\n]*@presswow\/gutendocs|npx\b[^\n]*@presswow\/gutendocs)/i,
+      `${file}: must not recommend installing unpublished @presswow/gutendocs from npm`,
+    );
+    assert.doesNotMatch(
+      content,
+      /\bgutendocs\s+deploy\s+live\b/i,
+      `${file}: must not show "gutendocs deploy live" in copyable examples`,
+    );
+  }
+});
+
+test('licensing pages on marketing and docs stay reconciled with LICENSE and commercial contact route', () => {
+  const licensingFiles = [
+    path.join(SITES[0].root, 'docs', 'pages', 'licensing.md'),
+    path.join(SITES[1].root, 'docs', 'pages', 'licensing', 'index.md'),
+  ];
+  const requiredPhrases = [
+    'EVERYWOW AG',
+    'affiliates under common control',
+    'EUR 1,000,000',
+    '10 employees',
+    'Apache-2.0',
+    'GPL-2.0-or-later',
+    'not OSI-approved open source',
+    'https://github.com/PressWOW/gutendocs/blob/main/LICENSE',
+    'https://github.com/PressWOW/gutendocs/blob/main/src/wp-bridge/LICENSE',
+    'https://www.everywow.ch/en/contact-us/',
+  ];
+  for (const file of licensingFiles) {
+    const content = readFileSync(file, 'utf8');
+    for (const phrase of requiredPhrases) {
+      assert.ok(content.includes(phrase), `${file}: missing required licensing phrase "${phrase}"`);
+    }
+  }
+});
+
+test('public-docs SVG diagrams include role="img", <title>, and <desc>', () => {
+  const svgFiles = listFiles(path.join(repoRoot, 'public-docs'), '.svg');
+  assert.ok(svgFiles.length >= 1, 'expected at least one SVG under public-docs/');
+  for (const file of svgFiles) {
+    const svg = readFileSync(file, 'utf8');
+    assert.match(svg, /\brole="img"/, `${file}: SVG must set role="img"`);
+    assert.match(svg, /<title\b[^>]*>[\s\S]*?\S[\s\S]*?<\/title>/i, `${file}: SVG must include a non-empty <title>`);
+    assert.match(svg, /<desc\b[^>]*>[\s\S]*?\S[\s\S]*?<\/desc>/i, `${file}: SVG must include a non-empty <desc>`);
+  }
 });
 
 const hasRepoBinScripts =

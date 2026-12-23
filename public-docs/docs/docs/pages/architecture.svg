@@ -1,21 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 160" role="img" aria-labelledby="t d">
-  <title id="t">Gutendocs project layout</title>
-  <desc id="d">A project folder containing gutendocs.json at the top, a docs folder with pages and posts, and optional blocks, themes, plugins, and deploy-plugins folders. The build writes static files to dist.</desc>
+  <title id="t">How gutendocs build turns your project into the dist output</title>
+  <desc id="d">Three boxes connected by arrows: your project with gutendocs.json and docs on the left, gutendocs build in the middle, and the dist output folder with static files you can deploy anywhere on the right.</desc>
+  <rect width="720" height="160" fill="#ffffff"/>
   <style>
     .box { fill: #ffffff; stroke: #1d2327; stroke-width: 2; }
     .label { font: 600 14px system-ui, sans-serif; fill: #1d2327; }
     .sub { font: 12px system-ui, sans-serif; fill: #3c434a; }
     .arrow { stroke: #1d2327; stroke-width: 2; fill: none; }
   </style>
-  <rect class="box" x="10" y="45" width="170" height="70" rx="8"/>
-  <text class="label" x="95" y="75" text-anchor="middle">Your project</text>
-  <text class="sub" x="95" y="97" text-anchor="middle">gutendocs.json, docs/</text>
-  <path class="arrow" d="M184 80 H256 M246 70 L258 80 L246 90"/>
-  <rect class="box" x="262" y="45" width="170" height="70" rx="8"/>
-  <text class="label" x="347" y="75" text-anchor="middle">gutendocs build</text>
-  <text class="sub" x="347" y="97" text-anchor="middle">HTML, images, search</text>
-  <path class="arrow" d="M436 80 H508 M498 70 L510 80 L498 90"/>
-  <rect class="box" x="514" y="45" width="170" height="70" rx="8"/>
-  <text class="label" x="599" y="75" text-anchor="middle">dist/</text>
-  <text class="sub" x="599" y="97" text-anchor="middle">deploy anywhere</text>
+  <rect class="box" x="20" y="45" width="200" height="70" rx="8"/>
+  <text class="label" x="120" y="75" text-anchor="middle">Your project</text>
+  <text class="sub" x="120" y="97" text-anchor="middle">gutendocs.json, docs/</text>
+  <path class="arrow" d="M224 80 H286 M276 70 L288 80 L276 90"/>
+  <rect class="box" x="292" y="45" width="200" height="70" rx="8"/>
+  <text class="label" x="392" y="75" text-anchor="middle">gutendocs build</text>
+  <text class="sub" x="392" y="97" text-anchor="middle">HTML, images, search</text>
+  <path class="arrow" d="M496 80 H558 M548 70 L560 80 L548 90"/>
+  <rect class="box" x="564" y="45" width="136" height="70" rx="8"/>
+  <text class="label" x="632" y="75" text-anchor="middle">dist/</text>
+  <text class="sub" x="632" y="97" text-anchor="middle">deploy anywhere</text>
 </svg>

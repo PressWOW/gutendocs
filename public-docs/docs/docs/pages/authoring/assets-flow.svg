@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 140" role="img" aria-labelledby="t d">
   <title id="t">How a relative image becomes responsive output</title>
   <desc id="d">A Markdown file references an image beside it. The build copies the full-size original and adds resized variants, then writes an image tag with a srcset into the static HTML.</desc>
+  <rect width="720" height="140" fill="#ffffff"/>
   <style>
     .box { fill: #ffffff; stroke: #1d2327; stroke-width: 2; }
     .label { font: 600 14px system-ui, sans-serif; fill: #1d2327; }
