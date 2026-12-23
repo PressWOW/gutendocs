@@ -29,7 +29,7 @@ Every page needs YAML frontmatter with at least a `title`. The `order` field con
 gutendocs build
 ```
 
-The first build fetches the current WordPress release and can take 35 to 60 seconds with no output before it prints a line like `Built N pages, M assets, indexed N pages -> dist/`. Later builds are faster.
+The first build fetches the current WordPress release, so it may run for a while with no output before it prints a line like `Built N pages, M assets, indexed N pages -> dist/`.
 
 Open `dist/`. Each page becomes a folder with an `index.html`, so `guide.md` is served at `/guide/`. The home page `docs/pages/index.md` is served at `/`. Images get resized copies with a `srcset`, and the search index is written to the same folder.
 

@@ -3,7 +3,7 @@ title: Authoring
 order: 30
 ---
 
-Pages are Markdown files with YAML frontmatter. You can edit them in any text editor, ask a coding agent to edit them, or use `gutendocs edit` for visual editing in Gutenberg. Saving in Gutenberg updates the Markdown file, and sections you didn’t change keep their exact text, so Git diffs stay small.
+Pages are Markdown files with YAML frontmatter. A writer can edit a page visually with `gutendocs edit` in Gutenberg. A developer or coding agent can edit the same file in a text editor. Take turns on a page rather than editing it in two places at once, and stop `gutendocs edit` before a file edit. Saving in Gutenberg updates the Markdown file, and sections that were not changed keep their exact text.
 
 ## Folder structure
 

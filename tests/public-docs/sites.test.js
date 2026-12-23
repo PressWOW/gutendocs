@@ -192,14 +192,35 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
 
   const htmlFiles = emittedFiles.filter((f) => f.endsWith('.html'));
   const astByAbsPath = new Map();
+  const idsByAbsPath = new Map();
   for (const rel of htmlFiles) {
     const abs = path.join(distDir, ...rel.split('/'));
-    astByAbsPath.set(abs, parse5.parse(readFileSync(abs, 'utf8')));
+    const ast = parse5.parse(readFileSync(abs, 'utf8'));
+    astByAbsPath.set(abs, ast);
+
+    // Every id attribute must be non-empty and unique; skip link target #gd-main-content must exist
+    const idsOnPage = new Set();
+    for (const el of findElements(ast, (n) => hasAttr(n, 'id'))) {
+      const id = (getAttr(el, 'id') || '').trim();
+      assert.ok(id.length > 0, `${siteName}: ${rel} has an empty id attribute on <${el.tagName}>`);
+      assert.equal(
+        idsOnPage.has(id),
+        false,
+        `${siteName}: ${rel} has duplicate id="${id}"`,
+      );
+      idsOnPage.add(id);
+    }
+    assert.ok(
+      idsOnPage.has('gd-main-content'),
+      `${siteName}: ${rel} is missing skip link target #gd-main-content`,
+    );
+    idsByAbsPath.set(abs, idsOnPage);
   }
 
   for (const rel of htmlFiles) {
     const abs = path.join(distDir, ...rel.split('/'));
     const ast = astByAbsPath.get(abs);
+    const idsOnPage = idsByAbsPath.get(abs);
 
     // Every built page must have a non-empty <html lang> and non-empty <head><title>
     const htmlEl = findElements(ast, (n) => n.tagName === 'html')[0];
@@ -255,23 +276,6 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
       );
     }
 
-    // Every id attribute must be non-empty and unique; skip link target #gd-main-content must exist
-    const idsOnPage = new Set();
-    for (const el of findElements(ast, (n) => hasAttr(n, 'id'))) {
-      const id = (getAttr(el, 'id') || '').trim();
-      assert.ok(id.length > 0, `${siteName}: ${rel} has an empty id attribute on <${el.tagName}>`);
-      assert.equal(
-        idsOnPage.has(id),
-        false,
-        `${siteName}: ${rel} has duplicate id="${id}"`,
-      );
-      idsOnPage.add(id);
-    }
-    assert.ok(
-      idsOnPage.has('gd-main-content'),
-      `${siteName}: ${rel} is missing skip link target #gd-main-content`,
-    );
-
     // Every <img> must have a non-empty alt attribute
     for (const img of findElements(ast, (n) => n.tagName === 'img')) {
       const alt = getAttr(img, 'alt');
@@ -324,11 +328,22 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
           existsSync(target.absPath) && statSync(target.absPath).isFile(),
           `${siteName}: broken ${attr}="${value}" in ${rel} (missing ${path.relative(distDir, target.absPath)})`,
         );
-        if (target.samePageOnly && target.fragment) {
-          assert.ok(
-            idsOnPage.has(target.fragment),
-            `${siteName}: broken in-page anchor #${target.fragment} in ${rel}`,
-          );
+        if (target.fragment) {
+          const targetIds = target.samePageOnly ? idsOnPage : idsByAbsPath.get(target.absPath);
+          if (targetIds) {
+            let decodedFragment = target.fragment;
+            try {
+              decodedFragment = decodeURIComponent(target.fragment);
+            } catch {
+              // Keep raw fragment if percent-decoding fails
+            }
+            assert.ok(
+              targetIds.has(target.fragment) || targetIds.has(decodedFragment),
+              target.samePageOnly
+                ? `${siteName}: broken in-page anchor #${target.fragment} in ${rel}`
+                : `${siteName}: broken cross-page anchor ${attr}="${value}" in ${rel} (missing #${target.fragment} in ${path.relative(distDir, target.absPath)})`,
+            );
+          }
         }
       }
     }
@@ -632,9 +647,15 @@ test('marketing: links to docs site and public source repository', () => {
   const marketing = SITES[0];
   const home = readFileSync(path.join(marketing.root, 'docs', 'pages', 'index.md'), 'utf8');
   assert.match(home, /https:\/\/docs\.gutendocs\.com/);
+  assert.match(home, /https:\/\/docs\.gutendocs\.com\/getting-started\//);
   assert.match(home, /https:\/\/github\.com\/PressWOW\/gutendocs/);
+  assert.match(home, /\(licensing\.md\)/);
   assert.match(home, /source-available/);
-  assert.match(home, /Business Source License 1\.1/);
+  assert.match(home, /not OSI-approved open source/);
+  assert.doesNotMatch(home, /\bgit clone\b/i, 'marketing home must not duplicate git clone install steps');
+  assert.doesNotMatch(home, /\bgutendocs init\b/i, 'marketing home must not duplicate gutendocs init steps');
+  assert.doesNotMatch(home, /\bgutendocs deploy\b/i, 'marketing home must not duplicate gutendocs deploy steps');
+  assert.doesNotMatch(home, /\btwo minutes\b/i, 'marketing home must not promise a "two minutes" setup time');
 });
 
 test('docs: links to marketing site and public source repository', () => {
@@ -642,6 +663,57 @@ test('docs: links to marketing site and public source repository', () => {
   const home = readFileSync(path.join(docs.root, 'docs', 'pages', 'index.md'), 'utf8');
   assert.match(home, /https:\/\/gutendocs\.com/);
   assert.match(home, /https:\/\/github\.com\/PressWOW\/gutendocs/);
+});
+
+test('docs: home routes readers by tool and walks through a sequential handoff', () => {
+  const docs = SITES[1];
+  const home = readFileSync(path.join(docs.root, 'docs', 'pages', 'index.md'), 'utf8');
+  assert.ok(
+    home.includes('getting-started/index.md#edit-visually'),
+    'docs home must link directly to getting-started/index.md#edit-visually',
+  );
+  assert.ok(home.includes('authoring/index.md'), 'docs home must link to authoring/index.md');
+  assert.ok(home.includes('agent-skill/index.md'), 'docs home must link to agent-skill/index.md');
+  assert.match(
+    home,
+    /\bgutendocs edit\b[\s\S]*?\bCtrl\+C\b/,
+    'docs home handoff must show stopping gutendocs edit with Ctrl+C between visual and Markdown edits',
+  );
+  assert.doesNotMatch(
+    home,
+    /After excerpt:/i,
+    'docs home must not contain stale "After excerpt:" label',
+  );
+});
+
+test('assertCleanBuiltHtmlAndLinks verifies cross-page #fragment targets', () => {
+  const fixtureDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-anchor-check-'));
+  try {
+    mkdirSync(path.join(fixtureDir, 'getting-started'), { recursive: true });
+    writeFileSync(
+      path.join(fixtureDir, 'getting-started', 'index.html'),
+      '<!doctype html><html lang="en"><head><title>Getting started</title></head><body><main id="gd-main-content"><h1>Getting started</h1><h2 id="edit-visually">Edit visually</h2></main></body></html>',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(fixtureDir, 'index.html'),
+      '<!doctype html><html lang="en"><head><title>Home</title></head><body><main id="gd-main-content"><h1>Home</h1><a href="getting-started/#edit-visually">Edit</a></main></body></html>',
+      'utf8',
+    );
+    assertCleanBuiltHtmlAndLinks(fixtureDir, 'fixture');
+
+    writeFileSync(
+      path.join(fixtureDir, 'index.html'),
+      '<!doctype html><html lang="en"><head><title>Home</title></head><body><main id="gd-main-content"><h1>Home</h1><a href="getting-started/#missing-section">Broken</a></main></body></html>',
+      'utf8',
+    );
+    assert.throws(
+      () => assertCleanBuiltHtmlAndLinks(fixtureDir, 'fixture'),
+      /broken cross-page anchor href="getting-started\/#missing-section"/,
+    );
+  } finally {
+    rmSync(fixtureDir, { recursive: true, force: true });
+  }
 });
 
 test('README and public docs avoid stale bootstrap copy, unpublished npm install commands, and live deploy examples', () => {

@@ -2,7 +2,7 @@
 
 Gutendocs is a source-available static documentation generator built on Markdown, WordPress, and Gutenberg.
 
-Writers edit pages visually in the Gutenberg block editor on their own machines. Developers and coding agents edit the same pages as Markdown files in Git. When a writer saves in Gutenberg, Gutendocs updates the Markdown file. The build produces static HTML with responsive images and built-in Pagefind search, ready to host anywhere.
+Writers use the WordPress block editor. Developers and AI agents edit Markdown. With Gutendocs, both edit the same files. Saving in Gutenberg updates the Markdown file on disk, and people and agents take turns editing it, one at a time. You publish the result as a searchable static site anywhere, without maintaining a WordPress server.
 
 - Website: [gutendocs.com](https://gutendocs.com)
 - Documentation: [docs.gutendocs.com](https://docs.gutendocs.com)
@@ -53,7 +53,7 @@ Build the site:
 gutendocs build
 ```
 
-The first build fetches the current WordPress release and can take 35 to 60 seconds without printing output until it finishes. Later builds are faster. Output goes to `dist/`.
+The first build fetches the current WordPress release, so it may run for a while without printing output until it finishes. Output goes to `dist/`.
 
 Preview the build over HTTP. Opening `dist/index.html` as a file breaks page links and search, so serve the folder instead:
 

@@ -5,6 +5,8 @@ order: 10
 
 Start from an empty folder with Node.js 24 or newer and Git. You don’t need PHP, a database, or a WordPress installation. Gutendocs fetches WordPress on demand when you edit or build, and it isn’t stored in your project.
 
+If you already have a Gutendocs project, skip the install. For visual editing, run `gutendocs edit` in the project (see [Edit visually](#edit-visually)). For Markdown editing, see [Authoring](../authoring/index.md). For coding agents, see [Agent skill](../agent-skill/index.md).
+
 ## Install the CLI
 
 Gutendocs isn’t published on npm yet. Install it from the public GitHub repository at [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs):
@@ -73,7 +75,7 @@ Stop the editor with `Ctrl+C` before you hand a page to a coding agent or edit t
 gutendocs build
 ```
 
-The first build fetches the current WordPress release and can take 35 to 60 seconds with no output before it prints a line like `Built N pages, M assets, indexed N pages -> dist/`. Later builds are faster.
+The first build fetches the current WordPress release, so it may run for a while with no output before it prints a line like `Built N pages, M assets, indexed N pages -> dist/`.
 
 The build writes finished pages, resized images, and the Pagefind search index to the output folder, `dist/` by default. Pages with `status: draft` in their frontmatter are left out. The build never contacts a deploy target, so it’s safe to run in CI on every push.
 

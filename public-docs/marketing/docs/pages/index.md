@@ -1,101 +1,34 @@
 ---
-title: Documentation your whole team can edit, stored as files in Git
+title: Write documentation visually or in Markdown
 order: 0
 ---
 
-Gutendocs is a static documentation generator built on Markdown, WordPress, and Gutenberg. Your pages live as Markdown files in your repository. Anyone on the team can edit them visually in Gutenberg on their own machine, with no hosted editor or live WordPress server to maintain. When you build, Gutendocs writes static HTML that you can host anywhere.
+Writers use the WordPress block editor. Developers and AI agents edit Markdown. With Gutendocs, both edit the same files.
 
-![Diagram with three boxes: Markdown files in Git on the left, the Gutenberg editor and the gutendocs build in the middle, and static HTML on the right.](workflow.svg)
+You publish the result as a searchable static site anywhere, without maintaining a WordPress server.
 
-## Who Gutendocs is for
+[Get started](https://docs.gutendocs.com/getting-started/)
 
-Gutendocs serves two groups that usually have to pick different tools:
+## How a writer and a developer update one guide
 
-- Mixed product and engineering teams, where developers and coding agents edit Markdown in Git while other team members prefer a visual editor.
-- WordPress builders familiar with Gutenberg and block themes who want static documentation without running a WordPress server in production.
+A team is updating its plugin guide. Readers kept adding the signup form to a page before creating it, so the writer opens `docs/pages/install.md` in the local Gutenberg editor and moves the “Create the form” step before the “Add the form to the page” step. The writer saves, and Gutendocs updates the Markdown file.
 
-If your writers need Gutenberg, Gutendocs gives them the editor without a hosted WordPress site to maintain.
+The writer stops the editor. A developer opens the same file and points the example at the form the reader has just created. The shortcode in this fictional plugin example changes from `[plugin_demo id="old-form"]` to:
 
-## Try it in two minutes
-
-You need Node.js 24 or newer and Git. Gutendocs isn’t published on npm yet, so install it from the public GitHub repository:
-
-```sh title="terminal.sh"
-git clone https://github.com/PressWOW/gutendocs.git
-cd gutendocs
-npm ci
-npm install --global .
-cd ..
+```md title="docs/pages/install.md"
+[plugin_demo id="signup-form"]
 ```
 
-Keep the cloned `gutendocs` folder because the global install links to it. Then create a project and open the editor:
+A coding agent could make that same one-line edit. The team then builds and publishes the page as static HTML on its own hosting.
 
-```sh title="start.sh"
-gutendocs init my-docs
-cd my-docs
-gutendocs edit
-```
+![Diagram with three boxes: a writer in the Gutenberg editor on the left, the shared Markdown file in the middle, and a developer or AI agent in a text editor on the right. Both sides edit the same file, one at a time.](workflow.svg)
 
-`gutendocs edit` opens the local Gutenberg editor in your browser and signs you in automatically. Edit a page, save, and the change goes back to the Markdown file in your repository.
+Both tools work on the shared Markdown file in the middle. A save in Gutenberg updates that file, and a later Markdown edit works on the saved text.
 
-Build the site:
+## See it in use
 
-```sh title="build.sh"
-gutendocs build
-```
+Read the [live documentation](https://docs.gutendocs.com) and the [Built-in blocks guide](https://docs.gutendocs.com/blocks/), then read the guide’s [source file](https://github.com/PressWOW/gutendocs/blob/main/public-docs/docs/docs/pages/blocks/index.md) to see the Markdown behind a live Gutendocs page. Get the source and file issues at [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs).
 
-The first build fetches the current WordPress release and can take 35 to 60 seconds. By default, it writes the static site to `dist/`.
+## Source-available
 
-Preview the build over HTTP. Opening `dist/index.html` as a file breaks page links and search, so serve the folder:
-
-```sh title="preview.sh"
-python3 -m http.server -d dist
-```
-
-Open the local URL printed in your terminal (port 8000 by default for Python) and check the pages and search.
-
-When the preview looks right, you can publish it. In `gutendocs.json` you define deploy targets: a local folder, or a server over `rsync` or `sftp`. The commands below use a local folder target named `local-copy`. [Configuration](https://docs.gutendocs.com/configuration/) shows how to define it. Start with a dry run before any remote upload:
-
-```sh title="publish-dry-run.sh"
-gutendocs deploy local-copy --dry-run
-```
-
-Once the dry run shows the changes you expect, deploy for real:
-
-```sh title="publish.sh"
-gutendocs deploy local-copy
-```
-
-See [Getting started](https://docs.gutendocs.com/getting-started/) for the full walkthrough.
-
-## What you get
-
-::::cards
-:::card {"title":"Markdown in Git","href":"https://docs.gutendocs.com/authoring/"}
-Every page is a `.md` file with YAML frontmatter for page metadata. You review documentation in the same pull requests as code.
-:::
-:::card {"title":"Visual editing in Gutenberg","href":"https://docs.gutendocs.com/getting-started/"}
-Run `gutendocs edit` and writers get the full Gutenberg editor locally. Saving writes back to the Markdown files in your repository.
-:::
-:::card {"title":"Static HTML output","href":"https://docs.gutendocs.com/getting-started/first-build/"}
-The build produces HTML, responsive images with `srcset`, and Pagefind search. There’s no database and no PHP runtime on the server that hosts your docs.
-:::
-:::card {"title":"Blocks made for docs","href":"https://docs.gutendocs.com/blocks/"}
-Callouts, tabs, code blocks with a filename and copy button, steps, cards, and version badges are included. The documentation shows each one live on its Built-in blocks page.
-:::
-::::
-
-:::note[One source of truth]
-Markdown files in Git are authoritative. The editor is a view of those files, not a second copy of your content, so your docs never drift between a database and your repository.
-:::
-
-## Source-available, with the terms in plain language
-
-Gutendocs is source-available, not OSI-approved open source. The core is licensed under the Business Source License 1.1 (BSL 1.1). It’s free for individuals using Gutendocs for personal or non-commercial projects, for registered non-profit organizations, and for commercial organizations that, including affiliates under common control, have less than EUR 1,000,000 in annual revenue and fewer than 10 employees. In all cases, the free license doesn’t cover offering Gutendocs itself as a competing hosted or managed service. Each release converts to Apache-2.0 three years after its release date. The thin PHP layer that talks to WordPress sits in its own folder under GPL-2.0-or-later.
-
-Larger organizations need a commercial license, and paid support is available. The [Licensing](licensing.md) page explains the exact split and who needs which license.
-
-## Where to go next
-
-- Read the documentation at [docs.gutendocs.com](https://docs.gutendocs.com).
-- Get the source and file issues at [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs).
+Gutendocs is source-available, not OSI-approved open source. Use is free for some teams and commercial for others, subject to the license terms. The [Licensing](licensing.md) page states who can use Gutendocs for free, who needs a commercial license, and when each release converts to Apache-2.0.
