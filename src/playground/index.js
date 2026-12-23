@@ -1,0 +1,46 @@
+export {
+  DocumentStore,
+  DocumentStoreError,
+  scanProjectDocuments,
+  sha256Hex,
+} from './documents.js';
+export { fallbackContentAdapter, loadContentAdapter } from './fallback-content.js';
+export {
+  detectReachableHost,
+  GatewayError,
+  redactSecrets,
+  startEditGateway,
+} from './gateway.js';
+export {
+  allocateDeterministicPostIds,
+  compareUtf8Bytes,
+  computeBasePostId,
+  computeCanonicalRoute,
+  computeRenamedStem,
+  POST_ID_MAX,
+  POST_ID_MIN,
+  POST_ID_RANGE,
+  stemToSlug,
+  validateStem,
+} from './ids.js';
+export { FileIpcServer, IPC_PROTOCOL_VERSION } from './ipc.js';
+export {
+  discoverBlocks,
+  discoverPlugins,
+  discoverThemes,
+  ExtensionDiscoveryError,
+  parsePluginHeaders,
+} from './plugins.js';
+export {
+  buildMinimalChildEnv,
+  findFreeLoopbackPort,
+  PlaygroundRuntimeError,
+  resolvePlaygroundCliPath,
+  startPlaygroundSession,
+} from './runner.js';
+export {
+  findCachedWordPressZip,
+  getPlaygroundCacheDir,
+  resolveWordPressVersion,
+  WordPressVersionError,
+} from './wp-version.js';

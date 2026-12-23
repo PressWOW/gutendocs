@@ -1,0 +1,433 @@
+<?php
+/**
+ * Gutendocs Bridge - Content Type Registration, Block Registration, and Deterministic SQLite Import
+ *
+ * License: GPL-2.0-or-later
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Register configured custom post types with REST and block editor support.
+ */
+function gutendocs_register_content_types(): void {
+	$config = gutendocs_bridge_config();
+	$types  = isset( $config['contentTypes'] ) && is_array( $config['contentTypes'] )
+		? $config['contentTypes']
+		: array();
+
+	$GLOBALS['gutendocs_type_conflicts'] = array();
+
+	foreach ( $types as $ct ) {
+		if ( ! empty( $ct['builtin'] ) ) {
+			continue;
+		}
+		$wp_type = isset( $ct['type'] ) ? (string) $ct['type'] : '';
+		$folder  = isset( $ct['folder'] ) ? (string) $ct['folder'] : '';
+		$label   = isset( $ct['label'] ) ? (string) $ct['label'] : $wp_type;
+		if ( '' === $wp_type || '' === $folder ) {
+			continue;
+		}
+
+		if ( post_type_exists( $wp_type ) ) {
+			$GLOBALS['gutendocs_type_conflicts'][] = $wp_type;
+			continue;
+		}
+
+		$hierarchical = ! empty( $ct['hierarchical'] );
+		$supports     = array( 'title', 'editor', 'revisions', 'custom-fields' );
+		if ( $hierarchical ) {
+			$supports[] = 'page-attributes';
+		}
+
+		register_post_type(
+			$wp_type,
+			array(
+				'label'         => $label,
+				'labels'        => array(
+					'name'          => $label,
+					'singular_name' => $label,
+				),
+				'public'        => true,
+				'show_ui'       => true,
+				'show_in_menu'  => true,
+				'show_in_rest'  => true,
+				'hierarchical'  => $hierarchical,
+				'has_archive'   => false,
+				'supports'      => $supports,
+				'rewrite'       => array(
+					'slug'       => $folder,
+					'with_front' => false,
+				),
+				'menu_position' => 25,
+				'menu_icon'     => 'dashicons-book-alt',
+			)
+		);
+	}
+}
+
+/**
+ * Register lightweight Gutendocs blocks from the staged blocks directory.
+ */
+function gutendocs_register_blocks(): void {
+	$config     = gutendocs_bridge_config();
+	$blocks_dir = isset( $config['blocksDir'] ) ? rtrim( (string) $config['blocksDir'], '/' ) : '';
+	$blocks     = isset( $config['blocks'] ) && is_array( $config['blocks'] ) ? $config['blocks'] : array();
+
+	if ( '' === $blocks_dir || empty( $blocks ) ) {
+		return;
+	}
+
+	foreach ( $blocks as $block ) {
+		$slug = isset( $block['slug'] ) ? (string) $block['slug'] : '';
+		if ( '' === $slug ) {
+			continue;
+		}
+		$block_path = $blocks_dir . '/' . $slug;
+		if ( is_file( $block_path . '/block.json' ) ) {
+			register_block_type( $block_path );
+		}
+	}
+}
+
+/**
+ * Return the list of managed WordPress post types (page, post, plus configured custom types).
+ *
+ * @return array<int, string>
+ */
+function gutendocs_managed_post_types(): array {
+	$config = gutendocs_bridge_config();
+	$result = array();
+	foreach ( (array) ( $config['contentTypes'] ?? array() ) as $ct ) {
+		if ( ! empty( $ct['type'] ) ) {
+			$result[] = (string) $ct['type'];
+		}
+	}
+	return empty( $result ) ? array( 'page', 'post' ) : array_values( array_unique( $result ) );
+}
+
+/**
+ * Map a WordPress post type key to its Gutendocs folder slug.
+ */
+function gutendocs_folder_for_post_type( string $post_type ): ?string {
+	$config = gutendocs_bridge_config();
+	foreach ( (array) ( $config['contentTypes'] ?? array() ) as $ct ) {
+		if ( isset( $ct['type'], $ct['folder'] ) && (string) $ct['type'] === $post_type ) {
+			return (string) $ct['folder'];
+		}
+	}
+	return null;
+}
+
+/**
+ * Write bootstrap status atomically to `/gutendocs-ipc/bootstrap-status.json`.
+ *
+ * @param array<string, mixed> $status Status payload.
+ */
+function gutendocs_write_bootstrap_status( array $status ): void {
+	$config  = gutendocs_bridge_config();
+	$ipc_dir = isset( $config['ipcDir'] ) ? rtrim( (string) $config['ipcDir'], '/' ) : '/gutendocs-ipc';
+	gutendocs_write_atomic_json( $ipc_dir . '/bootstrap-status.json', $status );
+}
+
+/**
+ * Blueprint step 1: activate user plugins in deterministic dependency order and switch theme.
+ * Running activation in its own PHP request ensures the subsequent import request boots with
+ * every active plugin loaded through plugins_loaded and init, catching any CPT conflicts accurately.
+ */
+function gutendocs_bootstrap_activate(): void {
+	$config = gutendocs_bridge_config();
+	$GLOBALS['gutendocs_importing'] = true;
+
+	try {
+		require_once ABSPATH . 'wp-admin/includes/plugin.php';
+
+		$activated_plugins = array();
+		foreach ( (array) ( $config['plugins'] ?? array() ) as $plugin ) {
+			$plugin_file = (string) ( $plugin['pluginFile'] ?? '' );
+			$plugin_slug = (string) ( $plugin['slug'] ?? $plugin_file );
+			if ( '' === $plugin_file ) {
+				continue;
+			}
+			$activation = activate_plugin( $plugin_file, '', false, false );
+			if ( is_wp_error( $activation ) ) {
+				update_option( 'gutendocs_bootstrap_failed', 1 );
+				gutendocs_write_bootstrap_status(
+					array(
+						'ok'    => false,
+						'stage' => 'plugins',
+						'error' => sprintf(
+							'Failed to activate plugin "%s": %s',
+							$plugin_slug,
+							$activation->get_error_message()
+						),
+						'hint'  => sprintf( 'Inspect plugin "%s" for activation errors or missing dependencies.', $plugin_slug ),
+					)
+				);
+				return;
+			}
+			$activated_plugins[] = $plugin_slug;
+		}
+
+		update_option( 'gutendocs_activated_plugins', $activated_plugins );
+
+		$target_theme = (string) ( $config['theme'] ?? 'gutendocs' );
+		switch_theme( $target_theme );
+		if ( get_stylesheet() !== $target_theme ) {
+			update_option( 'gutendocs_bootstrap_failed', 1 );
+			gutendocs_write_bootstrap_status(
+				array(
+					'ok'    => false,
+					'stage' => 'themes',
+					'error' => sprintf(
+						'Failed to activate theme "%s" (active theme is "%s").',
+						$target_theme,
+						get_stylesheet()
+					),
+					'hint'  => 'Ensure the theme folder contains a valid style.css file.',
+				)
+			);
+			return;
+		}
+	} finally {
+		$GLOBALS['gutendocs_importing'] = false;
+	}
+}
+
+/**
+ * Blueprint step 2: runs in a fresh PHP lifecycle after plugins & theme are active.
+ * 1. Verifies no custom post type conflicts with active plugins or core.
+ * 2. Configures site title and permalinks (`/posts/%postname%/` so pages omit folder while posts & CPTs keep it).
+ * 3. Removes WordPress default sample posts/pages.
+ * 4. Imports project documents parents-first under local admin context with KSES suspended so
+ *    valid Gutenberg markup/attributes are never stripped.
+ * 5. Publishes verified bootstrap status to Node.
+ */
+function gutendocs_bootstrap_import(): void {
+	if ( get_option( 'gutendocs_bootstrap_failed', 0 ) ) {
+		return;
+	}
+
+	$config = gutendocs_bridge_config();
+	$GLOBALS['gutendocs_importing'] = true;
+
+	// Run import under local administrator user context and suspend KSES so valid Gutenberg block HTML is preserved.
+	$admins = get_users(
+		array(
+			'role'    => 'administrator',
+			'number'  => 1,
+			'orderby' => 'ID',
+			'order'   => 'ASC',
+		)
+	);
+	$admin_id = ! empty( $admins ) ? (int) $admins[0]->ID : 1;
+	$prev_uid = get_current_user_id();
+	wp_set_current_user( $admin_id );
+	kses_remove_filters();
+
+	try {
+		$activated_plugins = (array) get_option( 'gutendocs_activated_plugins', array() );
+
+		// 1. Check custom post type conflicts recorded during init priority 99 (after active plugins registered theirs)
+		$type_conflicts = array_values( array_unique( (array) ( $GLOBALS['gutendocs_type_conflicts'] ?? array() ) ) );
+		if ( ! empty( $type_conflicts ) ) {
+			gutendocs_write_bootstrap_status(
+				array(
+					'ok'    => false,
+					'stage' => 'postTypes',
+					'error' => sprintf(
+						'Configured custom post type(s) conflict with an already-registered type: %s',
+						implode( ', ', $type_conflicts )
+					),
+					'hint'  => 'Choose a different "type" key in gutendocs.json postTypes.',
+				)
+			);
+			return;
+		}
+
+		// 2. Verify active theme
+		$target_theme = (string) ( $config['theme'] ?? 'gutendocs' );
+		if ( get_stylesheet() !== $target_theme ) {
+			switch_theme( $target_theme );
+		}
+		if ( get_stylesheet() !== $target_theme ) {
+			gutendocs_write_bootstrap_status(
+				array(
+					'ok'    => false,
+					'stage' => 'themes',
+					'error' => sprintf(
+						'Failed to activate theme "%s" (active theme is "%s").',
+						$target_theme,
+						get_stylesheet()
+					),
+					'hint'  => 'Ensure the theme folder contains a valid style.css file.',
+				)
+			);
+			return;
+		}
+
+		// 3. Configure site title and canonical permalinks:
+		//    Pages omit the type folder (`/` and `/<slug>/`), posts keep `/posts/<slug>/`,
+		//    and custom post types use `/<folder>/<slug>/` (`with_front => false`).
+		if ( ! empty( $config['title'] ) ) {
+			update_option( 'blogname', (string) $config['title'] );
+		}
+		update_option( 'blogdescription', '' );
+		global $wp_rewrite;
+		$wp_rewrite->set_permalink_structure( '/posts/%postname%/' );
+
+		// 4. Remove WordPress default bootstrap content so it never pollutes managed routes
+		$default_posts = get_posts(
+			array(
+				'post_type'      => array( 'post', 'page' ),
+				'post_status'    => 'any',
+				'posts_per_page' => -1,
+				'fields'         => 'ids',
+			)
+		);
+		foreach ( $default_posts as $default_id ) {
+			wp_delete_post( (int) $default_id, true );
+		}
+
+		// 5. Import documents parents-first with deterministic post IDs
+		$documents    = (array) ( $config['documents'] ?? array() );
+		$key_to_id    = array();
+		$home_post_id = 0;
+
+		foreach ( $documents as $doc ) {
+			$key        = (string) $doc['key'];
+			$wp_type    = (string) $doc['wpType'];
+			$post_id    = (int) $doc['postId'];
+			$slug       = (string) $doc['slug'];
+			$metadata   = isset( $doc['metadata'] ) && is_array( $doc['metadata'] ) ? $doc['metadata'] : array();
+			$parent_key = isset( $doc['parentKey'] ) && is_string( $doc['parentKey'] ) ? $doc['parentKey'] : null;
+
+			$post_parent = 0;
+			if ( ! empty( $doc['hierarchical'] ) && null !== $parent_key && isset( $key_to_id[ $parent_key ] ) ) {
+				$post_parent = (int) $key_to_id[ $parent_key ];
+			}
+
+			$post_title   = isset( $metadata['title'] ) ? (string) $metadata['title'] : $slug;
+			$post_status  = isset( $metadata['status'] ) && 'draft' === $metadata['status'] ? 'draft' : 'publish';
+			$menu_order   = isset( $metadata['order'] ) ? (int) $metadata['order'] : 0;
+			$post_content = isset( $doc['postContent'] ) ? (string) $doc['postContent'] : '';
+
+			$postarr = array(
+				'import_id'    => $post_id,
+				'post_type'    => $wp_type,
+				'post_title'   => $post_title,
+				'post_name'    => $slug,
+				'post_content' => $post_content,
+				'post_status'  => $post_status,
+				'menu_order'   => $menu_order,
+				'post_parent'  => $post_parent,
+				'post_author'  => $admin_id,
+			);
+
+			$inserted_id = wp_insert_post( wp_slash( $postarr ), true );
+			if ( is_wp_error( $inserted_id ) ) {
+				gutendocs_write_bootstrap_status(
+					array(
+						'ok'    => false,
+						'stage' => 'import',
+						'error' => sprintf(
+							'Failed to import "%s": %s',
+							$key,
+							$inserted_id->get_error_message()
+						),
+					)
+				);
+				return;
+			}
+
+			if ( (int) $inserted_id !== $post_id ) {
+				gutendocs_write_bootstrap_status(
+					array(
+						'ok'    => false,
+						'stage' => 'import',
+						'error' => sprintf(
+							'Deterministic post ID mismatch for "%s": expected %d, got %d.',
+							$key,
+							$post_id,
+							(int) $inserted_id
+						),
+					)
+				);
+				return;
+			}
+
+			$inserted_post = get_post( $inserted_id );
+			if ( $inserted_post instanceof WP_Post && 'publish' === $post_status && $inserted_post->post_name !== $slug ) {
+				gutendocs_write_bootstrap_status(
+					array(
+						'ok'    => false,
+						'stage' => 'import',
+						'error' => sprintf(
+							'Unexpected slug rewriting for "%s": expected "%s", got "%s".',
+							$key,
+							$slug,
+							$inserted_post->post_name
+						),
+						'hint'  => 'Ensure sibling documents do not share conflicting slugs.',
+					)
+				);
+				return;
+			}
+
+			$base_hash = (string) ( $doc['baseHash'] ?? '' );
+			update_post_meta( $inserted_id, '_gutendocs_key', $key );
+			update_post_meta( $inserted_id, '_gutendocs_base_hash', $base_hash );
+			update_post_meta( $inserted_id, '_gutendocs_metadata', wp_json_encode( $metadata ) );
+			update_post_meta(
+				$inserted_id,
+				'_gutendocs_last_confirmed',
+				wp_json_encode(
+					array(
+						'key'          => $key,
+						'baseHash'     => $base_hash,
+						'post_title'   => $post_title,
+						'post_name'    => $slug,
+						'post_content' => $post_content,
+						'post_status'  => $post_status,
+						'menu_order'   => $menu_order,
+						'post_parent'  => $post_parent,
+					)
+				)
+			);
+
+			$key_to_id[ $key ] = $inserted_id;
+			if ( 'pages/index' === $key ) {
+				$home_post_id = $inserted_id;
+			}
+		}
+
+		// 6. Configure static front page for pages/index
+		if ( $home_post_id > 0 ) {
+			update_option( 'show_on_front', 'page' );
+			update_option( 'page_on_front', $home_post_id );
+			update_option( 'gutendocs_home_post_id', $home_post_id );
+		} elseif ( ! empty( $key_to_id ) ) {
+			$first_id = (int) reset( $key_to_id );
+			update_option( 'gutendocs_home_post_id', $first_id );
+		}
+
+		$wp_rewrite->flush_rules( false );
+
+		gutendocs_write_bootstrap_status(
+			array(
+				'ok'               => true,
+				'protocolVersion'  => 1,
+				'wordpressVersion' => get_bloginfo( 'version' ),
+				'theme'            => get_stylesheet(),
+				'activatedPlugins' => $activated_plugins,
+				'importedCount'    => count( $key_to_id ),
+				'homePostId'       => (int) get_option( 'gutendocs_home_post_id', 0 ),
+				'keyToPostId'      => $key_to_id,
+			)
+		);
+	} finally {
+		kses_init_filters();
+		wp_set_current_user( $prev_uid );
+		$GLOBALS['gutendocs_importing'] = false;
+	}
+}
