@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 140" role="img" aria-labelledby="t d">
+  <title id="t">How a relative image becomes responsive output</title>
+  <desc id="d">A Markdown file references an image beside it. The build copies the full-size original and adds resized variants, then writes an image tag with a srcset into the static HTML.</desc>
+  <style>
+    .box { fill: #ffffff; stroke: #1d2327; stroke-width: 2; }
+    .label { font: 600 14px system-ui, sans-serif; fill: #1d2327; }
+    .sub { font: 12px system-ui, sans-serif; fill: #3c434a; }
+    .arrow { stroke: #1d2327; stroke-width: 2; fill: none; }
+  </style>
+  <rect class="box" x="10" y="35" width="180" height="70" rx="8"/>
+  <text class="label" x="100" y="65" text-anchor="middle">page.md + photo.jpg</text>
+  <text class="sub" x="100" y="87" text-anchor="middle">stored side by side</text>
+  <path class="arrow" d="M194 70 H266 M256 60 L268 70 L256 80"/>
+  <rect class="box" x="272" y="35" width="180" height="70" rx="8"/>
+  <text class="label" x="362" y="65" text-anchor="middle">gutendocs build</text>
+  <text class="sub" x="362" y="87" text-anchor="middle">480 / 960 / 1440 px</text>
+  <path class="arrow" d="M456 70 H528 M518 60 L530 70 L518 80"/>
+  <rect class="box" x="534" y="35" width="176" height="70" rx="8"/>
+  <text class="label" x="622" y="65" text-anchor="middle">img with srcset</text>
+  <text class="sub" x="622" y="87" text-anchor="middle">original included</text>
+</svg>

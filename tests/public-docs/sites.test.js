@@ -1,0 +1,1092 @@
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import * as parse5 from 'parse5';
+
+const execFileAsync = promisify(execFile);
+import { discoverBlocks } from '../../src/blocks/index.js';
+import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
+import { runCli } from '../../src/cli/index.js';
+import { loadConfig } from '../../src/config/index.js';
+import { parseDocument, serializeDocument, validateTree } from '../../src/content/index.js';
+import {
+  BUILD_MANIFEST_RELATIVE_PATH,
+  resolveDeployTarget,
+  verifyBuildManifest,
+} from '../../src/deploy/index.js';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+const SITES = [
+  {
+    name: 'marketing',
+    root: path.join(repoRoot, 'public-docs', 'marketing'),
+    title: 'Gutendocs',
+    deployPath: '~/public_html/gutendocs.com',
+  },
+  {
+    name: 'docs',
+    root: path.join(repoRoot, 'public-docs', 'docs'),
+    title: 'Gutendocs Docs',
+    deployPath: '~/public_html/docs.gutendocs.com',
+  },
+];
+
+function listFiles(dir, suffix) {
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listFiles(full, suffix));
+    else if (entry.isFile() && entry.name.endsWith(suffix)) out.push(full);
+  }
+  return out.sort();
+}
+
+function listFilesRecursive(dir, prefix = '', acc = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) listFilesRecursive(full, rel, acc);
+    else if (entry.isFile()) acc.push(rel);
+  }
+  return acc.sort();
+}
+
+function sha256File(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+function createBufferStream() {
+  let out = '';
+  return {
+    write(chunk) {
+      out += String(chunk);
+    },
+    toString() {
+      return out;
+    },
+  };
+}
+
+function textContent(node) {
+  if (!node) return '';
+  if (node.nodeName === '#text') return node.value || '';
+  if (!Array.isArray(node.childNodes)) return '';
+  return node.childNodes.map(textContent).join('');
+}
+
+function loadSite(site) {
+  const config = loadConfig(site.root);
+  const registry = discoverBlocks(config.paths);
+  const mdFiles = listFiles(config.paths.docs, '.md');
+  const buffers = mdFiles.map((file) => readFileSync(file));
+  const documents = mdFiles.map((file, idx) => {
+    const rel = path.relative(site.root, file).split(path.sep).join('/');
+    return parseDocument(buffers[idx], { ...registry, path: rel });
+  });
+  const tree = validateTree(documents, {
+    docsRoot: config.relativePaths.docs,
+    postTypes: config.postTypes,
+  });
+  return { config, registry, mdFiles, buffers, documents, tree };
+}
+
+function relativeTargets(source) {
+  const targets = [];
+  for (const match of source.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+    targets.push(match[1]);
+  }
+  for (const match of source.matchAll(/"href"\s*:\s*"([^"]+)"/g)) {
+    targets.push(match[1]);
+  }
+  return targets.filter(
+    (target) => !/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/|#)/i.test(target),
+  );
+}
+
+function readPngDimensions(file) {
+  const buf = readFileSync(file);
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.ok(buf.length >= 24 && buf.subarray(0, 8).equals(sig), `${file} is not a valid PNG`);
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+  };
+}
+
+function resolveBuiltTarget(distDir, pageRelPath, rawRef) {
+  const ref = String(rawRef || '').trim();
+  if (!ref || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref)) {
+    return null;
+  }
+  const [withoutHash, fragment = ''] = ref.split('#');
+  const clean = withoutHash.split('?')[0];
+  if (!clean) {
+    return { absPath: path.join(distDir, ...pageRelPath.split('/')), fragment, samePageOnly: true };
+  }
+  const baseDir = path.dirname(path.join(distDir, ...pageRelPath.split('/')));
+  let resolved = clean.startsWith('/')
+    ? path.resolve(distDir, clean.replace(/^\/+/, ''))
+    : path.resolve(baseDir, clean);
+  if (clean.endsWith('/') || (existsSync(resolved) && statSync(resolved).isDirectory())) {
+    resolved = path.join(resolved, 'index.html');
+  }
+  return { absPath: resolved, fragment, samePageOnly: false };
+}
+
+function closestTabsAncestor(node) {
+  let cursor = node?.parentNode;
+  while (cursor) {
+    if (hasAttr(cursor, 'data-gd-tabs')) return cursor;
+    cursor = cursor.parentNode;
+  }
+  return null;
+}
+
+function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
+  const emittedFiles = listFilesRecursive(distDir);
+  assert.equal(
+    emittedFiles.some((f) => f.endsWith('.md')),
+    false,
+    `${siteName}: dist/ must not contain .md files`,
+  );
+  assert.equal(
+    emittedFiles.some((f) => /(?:^|\/)llms(?:-full)?\.txt$/i.test(f)),
+    false,
+    `${siteName}: dist/ must not contain llms.txt or llms-full.txt`,
+  );
+  assert.equal(
+    emittedFiles.some((f) => f.split('/').includes('.gutendocs')),
+    false,
+    `${siteName}: dist/ must not contain .gutendocs/`,
+  );
+
+  const leakRe =
+    /(?:127\.0\.0\.1|localhost:\d+|\/wp-admin|\/wp-json|xmlrpc\.php|wp-login\.php|playground\.wordpress\.net|gutendocs_login|x-gutendocs-(?:internal|login|proxy)-secret)/i;
+
+  for (const rel of emittedFiles) {
+    if (rel.startsWith('pagefind/')) continue;
+    if (rel.endsWith('.html') || rel.endsWith('.css') || rel.endsWith('.js')) {
+      const content = readFileSync(path.join(distDir, ...rel.split('/')), 'utf8');
+      assert.doesNotMatch(content, leakRe, `${siteName}: leaked session/WP URL in ${rel}`);
+    }
+  }
+
+  const htmlFiles = emittedFiles.filter((f) => f.endsWith('.html'));
+  const astByAbsPath = new Map();
+  for (const rel of htmlFiles) {
+    const abs = path.join(distDir, ...rel.split('/'));
+    astByAbsPath.set(abs, parse5.parse(readFileSync(abs, 'utf8')));
+  }
+
+  for (const rel of htmlFiles) {
+    const abs = path.join(distDir, ...rel.split('/'));
+    const ast = astByAbsPath.get(abs);
+
+    // Every built page must render exactly one <h1> (frontmatter title, no duplicate body H1)
+    const h1s = findElements(ast, (n) => n.tagName === 'h1');
+    assert.equal(
+      h1s.length,
+      1,
+      `${siteName}: ${rel} must render exactly one <h1>, found ${h1s.length}`,
+    );
+
+    // Every tab group on any built page must use unique data-gd-tab-key values within the group
+    for (const tabsGroup of findElements(ast, (n) => hasAttr(n, 'data-gd-tabs'))) {
+      const ownTabs = findElements(
+        tabsGroup,
+        (n) => getAttr(n, 'role') === 'tab' && closestTabsAncestor(n) === tabsGroup,
+      );
+      const keys = ownTabs
+        .map((tab) => (getAttr(tab, 'data-gd-tab-key') || '').trim())
+        .filter(Boolean);
+      assert.equal(
+        new Set(keys).size,
+        keys.length,
+        `${siteName}: ${rel} has duplicate data-gd-tab-key values within a tab group: ${JSON.stringify(keys)}`,
+      );
+    }
+
+    const idsOnPage = new Set(
+      findElements(ast, (n) => hasAttr(n, 'id')).map((n) => getAttr(n, 'id')),
+    );
+
+    for (const el of findElements(ast, (n) => hasAttr(n, 'href') || hasAttr(n, 'src') || hasAttr(n, 'srcset'))) {
+      const refs = [];
+      if (hasAttr(el, 'href')) refs.push({ attr: 'href', value: getAttr(el, 'href') });
+      if (hasAttr(el, 'src')) refs.push({ attr: 'src', value: getAttr(el, 'src') });
+      if (hasAttr(el, 'srcset')) {
+        for (const candidate of getAttr(el, 'srcset').split(',')) {
+          const urlPart = candidate.trim().split(/\s+/)[0];
+          if (urlPart) refs.push({ attr: 'srcset', value: urlPart });
+        }
+      }
+
+      for (const { attr, value } of refs) {
+        const target = resolveBuiltTarget(distDir, rel, value);
+        if (!target) continue;
+        assert.ok(
+          target.absPath.startsWith(distDir + path.sep) || target.absPath === distDir,
+          `${siteName}: ${rel} ${attr}="${value}" escapes dist/`,
+        );
+        assert.ok(
+          existsSync(target.absPath) && statSync(target.absPath).isFile(),
+          `${siteName}: broken ${attr}="${value}" in ${rel} (missing ${path.relative(distDir, target.absPath)})`,
+        );
+        if (target.samePageOnly && target.fragment) {
+          assert.ok(
+            idsOnPage.has(target.fragment),
+            `${siteName}: broken in-page anchor #${target.fragment} in ${rel}`,
+          );
+        }
+      }
+    }
+  }
+
+  return { emittedFiles, htmlFiles };
+}
+
+async function queryBuiltPagefind(distDir, queries) {
+  const server = http.createServer((req, res) => {
+    const cleanPath = (req.url || '/').split('?')[0].replace(/^\/+/, '');
+    const full = path.join(distDir, ...cleanPath.split('/'));
+    if (existsSync(full) && statSync(full).isFile()) {
+      res.writeHead(200);
+      res.end(readFileSync(full));
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const origin = `http://127.0.0.1:${port}`;
+  const base = `${origin}/`;
+
+  const prevLocation = globalThis.location;
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const origFetch = globalThis.fetch;
+
+  try {
+    globalThis.location = { origin, href: base };
+    globalThis.window = { location: globalThis.location };
+    globalThis.document = {
+      currentScript: null,
+      querySelector: () => ({ getAttribute: () => 'en' }),
+    };
+    globalThis.fetch = (u, opts) => origFetch(new URL(u, base).href, opts);
+
+    const pfClient = await import(
+      `${path.join(distDir, 'pagefind', 'pagefind.js')}?q=${Date.now()}-${Math.random()}`
+    );
+    await pfClient.options({ basePath: '/pagefind/', baseUrl: '/' });
+    await pfClient.init();
+
+    const resultsByQuery = {};
+    for (const query of queries) {
+      const res = await pfClient.search(query);
+      resultsByQuery[query] = await Promise.all(res.results.map((r) => r.data()));
+    }
+    await pfClient.destroy?.();
+    return resultsByQuery;
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.location = prevLocation;
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+function collectPageCss(distDir, pageRelPath, ast) {
+  let combined = '';
+  for (const styleEl of findElements(ast, (n) => n.tagName === 'style')) {
+    combined += `${textContent(styleEl)}\n`;
+  }
+  for (const linkEl of findElements(ast, (n) => n.tagName === 'link' && getAttr(n, 'rel') === 'stylesheet')) {
+    const href = getAttr(linkEl, 'href');
+    const resolved = resolveBuiltTarget(distDir, pageRelPath, href);
+    if (resolved && existsSync(resolved.absPath)) {
+      combined += `${readFileSync(resolved.absPath, 'utf8')}\n`;
+    }
+  }
+  return combined;
+}
+
+async function startStaticServer(rootDir, { mutateHtml = null, dropPaths = [] } = {}) {
+  const dropped = new Set(dropPaths);
+  const server = http.createServer((req, res) => {
+    const rawPath = (req.url || '/').split('?')[0];
+    const cleanRel = rawPath.replace(/^\/+/, '');
+    if (dropped.has(cleanRel)) {
+      res.writeHead(404);
+      res.end('Not Found');
+      return;
+    }
+    let full = path.join(rootDir, ...cleanRel.split('/'));
+    if (!cleanRel || cleanRel.endsWith('/') || (existsSync(full) && statSync(full).isDirectory())) {
+      full = path.join(full, 'index.html');
+    }
+    if (!existsSync(full) || !statSync(full).isFile()) {
+      res.writeHead(404);
+      res.end('Not Found');
+      return;
+    }
+    let body = readFileSync(full);
+    if (full.endsWith('.html') && typeof mutateHtml === 'function') {
+      const relHtml = path.relative(rootDir, full).split(path.sep).join('/');
+      body = Buffer.from(mutateHtml(relHtml, body.toString('utf8')), 'utf8');
+    }
+    res.writeHead(200);
+    res.end(body);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}/`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+function createNodeShim(workDir) {
+  const binDir = path.join(workDir, 'shim-bin');
+  const logFile = path.join(workDir, 'node-shim.jsonl');
+  const shimPath = path.join(binDir, 'node');
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(
+    shimPath,
+    `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "--input-type=module" ]]; then
+    exec "$REAL_NODE" "$@"
+fi
+"$REAL_NODE" -e '
+const fs = require("node:fs");
+fs.appendFileSync(
+  process.env.SHIM_LOG,
+  JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(1) }) + "\\n"
+);
+' -- "$@"
+`,
+    'utf8',
+  );
+  chmodSync(shimPath, 0o755);
+  return {
+    binDir,
+    logFile,
+    env(extra = {}) {
+      const env = {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH || ''}`,
+        REAL_NODE: process.execPath,
+        SHIM_LOG: logFile,
+        ...extra,
+      };
+      delete env.DISPLAY;
+      delete env.WAYLAND_DISPLAY;
+      return env;
+    },
+    readCalls() {
+      if (!existsSync(logFile)) return [];
+      return readFileSync(logFile, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    },
+    resetLog() {
+      rmSync(logFile, { force: true });
+    },
+  };
+}
+
+for (const site of SITES) {
+  test(`${site.name}: valid config and offline resolveDeployTarget for hetzner rsync target`, async () => {
+    const { config } = loadSite(site);
+    assert.equal(config.version, 1);
+    assert.equal(config.title, site.title);
+    assert.deepEqual(Object.keys(config.deploy), ['live']);
+    assert.equal(config.deploy.live.plugin, 'rsync');
+    assert.equal(config.deploy.live.options.host, 'hetzner');
+    assert.equal(config.deploy.live.options.path, site.deployPath);
+
+    const resolved = await resolveDeployTarget({
+      projectRoot: site.root,
+      config,
+      paths: config.paths,
+      target: 'live',
+    });
+    assert.equal(resolved.target, 'live');
+    assert.equal(resolved.plugin, 'rsync');
+    assert.equal(resolved.builtin, true);
+    assert.equal(resolved.options.host, 'hetzner');
+    assert.equal(resolved.options.path, site.deployPath);
+  });
+
+  test(`${site.name}: tree parses with no duplicate routes, cycles, or missing parents and round-trips byte-identically`, () => {
+    const { tree, documents, buffers, mdFiles } = loadSite(site);
+    assert.equal(tree.length, documents.length);
+    assert.ok(tree.some((entry) => entry.route === '/'), 'home route exists');
+    const routes = tree.map((entry) => entry.route);
+    assert.equal(new Set(routes).size, routes.length);
+
+    for (let i = 0; i < documents.length; i += 1) {
+      const roundTripped = serializeDocument(documents[i]);
+      assert.equal(
+        roundTripped.equals(buffers[i]),
+        true,
+        `${mdFiles[i]} must round-trip byte-identically through serializeDocument()`,
+      );
+    }
+  });
+
+  test(`${site.name}: every relative .md and asset link resolves to a real file`, () => {
+    const { mdFiles } = loadSite(site);
+    for (const file of mdFiles) {
+      const source = readFileSync(file, 'utf8');
+      for (const target of relativeTargets(source)) {
+        const clean = target.split(/[?#]/)[0];
+        const resolved = path.resolve(path.dirname(file), clean);
+        assert.ok(existsSync(resolved), `${file} links to missing ${target}`);
+      }
+    }
+  });
+
+  test(`${site.name}: public copy never mislabels Gutendocs as open source`, () => {
+    const files = [
+      path.join(site.root, 'gutendocs.json'),
+      ...listFiles(path.join(site.root, 'docs'), '.md'),
+    ];
+    for (const file of files) {
+      for (const line of readFileSync(file, 'utf8').split('\n')) {
+        if (/open[- ]source/i.test(line)) {
+          assert.match(line, /not OSI-approved|never/i, `${file}: unqualified "open source" claim`);
+        }
+      }
+      assert.doesNotMatch(readFileSync(file, 'utf8'), /lorem ipsum/i, `${file}: placeholder copy`);
+    }
+  });
+}
+
+test('docs: covers the full v1 documentation tree', () => {
+  const docs = SITES[1];
+  const { tree } = loadSite(docs);
+  for (const route of [
+    '/',
+    '/getting-started/',
+    '/getting-started/first-build/',
+    '/configuration/',
+    '/authoring/',
+    '/authoring/images/',
+    '/blocks/',
+    '/extending/',
+    '/agent-skill/',
+    '/licensing/',
+  ]) {
+    assert.ok(tree.some((entry) => entry.route === route), `missing route ${route}`);
+  }
+  assert.ok(
+    tree.some((entry) => entry.parent !== null),
+    'at least one nested page exercises parent navigation',
+  );
+});
+
+test('docs: all six built-in doc blocks appear live', () => {
+  const docs = SITES[1];
+  const all = listFiles(path.join(docs.root, 'docs'), '.md')
+    .map((file) => readFileSync(file, 'utf8'))
+    .join('\n');
+  for (const tone of ['note', 'tip', 'warning', 'danger']) {
+    assert.match(all, new RegExp(`:::${tone}(\\[|\\s|\\{|$)`), `callout ${tone} present`);
+  }
+  assert.match(all, /:::tabs/, 'tabs present');
+  assert.match(all, /:::tab\s+\{[^}]*"label"/, 'tab with label present');
+  assert.match(all, /```\w+\s+title="[^"]+"/, 'enhanced code fence with title present');
+  assert.match(all, /:::steps/, 'steps present');
+  assert.match(all, /:::cards/, 'cards present');
+  assert.match(all, /:::card\s+\{[^}]*"title"[^}]*"href"[^}]*\}/, 'card with title and href present');
+  assert.match(all, /:::since\s+\{\s*"version"\s*:/, 'since badge present');
+});
+
+test('docs: relative SVG and raster images exercise responsive output', () => {
+  const docs = SITES[1];
+  const docsDir = path.join(docs.root, 'docs');
+  assert.ok(listFiles(docsDir, '.svg').length >= 1, 'at least one SVG asset stored beside docs');
+  const pngs = listFiles(docsDir, '.png');
+  const jpgs = listFiles(docsDir, '.jpg');
+  assert.ok(
+    pngs.length + jpgs.length >= 1,
+    'at least one PNG/JPG raster asset so srcset variants are exercised',
+  );
+  assert.ok(
+    pngs.some((file) => readPngDimensions(file).width >= 1600),
+    'at least one PNG asset must be >= 1600px wide so 480, 960, and 1440 srcset variants are generated',
+  );
+});
+
+test('marketing: links to docs site and public source repository', () => {
+  const marketing = SITES[0];
+  const home = readFileSync(path.join(marketing.root, 'docs', 'pages', 'index.md'), 'utf8');
+  assert.match(home, /https:\/\/docs\.gutendocs\.com/);
+  assert.match(home, /https:\/\/github\.com\/PressWOW\/gutendocs/);
+  assert.match(home, /source-available/);
+  assert.match(home, /Business Source License 1\.1/);
+});
+
+const hasRepoBinScripts =
+  existsSync(path.join(repoRoot, 'bin', 'deploy')) &&
+  existsSync(path.join(repoRoot, 'bin', 'dev'));
+
+test(
+  'live gutendocs build on marketing & docs verifies routes, single H1, nav/ToC/prev-next, responsive srcset, all 6 blocks + CSS/JS, Pagefind search, and bin/deploy + bin/dev behavior offline',
+  { timeout: 300_000 },
+  async (t) => {
+    const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-sites-e2e-'));
+    const marketingProject = path.join(workDir, 'marketing');
+    const docsProject = path.join(workDir, 'docs');
+
+    try {
+      await t.test('marketing: live build verifies routes, single H1, nav/ToC/prev-next, SVG asset, and Pagefind search', async () => {
+        cpSync(SITES[0].root, marketingProject, { recursive: true });
+        const origSvgPath = path.join(marketingProject, 'docs', 'pages', 'workflow.svg');
+        const origSvgHash = sha256File(origSvgPath);
+
+        const stdout = createBufferStream();
+        const stderr = createBufferStream();
+        const exitCode = await runCli(['build'], { cwd: marketingProject, stdout, stderr });
+        assert.equal(exitCode, 0, stderr.toString());
+        assert.match(stdout.toString(), /Built 2 pages, \d+ assets?, indexed 2 pages -> dist\//);
+
+        const distDir = path.join(marketingProject, 'dist');
+        const { emittedFiles } = assertCleanBuiltHtmlAndLinks(distDir, 'marketing');
+
+        // Expected routes
+        assert.equal(existsSync(path.join(distDir, 'index.html')), true);
+        assert.equal(existsSync(path.join(distDir, 'licensing', 'index.html')), true);
+
+        // Manifest valid & outside dist/
+        assert.equal(existsSync(path.join(marketingProject, BUILD_MANIFEST_RELATIVE_PATH)), true);
+        const verified = await verifyBuildManifest({ projectRoot: marketingProject, outputDir: distDir });
+        assert.equal(verified.preview, false);
+        assert.equal(verified.files.length, emittedFiles.length);
+
+        // Source SVG untouched & emitted without raster srcset
+        assert.equal(sha256File(origSvgPath), origSvgHash);
+        const homeAst = parse5.parse(readFileSync(path.join(distDir, 'index.html'), 'utf8'));
+        const licensingAst = parse5.parse(
+          readFileSync(path.join(distDir, 'licensing', 'index.html'), 'utf8'),
+        );
+
+        const workflowImg = findElements(homeAst, (n) => n.tagName === 'img').find((img) =>
+          /^assets\/workflow-[a-f0-9]+\.svg$/.test(getAttr(img, 'src') || ''),
+        );
+        assert.ok(workflowImg, 'marketing home emits workflow-*.svg image');
+        assert.equal(hasAttr(workflowImg, 'srcset'), false, 'SVG must not emit raster srcset');
+
+        // Sidebar, ToC, and prev/next navigation
+        const sidebar = findElements(homeAst, (n) => getAttr(n, 'data-gutendocs') === 'sidebar')[0];
+        assert.ok(sidebar && !hasAttr(sidebar, 'hidden'), 'marketing sidebar populated');
+        const sidebarHrefs = findElements(sidebar, (n) => n.tagName === 'a').map((a) => getAttr(a, 'href'));
+        assert.ok(sidebarHrefs.includes('./'), 'sidebar includes home link');
+        assert.ok(sidebarHrefs.includes('licensing/'), 'sidebar includes licensing link');
+        assert.ok(
+          findElements(sidebar, (n) => n.tagName === 'a' && getAttr(n, 'aria-current') === 'page').length === 1,
+          'active page marked in sidebar',
+        );
+
+        const toc = findElements(homeAst, (n) => getAttr(n, 'data-gutendocs') === 'toc')[0];
+        assert.ok(toc && !hasAttr(toc, 'hidden'), 'marketing home ToC populated');
+        assert.ok(findElements(toc, (n) => n.tagName === 'a').length >= 3, 'marketing ToC has heading links');
+
+        const homePrevNext = findElements(homeAst, (n) => getAttr(n, 'data-gutendocs') === 'prev-next')[0];
+        assert.ok(
+          findElements(homePrevNext, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'next').some(
+            (a) => getAttr(a, 'href') === 'licensing/',
+          ),
+          'marketing home links next -> licensing/',
+        );
+        const licPrevNext = findElements(licensingAst, (n) => getAttr(n, 'data-gutendocs') === 'prev-next')[0];
+        assert.ok(
+          findElements(licPrevNext, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'prev').some(
+            (a) => getAttr(a, 'href') === '../',
+          ),
+          'marketing licensing links prev -> ../',
+        );
+
+        // Real Pagefind search index & hits
+        assert.equal(existsSync(path.join(distDir, 'pagefind', 'pagefind.js')), true);
+        const pfEntry = JSON.parse(
+          readFileSync(path.join(distDir, 'pagefind', 'pagefind-entry.json'), 'utf8'),
+        );
+        const indexedPages = Object.values(pfEntry.languages || {}).reduce(
+          (sum, l) => sum + (Number(l?.page_count) || 0),
+          0,
+        );
+        assert.equal(indexedPages, 2, 'marketing Pagefind index has 2 pages');
+
+        const search = await queryBuiltPagefind(distDir, ['Business Source License', 'Gutenberg']);
+        assert.ok(
+          search['Business Source License'].some((item) => item.url.includes('/licensing/')),
+          'Pagefind search for "Business Source License" returns licensing page',
+        );
+        assert.ok(
+          search.Gutenberg.some((item) => item.url === '/' || item.url === '/index.html'),
+          'Pagefind search for "Gutenberg" returns marketing home page',
+        );
+      });
+
+      await t.test('docs: live build verifies routes, single H1, nav/ToC/prev-next, responsive srcset, all 6 blocks + CSS/JS, and Pagefind search', async () => {
+        cpSync(SITES[1].root, docsProject, { recursive: true });
+        const origPngPath = path.join(docsProject, 'docs', 'pages', 'authoring', 'editor-session.png');
+        const origPngHash = sha256File(origPngPath);
+
+        const stdout = createBufferStream();
+        const stderr = createBufferStream();
+        const exitCode = await runCli(['build'], { cwd: docsProject, stdout, stderr });
+        assert.equal(exitCode, 0, stderr.toString());
+        assert.match(stdout.toString(), /Built 10 pages, \d+ assets?, indexed 10 pages -> dist\//);
+
+        const distDir = path.join(docsProject, 'dist');
+        const { emittedFiles } = assertCleanBuiltHtmlAndLinks(distDir, 'docs');
+
+        // Expected routes (root + nested)
+        const expectedPages = [
+          'index.html',
+          'getting-started/index.html',
+          'getting-started/first-build/index.html',
+          'configuration/index.html',
+          'authoring/index.html',
+          'authoring/images/index.html',
+          'blocks/index.html',
+          'extending/index.html',
+          'agent-skill/index.html',
+          'licensing/index.html',
+        ];
+        for (const relPage of expectedPages) {
+          assert.equal(
+            existsSync(path.join(distDir, ...relPage.split('/'))),
+            true,
+            `docs missing built route ${relPage}`,
+          );
+        }
+
+        // Manifest valid & outside dist/
+        assert.equal(existsSync(path.join(docsProject, BUILD_MANIFEST_RELATIVE_PATH)), true);
+        const verified = await verifyBuildManifest({ projectRoot: docsProject, outputDir: distDir });
+        assert.equal(verified.preview, false);
+        assert.equal(verified.files.length, emittedFiles.length);
+
+        // Original raster image in docs/ completely untouched
+        assert.equal(sha256File(origPngPath), origPngHash, 'docs/ original editor-session.png untouched');
+
+        // Responsive image variants (480, 960, 1440 + 1600 original) + SVGs emitted
+        const imagesRel = 'authoring/images/index.html';
+        const imagesAst = parse5.parse(
+          readFileSync(path.join(distDir, ...imagesRel.split('/')), 'utf8'),
+        );
+        const editorImg = findElements(imagesAst, (n) => n.tagName === 'img').find((img) =>
+          /editor-session-[a-f0-9]+\.png$/.test(getAttr(img, 'src') || ''),
+        );
+        assert.ok(editorImg, 'authoring/images/ emits editor-session.png <img>');
+        const srcset = getAttr(editorImg, 'srcset') || '';
+        const srcsetEntries = srcset
+          .split(',')
+          .map((part) => part.trim().split(/\s+/))
+          .filter((parts) => parts.length === 2);
+        const descriptorWidths = srcsetEntries.map(([, desc]) => desc);
+        for (const widthDesc of ['480w', '960w', '1440w', '1600w']) {
+          assert.ok(
+            descriptorWidths.includes(widthDesc),
+            `editor-session.png srcset missing ${widthDesc}: "${srcset}"`,
+          );
+        }
+        for (const [urlPart, desc] of srcsetEntries) {
+          const expectedWidth = Number(desc.replace(/w$/, ''));
+          const resolved = resolveBuiltTarget(distDir, imagesRel, urlPart);
+          assert.ok(resolved && existsSync(resolved.absPath), `missing srcset file ${urlPart}`);
+          assert.equal(
+            readPngDimensions(resolved.absPath).width,
+            expectedWidth,
+            `variant ${urlPart} width must match ${desc}`,
+          );
+        }
+
+        // SVGs emitted without raster srcset
+        assert.ok(
+          emittedFiles.some((f) => /^assets\/architecture-[a-f0-9]+\.svg$/.test(f)),
+          'architecture-*.svg emitted in dist/assets/',
+        );
+        assert.ok(
+          emittedFiles.some((f) => /^assets\/assets-flow-[a-f0-9]+\.svg$/.test(f)),
+          'assets-flow-*.svg emitted in dist/assets/',
+        );
+        const svgImg = findElements(imagesAst, (n) => n.tagName === 'img').find((img) =>
+          /assets-flow-[a-f0-9]+\.svg$/.test(getAttr(img, 'src') || ''),
+        );
+        assert.ok(svgImg && !hasAttr(svgImg, 'srcset'), 'SVG emitted without raster srcset');
+
+        // Sidebar, ToC, and prev/next navigation on nested + middle pages
+        const blocksRel = 'blocks/index.html';
+        const blocksAst = parse5.parse(
+          readFileSync(path.join(distDir, ...blocksRel.split('/')), 'utf8'),
+        );
+        const sidebar = findElements(blocksAst, (n) => getAttr(n, 'data-gutendocs') === 'sidebar')[0];
+        assert.ok(sidebar && !hasAttr(sidebar, 'hidden'), 'docs sidebar populated');
+        const sidebarHrefs = findElements(sidebar, (n) => n.tagName === 'a').map((a) => getAttr(a, 'href'));
+        assert.ok(sidebarHrefs.includes('../getting-started/first-build/'), 'sidebar includes nested child route');
+        assert.ok(sidebarHrefs.includes('../authoring/images/'), 'sidebar includes nested images route');
+        assert.ok(
+          findElements(sidebar, (n) => n.tagName === 'a' && getAttr(n, 'aria-current') === 'page').some(
+            (a) => getAttr(a, 'href') === './',
+          ),
+          'blocks page marked aria-current="page" in sidebar',
+        );
+
+        const toc = findElements(blocksAst, (n) => getAttr(n, 'data-gutendocs') === 'toc')[0];
+        assert.ok(toc && !hasAttr(toc, 'hidden'), 'blocks ToC populated');
+        const tocHrefs = findElements(toc, (n) => n.tagName === 'a').map((a) => getAttr(a, 'href'));
+        for (const anchor of ['#callouts', '#tabs', '#enhanced-code', '#steps', '#cards', '#version-badges']) {
+          assert.ok(tocHrefs.includes(anchor), `blocks ToC missing ${anchor}`);
+        }
+
+        const prevNext = findElements(blocksAst, (n) => getAttr(n, 'data-gutendocs') === 'prev-next')[0];
+        assert.ok(prevNext && !hasAttr(prevNext, 'hidden'), 'blocks prev/next populated');
+        assert.ok(
+          findElements(prevNext, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'prev').some(
+            (a) => getAttr(a, 'href') === '../authoring/images/',
+          ),
+          'blocks prev links to ../authoring/images/',
+        );
+        assert.ok(
+          findElements(prevNext, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'next').some(
+            (a) => getAttr(a, 'href') === '../extending/',
+          ),
+          'blocks next links to ../extending/',
+        );
+
+        // All 6 built-in doc blocks rendered on blocks/index.html
+        // 1. Callouts (all 4 tones)
+        const callouts = findElements(blocksAst, (n) => hasClass(n, 'wp-block-gutendocs-callout'));
+        const renderedTones = new Set(callouts.map((c) => getAttr(c, 'data-tone')));
+        for (const tone of ['note', 'tip', 'warning', 'danger']) {
+          assert.ok(renderedTones.has(tone), `callout tone "${tone}" rendered`);
+        }
+
+        // 2. Tabs with distinct per-choice data-gd-tab-key values
+        const tabsEl = findElements(
+          blocksAst,
+          (n) => hasClass(n, 'wp-block-gutendocs-tabs') && hasAttr(n, 'data-gd-tabs'),
+        )[0];
+        assert.ok(tabsEl, 'tabs block rendered');
+        assert.equal(findElements(tabsEl, (n) => getAttr(n, 'role') === 'tablist').length, 1);
+        const tabButtons = findElements(tabsEl, (n) => getAttr(n, 'role') === 'tab');
+        assert.equal(tabButtons.length, 3);
+        assert.deepEqual(
+          tabButtons.map((tab) => getAttr(tab, 'data-gd-tab-key')),
+          ['macos', 'windows', 'linux'],
+          'OS tabs use distinct per-choice sync keys',
+        );
+        assert.equal(findElements(tabsEl, (n) => getAttr(n, 'role') === 'tabpanel').length, 3);
+
+        // 3. Enhanced code with filename header and copy button
+        const codeBlocks = findElements(
+          blocksAst,
+          (n) => hasClass(n, 'wp-block-gutendocs-code') && hasAttr(n, 'data-gd-code'),
+        );
+        assert.ok(codeBlocks.length >= 1, 'enhanced code block rendered');
+        assert.ok(
+          codeBlocks.some(
+            (cb) =>
+              findElements(cb, (n) => hasClass(n, 'gd-code__title')).some(
+                (el) => textContent(el).trim() === 'scripts/release.sh',
+              ) && findElements(cb, (n) => hasAttr(n, 'data-gd-copy')).length === 1,
+          ),
+          'enhanced code block renders filename title and copy button',
+        );
+
+        // 4. Steps
+        const stepsEl = findElements(blocksAst, (n) => hasClass(n, 'wp-block-gutendocs-steps'))[0];
+        assert.ok(stepsEl, 'steps block rendered');
+        assert.equal(findElements(stepsEl, (n) => n.tagName === 'ol').length, 1);
+        assert.equal(findElements(stepsEl, (n) => n.tagName === 'li').length, 4);
+
+        // 5. Cards with rewritten relative links
+        const cardsEl = findElements(blocksAst, (n) => hasClass(n, 'wp-block-gutendocs-cards'))[0];
+        assert.ok(cardsEl, 'cards block rendered');
+        const cardItems = findElements(cardsEl, (n) => hasClass(n, 'wp-block-gutendocs-card'));
+        assert.equal(cardItems.length, 4, 'cards block renders 4 cards');
+        const cardHrefs = findElements(cardsEl, (n) => n.tagName === 'a').map((a) => getAttr(a, 'href'));
+        for (const expectedHref of [
+          '../getting-started/',
+          '../configuration/',
+          '../authoring/',
+          '../extending/',
+        ]) {
+          assert.ok(cardHrefs.includes(expectedHref), `card link rewritten to ${expectedHref}`);
+        }
+
+        // 6. Since badge
+        const sinceEl = findElements(blocksAst, (n) => hasClass(n, 'wp-block-gutendocs-since'))[0];
+        assert.ok(sinceEl, 'since block rendered');
+        assert.equal(textContent(sinceEl).trim(), '1.0');
+
+        // Block CSS & JS assets present for all 6 blocks
+        const blocksCss = collectPageCss(distDir, blocksRel, blocksAst);
+        for (const selector of [
+          '.wp-block-gutendocs-callout',
+          '.wp-block-gutendocs-tabs',
+          '.wp-block-gutendocs-code',
+          '.wp-block-gutendocs-steps',
+          '.wp-block-gutendocs-cards',
+          '.wp-block-gutendocs-card',
+          '.wp-block-gutendocs-since',
+        ]) {
+          assert.ok(blocksCss.includes(selector), `block CSS missing rules for ${selector}`);
+        }
+
+        const scriptSrcs = findElements(blocksAst, (n) => n.tagName === 'script' && hasAttr(n, 'src')).map(
+          (s) => getAttr(s, 'src'),
+        );
+        const scriptContents = scriptSrcs.map((src) => {
+          const resolved = resolveBuiltTarget(distDir, blocksRel, src);
+          assert.ok(resolved && existsSync(resolved.absPath), `missing script asset ${src}`);
+          return readFileSync(resolved.absPath, 'utf8');
+        });
+        assert.ok(
+          scriptContents.some((js) => js.includes('data-gd-copy')),
+          'code block view.js script emitted and loaded on blocks/index.html',
+        );
+        assert.ok(
+          scriptContents.some((js) => js.includes('data-gd-tabs')),
+          'tabs block view.js script emitted and loaded on blocks/index.html',
+        );
+        assert.ok(
+          scriptSrcs.some((src) => /gutendocs-client-[a-f0-9]+\.js$/.test(src)),
+          'Gutendocs search/sidebar client script loaded on blocks/index.html',
+        );
+
+        // Real Pagefind search index & hits
+        assert.equal(existsSync(path.join(distDir, 'pagefind', 'pagefind.js')), true);
+        const pfEntry = JSON.parse(
+          readFileSync(path.join(distDir, 'pagefind', 'pagefind-entry.json'), 'utf8'),
+        );
+        const indexedPages = Object.values(pfEntry.languages || {}).reduce(
+          (sum, l) => sum + (Number(l?.page_count) || 0),
+          0,
+        );
+        assert.equal(indexedPages, 10, 'docs Pagefind index has 10 pages');
+
+        const search = await queryBuiltPagefind(distDir, [
+          'deploy-plugins',
+          'Ctrl+K',
+          'resized variants',
+          'first-build',
+        ]);
+        assert.ok(
+          search['deploy-plugins'].some((item) => item.url.includes('/extending/')),
+          'Pagefind search for "deploy-plugins" returns /extending/',
+        );
+        assert.ok(
+          search['Ctrl+K'].some((item) => item.url.includes('/blocks/')),
+          'Pagefind search for "Ctrl+K" returns /blocks/',
+        );
+        assert.ok(
+          search['resized variants'].some((item) => item.url.includes('/authoring/images/')),
+          'Pagefind search for "resized variants" returns /authoring/images/',
+        );
+        assert.ok(
+          search['first-build'].some((item) => item.url.includes('/getting-started/first-build/')),
+          'Pagefind search for "first-build" returns /getting-started/first-build/',
+        );
+      });
+
+      await t.test(
+        'bin/dev and bin/deploy offline behavioral tests (stubbed CLI + live smoke check against local HTTP servers)',
+        { skip: !hasRepoBinScripts },
+        async () => {
+          const cliPath = path.join(repoRoot, 'src', 'cli', 'index.js');
+          const devBin = path.join(repoRoot, 'bin', 'dev');
+          const deployBin = path.join(repoRoot, 'bin', 'deploy');
+          const shim = createNodeShim(workDir);
+
+          // 1. bin/dev default invocation -> public-docs/docs, edit --host 0.0.0.0 --no-open (headless Linux)
+          execFileSync(devBin, [], { cwd: repoRoot, env: shim.env(), encoding: 'utf8' });
+          let calls = shim.readCalls();
+          assert.equal(calls.length, 1);
+          assert.equal(calls[0].cwd, SITES[1].root);
+          assert.equal(calls[0].args[0], cliPath);
+          assert.equal(calls[0].args[1], 'edit');
+          assert.ok(
+            calls[0].args.includes('--host') && calls[0].args[calls[0].args.indexOf('--host') + 1] === '0.0.0.0',
+            `bin/dev must bind 0.0.0.0 by default, got ${JSON.stringify(calls[0].args)}`,
+          );
+
+          // 2. bin/dev explicit project dir + --host / --port override
+          shim.resetLog();
+          execFileSync(devBin, ['public-docs/marketing', '--host', '127.0.0.1', '--port', '4123'], {
+            cwd: repoRoot,
+            env: shim.env(),
+            encoding: 'utf8',
+          });
+          calls = shim.readCalls();
+          assert.equal(calls.length, 1);
+          assert.equal(calls[0].cwd, SITES[0].root);
+          assert.deepEqual(calls[0].args.slice(0, 6), [
+            cliPath,
+            'edit',
+            '--host',
+            '127.0.0.1',
+            '--port',
+            '4123',
+          ]);
+          assert.equal(
+            calls[0].args.includes('0.0.0.0'),
+            false,
+            'bin/dev must not override an explicit --host',
+          );
+
+          // 3. bin/dev error handling on missing project dir
+          assert.throws(
+            () => execFileSync(devBin, ['does-not-exist-dir'], { cwd: repoRoot, stdio: 'pipe' }),
+            (err) => err.status === 1,
+          );
+
+          // 4. bin/deploy --dry-run invokes deploy live --dry-run on both sites & skips smoke checks
+          shim.resetLog();
+          const dryRunOut = execFileSync(deployBin, ['--dry-run'], {
+            cwd: repoRoot,
+            env: shim.env({
+              GUTENDOCS_SMOKE_MARKETING_URL: 'http://127.0.0.1:1/',
+              GUTENDOCS_SMOKE_DOCS_URL: 'http://127.0.0.1:1/',
+            }),
+            encoding: 'utf8',
+          });
+          assert.match(dryRunOut, /live HTTP smoke checks skipped/);
+          calls = shim.readCalls();
+          assert.equal(calls.length, 2);
+          assert.equal(calls[0].cwd, SITES[0].root);
+          assert.deepEqual(calls[0].args, [cliPath, 'deploy', 'live', '--dry-run']);
+          assert.equal(calls[1].cwd, SITES[1].root);
+          assert.deepEqual(calls[1].args, [cliPath, 'deploy', 'live', '--dry-run']);
+
+          // 5. bin/deploy forwards --skip-build and --delete flags to both sites
+          shim.resetLog();
+          execFileSync(deployBin, ['--dry-run', '--skip-build', '--delete'], {
+            cwd: repoRoot,
+            env: shim.env(),
+            encoding: 'utf8',
+          });
+          calls = shim.readCalls();
+          assert.equal(calls.length, 2);
+          assert.deepEqual(calls[0].args, [cliPath, 'deploy', 'live', '--dry-run', '--skip-build', '--delete']);
+          assert.deepEqual(calls[1].args, [cliPath, 'deploy', 'live', '--dry-run', '--skip-build', '--delete']);
+
+          // 6. bin/deploy rejects unknown options cleanly
+          assert.throws(
+            () => execFileSync(deployBin, ['--not-a-flag'], { cwd: repoRoot, stdio: 'pipe' }),
+            (err) => err.status === 2,
+          );
+
+          // 7. bin/deploy non-dry-run runs real smoke checks against local HTTP servers serving built dist/
+          const marketingServer = await startStaticServer(path.join(marketingProject, 'dist'));
+          const docsServer = await startStaticServer(path.join(docsProject, 'dist'));
+          try {
+            shim.resetLog();
+            const { stdout: liveOut } = await execFileAsync(deployBin, [], {
+              cwd: repoRoot,
+              env: shim.env({
+                GUTENDOCS_SMOKE_MARKETING_URL: marketingServer.url,
+                GUTENDOCS_SMOKE_DOCS_URL: docsServer.url,
+              }),
+              encoding: 'utf8',
+            });
+            assert.match(liveOut, /Deploy and live smoke checks passed/);
+            calls = shim.readCalls();
+            assert.equal(calls.length, 2);
+            assert.deepEqual(calls[0].args, [cliPath, 'deploy', 'live']);
+            assert.deepEqual(calls[1].args, [cliPath, 'deploy', 'live']);
+          } finally {
+            await marketingServer.close();
+            await docsServer.close();
+          }
+
+          // 8. bin/deploy smoke check FAILS when navHtml leaks a local/WP URL
+          const leakyMarketingServer = await startStaticServer(path.join(marketingProject, 'dist'), {
+            mutateHtml: (relHtml, html) =>
+              relHtml === 'licensing/index.html'
+                ? `${html}\n<!-- leaked http://127.0.0.1:9400/wp-admin/ -->`
+                : html,
+          });
+          const okDocsServer = await startStaticServer(path.join(docsProject, 'dist'));
+          try {
+            await assert.rejects(
+              () =>
+                execFileAsync(deployBin, [], {
+                  cwd: repoRoot,
+                  env: shim.env({
+                    GUTENDOCS_SMOKE_MARKETING_URL: leakyMarketingServer.url,
+                    GUTENDOCS_SMOKE_DOCS_URL: okDocsServer.url,
+                  }),
+                  encoding: 'utf8',
+                }),
+              (err) =>
+                err.code !== 0 &&
+                /leaked a local or WordPress URL/i.test(String(err.stderr || '')),
+              'bin/deploy smoke check must fail when navHtml leaks a local/WP URL',
+            );
+          } finally {
+            await leakyMarketingServer.close();
+            await okDocsServer.close();
+          }
+
+          // 9. bin/deploy smoke check FAILS when Pagefind index is missing
+          const okMarketingServer = await startStaticServer(path.join(marketingProject, 'dist'));
+          const brokenDocsServer = await startStaticServer(path.join(docsProject, 'dist'), {
+            dropPaths: ['pagefind/pagefind-entry.json'],
+          });
+          try {
+            await assert.rejects(
+              () =>
+                execFileAsync(deployBin, [], {
+                  cwd: repoRoot,
+                  env: shim.env({
+                    GUTENDOCS_SMOKE_MARKETING_URL: okMarketingServer.url,
+                    GUTENDOCS_SMOKE_DOCS_URL: brokenDocsServer.url,
+                  }),
+                  encoding: 'utf8',
+                }),
+              (err) =>
+                err.code !== 0 &&
+                /Expected HTTP 200 for .*pagefind\/pagefind-entry\.json/i.test(String(err.stderr || '')),
+              'bin/deploy smoke check must fail when Pagefind entry JSON returns 404',
+            );
+          } finally {
+            await okMarketingServer.close();
+            await brokenDocsServer.close();
+          }
+        },
+      );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);

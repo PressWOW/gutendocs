@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 120" role="img" aria-labelledby="t d">
+  <title id="t">How Gutendocs turns files into a website</title>
+  <desc id="d">Three boxes connected by arrows: Markdown files in Git, the Gutenberg editor and the gutendocs build, then static HTML you can host anywhere.</desc>
+  <style>
+    .box { fill: #ffffff; stroke: #1d2327; stroke-width: 2; }
+    .label { font: 600 15px system-ui, sans-serif; fill: #1d2327; }
+    .sub { font: 13px system-ui, sans-serif; fill: #3c434a; }
+    .arrow { stroke: #1d2327; stroke-width: 2; fill: none; }
+  </style>
+  <rect class="box" x="10" y="25" width="200" height="70" rx="8"/>
+  <text class="label" x="110" y="55" text-anchor="middle">Markdown in Git</text>
+  <text class="sub" x="110" y="78" text-anchor="middle">docs/pages/*.md</text>
+  <path class="arrow" d="M214 60 H286 M276 50 L288 60 L276 70"/>
+  <rect class="box" x="292" y="25" width="200" height="70" rx="8"/>
+  <text class="label" x="392" y="55" text-anchor="middle">Edit and build</text>
+  <text class="sub" x="392" y="78" text-anchor="middle">gutendocs edit / build</text>
+  <path class="arrow" d="M496 60 H568 M558 50 L570 60 L558 70"/>
+  <rect class="box" x="574" y="25" width="136" height="70" rx="8"/>
+  <text class="label" x="642" y="55" text-anchor="middle">Static HTML</text>
+  <text class="sub" x="642" y="78" text-anchor="middle">host anywhere</text>
+</svg>

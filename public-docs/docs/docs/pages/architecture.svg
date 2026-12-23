@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 160" role="img" aria-labelledby="t d">
+  <title id="t">Gutendocs project layout</title>
+  <desc id="d">A project folder containing gutendocs.json at the top, a docs folder with pages and posts, and optional blocks, themes, plugins, and deploy-plugins folders. The build writes static files to dist.</desc>
+  <style>
+    .box { fill: #ffffff; stroke: #1d2327; stroke-width: 2; }
+    .label { font: 600 14px system-ui, sans-serif; fill: #1d2327; }
+    .sub { font: 12px system-ui, sans-serif; fill: #3c434a; }
+    .arrow { stroke: #1d2327; stroke-width: 2; fill: none; }
+  </style>
+  <rect class="box" x="10" y="45" width="170" height="70" rx="8"/>
+  <text class="label" x="95" y="75" text-anchor="middle">Your project</text>
+  <text class="sub" x="95" y="97" text-anchor="middle">gutendocs.json, docs/</text>
+  <path class="arrow" d="M184 80 H256 M246 70 L258 80 L246 90"/>
+  <rect class="box" x="262" y="45" width="170" height="70" rx="8"/>
+  <text class="label" x="347" y="75" text-anchor="middle">gutendocs build</text>
+  <text class="sub" x="347" y="97" text-anchor="middle">HTML, images, search</text>
+  <path class="arrow" d="M436 80 H508 M498 70 L510 80 L498 90"/>
+  <rect class="box" x="514" y="45" width="170" height="70" rx="8"/>
+  <text class="label" x="599" y="75" text-anchor="middle">dist/</text>
+  <text class="sub" x="599" y="97" text-anchor="middle">deploy anywhere</text>
+</svg>

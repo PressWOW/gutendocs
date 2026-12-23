@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "title": "Gutendocs",
+  "deploy": {
+    "live": {
+      "plugin": "rsync",
+      "options": {
+        "host": "hetzner",
+        "path": "~/public_html/gutendocs.com"
+      }
+    }
+  }
+}
