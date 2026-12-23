@@ -5,8 +5,10 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { DeployError } from '../errors.js';
 import { hashFileSha256 } from '../manifest.js';
+import { runRedirectRulesPreflight } from '../redirects.js';
 import {
   assertNoSymlinkEscapeInside,
+  assertSafeRelativePosixPath,
   isFilesystemRoot,
   isSameOrInside,
   validateLocalDestination,
@@ -68,13 +70,16 @@ function validate(options) {
  * @param {string} relPath - Validated relative POSIX file path
  * @param {string | undefined} target
  */
-async function ensureSafeParentDirs(destRoot, relPath, target) {
+async function ensureSafeParentDirs(destRoot, relPath, target, verifiedDirs = null) {
   const segments = relPath.split('/');
   segments.pop(); // drop filename
   let current = destRoot;
 
   for (const segment of segments) {
     current = path.join(current, segment);
+    if (verifiedDirs && verifiedDirs.has(current)) {
+      continue;
+    }
     try {
       const stat = await fs.lstat(current);
       if (stat.isSymbolicLink()) {
@@ -101,14 +106,80 @@ async function ensureSafeParentDirs(destRoot, relPath, target) {
           },
         );
       }
+      verifiedDirs?.add(current);
     } catch (err) {
       if (err && err.code === 'ENOENT') {
         await fs.mkdir(current, { mode: 0o755 });
+        verifiedDirs?.add(current);
         continue;
       }
       throw err;
     }
   }
+}
+
+/**
+ * Verify all existing parent directory components of `relPath` under `realDestRoot` are real directories
+ * (caching verified dirs and missing subtrees) and return the leaf path + whether parents exist.
+ *
+ * @param {string} realDestRoot
+ * @param {string} relPath
+ * @param {string | undefined} target
+ * @param {Set<string>} verifiedDirs
+ * @param {Set<string>} missingDirs
+ * @returns {Promise<{ destFile: string, parentMissing: boolean }>}
+ */
+async function resolveVerifiedDestLeaf(realDestRoot, relPath, target, verifiedDirs, missingDirs) {
+  const safeRel = assertSafeRelativePosixPath(relPath, { stage: 'deploy', target });
+  const segments = safeRel.split('/');
+  const destFile = path.join(realDestRoot, ...segments);
+  let current = realDestRoot;
+
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    current = path.join(current, segments[i]);
+    if (verifiedDirs.has(current)) {
+      continue;
+    }
+    if (missingDirs.has(current)) {
+      return { destFile, parentMissing: true };
+    }
+    try {
+      const stat = await fs.lstat(current);
+      if (stat.isSymbolicLink()) {
+        throw new DeployError(
+          `Refusing to traverse symbolic link at "${path.relative(realDestRoot, current)}" inside destination.`,
+          {
+            code: 'SYMLINK_ESCAPE',
+            stage: 'deploy',
+            target,
+            plugin: 'folder',
+            path: current,
+          },
+        );
+      }
+      if (!stat.isDirectory()) {
+        throw new DeployError(
+          `Cannot traverse "${path.relative(realDestRoot, current)}": a file exists at that path.`,
+          {
+            code: 'DESTINATION_CONFLICT',
+            stage: 'deploy',
+            target,
+            plugin: 'folder',
+            path: current,
+          },
+        );
+      }
+      verifiedDirs.add(current);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        missingDirs.add(current);
+        return { destFile, parentMissing: true };
+      }
+      throw err;
+    }
+  }
+
+  return { destFile, parentMissing: false };
 }
 
 /**
@@ -128,7 +199,7 @@ async function stageAndRenameFile(srcFile, destFile, signal) {
   try {
     await pipeline(
       createReadStream(srcFile),
-      createWriteStream(tmpFile, { mode: 0o644 }),
+      createWriteStream(tmpFile, { flags: 'wx', mode: 0o644 }),
       signal ? { signal } : undefined,
     );
     await fs.chmod(tmpFile, 0o644);
@@ -170,6 +241,12 @@ async function pruneEmptyParents(destRoot, deletedFile) {
  */
 const folderAdapter = {
   version: 1,
+  capabilities: Object.freeze({
+    redirects: Object.freeze({
+      formats: Object.freeze(['html', 'htaccess', '_redirects']),
+      default: 'html',
+    }),
+  }),
   validate,
 
   /**
@@ -216,6 +293,7 @@ const folderAdapter = {
     projectRoot = path.dirname(root),
     projectPaths,
     target,
+    redirectRulesGuard = null,
   }) {
     if (signal?.aborted) {
       throw new DeployError('Folder deployment aborted before starting.', {
@@ -256,6 +334,35 @@ const folderAdapter = {
       }
     }
 
+    const preflight = await runRedirectRulesPreflight({
+      guard: redirectRulesGuard,
+      target,
+      plugin: 'folder',
+      inspectPath: async (relPath) => {
+        if (!destExists) {
+          return { status: 'absent' };
+        }
+        const safeRel = assertSafeRelativePosixPath(relPath, { stage: 'deploy', target });
+        const destFile = path.join(destRoot, ...safeRel.split('/'));
+        try {
+          const stat = await fs.lstat(destFile);
+          if (stat.isSymbolicLink()) {
+            return { status: 'symlink', path: destFile };
+          }
+          if (!stat.isFile()) {
+            return { status: 'non_file', path: destFile };
+          }
+          const sha256 = await hashFileSha256(destFile);
+          return { status: 'file', sha256, path: destFile };
+        } catch (err) {
+          if (err && err.code === 'ENOENT') {
+            return { status: 'absent' };
+          }
+          throw err;
+        }
+      },
+    });
+
     /** @type {Array<{ path: string, size: number, sha256: string }>} */
     const toAdd = [];
     /** @type {Array<{ path: string, size: number, sha256: string }>} */
@@ -264,6 +371,12 @@ const folderAdapter = {
     const unchanged = [];
     /** @type {string[]} */
     const toDelete = [];
+
+    const planRealDestRoot = destExists ? await fs.realpath(destRoot) : null;
+    /** @type {Set<string>} */
+    const planVerifiedDirs = new Set(planRealDestRoot ? [planRealDestRoot] : []);
+    /** @type {Set<string>} */
+    const planMissingDirs = new Set();
 
     for (const file of files) {
       if (signal?.aborted) {
@@ -275,15 +388,22 @@ const folderAdapter = {
         });
       }
 
-      if (!destExists) {
+      if (!destExists || !planRealDestRoot) {
         toAdd.push(file);
         continue;
       }
 
-      const destFile = await assertNoSymlinkEscapeInside(destRoot, file.path, {
+      const { destFile, parentMissing } = await resolveVerifiedDestLeaf(
+        planRealDestRoot,
+        file.path,
         target,
-        stage: 'deploy',
-      });
+        planVerifiedDirs,
+        planMissingDirs,
+      );
+      if (parentMissing) {
+        toAdd.push(file);
+        continue;
+      }
 
       try {
         const stat = await fs.lstat(destFile);
@@ -323,12 +443,18 @@ const folderAdapter = {
     }
 
     const effectiveDeletePaths = options.delete === true ? deletePaths : [];
-    if (destExists) {
+    if (destExists && planRealDestRoot) {
       for (const relPath of effectiveDeletePaths) {
-        const destFile = await assertNoSymlinkEscapeInside(destRoot, relPath, {
+        const { destFile, parentMissing } = await resolveVerifiedDestLeaf(
+          planRealDestRoot,
+          relPath,
           target,
-          stage: 'deploy',
-        });
+          planVerifiedDirs,
+          planMissingDirs,
+        );
+        if (parentMissing) {
+          continue;
+        }
         try {
           const stat = await fs.lstat(destFile);
           if (stat.isSymbolicLink()) {
@@ -371,6 +497,7 @@ const folderAdapter = {
         deleted: [...toDelete],
         unchanged,
         affectedFiles: [],
+        absentStaleRedirectFiles: preflight.absentStalePaths,
       };
     }
 
@@ -386,6 +513,8 @@ const folderAdapter = {
     try {
       await fs.mkdir(destRoot, { recursive: true, mode: 0o755 });
       const realDestRoot = await fs.realpath(destRoot);
+      /** @type {Set<string>} */
+      const execVerifiedDirs = new Set([realDestRoot]);
 
       for (const entry of [
         ...toAdd.map((f) => ({ file: f, kind: 'add' })),
@@ -405,12 +534,25 @@ const folderAdapter = {
           );
         }
 
-        const relPath = entry.file.path;
-        await ensureSafeParentDirs(realDestRoot, relPath, target);
-        const destFile = await assertNoSymlinkEscapeInside(realDestRoot, relPath, {
-          target,
-          stage: 'deploy',
-        });
+        const relPath = assertSafeRelativePosixPath(entry.file.path, { stage: 'deploy', target });
+        await ensureSafeParentDirs(realDestRoot, relPath, target, execVerifiedDirs);
+        const destFile = path.join(realDestRoot, ...relPath.split('/'));
+        try {
+          const leafStat = await fs.lstat(destFile);
+          if (leafStat.isSymbolicLink()) {
+            throw new DeployError(`Refusing to overwrite symbolic link at "${relPath}".`, {
+              code: 'SYMLINK_ESCAPE',
+              stage: 'deploy',
+              target,
+              plugin: 'folder',
+              path: destFile,
+            });
+          }
+        } catch (err) {
+          if (!(err && err.code === 'ENOENT')) {
+            throw err;
+          }
+        }
         const srcFile = path.join(root, ...relPath.split('/'));
 
         await stageAndRenameFile(srcFile, destFile, signal);
@@ -441,11 +583,26 @@ const folderAdapter = {
           target,
           stage: 'deploy',
         });
-        const stat = await fs.lstat(destFile);
+        let stat;
+        try {
+          stat = await fs.lstat(destFile);
+        } catch (err) {
+          if (err && err.code === 'ENOENT') {
+            continue;
+          }
+          throw err;
+        }
         if (!stat.isFile()) {
           continue;
         }
-        await fs.unlink(destFile);
+        try {
+          await fs.unlink(destFile);
+        } catch (err) {
+          if (err && err.code === 'ENOENT') {
+            continue;
+          }
+          throw err;
+        }
         affectedFiles.push(relPath);
         deletedDone.push(relPath);
         await pruneEmptyParents(realDestRoot, destFile);
@@ -462,6 +619,7 @@ const folderAdapter = {
         deleted: deletedDone,
         unchanged,
         affectedFiles,
+        absentStaleRedirectFiles: preflight.absentStalePaths,
       };
     } catch (err) {
       if (err instanceof DeployError) {

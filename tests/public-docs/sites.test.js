@@ -124,12 +124,38 @@ function loadSite(site) {
   return { config, registry, mdFiles, buffers, documents, tree };
 }
 
+function stripFencedCodeBlocks(source) {
+  const lines = source.split(/\r?\n/);
+  const out = [];
+  let fenceChar = null;
+  let fenceLen = 0;
+  for (const line of lines) {
+    if (!fenceChar) {
+      const open = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+      if (open) {
+        fenceChar = open[1][0];
+        fenceLen = open[1].length;
+        continue;
+      }
+      out.push(line);
+    } else {
+      const close = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+  }
+  return out.join('\n');
+}
+
 function relativeTargets(source) {
+  const body = stripFencedCodeBlocks(source);
   const targets = [];
-  for (const match of source.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+  for (const match of body.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
     targets.push(match[1]);
   }
-  for (const match of source.matchAll(/"href"\s*:\s*"([^"]+)"/g)) {
+  for (const match of body.matchAll(/"href"\s*:\s*"([^"]+)"/g)) {
     targets.push(match[1]);
   }
   return targets.filter(

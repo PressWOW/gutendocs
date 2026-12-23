@@ -2,13 +2,79 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
+import { isGeneratedRedirectStub, renderRedirectStub } from '../build/redirects.js';
 import { DeployError } from './errors.js';
+import {
+  ALL_NATIVE_REDIRECT_FILES,
+  isNormalizedLiteralRoute,
+  normalizeDeploySiteUrl,
+  routeToOutputRelPath,
+} from './redirects.js';
 import { assertSafeRelativePosixPath, assertValidSlug, isSameOrInside, resolveCanonicalPath } from './safety.js';
 
 export const BUILD_MANIFEST_RELATIVE_PATH = '.gutendocs/build-manifest.json';
 export const DEPLOY_STATE_RELATIVE_DIR = '.gutendocs/deploy-state';
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const REDIRECT_STUB_PREFIX_BUF = Buffer.from(
+  '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="0;url=',
+  'utf8',
+);
+const MAX_REDIRECT_STUB_BYTES = 65536;
+const HASH_CONCURRENCY = 16;
+
+/**
+ * Compute SHA-256 hex digest of a file using streaming I/O, optionally detecting
+ * whether the file matches the frozen Gutendocs HTML redirect stub in the same pass.
+ *
+ * @param {string} filePath
+ * @param {boolean} [checkRedirectStub=false]
+ * @returns {Promise<{ sha256: string, isRedirectStub: boolean }>}
+ */
+async function hashFileWithStubCheck(filePath, checkRedirectStub = false) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = createReadStream(filePath);
+    let maybeStub = checkRedirectStub;
+    let totalBytes = 0;
+    /** @type {Buffer[]} */
+    const stubChunks = [];
+
+    stream.on('data', (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      hash.update(buf);
+      if (maybeStub) {
+        totalBytes += buf.length;
+        if (totalBytes > MAX_REDIRECT_STUB_BYTES) {
+          maybeStub = false;
+          stubChunks.length = 0;
+          return;
+        }
+        stubChunks.push(buf);
+        // Check prefix as soon as enough bytes have arrived so normal HTML pages never buffer further
+        if (totalBytes >= REDIRECT_STUB_PREFIX_BUF.length) {
+          const head = stubChunks.length === 1 ? stubChunks[0] : Buffer.concat(stubChunks);
+          if (
+            head.subarray(0, REDIRECT_STUB_PREFIX_BUF.length).compare(REDIRECT_STUB_PREFIX_BUF) !== 0
+          ) {
+            maybeStub = false;
+            stubChunks.length = 0;
+          }
+        }
+      }
+    });
+    stream.on('error', reject);
+    stream.on('end', () => {
+      const sha256 = hash.digest('hex');
+      let isRedirectStub = false;
+      if (maybeStub && stubChunks.length > 0) {
+        const fullBuf = stubChunks.length === 1 ? stubChunks[0] : Buffer.concat(stubChunks);
+        isRedirectStub = isGeneratedRedirectStub(fullBuf);
+      }
+      resolve({ sha256, isRedirectStub });
+    });
+  });
+}
 
 /**
  * Compute SHA-256 hex digest of a file using streaming I/O.
@@ -17,13 +83,8 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
  * @returns {Promise<string>}
  */
 export async function hashFileSha256(filePath) {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
-    const stream = createReadStream(filePath);
-    stream.on('data', (chunk) => hash.update(chunk));
-    stream.on('error', reject);
-    stream.on('end', () => resolve(hash.digest('hex')));
-  });
+  const { sha256 } = await hashFileWithStubCheck(filePath, false);
+  return sha256;
 }
 
 /**
@@ -70,7 +131,18 @@ async function collectOutputFiles(rootDir, prefix = '', out = new Map()) {
     if (entry.isDirectory()) {
       await collectOutputFiles(rootDir, relPath, out);
     } else if (entry.isFile()) {
-      const stat = await fs.stat(fullPath);
+      const stat = await fs.lstat(fullPath);
+      if (stat.isSymbolicLink()) {
+        throw new DeployError(
+          `Build output contains a symbolic link at "${relPath}", which is not allowed in static output.`,
+          {
+            code: 'OUTPUT_SYMLINK',
+            stage: 'manifest',
+            path: relPath,
+            hint: 'Rebuild with `gutendocs build` so output contains only regular static files.',
+          },
+        );
+      }
       out.set(relPath, { fullPath, size: stat.size });
     } else {
       throw new DeployError(`Build output contains an unsupported non-file entry at "${relPath}".`, {
@@ -93,7 +165,9 @@ async function collectOutputFiles(rootDir, prefix = '', out = new Map()) {
  * @param {string} [params.manifestPath]
  * @param {string} [params.wordpressVersion='unknown']
  * @param {boolean} [params.preview=false]
- * @returns {Promise<{ version: 1, output: string, wordpressVersion: string, preview: boolean, builtAt: string, files: Array<{ path: string, size: number, sha256: string, preview: boolean }> }>}
+ * @param {readonly { from: string, to: string, status?: number }[]} [params.redirects]
+ * @param {string | null} [params.redirectSiteUrl]
+ * @returns {Promise<{ version: 1, output: string, wordpressVersion: string, preview: boolean, builtAt: string, files: Array<{ path: string, size: number, sha256: string, preview: boolean }>, redirects?: Array<{ from: string, to: string, status: 301 }>, redirectSiteUrl?: string | null }>}
  */
 export async function createBuildManifest({
   projectRoot,
@@ -101,6 +175,8 @@ export async function createBuildManifest({
   manifestPath,
   wordpressVersion = 'unknown',
   preview = false,
+  redirects,
+  redirectSiteUrl,
 }) {
   const resolvedManifest = manifestPath ?? path.join(projectRoot, BUILD_MANIFEST_RELATIVE_PATH);
   const { canonicalPath: canonicalRoot } = await resolveCanonicalPath(projectRoot);
@@ -111,14 +187,26 @@ export async function createBuildManifest({
   const sortedPaths = [...fileMap.keys()].sort(comparePosixPaths);
 
   /** @type {Array<{ path: string, size: number, sha256: string, preview: boolean }>} */
-  const files = [];
+  const files = new Array(sortedPaths.length);
   for (const relPath of sortedPaths) {
     assertSafeRelativePosixPath(relPath, { stage: 'manifest' });
-    const info = fileMap.get(relPath);
-    const sha256 = await hashFileSha256(info.fullPath);
-    files.push({ path: relPath, size: info.size, sha256, preview: Boolean(preview) });
   }
+  const previewFlag = Boolean(preview);
+  const concurrency = Math.min(HASH_CONCURRENCY, Math.max(1, sortedPaths.length));
+  let hashCursor = 0;
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (hashCursor < sortedPaths.length) {
+        const idx = hashCursor++;
+        const relPath = sortedPaths[idx];
+        const info = fileMap.get(relPath);
+        const sha256 = await hashFileSha256(info.fullPath);
+        files[idx] = { path: relPath, size: info.size, sha256, preview: previewFlag };
+      }
+    }),
+  );
 
+  /** @type {{ version: 1, output: string, wordpressVersion: string, preview: boolean, builtAt: string, files: Array<{ path: string, size: number, sha256: string, preview: boolean }>, redirects?: Array<{ from: string, to: string, status: 301 }>, redirectSiteUrl?: string | null }} */
   const manifest = {
     version: 1,
     output: relOutput,
@@ -128,13 +216,85 @@ export async function createBuildManifest({
     files,
   };
 
+  if (redirects !== undefined) {
+    if (!Array.isArray(redirects)) {
+      throw new DeployError('Build manifest "redirects" must be an array.', {
+        code: 'MANIFEST_INVALID',
+        stage: 'manifest',
+        path: resolvedManifest,
+      });
+    }
+    if (redirects.length > 0) {
+      const normalizedRedirects = redirects
+        .map((entry, idx) => {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            throw new DeployError(`Build manifest redirect at index ${idx} must be an object.`, {
+              code: 'MANIFEST_INVALID',
+              stage: 'manifest',
+              path: resolvedManifest,
+            });
+          }
+          if (!isNormalizedLiteralRoute(entry.from) || !isNormalizedLiteralRoute(entry.to)) {
+            throw new DeployError(
+              `Build manifest redirect at index ${idx} has invalid routes ("${String(entry.from)}" -> "${String(entry.to)}").`,
+              {
+                code: 'MANIFEST_INVALID',
+                stage: 'manifest',
+                path: resolvedManifest,
+              },
+            );
+          }
+          if (entry.status !== undefined && entry.status !== 301) {
+            throw new DeployError(
+              `Build manifest redirect "${entry.from}" has unsupported status "${String(entry.status)}" (expected 301).`,
+              {
+                code: 'MANIFEST_INVALID',
+                stage: 'manifest',
+                path: resolvedManifest,
+              },
+            );
+          }
+          return { from: entry.from, to: entry.to, status: /** @type {const} */ (301) };
+        })
+        .sort((a, b) => comparePosixPaths(a.from, b.from));
+
+      const fromSet = new Set();
+      for (const r of normalizedRedirects) {
+        if (fromSet.has(r.from)) {
+          throw new DeployError(`Build manifest contains duplicate redirect source "${r.from}".`, {
+            code: 'MANIFEST_INVALID',
+            stage: 'manifest',
+            path: resolvedManifest,
+          });
+        }
+        fromSet.add(r.from);
+      }
+      for (const r of normalizedRedirects) {
+        if (r.from === r.to || fromSet.has(r.to)) {
+          throw new DeployError(
+            `Build manifest redirect "${r.from}" -> "${r.to}" forms a self-redirect, chain, or cycle.`,
+            {
+              code: 'MANIFEST_REDIRECT_INVALID',
+              stage: 'manifest',
+              path: resolvedManifest,
+            },
+          );
+        }
+      }
+
+      manifest.redirects = normalizedRedirects;
+      manifest.redirectSiteUrl = normalizeDeploySiteUrl(redirectSiteUrl ?? null, { stage: 'manifest' });
+    }
+  }
+
   await writeJsonAtomic(resolvedManifest, manifest);
   return manifest;
 }
 
 /**
  * Read and rigorously verify the `.gutendocs/` build manifest against the resolved `paths.output` directory.
- * Rejects missing, malformed, preview (`--include-drafts`), extra, missing, or modified files.
+ * Rejects missing, malformed, preview (`--include-drafts`), extra, missing, modified files,
+ * and invalid or tampered redirects/stubs.
  *
  * @param {object} params
  * @param {string} params.projectRoot - Absolute project root
@@ -142,7 +302,15 @@ export async function createBuildManifest({
  * @param {string} [params.manifestPath] - Optional override path to build manifest
  * @param {string} [params.target] - Target name for error diagnostics
  * @param {AbortSignal} [params.signal]
- * @returns {Promise<{ root: string, files: ReadonlyArray<Readonly<{ path: string, size: number, sha256: string }>>, wordpressVersion: string | null, preview: false }>}
+ * @param {string | null | undefined} [params.siteUrl] - Optional configured siteUrl to verify against manifest
+ * @returns {Promise<{
+ *   root: string,
+ *   files: ReadonlyArray<Readonly<{ path: string, size: number, sha256: string }>>,
+ *   redirects: ReadonlyArray<Readonly<{ from: string, to: string, status: 301 }>>,
+ *   redirectSiteUrl: string | null,
+ *   wordpressVersion: string | null,
+ *   preview: false
+ * }>}
  */
 export async function verifyBuildManifest({
   projectRoot,
@@ -150,6 +318,7 @@ export async function verifyBuildManifest({
   manifestPath,
   target,
   signal,
+  siteUrl = undefined,
 }) {
   if (signal?.aborted) {
     throw new DeployError('Deployment aborted before manifest verification.', {
@@ -392,6 +561,8 @@ export async function verifyBuildManifest({
   const extra = [];
   /** @type {string[]} */
   const modified = [];
+  /** @type {Set<string>} */
+  const detectedStubPaths = new Set();
 
   for (const actualPath of actualMap.keys()) {
     if (!expectedMap.has(actualPath)) {
@@ -399,15 +570,9 @@ export async function verifyBuildManifest({
     }
   }
 
+  /** @type {Array<{ expectedPath: string, expected: { path: string, size: number, sha256: string }, actual: { fullPath: string, size: number } }>} */
+  const toHash = [];
   for (const [expectedPath, expected] of expectedMap.entries()) {
-    if (signal?.aborted) {
-      throw new DeployError('Deployment aborted during manifest verification.', {
-        code: 'DEPLOY_ABORTED',
-        stage: 'manifest',
-        target,
-      });
-    }
-
     const actual = actualMap.get(expectedPath);
     if (!actual) {
       missing.push(expectedPath);
@@ -419,11 +584,37 @@ export async function verifyBuildManifest({
       continue;
     }
 
-    const actualHash = await hashFileSha256(actual.fullPath);
-    if (actualHash !== expected.sha256) {
-      modified.push(expectedPath);
-    }
+    toHash.push({ expectedPath, expected, actual });
   }
+
+  const verifyConcurrency = Math.min(HASH_CONCURRENCY, Math.max(1, toHash.length));
+  let verifyCursor = 0;
+  await Promise.all(
+    Array.from({ length: verifyConcurrency }, async () => {
+      while (verifyCursor < toHash.length) {
+        if (signal?.aborted) {
+          throw new DeployError('Deployment aborted during manifest verification.', {
+            code: 'DEPLOY_ABORTED',
+            stage: 'manifest',
+            target,
+          });
+        }
+        const item = toHash[verifyCursor++];
+        const isIndexHtml =
+          item.expectedPath === 'index.html' || item.expectedPath.endsWith('/index.html');
+        const { sha256: actualHash, isRedirectStub } = await hashFileWithStubCheck(
+          item.actual.fullPath,
+          isIndexHtml,
+        );
+        if (actualHash !== item.expected.sha256) {
+          modified.push(item.expectedPath);
+        } else if (isRedirectStub) {
+          detectedStubPaths.add(item.expectedPath);
+        }
+      }
+    }),
+  );
+  modified.sort(comparePosixPaths);
 
   if (missing.length > 0 || extra.length > 0 || modified.length > 0) {
     const parts = [];
@@ -448,6 +639,215 @@ export async function verifyBuildManifest({
     );
   }
 
+  // 5. Validate optional manifest.redirects and verify every stub + reverse-check unlisted stubs
+  let manifestRedirectSiteUrl = null;
+  if (manifest.redirectSiteUrl !== undefined && manifest.redirectSiteUrl !== null) {
+    try {
+      manifestRedirectSiteUrl = normalizeDeploySiteUrl(manifest.redirectSiteUrl, {
+        target,
+        stage: 'manifest',
+      });
+    } catch (err) {
+      throw new DeployError(
+        `Build manifest has invalid "redirectSiteUrl": ${err instanceof Error ? err.message : String(err)}`,
+        {
+          code: 'MANIFEST_INVALID',
+          stage: 'manifest',
+          target,
+          path: resolvedManifest,
+          cause: err,
+        },
+      );
+    }
+  }
+
+  /** @type {Array<Readonly<{ from: string, to: string, status: 301 }>>} */
+  const verifiedRedirects = [];
+  if (manifest.redirects !== undefined) {
+    if (!Array.isArray(manifest.redirects)) {
+      throw new DeployError('Build manifest "redirects" must be an array.', {
+        code: 'MANIFEST_INVALID',
+        stage: 'manifest',
+        target,
+        path: resolvedManifest,
+      });
+    }
+
+    const fromSet = new Set();
+    let prevFrom = null;
+    for (let i = 0; i < manifest.redirects.length; i += 1) {
+      const entry = manifest.redirects[i];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new DeployError(`Build manifest redirect at index ${i} must be an object.`, {
+          code: 'MANIFEST_INVALID',
+          stage: 'manifest',
+          target,
+          path: resolvedManifest,
+        });
+      }
+      const keys = Object.keys(entry).sort(comparePosixPaths);
+      if (keys.length !== 3 || keys[0] !== 'from' || keys[1] !== 'status' || keys[2] !== 'to') {
+        throw new DeployError(
+          `Build manifest redirect at index ${i} must have exact keys { from, to, status }.`,
+          {
+            code: 'MANIFEST_INVALID',
+            stage: 'manifest',
+            target,
+            path: resolvedManifest,
+          },
+        );
+      }
+      if (!isNormalizedLiteralRoute(entry.from) || !isNormalizedLiteralRoute(entry.to)) {
+        throw new DeployError(
+          `Build manifest redirect at index ${i} has invalid route "${String(entry.from)}" -> "${String(entry.to)}".`,
+          {
+            code: 'MANIFEST_REDIRECT_INVALID',
+            stage: 'manifest',
+            target,
+            path: resolvedManifest,
+          },
+        );
+      }
+      if (entry.status !== 301) {
+        throw new DeployError(
+          `Build manifest redirect "${entry.from}" has invalid status "${String(entry.status)}" (expected 301).`,
+          {
+            code: 'MANIFEST_INVALID',
+            stage: 'manifest',
+            target,
+            path: resolvedManifest,
+          },
+        );
+      }
+      if (prevFrom !== null && comparePosixPaths(prevFrom, entry.from) >= 0) {
+        throw new DeployError(
+          `Build manifest "redirects" must be strictly sorted with unique "from" routes (problem near "${entry.from}").`,
+          {
+            code: 'MANIFEST_INVALID',
+            stage: 'manifest',
+            target,
+            path: resolvedManifest,
+          },
+        );
+      }
+      prevFrom = entry.from;
+      fromSet.add(entry.from);
+      verifiedRedirects.push(Object.freeze({ from: entry.from, to: entry.to, status: /** @type {const} */ (301) }));
+    }
+
+    // Reject self-redirects, chains, and cycles (from and to must be disjoint)
+    for (const r of verifiedRedirects) {
+      if (r.from === r.to) {
+        throw new DeployError(`Build manifest contains self-redirect "${r.from}" -> "${r.to}".`, {
+          code: 'MANIFEST_REDIRECT_INVALID',
+          stage: 'manifest',
+          target,
+          path: resolvedManifest,
+        });
+      }
+      if (fromSet.has(r.to)) {
+        throw new DeployError(
+          `Build manifest redirect "${r.from}" -> "${r.to}" forms a redirect chain or cycle.`,
+          {
+            code: 'MANIFEST_REDIRECT_INVALID',
+            stage: 'manifest',
+            target,
+            path: resolvedManifest,
+          },
+        );
+      }
+    }
+
+    // Verify stub and destination index.html files exist in verified output
+    for (const r of verifiedRedirects) {
+      const stubRel = routeToOutputRelPath(r.from);
+      if (!expectedMap.has(stubRel)) {
+        throw new DeployError(
+          `Build manifest redirect "${r.from}" -> "${r.to}" is missing stub file "${stubRel}" in build output.`,
+          {
+            code: 'MANIFEST_REDIRECT_INVALID',
+            stage: 'manifest',
+            target,
+            path: stubRel,
+            hint: 'Run `gutendocs build` to regenerate verified redirect stubs.',
+          },
+        );
+      }
+      const destRel = routeToOutputRelPath(r.to);
+      if (!expectedMap.has(destRel)) {
+        throw new DeployError(
+          `Build manifest redirect "${r.from}" -> "${r.to}" points to missing destination "${destRel}" in build output.`,
+          {
+            code: 'MANIFEST_REDIRECT_INVALID',
+            stage: 'manifest',
+            target,
+            path: destRel,
+            hint: 'Run `gutendocs build` to regenerate a valid static build.',
+          },
+        );
+      }
+    }
+  }
+
+  // Catch siteUrl drift between current project config and prebuilt redirect stubs (e.g. on --skip-build)
+  if (siteUrl !== undefined && verifiedRedirects.length > 0) {
+    const expectedSiteUrl = normalizeDeploySiteUrl(siteUrl, { target, stage: 'manifest' });
+    if (manifestRedirectSiteUrl !== expectedSiteUrl) {
+      throw new DeployError(
+        `Build manifest redirectSiteUrl (${manifestRedirectSiteUrl ?? 'none'}) does not match configured siteUrl (${expectedSiteUrl ?? 'none'}).`,
+        {
+          code: 'MANIFEST_SITE_URL_MISMATCH',
+          stage: 'manifest',
+          target,
+          path: resolvedManifest,
+          hint: 'Run `gutendocs build` (without `--skip-build`) so redirect stubs match the current siteUrl.',
+        },
+      );
+    }
+  }
+
+  // Verify every declared redirect stub matches renderRedirectStub() byte-for-byte
+  const redirectStubPaths = new Set();
+  for (const r of verifiedRedirects) {
+    const stubRel = routeToOutputRelPath(r.from);
+    redirectStubPaths.add(stubRel);
+    const expectedHtml = renderRedirectStub({ from: r.from, to: r.to }, manifestRedirectSiteUrl);
+    const expectedBuf = Buffer.from(expectedHtml, 'utf8');
+    const expectedSha = crypto.createHash('sha256').update(expectedBuf).digest('hex');
+    const verifiedEntry = expectedMap.get(stubRel);
+    if (!verifiedEntry || verifiedEntry.size !== expectedBuf.length || verifiedEntry.sha256 !== expectedSha) {
+      throw new DeployError(
+        `Redirect stub "${stubRel}" for "${r.from}" -> "${r.to}" does not match the expected generated stub bytes.`,
+        {
+          code: 'MANIFEST_REDIRECT_STUB_MISMATCH',
+          stage: 'manifest',
+          target,
+          path: stubRel,
+          hint: 'Run `gutendocs build` to regenerate verified redirect stubs.',
+        },
+      );
+    }
+  }
+
+  // Reverse-check every detected redirect stub (captured during the single hash pass)
+  // to catch removed/omitted manifest.redirects rows without re-reading every index.html from disk.
+  const sortedDetectedStubs = [...detectedStubPaths].sort(comparePosixPaths);
+  for (const relPath of sortedDetectedStubs) {
+    if (redirectStubPaths.has(relPath)) {
+      continue;
+    }
+    throw new DeployError(
+      `Build output contains an undeclared redirect stub at "${relPath}" that is missing from build manifest "redirects".`,
+      {
+        code: 'MANIFEST_REDIRECT_MISSING',
+        stage: 'manifest',
+        target,
+        path: relPath,
+        hint: 'Run `gutendocs build` to regenerate a consistent build manifest.',
+      },
+    );
+  }
+
   const sortedFiles = [...expectedMap.values()]
     .sort((a, b) => comparePosixPaths(a.path, b.path))
     .map((entry) => Object.freeze({ path: entry.path, size: entry.size, sha256: entry.sha256 }));
@@ -455,6 +855,8 @@ export async function verifyBuildManifest({
   return Object.freeze({
     root: realOutputDir,
     files: Object.freeze(sortedFiles),
+    redirects: Object.freeze(verifiedRedirects),
+    redirectSiteUrl: manifestRedirectSiteUrl,
     wordpressVersion: typeof manifest.wordpressVersion === 'string' ? manifest.wordpressVersion : null,
     preview: /** @type {const} */ (false),
   });
@@ -573,6 +975,40 @@ export async function readDeployState({ projectRoot, target, plugin, destination
 
   validatedFiles.sort((a, b) => comparePosixPaths(a.path, b.path));
 
+  /** @type {string[]} */
+  const validatedManagedRedirectFiles = [];
+  if (parsed.managedRedirectFiles !== undefined) {
+    if (!Array.isArray(parsed.managedRedirectFiles)) {
+      throw new DeployError(`Deployment state at "${statePath}" has invalid "managedRedirectFiles".`, {
+        code: 'STATE_CORRUPT',
+        stage: 'state',
+        target,
+        plugin,
+        path: statePath,
+      });
+    }
+    const seenManaged = new Set();
+    for (const relPath of parsed.managedRedirectFiles) {
+      if (typeof relPath !== 'string' || !ALL_NATIVE_REDIRECT_FILES.includes(relPath)) {
+        throw new DeployError(
+          `Deployment state at "${statePath}" contains invalid managed redirect file "${String(relPath)}".`,
+          {
+            code: 'STATE_CORRUPT',
+            stage: 'state',
+            target,
+            plugin,
+            path: statePath,
+          },
+        );
+      }
+      if (!seenManaged.has(relPath)) {
+        seenManaged.add(relPath);
+        validatedManagedRedirectFiles.push(relPath);
+      }
+    }
+    validatedManagedRedirectFiles.sort(comparePosixPaths);
+  }
+
   return {
     matched: true,
     state: Object.freeze({
@@ -582,6 +1018,7 @@ export async function readDeployState({ projectRoot, target, plugin, destination
       destinationKey,
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
       files: Object.freeze(validatedFiles),
+      managedRedirectFiles: Object.freeze(validatedManagedRedirectFiles),
     }),
   };
 }
@@ -595,6 +1032,7 @@ export async function readDeployState({ projectRoot, target, plugin, destination
  * @param {string} params.plugin
  * @param {string} params.destinationKey
  * @param {readonly { path: string, size: number, sha256: string }[]} params.files
+ * @param {readonly string[]} [params.managedRedirectFiles=[]]
  * @param {string} [params.stateDir]
  * @returns {Promise<string>} Path to written state file
  */
@@ -604,6 +1042,7 @@ export async function writeDeployState({
   plugin,
   destinationKey,
   files,
+  managedRedirectFiles = [],
   stateDir,
 }) {
   const statePath = getDeployStatePath(projectRoot, target, stateDir);
@@ -611,6 +1050,22 @@ export async function writeDeployState({
     .map((f) => ({ path: f.path, size: f.size, sha256: f.sha256 }))
     .sort((a, b) => comparePosixPaths(a.path, b.path));
 
+  const sortedManaged = [...new Set(managedRedirectFiles)]
+    .filter((p) => {
+      if (typeof p !== 'string' || !ALL_NATIVE_REDIRECT_FILES.includes(p)) {
+        throw new DeployError(`Invalid managed redirect file "${String(p)}" for deploy state.`, {
+          code: 'STATE_CORRUPT',
+          stage: 'state',
+          target,
+          plugin,
+          path: statePath,
+        });
+      }
+      return true;
+    })
+    .sort(comparePosixPaths);
+
+  /** @type {{ version: 1, target: string, plugin: string, destinationKey: string, updatedAt: string, files: Array<{ path: string, size: number, sha256: string }>, managedRedirectFiles?: string[] }} */
   const payload = {
     version: 1,
     target,
@@ -619,6 +1074,10 @@ export async function writeDeployState({
     updatedAt: new Date().toISOString(),
     files: sorted,
   };
+
+  if (sortedManaged.length > 0) {
+    payload.managedRedirectFiles = sortedManaged;
+  }
 
   await writeJsonAtomic(statePath, payload);
   return statePath;

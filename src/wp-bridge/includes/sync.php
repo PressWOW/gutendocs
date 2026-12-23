@@ -64,7 +64,7 @@ function gutendocs_rest_attach_sync_metadata( WP_REST_Response $response, WP_Pos
 		if ( $request instanceof WP_REST_Request && function_exists( 'gutendocs_attach_edit_snapshot_to_rest_data' ) ) {
 			$gutendocs_data = gutendocs_attach_edit_snapshot_to_rest_data( $gutendocs_data, (int) $post->ID, $request );
 		}
-		$data['gutendocs'] = $gutendocs_data;
+		$data['gutendocs'] = apply_filters( 'gutendocs_rest_sync_metadata', $gutendocs_data, $post );
 		$response->set_data( $data );
 	}
 	return $response;

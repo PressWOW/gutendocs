@@ -1,23 +1,30 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { parseFragment } from 'parse5';
 import {
   getContentTypes,
   getReservedOutputPaths,
   resolveEntryMetadata,
   resolveMetadataAsset,
 } from '../config/index.js';
+import { validateAliases } from '../content/aliases.js';
+import { attribute } from '../content/blocks.js';
+import { DocumentStoreError, scanProjectDocuments, sha256Hex } from '../content/discovery.js';
+import { buildContentGraph, computeRenameImpact } from '../content/graph.js';
 import {
   DEFAULT_METADATA_REGISTRY,
   exportBootstrapMetadataSchema,
@@ -33,32 +40,18 @@ import {
   UNSAFE_PROPERTY_NAMES,
 } from '../content/registry.js';
 import {
-  allocateDeterministicPostIds,
-  compareUtf8Bytes,
   computeCanonicalRoute,
   computeRenamedStem,
   stemToSlug,
   validateStem,
 } from './ids.js';
 
-export class DocumentStoreError extends Error {
-  constructor(
-    message,
-    { stage = 'documents', path: filePath = null, hint = null, code = null, diagnostics = [] } = {},
-  ) {
-    super(message);
-    this.name = 'DocumentStoreError';
-    this.stage = stage;
-    this.path = filePath;
-    this.hint = hint;
-    this.code = code;
-    this.diagnostics = Array.isArray(diagnostics) ? diagnostics : [];
-  }
-}
+export { computeRenamedStem, DocumentStoreError, scanProjectDocuments, sha256Hex };
 
-export function sha256Hex(buffer) {
-  return createHash('sha256').update(buffer).digest('hex');
-}
+const NON_MD_ASSET_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|svg|ico|pdf|zip|gz|tar|mp4|webm|mov|mp3|wav|ogg|csv|json|txt|woff2?|ttf|otf)$/i;
+const EXTERNAL_OR_ABSOLUTE_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|\/|#|\?)/i;
+const ENCODED_SEP_RE = /%2f|%5c/i;
+const BLOCK_ASSET_ATTR_KEYS = ['url', 'mediaUrl', 'src', 'href'];
 
 const CACHED_OVERRIDE_DESCRIPTORS = Object.freeze(
   exportBootstrapMetadataSchema(DEFAULT_METADATA_REGISTRY).filter(
@@ -392,276 +385,458 @@ function writeAtomicExclusiveFile(targetPath, buffer, mode = null) {
     }
   }
 }
-function collectMarkdownFiles(rootDir, currentDir = rootDir, acc = []) {
-  if (!existsSync(currentDir)) {
-    return acc;
-  }
-  const entries = readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
-    compareUtf8Bytes(a.name, b.name),
-  );
-  for (const entry of entries) {
-    if (entry.name.startsWith('.')) {
-      continue;
+
+function pathExistsIncludingSymlink(targetPath) {
+  try {
+    lstatSync(targetPath);
+    return true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return false;
     }
-    const fullPath = path.join(currentDir, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name === 'assets') {
-        continue;
-      }
-      collectMarkdownFiles(rootDir, fullPath, acc);
-    } else if (entry.isFile() && entry.name.endsWith('.md')) {
-      const relPosix = path.relative(rootDir, fullPath).split(path.sep).join('/');
-      acc.push({ fullPath, relPosix });
-    }
+    throw err;
   }
-  return acc;
+}
+
+function isStrictlyInsideDir(rootDir, targetPath) {
+  const rel = path.relative(rootDir, targetPath);
+  return rel !== '' && rel !== '.' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 /**
- * Scan, parse, validate, allocate deterministic post IDs, and parents-first sort all project documents.
- *
- * @param {object} config Validated Gutendocs config
- * @param {{ parseDocument: Function, serializeDocument: Function }} contentAdapter
- * @param {{ includeDrafts?: boolean }} [options]
+ * Verify that every existing ancestor along `targetAbsPath` under `docsDir` stays strictly inside
+ * `realDocsRoot` and contains no symbolic link segments.
  */
-export function scanProjectDocuments(
-  config,
-  contentAdapter,
-  { includeDrafts = true, parseOptions = {} } = {},
-) {
-  const contentTypes = getContentTypes(config);
-  const typeByFolder = new Map(contentTypes.map((ct) => [ct.folder, ct]));
-  const allDocs = [];
-  const routeOwners = new Map();
-  const stemOwnersByFolder = new Map();
-
-  for (const ct of contentTypes) {
-    const folderDir = path.join(config.paths.docs, ct.folder);
-    const mdFiles = collectMarkdownFiles(folderDir);
-    const folderStems = new Map();
-    stemOwnersByFolder.set(ct.folder, folderStems);
-
-    for (const { fullPath, relPosix } of mdFiles) {
-      const stem = relPosix.slice(0, -'.md'.length);
-      const check = validateStem(stem);
-      if (!check.valid) {
-        throw new DocumentStoreError(`Invalid document path "${ct.folder}/${relPosix}": ${check.reason}`, {
-          path: fullPath,
-          hint: 'Rename the file/folder using lowercase ASCII letters, digits, and interior hyphens (avoid "assets/").',
-        });
+function checkDestinationContainment(docsDir, targetAbsPath) {
+  const realDocsRoot = existsSync(docsDir) ? realpathSync(docsDir) : path.resolve(docsDir);
+  const rel = path.relative(docsDir, targetAbsPath);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return 'Destination escapes configured docs directory.';
+  }
+  const segments = rel.split(path.sep).filter(Boolean);
+  let cursor = docsDir;
+  for (const seg of segments) {
+    cursor = path.join(cursor, seg);
+    let stat;
+    try {
+      stat = lstatSync(cursor);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        break;
       }
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      return `Destination path "${rel.split(path.sep).join('/')}" traverses or targets a symbolic link.`;
+    }
+    const realCursor = realpathSync(cursor);
+    if (!isStrictlyInsideDir(realDocsRoot, realCursor)) {
+      return `Destination path "${rel.split(path.sep).join('/')}" escapes the configured docs directory.`;
+    }
+  }
+  return null;
+}
 
-      const route = computeCanonicalRoute(ct.folder, stem);
-      const routeKey = route.toLowerCase();
-      if (routeOwners.has(routeKey)) {
-        const existing = routeOwners.get(routeKey);
-        throw new DocumentStoreError(
-          `Duplicate route "${route}" produced by "${ct.folder}/${relPosix}" and "${existing.relPath}".`,
-          {
-            path: fullPath,
-            hint: 'Remove or rename one of the conflicting Markdown files (e.g. "foo.md" vs "foo/index.md").',
-          },
-        );
+function normalizeAliasSafe(rawAlias, reservedPaths) {
+  try {
+    const res = normalizeAliasRoute(rawAlias, reservedPaths);
+    if (typeof res === 'string') {
+      return { ok: true, route: res };
+    }
+    if (res && typeof res === 'object') {
+      if (res.ok === false || res.valid === false) {
+        return { ok: false, reason: res.reason || res.message || `Invalid alias "${rawAlias}".` };
       }
-
-      const buffer = readFileSync(fullPath);
-      const baseHash = sha256Hex(buffer);
-      let parsed;
-      try {
-        parsed = contentAdapter.parseDocument(buffer, { path: fullPath, ...parseOptions });
-      } catch (err) {
-        throw new DocumentStoreError(`Failed to parse "${ct.folder}/${relPosix}": ${err.message}`, {
-          path: fullPath,
-          hint: 'Fix the frontmatter or Markdown syntax in this document.',
-          code: err.code ?? null,
-          diagnostics: err.diagnostics ?? [],
-        });
+      const route = res.route ?? res.normalized ?? res.value;
+      if (typeof route === 'string') {
+        return { ok: true, route };
       }
+    }
+    return { ok: false, reason: `Invalid alias "${rawAlias}".` };
+  } catch (err) {
+    return { ok: false, reason: err?.message ?? `Invalid alias "${rawAlias}".` };
+  }
+}
 
-      const key = `${ct.folder}/${stem}`;
-      const relPath = `${ct.folder}/${relPosix}`;
-      let metaState;
-      try {
-        metaState = resolveDocumentMetadataState(config, ct.folder, relPath, fullPath, parsed);
-      } catch (err) {
-        throw new DocumentStoreError(
-          `Invalid metadata or asset reference in "${relPath}": ${err.message}`,
-          {
-            path: fullPath,
-            hint: err.hint ?? 'Fix the frontmatter metadata or local asset path in this document.',
-            code: err.code ?? null,
-            diagnostics: err.diagnostics ?? [],
-          },
-        );
+function extractAliasErrors(validationResult) {
+  if (!validationResult) {
+    return [];
+  }
+  if (Array.isArray(validationResult)) {
+    return validationResult.filter((d) => !d?.severity || d.severity === 'error');
+  }
+  if (Array.isArray(validationResult.errors)) {
+    return validationResult.errors;
+  }
+  if (Array.isArray(validationResult.diagnostics)) {
+    return validationResult.diagnostics.filter((d) => !d?.severity || d.severity === 'error');
+  }
+  return [];
+}
+
+function splitUrlSuffix(rawUrl) {
+  const idx = rawUrl.search(/[?#]/);
+  if (idx < 0) {
+    return { pathPart: rawUrl, suffix: '' };
+  }
+  return { pathPart: rawUrl.slice(0, idx), suffix: rawUrl.slice(idx) };
+}
+
+function encodePosixPathSegments(relPosix) {
+  return relPosix
+    .split('/')
+    .map((seg) => (seg === '.' || seg === '..' || seg === '' ? seg : encodeURIComponent(seg)))
+    .join('/');
+}
+
+function rebaseSingleAssetPath(rawUrl, { srcDir, dstDir, docsDir, realDocsRoot, strictMissing, kind }) {
+  if (typeof rawUrl !== 'string') {
+    return { changed: false, value: rawUrl };
+  }
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0 || EXTERNAL_OR_ABSOLUTE_RE.test(trimmed)) {
+    return { changed: false, value: rawUrl };
+  }
+
+  const { pathPart, suffix } = splitUrlSuffix(trimmed);
+  if (!pathPart) {
+    return { changed: false, value: rawUrl };
+  }
+
+  // Relative Markdown links are document references reported in impact.outgoing, not binary assets.
+  if (kind === 'href' && /\.md$/i.test(pathPart)) {
+    return { changed: false, value: rawUrl };
+  }
+
+  if (trimmed.includes('\0') || pathPart.includes('\\') || ENCODED_SEP_RE.test(pathPart)) {
+    return {
+      changed: false,
+      value: rawUrl,
+      error: `Unsafe relative asset path "${rawUrl}" cannot be rebased during folder move.`,
+    };
+  }
+
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(pathPart);
+  } catch {
+    return {
+      changed: false,
+      value: rawUrl,
+      error: `Malformed percent-encoding in relative asset path "${rawUrl}".`,
+    };
+  }
+
+  if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
+    return {
+      changed: false,
+      value: rawUrl,
+      error: `Unsafe decoded relative asset path "${rawUrl}" cannot be rebased during folder move.`,
+    };
+  }
+
+  const candidateAbs = path.resolve(srcDir, decodedPath);
+  if (!isStrictlyInsideDir(docsDir, candidateAbs)) {
+    return {
+      changed: false,
+      value: rawUrl,
+      error: `Relative asset "${rawUrl}" escapes the configured docs directory and cannot be rebased.`,
+    };
+  }
+
+  let stat;
+  try {
+    stat = lstatSync(candidateAbs);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      if (strictMissing) {
+        return {
+          changed: false,
+          value: rawUrl,
+          error: `Relative asset "${rawUrl}" does not exist inside the docs directory and cannot be rebased.`,
+        };
       }
+      // Extensionless relative href (e.g. relative URL path) is not a local asset file.
+      return { changed: false, value: rawUrl };
+    }
+    throw err;
+  }
 
-      const doc = {
-        key,
-        folder: ct.folder,
-        wpType: ct.type,
-        hierarchical: ct.hierarchical,
-        stem,
-        slug: stemToSlug(stem),
-        route,
-        relPath,
-        absPath: fullPath,
-        baseHash,
-        metadata: parsed.metadata,
-        postContent: parsed.postContent,
-        parsedDocument: parsed,
-        resolved: metaState.resolved,
-        overrides: metaState.snapshot.overrides,
-        inherited: metaState.snapshot.inherited,
-        effective: metaState.snapshot.effective,
-        provenance: metaState.snapshot.provenance,
-        featuredImage: metaState.snapshot.featuredImage,
-        parentStem: null,
-        parentKey: null,
-        postId: null,
+  if (stat.isSymbolicLink()) {
+    return {
+      changed: false,
+      value: rawUrl,
+      error: `Relative asset "${rawUrl}" is a symbolic link; only contained regular files inside docs can be rebased.`,
+    };
+  }
+
+  if (!stat.isFile()) {
+    if (strictMissing) {
+      return {
+        changed: false,
+        value: rawUrl,
+        error: `Relative asset "${rawUrl}" is not a regular file and cannot be rebased.`,
       };
-
-      routeOwners.set(routeKey, doc);
-      folderStems.set(stem, doc);
-      allDocs.push(doc);
     }
+    return { changed: false, value: rawUrl };
   }
 
-  // Resolve explicit or inferred parents across the FULL document graph first
-  for (const doc of allDocs) {
-    const folderStems = stemOwnersByFolder.get(doc.folder);
-    const hasExplicitParent = Object.prototype.hasOwnProperty.call(doc.metadata, 'parent');
+  const realTarget = realpathSync(candidateAbs);
+  if (!isStrictlyInsideDir(realDocsRoot, realTarget)) {
+    return {
+      changed: false,
+      value: rawUrl,
+      error: `Relative asset "${rawUrl}" resolves outside the configured docs directory.`,
+    };
+  }
 
-    if (hasExplicitParent) {
-      if (doc.metadata.parent === null) {
-        doc.parentStem = null;
-        doc.parentKey = null;
-      } else {
-        const explicitStem = String(doc.metadata.parent).replace(/\.md$/, '').replace(/^\/+|\/+$/g, '');
-        if (explicitStem === doc.stem) {
-          throw new DocumentStoreError(
-            `Document "${doc.relPath}" cannot specify itself as its own parent.`,
-            {
-              path: doc.absPath,
-              hint: 'Set "parent" to another same-type document stem or null.',
-            },
-          );
+  let nextRelPosix = path.relative(dstDir, candidateAbs).split(path.sep).join('/');
+  if (!nextRelPosix.startsWith('.') && !nextRelPosix.startsWith('/')) {
+    nextRelPosix = `./${nextRelPosix}`;
+  }
+  const encodedRel = encodePosixPathSegments(nextRelPosix);
+  const rebased = `${encodedRel}${suffix}`;
+
+  // Verify unambiguous round-trip resolution from destination directory back to original file
+  if (path.resolve(dstDir, decodeURIComponent(encodedRel)) !== candidateAbs) {
+    return {
+      changed: false,
+      value: rawUrl,
+      error: `Ambiguous rebased asset path for "${rawUrl}".`,
+    };
+  }
+
+  return { changed: rebased !== rawUrl, value: rebased };
+}
+
+function rebaseSrcsetValue(rawSrcset, opts) {
+  if (typeof rawSrcset !== 'string' || rawSrcset.trim().length === 0) {
+    return { changed: false, value: rawSrcset };
+  }
+  const parts = rawSrcset.split(',');
+  const out = [];
+  let changed = false;
+
+  for (const part of parts) {
+    const match = part.match(/^(\s*)(\S+)([\s\S]*)$/);
+    if (!match) {
+      out.push(part);
+      continue;
+    }
+    const [, leading, candidateUrl, trailing] = match;
+    const res = rebaseSingleAssetPath(candidateUrl, {
+      ...opts,
+      strictMissing: true,
+      kind: 'srcset',
+    });
+    if (res.error) {
+      return { changed: false, value: rawSrcset, error: res.error };
+    }
+    if (res.changed) {
+      changed = true;
+    }
+    out.push(`${leading}${res.value}${trailing}`);
+  }
+
+  return { changed, value: out.join(',') };
+}
+
+function escapeBlockJson(obj) {
+  return JSON.stringify(obj)
+    .replaceAll('\\\\', '\\u005c')
+    .replaceAll('--', '\\u002d\\u002d')
+    .replaceAll('<', '\\u003c')
+    .replaceAll('>', '\\u003e')
+    .replaceAll('&', '\\u0026')
+    .replaceAll('\\"', '\\u0022');
+}
+
+function rebasePostContentAssets(postContent, opts) {
+  const source = String(postContent ?? '');
+  if (!source) {
+    return { postContent: source, changed: false, errors: [] };
+  }
+
+  const errors = [];
+  const edits = [];
+
+  // 1. HTML attributes outside <pre> and <code>
+  function walk(node, inCode = false) {
+    const tag = typeof node.tagName === 'string' ? node.tagName.toLowerCase() : '';
+    const nextInCode = inCode || tag === 'pre' || tag === 'code';
+
+    if (!nextInCode && Array.isArray(node.attrs) && node.sourceCodeLocation?.attrs) {
+      for (const { name, value } of node.attrs) {
+        const lower = name.toLowerCase();
+        if (lower !== 'src' && lower !== 'poster' && lower !== 'srcset' && lower !== 'href') {
+          continue;
         }
-        if (!folderStems.has(explicitStem)) {
-          throw new DocumentStoreError(
-            `Document "${doc.relPath}" references missing explicit parent "${explicitStem}".`,
-            {
-              path: doc.absPath,
-              hint: `Create "${doc.folder}/${explicitStem}.md" or update the "parent" frontmatter field.`,
-            },
-          );
+        const loc = node.sourceCodeLocation.attrs[name];
+        if (!loc) continue;
+
+        let res;
+        if (lower === 'srcset') {
+          res = rebaseSrcsetValue(value, opts);
+        } else if (lower === 'href') {
+          const { pathPart } = splitUrlSuffix(value.trim());
+          res = rebaseSingleAssetPath(value, {
+            ...opts,
+            strictMissing: NON_MD_ASSET_EXT_RE.test(pathPart),
+            kind: 'href',
+          });
+        } else {
+          res = rebaseSingleAssetPath(value, {
+            ...opts,
+            strictMissing: true,
+            kind: lower,
+          });
         }
-        doc.parentStem = explicitStem;
-        doc.parentKey = `${doc.folder}/${explicitStem}`;
-      }
-    } else {
-      // Infer nearest enclosing index excluding self, then root
-      const segments = doc.stem.split('/');
-      let searchDir = segments.slice(0, -1);
-      if (segments[segments.length - 1] === 'index') {
-        searchDir = searchDir.slice(0, -1);
-      }
-      let inferred = null;
-      while (searchDir.length > 0) {
-        const candidate = `${searchDir.join('/')}/index`;
-        if (candidate !== doc.stem && folderStems.has(candidate)) {
-          inferred = candidate;
-          break;
+
+        if (res.error) {
+          errors.push({
+            code: 'UNSAFE_ASSET_REBASE',
+            severity: 'error',
+            message: res.error,
+            target: value,
+          });
+        } else if (res.changed) {
+          edits.push({
+            startOffset: loc.startOffset,
+            endOffset: loc.endOffset,
+            text: `${name}="${attribute(res.value)}"`,
+          });
         }
-        searchDir = searchDir.slice(0, -1);
       }
-      if (!inferred && doc.stem !== 'index' && folderStems.has('index')) {
-        inferred = 'index';
+    }
+
+    if (Array.isArray(node.childNodes)) {
+      for (const child of node.childNodes) {
+        walk(child, nextInCode);
       }
-      doc.parentStem = inferred;
-      doc.parentKey = inferred ? `${doc.folder}/${inferred}` : null;
     }
   }
 
-  // Detect parent cycles across the full graph
-  const allByKey = new Map(allDocs.map((d) => [d.key, d]));
-  for (const doc of allDocs) {
-    const visited = new Set([doc.key]);
-    let cursor = doc.parentKey;
-    while (cursor) {
-      if (visited.has(cursor)) {
-        throw new DocumentStoreError(
-          `Parent cycle detected involving "${doc.relPath}" and "${cursor}".`,
-          {
-            path: doc.absPath,
-            hint: 'Break the cycle in frontmatter "parent" references.',
-          },
-        );
-      }
-      visited.add(cursor);
-      cursor = allByKey.get(cursor)?.parentKey ?? null;
-    }
-  }
+  const fragment = parseFragment(source, { sourceCodeLocationInfo: true });
+  walk(fragment, false);
 
-  // Filter drafts when `!includeDrafts` and promote published children past hidden draft parents
-  const docs = includeDrafts
-    ? allDocs
-    : allDocs.filter((doc) => (doc.metadata?.status ?? 'publish') !== 'draft');
-  const docByKey = new Map(docs.map((d) => [d.key, d]));
+  // 2. Gutenberg block comment JSON asset fields (e.g. cover/media-text/file blocks)
+  function walkComments(node, inCode = false) {
+    const tag = typeof node.tagName === 'string' ? node.tagName.toLowerCase() : '';
+    const nextInCode = inCode || tag === 'pre' || tag === 'code';
 
-  if (!includeDrafts) {
-    for (const doc of docs) {
-      let cursor = doc.parentKey;
-      const visited = new Set([doc.key]);
-      let promoted = null;
-      while (cursor && !visited.has(cursor)) {
-        visited.add(cursor);
-        if (docByKey.has(cursor)) {
-          promoted = docByKey.get(cursor);
-          break;
+    if (!nextInCode && node.nodeName === '#comment' && typeof node.data === 'string' && node.sourceCodeLocation) {
+      const m = node.data.match(/^(\s*wp:[a-z0-9/-]+\s+)(\{[\s\S]*?\})(\s*\/?\s*)$/);
+      if (m) {
+        try {
+          const parsedAttrs = JSON.parse(m[2]);
+          if (parsedAttrs && typeof parsedAttrs === 'object' && !Array.isArray(parsedAttrs)) {
+            let blockChanged = false;
+            for (const attrKey of BLOCK_ASSET_ATTR_KEYS) {
+              if (typeof parsedAttrs[attrKey] !== 'string') continue;
+              const rawVal = parsedAttrs[attrKey];
+              const { pathPart } = splitUrlSuffix(rawVal.trim());
+              if (/\.md$/i.test(pathPart)) continue;
+              const res = rebaseSingleAssetPath(rawVal, {
+                ...opts,
+                strictMissing: (attrKey !== 'url' && attrKey !== 'href') || NON_MD_ASSET_EXT_RE.test(pathPart),
+                kind: attrKey,
+              });
+              if (res.error) {
+                errors.push({
+                  code: 'UNSAFE_ASSET_REBASE',
+                  severity: 'error',
+                  message: res.error,
+                  target: rawVal,
+                });
+              } else if (res.changed) {
+                parsedAttrs[attrKey] = res.value;
+                blockChanged = true;
+              }
+            }
+            if (blockChanged) {
+              edits.push({
+                startOffset: node.sourceCodeLocation.startOffset,
+                endOffset: node.sourceCodeLocation.endOffset,
+                text: `<!--${m[1]}${escapeBlockJson(parsedAttrs)}${m[3]}-->`,
+              });
+            }
+          }
+        } catch {
+          // Non-JSON or malformed comment ignored here
         }
-        cursor = allByKey.get(cursor)?.parentKey ?? null;
       }
-      doc.parentKey = promoted ? promoted.key : null;
-      doc.parentStem = promoted ? promoted.stem : null;
+    }
+
+    if (Array.isArray(node.childNodes)) {
+      for (const child of node.childNodes) {
+        walkComments(child, nextInCode);
+      }
     }
   }
 
-  // Allocate deterministic post IDs
-  const idMap = allocateDeterministicPostIds(
-    docs.map((d) => ({ key: d.key, wpType: d.wpType, stem: d.stem })),
-  );
-  for (const doc of docs) {
-    doc.postId = idMap.get(doc.key);
+  walkComments(fragment, false);
+
+  if (errors.length > 0 || edits.length === 0) {
+    return { postContent: source, changed: false, errors };
   }
 
-  // Parents-first topological ordering (stable UTF-8 key order among peers)
-  const ordered = [];
-  const emitted = new Set();
+  let updated = source;
+  for (const edit of edits.sort((a, b) => b.startOffset - a.startOffset)) {
+    updated = updated.slice(0, edit.startOffset) + edit.text + updated.slice(edit.endOffset);
+  }
+  return { postContent: updated, changed: updated !== source, errors: [] };
+}
 
-  function emitDoc(doc) {
-    if (emitted.has(doc.key)) return;
-    if (doc.parentKey && docByKey.has(doc.parentKey)) {
-      emitDoc(docByKey.get(doc.parentKey));
+function rebaseMetadataAssets(metadata, opts) {
+  const nextMeta = { ...metadata };
+  const errors = [];
+  let changed = false;
+
+  if (typeof nextMeta.featuredImage === 'string' && nextMeta.featuredImage.trim() !== '') {
+    const res = rebaseSingleAssetPath(nextMeta.featuredImage, {
+      ...opts,
+      strictMissing: true,
+      kind: 'featuredImage',
+    });
+    if (res.error) {
+      errors.push({
+        code: 'UNSAFE_ASSET_REBASE',
+        severity: 'error',
+        message: res.error,
+        target: nextMeta.featuredImage,
+      });
+    } else if (res.changed) {
+      nextMeta.featuredImage = res.value;
+      changed = true;
     }
-    emitted.add(doc.key);
-    ordered.push(doc);
   }
 
-  const sortedByKey = [...docs].sort((a, b) => compareUtf8Bytes(a.key, b.key));
-  for (const doc of sortedByKey) {
-    emitDoc(doc);
+  if (nextMeta.seo && typeof nextMeta.seo === 'object' && typeof nextMeta.seo.image === 'string' && nextMeta.seo.image.trim() !== '') {
+    const res = rebaseSingleAssetPath(nextMeta.seo.image, {
+      ...opts,
+      strictMissing: true,
+      kind: 'seo.image',
+    });
+    if (res.error) {
+      errors.push({
+        code: 'UNSAFE_ASSET_REBASE',
+        severity: 'error',
+        message: res.error,
+        target: nextMeta.seo.image,
+      });
+    } else if (res.changed) {
+      nextMeta.seo = { ...nextMeta.seo, image: res.value };
+      changed = true;
+    }
   }
 
-  return {
-    documents: ordered,
-    byKey: docByKey,
-    typeByFolder,
-  };
+  return { metadata: nextMeta, changed, errors };
 }
 
 /**
  * Stateful, serialized write-through document store owned by Node.js.
- * Handles conflict detection, atomic file writes, journaled renames, recoverable deletes, and adjacent media staging.
+ * Handles conflict detection, atomic file writes, journaled renames/moves, impact scanning,
+ * recoverable deletes, and adjacent media staging.
  */
 export class DocumentStore {
   constructor({ config, contentAdapter, includeDrafts = true, readOnly = false, parseOptions = {} }) {
@@ -808,8 +983,9 @@ export class DocumentStore {
    * Find documents whose explicit frontmatter `parent` or Markdown content references `targetKey`.
    *
    * @param {string} targetKey
+   * @param {Iterable<object>} [docsCollection]
    */
-  findAffectedReferences(targetKey) {
+  findAffectedReferences(targetKey, docsCollection = this.byKey.values()) {
     const resolved = this.resolveKey(targetKey);
     if (!resolved.valid) {
       return { explicitChildren: [], linkReferences: [] };
@@ -818,7 +994,7 @@ export class DocumentStore {
     const linkReferences = [];
     const basenameMd = `${path.posix.basename(resolved.stem)}.md`;
 
-    for (const doc of this.byKey.values()) {
+    for (const doc of docsCollection) {
       if (doc.key === targetKey) continue;
       if (doc.folder === resolved.folder && doc.metadata?.parent === resolved.stem) {
         explicitChildren.push(doc.key);
@@ -832,6 +1008,224 @@ export class DocumentStore {
     }
 
     return { explicitChildren, linkReferences };
+  }
+
+  _buildFreshGraph() {
+    return buildContentGraph(this.config, {
+      contentAdapter: this.contentAdapter,
+      includeDrafts: true,
+      parseOptions: this.parseOptions,
+      collectErrors: true,
+    });
+  }
+
+  _collectGraphDocuments(graph) {
+    if (Array.isArray(graph?.documents)) {
+      return graph.documents;
+    }
+    if (graph?.byKey instanceof Map) {
+      return [...graph.byKey.values()];
+    }
+    return [...this.byKey.values()];
+  }
+
+  _findExplicitChildren(srcKey, graph) {
+    const srcDoc = graph?.byKey?.get(srcKey) ?? this.byKey.get(srcKey);
+    if (!srcDoc) return [];
+    const children = [];
+    for (const edge of graph?.parentEdges ?? []) {
+      if (edge.explicit && edge.targetKey === srcKey && edge.sourceKey !== srcKey) {
+        children.push(edge.sourceKey);
+      }
+    }
+    if (children.length > 0) {
+      return [...new Set(children)].sort();
+    }
+    for (const doc of this._collectGraphDocuments(graph)) {
+      if (doc.key !== srcKey && doc.folder === srcDoc.folder && doc.metadata?.parent === srcDoc.stem) {
+        children.push(doc.key);
+      }
+    }
+    return [...new Set(children)].sort();
+  }
+
+  _collectFilesystemMoveBlockers(src, dst, graph, diskParsed = null) {
+    const extraBlockers = [];
+
+    if (dst.folder !== src.folder) {
+      extraBlockers.push({
+        code: 'CROSS_TYPE_MOVE',
+        severity: 'error',
+        message: `Cannot move "${src.key}" across different content types ("${src.folder}" -> "${dst.folder}").`,
+      });
+      return extraBlockers;
+    }
+
+    const containmentError = checkDestinationContainment(this.config.paths.docs, dst.absPath);
+    if (containmentError) {
+      extraBlockers.push({
+        code: 'DESTINATION_UNSAFE',
+        severity: 'error',
+        message: containmentError,
+      });
+    }
+
+    // Catch dangling symlinks at destination that existsSync() inside computeRenameImpact misses
+    if (dst.key !== src.key && pathExistsIncludingSymlink(dst.absPath) && !existsSync(dst.absPath)) {
+      extraBlockers.push({
+        code: 'DESTINATION_EXISTS',
+        severity: 'error',
+        message: `Cannot rename "${src.key}" to "${dst.key}": destination already exists as a symbolic link.`,
+      });
+    }
+
+    // For within-type folder moves, also preflight asset rebasing against the current source on disk
+    if (
+      diskParsed &&
+      dst.folder === src.folder &&
+      path.posix.dirname(src.stem) !== path.posix.dirname(dst.stem)
+    ) {
+      const realDocsRoot = realpathSync(this.config.paths.docs);
+      const rebaseOpts = {
+        srcDir: path.dirname(src.absPath),
+        dstDir: path.dirname(dst.absPath),
+        docsDir: this.config.paths.docs,
+        realDocsRoot,
+      };
+      const contentCheck = rebasePostContentAssets(diskParsed.postContent, rebaseOpts);
+      const metaCheck = rebaseMetadataAssets(diskParsed.metadata, rebaseOpts);
+      for (const err of [...contentCheck.errors, ...metaCheck.errors]) {
+        extraBlockers.push(err);
+      }
+    }
+
+    return extraBlockers;
+  }
+
+  _mergeReportBlockers(report, extraBlockers) {
+    if (!report || extraBlockers.length === 0) {
+      return report;
+    }
+    const normalizeCode = (c) => String(c ?? '').toUpperCase().replace(/-/g, '_');
+    const existing = Array.isArray(report.blockers) ? report.blockers : [];
+    const seenCodes = new Set(existing.map((b) => normalizeCode(b.code)).filter(Boolean));
+    const seenMsgs = new Set(existing.map((b) => `${normalizeCode(b.code)}:${b.message ?? ''}`));
+    const merged = [...existing];
+    for (const blocker of extraBlockers) {
+      const normCode = normalizeCode(blocker.code);
+      const msgKey = `${normCode}:${blocker.message ?? ''}`;
+      if ((normCode && seenCodes.has(normCode)) || seenMsgs.has(msgKey)) {
+        continue;
+      }
+      merged.push(blocker);
+      if (normCode) seenCodes.add(normCode);
+      seenMsgs.add(msgKey);
+    }
+    return {
+      ...report,
+      blockers: merged,
+      canKeepAlias: merged.length > 0 ? false : report.canKeepAlias,
+    };
+  }
+
+  /**
+   * Compute a read-only rename/move link impact report refreshed from disk.
+   */
+  impact({ oldKey, proposedKey, baseHash = null }) {
+    const src = this.resolveKey(oldKey);
+    if (!src.valid) {
+      return { status: 'invalid', currentHash: null, message: src.reason };
+    }
+
+    const dst = this.resolveKey(proposedKey);
+    if (!dst.valid) {
+      return { status: 'invalid', currentHash: null, message: dst.reason };
+    }
+
+    if (!existsSync(src.absPath)) {
+      return {
+        status: 'conflict',
+        code: 'DOCUMENT_MISSING',
+        exists: false,
+        currentHash: null,
+        message: `Document "${oldKey}" was deleted or moved on disk.`,
+        report: null,
+      };
+    }
+
+    const diskBytes = readFileSync(src.absPath);
+    const currentHash = sha256Hex(diskBytes);
+
+    let report = null;
+    try {
+      const graph = this._buildFreshGraph();
+      const rawReport = computeRenameImpact(graph, {
+        oldKey: src.key,
+        proposedKey: dst.key,
+        baseHash: currentHash,
+        config: this.config,
+      });
+      let diskParsed = null;
+      if (
+        dst.folder === src.folder &&
+        path.posix.dirname(src.stem) !== path.posix.dirname(dst.stem)
+      ) {
+        const graphSrcDoc = graph.byKey?.get(src.key);
+        if (graphSrcDoc && graphSrcDoc.baseHash === currentHash && graphSrcDoc.parsedDocument) {
+          diskParsed = {
+            postContent: graphSrcDoc.postContent ?? graphSrcDoc.parsedDocument.postContent,
+            metadata: graphSrcDoc.metadata,
+          };
+        } else {
+          try {
+            diskParsed = this.contentAdapter.parseDocument(diskBytes, {
+              path: src.absPath,
+              ...this.parseOptions,
+            });
+          } catch {
+            // Disk parse errors will be surfaced by graph/blockers
+          }
+        }
+      }
+      const extraBlockers = this._collectFilesystemMoveBlockers(
+        src,
+        dst,
+        graph,
+        diskParsed,
+      );
+      report = this._mergeReportBlockers(rawReport, extraBlockers);
+    } catch (err) {
+      if (baseHash !== null && baseHash !== undefined && baseHash !== '' && baseHash !== currentHash) {
+        return {
+          status: 'conflict',
+          code: 'BASE_HASH_CONFLICT',
+          currentHash,
+          message: `Document "${oldKey}" changed on disk since it was loaded.`,
+          report: null,
+        };
+      }
+      return {
+        status: 'error',
+        currentHash,
+        message: `Failed to compute rename impact for "${oldKey}": ${err.message}`,
+      };
+    }
+
+    if (baseHash !== null && baseHash !== undefined && baseHash !== '' && baseHash !== currentHash) {
+      return {
+        status: 'conflict',
+        code: 'BASE_HASH_CONFLICT',
+        currentHash,
+        message: `Document "${oldKey}" changed on disk since it was loaded.`,
+        report,
+      };
+    }
+
+    return {
+      status: 'ok',
+      currentHash,
+      report,
+    };
   }
 
   /**
@@ -920,8 +1314,30 @@ export class DocumentStore {
     return response;
   }
 
+  _validateProspectiveAliases(docs, targetDoc, replacedKey) {
+    const prospective = [];
+    let replaced = false;
+    for (const doc of docs) {
+      if (doc.key === replacedKey || doc.key === targetDoc.key) {
+        if (!replaced) {
+          prospective.push(targetDoc);
+          replaced = true;
+        }
+      } else {
+        prospective.push(doc);
+      }
+    }
+    if (!replaced) {
+      prospective.push(targetDoc);
+    }
+    const reservedPaths = getReservedOutputPaths(this.config);
+    const validation = validateAliases(prospective, { config: this.config, reservedPaths });
+    return extractAliasErrors(validation);
+  }
+
   /**
-   * Save (create, update, or sibling-rename) a document atomically after verifying baseHash.
+   * Save (create, update, sibling-rename, or within-type folder move) a document atomically
+   * after verifying baseHash and (for renames/moves) confirmed link impact snapshotDigest.
    */
   async save({
     key,
@@ -929,6 +1345,8 @@ export class DocumentStore {
     baseHash = null,
     metadata,
     postContent,
+    snapshotDigest = null,
+    keepOldUrlAsAlias = false,
     hasOverrides = false,
     overrides = undefined,
     hasFeaturedImage = false,
@@ -979,8 +1397,12 @@ export class DocumentStore {
 
       // Create path (baseHash === null)
       if (baseHash === null) {
-        if (existsSync(dst.absPath)) {
-          const existingHash = sha256Hex(readFileSync(dst.absPath));
+        const containmentError = checkDestinationContainment(this.config.paths.docs, dst.absPath);
+        if (containmentError) {
+          return { status: 'invalid', currentHash: null, message: containmentError };
+        }
+        if (pathExistsIncludingSymlink(dst.absPath)) {
+          const existingHash = existsSync(dst.absPath) ? sha256Hex(readFileSync(dst.absPath)) : null;
           return {
             status: 'conflict',
             currentHash: existingHash,
@@ -1018,6 +1440,32 @@ export class DocumentStore {
         if (parentError) {
           return { status: 'invalid', currentHash: null, message: parentError };
         }
+
+        if (cleanMetadata.aliases !== undefined) {
+          const aliasErrors = this._validateProspectiveAliases(
+            [...this.byKey.values()],
+            {
+              key: dst.key,
+              folder: dst.folder,
+              stem: dst.stem,
+              route: dst.route,
+              relPath: `${dst.folder}/${dst.stem}.md`,
+              absPath: dst.absPath,
+              metadata: cleanMetadata,
+            },
+            dst.key,
+          );
+          if (aliasErrors.length > 0) {
+            return {
+              status: 'invalid',
+              code: 'ALIAS_INVALID',
+              currentHash: null,
+              diagnostics: aliasErrors,
+              message: aliasErrors[0].message || 'Invalid aliases on new document.',
+            };
+          }
+        }
+
         let serialized;
         try {
           // GD-5 serializeDocument() patches a parsed document snapshot; seed a minimal valid frontmatter buffer on create.
@@ -1065,8 +1513,10 @@ export class DocumentStore {
           status: 'ok',
           key: dst.key,
           slug: stemToSlug(dst.stem),
+          route: dst.route,
           currentHash: newHash,
           written: true,
+          metadata: parsed.metadata,
           document: buildDocumentSnapshot(parsed, {
             resolved: tracked.resolved,
             snapshot: {
@@ -1080,10 +1530,11 @@ export class DocumentStore {
         };
       }
 
-      // Existing document update or rename: re-check disk immediately before write
+      // Existing document update or rename/move: re-check disk immediately before write
       if (!existsSync(src.absPath)) {
         return {
           status: 'conflict',
+          code: 'DOCUMENT_MISSING',
           currentHash: null,
           message: `Document "${src.key}" no longer exists on disk.`,
         };
@@ -1096,15 +1547,21 @@ export class DocumentStore {
       if (diskHash !== baseHash) {
         return {
           status: 'conflict',
+          code: 'BASE_HASH_CONFLICT',
           currentHash: diskHash,
           message: `Document "${src.key}" changed on disk before save could complete.`,
         };
       }
 
-      const existingParsed = this.contentAdapter.parseDocument(diskBytes, {
-        path: src.absPath,
-        ...this.parseOptions,
-      });
+      let existingParsed;
+      try {
+        existingParsed = this.contentAdapter.parseDocument(diskBytes, {
+          path: src.absPath,
+          ...this.parseOptions,
+        });
+      } catch (err) {
+        return { status: 'invalid', currentHash: diskHash, message: err.message };
+      }
       const patchResult = this._buildWriteMetadataPatch({
         existingParsed,
         incomingMeta: metadata,
@@ -1118,9 +1575,15 @@ export class DocumentStore {
         featuredImage,
       });
       if (!patchResult.ok) {
-        return { status: 'invalid', currentHash: diskHash, message: patchResult.message };
+        return {
+          status: 'invalid',
+          ...(patchResult.code ? { code: patchResult.code } : {}),
+          currentHash: diskHash,
+          message: patchResult.message,
+        };
       }
-      const cleanMetadata = patchResult.patch;
+      let cleanMetadata = patchResult.patch;
+      let effectivePostContent = String(postContent ?? '');
 
       // Verify explicit parent exists and does not introduce a cycle
       const effectiveParentMeta = hasOwn(cleanMetadata, 'parent')
@@ -1131,66 +1594,225 @@ export class DocumentStore {
         return { status: 'invalid', currentHash: diskHash, message: parentError };
       }
 
-      let serialized;
-      try {
-        serialized = this.contentAdapter.serializeDocument(existingParsed, {
-          metadata: cleanMetadata,
-          postContent: String(postContent ?? ''),
-          ...this.parseOptions,
-        });
-      } catch (err) {
-        return { status: 'invalid', currentHash: diskHash, message: err.message };
-      }
-
-      const nextBuf = Buffer.isBuffer(serialized) ? serialized : Buffer.from(serialized, 'utf8');
-      const nextHash = sha256Hex(nextBuf);
-
-      // Verify reparsed metadata and local asset references BEFORE writing to disk
-      let parsedNext;
-      let nextMetaState;
-      try {
-        parsedNext = this.contentAdapter.parseDocument(nextBuf, {
-          path: dst.absPath,
-          ...this.parseOptions,
-        });
-        nextMetaState = resolveDocumentMetadataState(
-          this.config,
-          dst.folder,
-          dstRelPath,
-          dst.absPath,
-          parsedNext,
-          { allowPendingEntryDir: dst.key !== src.key, stagedMediaDir: this.stagedMediaDir },
-        );
-      } catch (err) {
-        return { status: 'invalid', currentHash: diskHash, message: err.message };
-      }
-
-      // Sibling rename path
+      // Managed rename or within-type folder move path
       if (dst.key !== src.key) {
-        if (existsSync(dst.absPath)) {
+        const containmentError = checkDestinationContainment(this.config.paths.docs, dst.absPath);
+        if (containmentError) {
+          return { status: 'invalid', currentHash: diskHash, message: containmentError };
+        }
+
+        // Rescan fresh content graph from disk inside serialized enqueue() block
+        const graph = this._buildFreshGraph();
+        const graphDocs = this._collectGraphDocuments(graph);
+        const rawReport = computeRenameImpact(graph, {
+          oldKey: src.key,
+          proposedKey: dst.key,
+          baseHash: diskHash,
+          config: this.config,
+        });
+        const extraBlockers = this._collectFilesystemMoveBlockers(src, dst, graph, null);
+        const impactReport = this._mergeReportBlockers(rawReport, extraBlockers);
+
+        // Enforce v1 hard stops cleanly
+        if (pathExistsIncludingSymlink(dst.absPath)) {
           return {
             status: 'conflict',
+            code: 'RENAME_BLOCKED',
             currentHash: diskHash,
+            report: impactReport,
             message: `Cannot rename "${src.key}" to "${dst.key}": destination already exists.`,
           };
         }
-        for (const other of this.byKey.values()) {
-          if (other.key !== src.key && other.route.toLowerCase() === dst.route.toLowerCase()) {
+        const routeOwner = graph._byRouteLower?.get(dst.route.toLowerCase());
+        if (routeOwner && routeOwner.key !== src.key) {
+          return {
+            status: 'conflict',
+            code: 'RENAME_BLOCKED',
+            currentHash: diskHash,
+            report: impactReport,
+            message: `Cannot rename "${src.key}" to "${dst.key}": route "${dst.route}" is already owned by "${routeOwner.key}".`,
+          };
+        }
+
+        const explicitChildren = this._findExplicitChildren(src.key, graph);
+        if (explicitChildren.length > 0) {
+          return {
+            status: 'conflict',
+            code: 'RENAME_BLOCKED',
+            currentHash: diskHash,
+            affectedReferences: {
+              explicitChildren,
+              linkReferences: [
+                ...new Set((impactReport.incoming ?? []).map((ref) => ref.sourceKey).filter(Boolean)),
+              ],
+            },
+            report: impactReport,
+            message: `Cannot rename "${src.key}": documents explicitly reference it as parent (${explicitChildren.join(', ')}).`,
+          };
+        }
+
+        // Require explicit confirmation against the exact fresh snapshotDigest
+        if (!snapshotDigest || snapshotDigest !== impactReport.snapshotDigest) {
+          return {
+            status: 'conflict',
+            code: 'IMPACT_STALE',
+            currentHash: diskHash,
+            report: impactReport,
+            message: 'Link impact changed or requires confirmation before moving this document.',
+          };
+        }
+
+        // Reject if any remaining graph/move blockers exist
+        if (Array.isArray(impactReport.blockers) && impactReport.blockers.length > 0) {
+          return {
+            status: 'conflict',
+            code: 'RENAME_BLOCKED',
+            currentHash: diskHash,
+            report: impactReport,
+            message: impactReport.blockers[0].message || `Move from "${src.key}" to "${dst.key}" is blocked.`,
+          };
+        }
+
+        // Handle optional keepOldUrlAsAlias (preserving existing authored aliases when overrides were omitted)
+        const existingAuthoredAliases = Array.isArray(existingParsed.authored?.aliases)
+          ? existingParsed.authored.aliases
+          : Array.isArray(existingParsed.metadata?.aliases)
+            ? existingParsed.metadata.aliases
+            : [];
+        if (keepOldUrlAsAlias) {
+          if (!impactReport.canKeepAlias) {
             return {
-              status: 'conflict',
+              status: 'invalid',
+              code: 'ALIAS_NOT_ALLOWED',
               currentHash: diskHash,
-              message: `Cannot rename "${src.key}" to "${dst.key}": route "${dst.route}" is already owned by "${other.key}".`,
+              report: impactReport,
+              message: 'Cannot keep old URL as an alias for this move.',
+            };
+          }
+          const reservedPaths = getReservedOutputPaths(this.config);
+          const normalizedOld = normalizeAliasSafe(impactReport.oldRoute, reservedPaths);
+          if (!normalizedOld.ok) {
+            return {
+              status: 'invalid',
+              code: 'ALIAS_INVALID',
+              currentHash: diskHash,
+              report: impactReport,
+              message: normalizedOld.reason,
+            };
+          }
+          const baseAliases = hasOwn(cleanMetadata, 'aliases')
+            ? (Array.isArray(cleanMetadata.aliases) ? cleanMetadata.aliases : [])
+            : existingAuthoredAliases;
+          const nextAliases = [...baseAliases];
+          const seenAliases = new Set();
+          for (const existingAlias of nextAliases) {
+            const norm = normalizeAliasSafe(existingAlias, reservedPaths);
+            if (norm.ok) {
+              seenAliases.add(norm.route.toLowerCase());
+            }
+          }
+          if (!seenAliases.has(normalizedOld.route.toLowerCase())) {
+            nextAliases.push(normalizedOld.route);
+          }
+          cleanMetadata = { ...cleanMetadata, aliases: nextAliases };
+        }
+
+        // Validate candidate aliases across prospective document set before touching disk
+        const prospectiveAliases = hasOwn(cleanMetadata, 'aliases')
+          ? cleanMetadata.aliases
+          : existingAuthoredAliases;
+        if (Array.isArray(prospectiveAliases) && prospectiveAliases.length > 0) {
+          const aliasErrors = this._validateProspectiveAliases(
+            graphDocs,
+            {
+              key: dst.key,
+              folder: dst.folder,
+              stem: dst.stem,
+              route: dst.route,
+              relPath: `${dst.folder}/${dst.stem}.md`,
+              absPath: dst.absPath,
+              metadata: {
+                ...existingParsed.metadata,
+                ...cleanMetadata,
+                aliases: prospectiveAliases,
+              },
+            },
+            src.key,
+          );
+          if (aliasErrors.length > 0) {
+            return {
+              status: 'invalid',
+              code: 'ALIAS_INVALID',
+              currentHash: diskHash,
+              report: impactReport,
+              diagnostics: aliasErrors,
+              message: aliasErrors[0].message || 'Invalid alias configuration for moved document.',
             };
           }
         }
 
-        const affected = this.findAffectedReferences(src.key);
-        if (affected.explicitChildren.length > 0) {
+        // For within-type folder moves, rebase relative local assets in the moved file's body ONLY
+        // (featuredImage and seo.image are already rebased to dstRelPath inside _buildWriteMetadataPatch).
+        let contentRebased = false;
+        if (path.posix.dirname(src.stem) !== path.posix.dirname(dst.stem)) {
+          const realDocsRoot = realpathSync(this.config.paths.docs);
+          const rebaseOpts = {
+            srcDir: path.dirname(src.absPath),
+            dstDir: path.dirname(dst.absPath),
+            docsDir: this.config.paths.docs,
+            realDocsRoot,
+          };
+          const contentRebase = rebasePostContentAssets(effectivePostContent, rebaseOpts);
+          if (contentRebase.errors.length > 0) {
+            return {
+              status: 'conflict',
+              code: 'RENAME_BLOCKED',
+              currentHash: diskHash,
+              report: this._mergeReportBlockers(impactReport, contentRebase.errors),
+              diagnostics: contentRebase.errors,
+              message: contentRebase.errors[0].message,
+            };
+          }
+          effectivePostContent = contentRebase.postContent;
+          contentRebased = Boolean(contentRebase.changed);
+        }
+
+        // Serialize and verify reparse + metadata asset resolution before writing backup, journal, or destination file
+        let serialized;
+        try {
+          serialized = this.contentAdapter.serializeDocument(existingParsed, {
+            metadata: cleanMetadata,
+            postContent: effectivePostContent,
+            ...this.parseOptions,
+          });
+        } catch (err) {
+          return { status: 'invalid', currentHash: diskHash, report: impactReport, message: err.message };
+        }
+
+        const nextBuf = Buffer.isBuffer(serialized) ? serialized : Buffer.from(serialized, 'utf8');
+        const nextHash = sha256Hex(nextBuf);
+
+        let parsedNext;
+        let nextMetaState;
+        try {
+          parsedNext = this.contentAdapter.parseDocument(nextBuf, {
+            path: dst.absPath,
+            ...this.parseOptions,
+          });
+          nextMetaState = resolveDocumentMetadataState(
+            this.config,
+            dst.folder,
+            dstRelPath,
+            dst.absPath,
+            parsedNext,
+            { allowPendingEntryDir: true, stagedMediaDir: this.stagedMediaDir },
+          );
+        } catch (err) {
           return {
-            status: 'conflict',
+            status: 'invalid',
             currentHash: diskHash,
-            affectedReferences: affected,
-            message: `Cannot rename "${src.key}": documents explicitly reference it as parent (${affected.explicitChildren.join(', ')}).`,
+            report: impactReport,
+            message: `Moved document failed reparse verification: ${err.message}`,
           };
         }
 
@@ -1235,7 +1857,9 @@ export class DocumentStore {
           if (err.code === 'EEXIST') {
             return {
               status: 'conflict',
+              code: 'RENAME_BLOCKED',
               currentHash: diskHash,
+              report: impactReport,
               message: `Destination "${dst.key}" was created concurrently on disk.`,
             };
           }
@@ -1243,13 +1867,25 @@ export class DocumentStore {
         }
 
         // Verify old file still matches expected hash before removing it
-        const verifyOldHash = sha256Hex(readFileSync(src.absPath));
-        if (verifyOldHash === diskHash) {
-          unlinkSync(src.absPath);
+        let oldStillMatches = false;
+        try {
+          const verifyOldHash = sha256Hex(readFileSync(src.absPath));
+          oldStillMatches = verifyOldHash === diskHash;
+          if (oldStillMatches) {
+            unlinkSync(src.absPath);
+          }
+        } catch (err) {
+          if (err && err.code === 'ENOENT') {
+            oldStillMatches = true;
+          } else {
+            throw err;
+          }
         }
         try {
           unlinkSync(journalPath);
-          unlinkSync(backupPath);
+          if (oldStillMatches) {
+            unlinkSync(backupPath);
+          }
         } catch {
           // ignore cleanup failure
         }
@@ -1258,16 +1894,94 @@ export class DocumentStore {
         this.documents = this.documents.filter((d) => d.key !== src.key);
         this._updateTrackedDoc(dst, nextHash, parsedNext, nextMetaState);
 
-        return {
+        const incomingKeys = [
+          ...new Set((impactReport.incoming ?? []).map((ref) => ref.sourceKey).filter(Boolean)),
+        ];
+
+        const moveReply = {
           status: 'ok',
           key: dst.key,
           previousKey: src.key,
           slug: stemToSlug(dst.stem),
+          route: dst.route,
           currentHash: nextHash,
           written: true,
-          affectedReferences: affected,
+          metadata: parsedNext.metadata,
           document: buildDocumentSnapshot(parsedNext, nextMetaState),
+          affectedReferences: {
+            explicitChildren,
+            linkReferences: incomingKeys,
+            incomingCount: (impactReport.incoming ?? []).length,
+            outgoingCount: (impactReport.outgoing ?? []).length,
+          },
         };
+        if (contentRebased) {
+          moveReply.contentRebased = true;
+          moveReply.postContent = parsedNext.postContent;
+        }
+        return moveReply;
+      }
+
+      // Same-file update: validate aliases if present
+      if (cleanMetadata.aliases !== undefined) {
+        const aliasErrors = this._validateProspectiveAliases(
+          [...this.byKey.values()],
+          {
+            key: src.key,
+            folder: src.folder,
+            stem: src.stem,
+            route: src.route,
+            relPath: `${src.folder}/${src.stem}.md`,
+            absPath: src.absPath,
+            metadata: {
+              ...existingParsed.metadata,
+              ...cleanMetadata,
+            },
+          },
+          src.key,
+        );
+        if (aliasErrors.length > 0) {
+          return {
+            status: 'invalid',
+            code: 'ALIAS_INVALID',
+            currentHash: diskHash,
+            diagnostics: aliasErrors,
+            message: aliasErrors[0].message || 'Invalid aliases on document.',
+          };
+        }
+      }
+
+      let serialized;
+      try {
+        serialized = this.contentAdapter.serializeDocument(existingParsed, {
+          metadata: cleanMetadata,
+          postContent: effectivePostContent,
+          ...this.parseOptions,
+        });
+      } catch (err) {
+        return { status: 'invalid', currentHash: diskHash, message: err.message };
+      }
+
+      const nextBuf = Buffer.isBuffer(serialized) ? serialized : Buffer.from(serialized, 'utf8');
+      const nextHash = sha256Hex(nextBuf);
+
+      let parsedNext;
+      let nextMetaState;
+      try {
+        parsedNext = this.contentAdapter.parseDocument(nextBuf, {
+          path: src.absPath,
+          ...this.parseOptions,
+        });
+        nextMetaState = resolveDocumentMetadataState(
+          this.config,
+          src.folder,
+          srcRelPath,
+          src.absPath,
+          parsedNext,
+          { stagedMediaDir: this.stagedMediaDir },
+        );
+      } catch (err) {
+        return { status: 'invalid', currentHash: diskHash, message: err.message };
       }
 
       // Same-file update: skip disk write on byte-identical result
@@ -1277,8 +1991,10 @@ export class DocumentStore {
           status: 'ok',
           key: src.key,
           slug: stemToSlug(src.stem),
+          route: src.route,
           currentHash: diskHash,
           written: false,
+          metadata: parsedNext.metadata,
           document: buildDocumentSnapshot(parsedNext, nextMetaState),
         };
       }
@@ -1290,8 +2006,10 @@ export class DocumentStore {
         status: 'ok',
         key: src.key,
         slug: stemToSlug(src.stem),
+        route: src.route,
         currentHash: nextHash,
         written: true,
+        metadata: parsedNext.metadata,
         document: buildDocumentSnapshot(parsedNext, nextMetaState),
       };
     });
@@ -1558,27 +2276,51 @@ export class DocumentStore {
           setNestedLeaf(patch, desc.path, undefined);
         }
       }
-    } else if (isDirectoryMove) {
-      const prevSeoImg = getNestedLeaf(existingAuthored, 'seo.image');
-      if (prevSeoImg.found && typeof prevSeoImg.value === 'string' && prevSeoImg.value.trim().length > 0) {
-        try {
-          const docsRel = resolveMetadataAsset(this.config, prevSeoImg.value, {
-            entryPath: srcRelPath,
-            field: 'seo.image',
-          });
-          resolveMetadataAsset(this.config, docsRel, {
-            entryPath: null,
-            field: 'seo.image',
-          });
-          const rebased = computePortableRelativeAssetPath(dstRelPath, docsRel, 'seo.image', prevSeoImg.value);
-          if (rebased !== prevSeoImg.value) {
-            setNestedLeaf(patch, 'seo.image', rebased);
+    } else {
+      // Support direct metadata.aliases writes for callers that do not pass overrides
+      if (hasOwn(incomingMeta, 'aliases')) {
+        if (
+          incomingMeta.aliases === null ||
+          (Array.isArray(incomingMeta.aliases) && incomingMeta.aliases.length === 0)
+        ) {
+          if (hasOwn(existingAuthored, 'aliases')) {
+            patch.aliases = undefined;
           }
-        } catch (err) {
+        } else if (Array.isArray(incomingMeta.aliases)) {
+          patch.aliases = incomingMeta.aliases.map((item) =>
+            typeof item === 'string' ? item.trim() : item,
+          );
+        } else if (incomingMeta.aliases !== undefined) {
           return {
             ok: false,
-            message: `Cannot move "${src.key}" to "${dst.key}": unable to rebase seo.image ("${prevSeoImg.value}"): ${err.message}`,
+            code: 'ALIAS_INVALID',
+            message: 'Document "aliases" metadata must be an array of site-root-relative routes.',
           };
+        }
+      }
+
+      if (isDirectoryMove) {
+        const prevSeoImg = getNestedLeaf(existingAuthored, 'seo.image');
+        if (prevSeoImg.found && typeof prevSeoImg.value === 'string' && prevSeoImg.value.trim().length > 0) {
+          try {
+            const docsRel = resolveMetadataAsset(this.config, prevSeoImg.value, {
+              entryPath: srcRelPath,
+              field: 'seo.image',
+            });
+            resolveMetadataAsset(this.config, docsRel, {
+              entryPath: null,
+              field: 'seo.image',
+            });
+            const rebased = computePortableRelativeAssetPath(dstRelPath, docsRel, 'seo.image', prevSeoImg.value);
+            if (rebased !== prevSeoImg.value) {
+              setNestedLeaf(patch, 'seo.image', rebased);
+            }
+          } catch (err) {
+            return {
+              ok: false,
+              message: `Cannot move "${src.key}" to "${dst.key}": unable to rebase seo.image ("${prevSeoImg.value}"): ${err.message}`,
+            };
+          }
         }
       }
     }
@@ -1699,5 +2441,3 @@ export class DocumentStore {
     return updated;
   }
 }
-
-export { computeRenamedStem };

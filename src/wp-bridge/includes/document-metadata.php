@@ -893,7 +893,8 @@ function gutendocs_reconcile_pending_rest_write(): void {
 	unset(
 		$GLOBALS['gutendocs_pending_rest_write'],
 		$GLOBALS['gutendocs_active_rest_base_hash'],
-		$GLOBALS['gutendocs_requested_slug']
+		$GLOBALS['gutendocs_requested_slug'],
+		$GLOBALS['gutendocs_pending_move']
 	);
 
 	if ( null === $pending || empty( $pending['active'] ) || ! empty( $pending['resolved'] ) ) {
@@ -1036,6 +1037,14 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 		$ipc_payload['featuredImage'] = $options['featured_image'];
 	}
 
+	$ipc_payload = apply_filters(
+		'gutendocs_save_ipc_payload',
+		$ipc_payload,
+		$post,
+		$existing_key,
+		$is_create
+	);
+
 	$reply = gutendocs_ipc_request( 'save', $key, $base_hash, $ipc_payload, 15000 );
 
 	if ( 'ok' === ( $reply['status'] ?? '' ) ) {
@@ -1046,7 +1055,7 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 
 		$final_metadata = isset( $doc_reply['metadata'] ) && is_array( $doc_reply['metadata'] )
 			? $doc_reply['metadata']
-			: $metadata;
+			: ( isset( $reply['metadata'] ) && is_array( $reply['metadata'] ) ? $reply['metadata'] : $metadata );
 
 		$prev_importing                = ! empty( $GLOBALS['gutendocs_importing'] );
 		$GLOBALS['gutendocs_importing'] = true;
@@ -1074,6 +1083,7 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 		} finally {
 			$GLOBALS['gutendocs_importing'] = $prev_importing;
 		}
+		do_action( 'gutendocs_after_save_ok', $post_id, $post, $reply );
 		return;
 	}
 
@@ -1085,8 +1095,24 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 
 	$status      = (string) ( $reply['status'] ?? 'error' );
 	$http_status = 'conflict' === $status ? 409 : ( 'invalid' === $status ? 422 : 500 );
-	$error_code  = 'conflict' === $status ? 'gutendocs_disk_conflict' : 'gutendocs_save_failed';
+	$error_code  = apply_filters(
+		'gutendocs_save_error_code',
+		'conflict' === $status ? 'gutendocs_disk_conflict' : 'gutendocs_save_failed',
+		$reply
+	);
 	$message     = (string) ( $reply['message'] ?? 'Failed to save document to disk.' );
+	$error_data  = apply_filters(
+		'gutendocs_save_error_data',
+		array(
+			'key'                => $key,
+			'baseHash'           => $base_hash,
+			'currentHash'        => $reply['currentHash'] ?? null,
+			'affectedReferences' => $reply['affectedReferences'] ?? null,
+			'writeLocked'        => ! $rolled_back,
+		),
+		$reply,
+		$post
+	);
 
 	gutendocs_record_sync_error(
 		new WP_Error(
@@ -1094,13 +1120,7 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 			$message,
 			array(
 				'status'    => $http_status,
-				'gutendocs' => array(
-					'key'                => $key,
-					'baseHash'           => $base_hash,
-					'currentHash'        => $reply['currentHash'] ?? null,
-					'affectedReferences' => $reply['affectedReferences'] ?? null,
-					'writeLocked'        => ! $rolled_back,
-				),
+				'gutendocs' => $error_data,
 			)
 		)
 	);

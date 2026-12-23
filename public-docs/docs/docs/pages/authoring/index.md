@@ -31,7 +31,7 @@ Don’t create both `guide.md` and `guide/index.md`. Both claim `/guide/`. Use `
 
 ## Frontmatter
 
-Every file starts with YAML frontmatter. `title` is the only required field. The rest set position and status, or override the SEO and feed values the entry inherits from `gutendocs.json`.
+Every file starts with YAML frontmatter. `title` is the only required field. The rest set position, status, and redirect aliases, or override the SEO and feed values the entry inherits from `gutendocs.json`.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
@@ -39,6 +39,7 @@ Every file starts with YAML frontmatter. `title` is the only required field. The
 | `order` | no | Sort position among siblings, a signed integer (defaults to `0`). Lower numbers come first. |
 | `parent` | no | Path to the parent page without `.md` (for example, `parent: getting-started/index`). Omit it to place the page under the nearest enclosing `index` page, or set `parent: null` for a top-level page. `parent` controls navigation only; it doesn’t change the page URL. |
 | `status` | no | `publish` (default) or `draft`. Drafts are skipped by `gutendocs build` unless you pass `--include-drafts`. |
+| `aliases` | no | Old published routes for this entry, as an array of distinct site-root-relative literal routes with a leading and trailing `/`, for example `/getting-started/install/`. Empty by default and independent of the `siteUrl` subpath. Aliases are validated on drafts too and are published only when the entry is published. External URLs, query strings, fragments, dot segments, wildcards, redirect cycles or chains, and collisions with live routes or generated files are rejected. |
 | `seo.title` | no | Title for search results and social cards. Falls back to `title` when no layer sets it. |
 | `seo.description` | no | Plain-text description for search results and social cards. Omitted from the page when no layer sets it. |
 | `seo.noindex` | no | Boolean. Set `true` to keep the entry out of search indexes, `sitemap.xml`, and RSS feeds. Default `false`. |
@@ -74,13 +75,14 @@ The theme renders frontmatter `title` as the page’s `<h1>`, so start section h
 
 Navigation comes from this tree, not from a separate menu file. The sidebar follows `parent` and `order`. Previous and next links use the same order, and each page gets an on-page table of contents from its own headings.
 
-## SEO, feeds, and Featured Images in Gutenberg
+## SEO, feeds, aliases, and Featured Images in Gutenberg
 
-Run `gutendocs edit` and open a page, post, or custom type entry. The document sidebar has one panel named Gutendocs. It holds the SEO fields for the entry and the feed control, and nothing else. There is no score, no extra metabox, and no separate save control. The regular editor save applies content, sidebar fields, and Featured Image together.
+Run `gutendocs edit` and open a page, post, or custom type entry. The document sidebar has one panel named Gutendocs. It holds the SEO fields for the entry, the Aliases route list, and the feed control, and nothing else. There is no score, no extra metabox, and no separate save control. The regular editor save applies content, sidebar fields, and Featured Image together.
 
 Inside the panel:
 
 - SEO title, description, `noindex`, and social image show the value the entry will use. A field you have not set on this entry is marked as inherited and shows where it comes from.
+- Aliases lists the old routes saved under `aliases` for this entry. Add, edit, or remove a route there and save to update the frontmatter. Choosing **Keep old URL as alias** during a move adds the old route to this list, so the sidebar and the file stay in sync.
 - The feed control has three states: Inherit, On, and Off. Inherit follows `contentTypes` and `defaults`. On and Off set `feed` on this entry.
 - Each field you override has a Reset action. Reset removes that override from the frontmatter, so the inherited value applies again. It writes no replacement value into the file.
 - Set a field, save, and the file gains only that field. Clear it with Reset, save, and the field leaves the file.
@@ -124,3 +126,45 @@ Put images beside the page that uses them and reference them by relative path. D
 :::tip[Alt text isn’t optional]
 Write alt text that says what the image shows, as in the diagram above. The editor and the build preserve it for screen readers, and a page without a description reads as unfinished.
 :::
+
+## Moving or renaming a page
+
+Suppose you move `docs/pages/getting-started/install.md`, published at `/getting-started/install/`, to `docs/pages/guides/install.md`, published at `/guides/install/`. Before the move is written, Gutendocs shows a move impact report in Gutenberg. The report lists each incoming link with its file and line, separates links a URL alias can preserve from links it cannot, and offers three choices: **Cancel**, **Review and continue**, or **Keep old URL as alias**.
+
+In this example, two files link to the install page. `docs/pages/index.md` uses the published URL:
+
+```md title="docs/pages/index.md"
+[Install](/getting-started/install/)
+```
+
+Choose **Keep old URL as alias** in the impact report to preserve that link. Gutendocs moves the file and adds the old URL to the moved page:
+
+```md title="docs/pages/guides/install.md"
+---
+title: Install
+aliases:
+  - /getting-started/install/
+---
+```
+
+The frontmatter change is a byte-preserving diff, so unrelated lines in the file stay as they are. Relative images on the moved page are rebased for its new location. Gutendocs never rewrites other files.
+
+After `gutendocs build`, `/getting-started/install/` has a static HTML redirect stub that points to `/guides/install/`. The stub is excluded from Pagefind search, `sitemap.xml`, and RSS feeds. A deploy target configured with `redirects: "htaccess"` or `redirects: "_redirects"` also stages matching 301 rules at deploy time.
+
+The second link needs a manual edit. `docs/posts/release.md` uses a relative Markdown source link:
+
+```md title="docs/posts/release.md"
+[Install guide](../pages/getting-started/install.md)
+```
+
+The impact report flags this link separately as not fixed by a URL alias. It points to a file path on disk, not to a published URL, so the alias cannot repair it. An explicit `parent` key has the same limit for the same reason. Update the link to the new path so the build passes:
+
+```md title="docs/posts/release.md"
+[Install guide](../pages/guides/install.md)
+```
+
+### Checking section anchors before a build
+
+Pre-build link checks verify section anchors such as `#heading-id` for headings written in Markdown, in static HTML, in built-in blocks, and in local blocks whose `gutendocs.json` defines `render.text` for `h2` through `h4`. Duplicate headings use the numbered forms, such as `-2` and `-3`.
+
+Headings that exist only at runtime cannot be proven before rendering. This covers headings generated by dynamic WordPress or PHP blocks, by shortcodes, and by theme templates. For a page with dynamic blocks, the pre-build check reports a link to an unknown anchor as an unverified warning. It cannot detect an anchor that only a shortcode or a theme template would create. `gutendocs build` verifies these anchors against the rendered HTML.

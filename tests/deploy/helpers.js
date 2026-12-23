@@ -231,6 +231,18 @@ if (shouldDelay) {
  *   close: () => Promise<void>
  * }>}
  */
+function generateValidEd25519KeyPair() {
+  // Work around upstream ssh2 1/256 ed25519 leading-zero key encoding bug.
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const keys = sshUtils.generateKeyPairSync('ed25519');
+    const parsed = sshUtils.parseKey(keys.public);
+    if (parsed && !(parsed instanceof Error) && typeof parsed.getPublicSSH === 'function') {
+      return { keys, parsed };
+    }
+  }
+  throw new Error('Failed to generate a valid ed25519 keypair via ssh2');
+}
+
 export async function startInProcessSftpServer({
   homeDir,
   username = 'deploy',
@@ -241,11 +253,9 @@ export async function startInProcessSftpServer({
   await fs.mkdir(homeDir, { recursive: true });
   const realHome = await fs.realpath(homeDir);
 
-  const hostKeys = sshUtils.generateKeyPairSync('ed25519');
-  const clientKeys = sshUtils.generateKeyPairSync('ed25519');
-  const parsedClientPub = sshUtils.parseKey(clientKeys.public);
+  const { keys: hostKeys, parsed: parsedHostPub } = generateValidEd25519KeyPair();
+  const { keys: clientKeys, parsed: parsedClientPub } = generateValidEd25519KeyPair();
   const clientPubBytes = parsedClientPub.getPublicSSH();
-  const parsedHostPub = sshUtils.parseKey(hostKeys.public);
   const hostPublicKeyLine = `${parsedHostPub.type} ${parsedHostPub.getPublicSSH().toString('base64')}`;
 
   const stats = {

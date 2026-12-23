@@ -5,7 +5,15 @@ import folderAdapter from './adapters/folder.js';
 import rsyncAdapter from './adapters/rsync.js';
 import sftpAdapter from './adapters/sftp.js';
 import { DeployError } from './errors.js';
+import { ALLOWED_REDIRECT_FORMATS } from './redirects.js';
 import { assertValidSlug, isSameOrInside } from './safety.js';
+
+export const DEFAULT_REDIRECT_CAPABILITIES = Object.freeze({
+  formats: Object.freeze(['html']),
+  default: 'html',
+});
+
+const ALLOWED_REDIRECT_CAPABILITY_KEYS = new Set(['formats', 'default']);
 
 export const BUILTIN_ADAPTERS = Object.freeze({
   folder: folderAdapter,
@@ -106,6 +114,161 @@ export function assertValidAdapterContract(adapter, { slug, sourcePath, target }
       },
     );
   }
+
+  if (candidate.capabilities !== undefined) {
+    validateAdapterCapabilities(candidate.capabilities, { slug, sourcePath, target });
+  }
+}
+
+/**
+ * Validate optional `adapter.capabilities` declaration.
+ *
+ * @param {unknown} capabilities
+ * @param {{ slug: string, sourcePath: string, target?: string }} context
+ * @returns {Readonly<{ formats: readonly string[], default: string }>}
+ */
+function validateAdapterCapabilities(capabilities, { slug, sourcePath, target }) {
+  if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities)) {
+    throw new DeployError(
+      `Deploy plugin "${slug}" at "${sourcePath}" has invalid "capabilities": expected an object.`,
+      {
+        code: 'INVALID_PLUGIN_CONTRACT',
+        stage: 'resolve',
+        target,
+        plugin: slug,
+        path: sourcePath,
+      },
+    );
+  }
+
+  const capsObj = /** @type {Record<string, unknown>} */ (capabilities);
+  if (capsObj.redirects === undefined) {
+    return DEFAULT_REDIRECT_CAPABILITIES;
+  }
+
+  const redirects = capsObj.redirects;
+  if (!redirects || typeof redirects !== 'object' || Array.isArray(redirects)) {
+    throw new DeployError(
+      `Deploy plugin "${slug}" at "${sourcePath}" has invalid "capabilities.redirects": expected { formats, default }.`,
+      {
+        code: 'INVALID_PLUGIN_CONTRACT',
+        stage: 'resolve',
+        target,
+        plugin: slug,
+        path: sourcePath,
+      },
+    );
+  }
+
+  const redirectsObj = /** @type {Record<string, unknown>} */ (redirects);
+  for (const key of Object.keys(redirectsObj)) {
+    if (!ALLOWED_REDIRECT_CAPABILITY_KEYS.has(key)) {
+      throw new DeployError(
+        `Deploy plugin "${slug}" at "${sourcePath}" has unknown key "${key}" in "capabilities.redirects".`,
+        {
+          code: 'INVALID_PLUGIN_CONTRACT',
+          stage: 'resolve',
+          target,
+          plugin: slug,
+          path: sourcePath,
+        },
+      );
+    }
+  }
+
+  if (!Array.isArray(redirectsObj.formats) || redirectsObj.formats.length === 0) {
+    throw new DeployError(
+      `Deploy plugin "${slug}" at "${sourcePath}" must declare a non-empty "capabilities.redirects.formats" array.`,
+      {
+        code: 'INVALID_PLUGIN_CONTRACT',
+        stage: 'resolve',
+        target,
+        plugin: slug,
+        path: sourcePath,
+      },
+    );
+  }
+
+  /** @type {string[]} */
+  const validatedFormats = [];
+  const seen = new Set();
+  for (const fmt of redirectsObj.formats) {
+    if (typeof fmt !== 'string' || !ALLOWED_REDIRECT_FORMATS.includes(fmt)) {
+      throw new DeployError(
+        `Deploy plugin "${slug}" at "${sourcePath}" declared unknown redirect format "${String(fmt)}" (allowed: ${ALLOWED_REDIRECT_FORMATS.join(', ')}).`,
+        {
+          code: 'INVALID_PLUGIN_CONTRACT',
+          stage: 'resolve',
+          target,
+          plugin: slug,
+          path: sourcePath,
+        },
+      );
+    }
+    if (seen.has(fmt)) {
+      throw new DeployError(
+        `Deploy plugin "${slug}" at "${sourcePath}" declared duplicate redirect format "${fmt}" in "capabilities.redirects.formats".`,
+        {
+          code: 'INVALID_PLUGIN_CONTRACT',
+          stage: 'resolve',
+          target,
+          plugin: slug,
+          path: sourcePath,
+        },
+      );
+    }
+    seen.add(fmt);
+    validatedFormats.push(fmt);
+  }
+
+  if (!seen.has('html')) {
+    throw new DeployError(
+      `Deploy plugin "${slug}" at "${sourcePath}" must include "html" in "capabilities.redirects.formats".`,
+      {
+        code: 'INVALID_PLUGIN_CONTRACT',
+        stage: 'resolve',
+        target,
+        plugin: slug,
+        path: sourcePath,
+      },
+    );
+  }
+
+  const defaultFormat = redirectsObj.default;
+  if (typeof defaultFormat !== 'string' || !seen.has(defaultFormat)) {
+    throw new DeployError(
+      `Deploy plugin "${slug}" at "${sourcePath}" has invalid "capabilities.redirects.default" ("${String(defaultFormat)}"): must be included in "capabilities.redirects.formats".`,
+      {
+        code: 'INVALID_PLUGIN_CONTRACT',
+        stage: 'resolve',
+        target,
+        plugin: slug,
+        path: sourcePath,
+      },
+    );
+  }
+
+  return Object.freeze({
+    formats: Object.freeze(validatedFormats),
+    default: defaultFormat,
+  });
+}
+
+/**
+ * Return the frozen effective redirect capabilities for a validated adapter.
+ * Adapters omitting `capabilities.redirects` default to `{ formats: ['html'], default: 'html' }`.
+ *
+ * @param {{ capabilities?: { redirects?: { formats: readonly string[], default: string } } } | null | undefined} adapter
+ * @returns {Readonly<{ formats: readonly string[], default: string }>}
+ */
+export function getAdapterRedirectCapabilities(adapter) {
+  if (!adapter || typeof adapter !== 'object' || adapter.capabilities === undefined) {
+    return DEFAULT_REDIRECT_CAPABILITIES;
+  }
+  return validateAdapterCapabilities(adapter.capabilities, {
+    slug: 'adapter',
+    sourcePath: 'memory',
+  });
 }
 
 /**

@@ -328,14 +328,32 @@ test('DocumentStore enforces byte-preserving no-op, two-tab conflict races, rena
     assert.equal(existsSync(oldCorruptSrc), true, 'Intact source must NOT be unlinked when destination hash mismatches');
     assert.equal(readdirSync(path.join(dir, '.gutendocs', 'journal')).length, 0);
 
-    // 7. Sibling rename prunes old key from store.documents and validates explicit parents/cycles
+    // 7. Sibling rename requires confirmed snapshotDigest, prunes old key from store.documents, and validates explicit parents/cycles
     rmSync(partialDst, { force: true });
     recoveredStore.rescan();
     const keepDoc = recoveredStore.byKey.get('pages/keep-me');
+    const unconfirmedRename = await recoveredStore.save({
+      key: 'pages/keep-me',
+      newKey: 'pages/kept-renamed',
+      baseHash: keepDoc.baseHash,
+      metadata: { title: 'Kept Renamed', status: 'publish', order: 0 },
+      postContent: '<!-- wp:paragraph -->\n<p>Intact.</p>\n<!-- /wp:paragraph -->',
+    });
+    assert.equal(unconfirmedRename.status, 'conflict');
+    assert.equal(unconfirmedRename.code, 'IMPACT_STALE');
+    assert.ok(unconfirmedRename.report?.snapshotDigest);
+
+    const keepImpact = recoveredStore.impact({
+      oldKey: 'pages/keep-me',
+      proposedKey: 'pages/kept-renamed',
+      baseHash: keepDoc.baseHash,
+    });
+    assert.equal(keepImpact.status, 'ok');
     const renamedRes = await recoveredStore.save({
       key: 'pages/keep-me',
       newKey: 'pages/kept-renamed',
       baseHash: keepDoc.baseHash,
+      snapshotDigest: keepImpact.report.snapshotDigest,
       metadata: { title: 'Kept Renamed', status: 'publish', order: 0 },
       postContent: '<!-- wp:paragraph -->\n<p>Intact.</p>\n<!-- /wp:paragraph -->',
     });

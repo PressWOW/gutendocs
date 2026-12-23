@@ -449,6 +449,7 @@ test('live Playground subprocess integration: isolation, auto-login, admin clean
     assert.equal(reloadJson.baseHash, conflictJson.data.gutendocs.currentHash);
 
     // 15. Sibling rename on slug change (`getting-started/install` -> `getting-started/setup`)
+    //     requires confirmed impact snapshotDigest via POST /gutendocs/v1/impact/{id} + gutendocs_move
     const installStatusRes = await fetch(`${origin}/wp-json/gutendocs/v1/status/${expectedInstallId}`, {
       headers: {
         Cookie: formatCookieHeader(cookieJar),
@@ -457,7 +458,8 @@ test('live Playground subprocess integration: isolation, auto-login, admin clean
     });
     const installStatus = await installStatusRes.json();
 
-    const renameRes = await fetch(`${origin}/wp-json/wp/v2/pages/${expectedInstallId}`, {
+    // Unconfirmed rename (without gutendocs_move) must return 409 IMPACT_STALE with fresh report
+    const unconfirmedRenameRes = await fetch(`${origin}/wp-json/wp/v2/pages/${expectedInstallId}`, {
       method: 'POST',
       headers: {
         Cookie: formatCookieHeader(cookieJar),
@@ -471,13 +473,62 @@ test('live Playground subprocess integration: isolation, auto-login, admin clean
         title: 'Setup Guide',
       }),
     });
+    assert.equal(unconfirmedRenameRes.status, 409);
+    const staleJson = await unconfirmedRenameRes.json();
+    assert.equal(staleJson.data?.gutendocs?.code, 'IMPACT_STALE');
+    assert.ok(staleJson.data?.gutendocs?.report?.snapshotDigest);
+
+    const impactRes = await fetch(`${origin}/wp-json/gutendocs/v1/impact/${expectedInstallId}`, {
+      method: 'POST',
+      headers: {
+        Cookie: formatCookieHeader(cookieJar),
+        Origin: origin,
+        'Content-Type': 'application/json',
+        'X-WP-Nonce': restNonce,
+        'X-Gutendocs-Base-Hash': installStatus.currentHash,
+      },
+      body: JSON.stringify({
+        proposedKey: 'pages/getting-started/setup',
+        baseHash: installStatus.currentHash,
+      }),
+    });
+    assert.equal(impactRes.status, 200);
+    const impactJson = await impactRes.json();
+    assert.equal(impactJson.status, 'ok');
+    assert.equal(impactJson.report.oldRoute, '/getting-started/install/');
+    assert.equal(impactJson.report.proposedRoute, '/getting-started/setup/');
+
+    const renameRes = await fetch(`${origin}/wp-json/wp/v2/pages/${expectedInstallId}`, {
+      method: 'POST',
+      headers: {
+        Cookie: formatCookieHeader(cookieJar),
+        Origin: origin,
+        'Content-Type': 'application/json',
+        'X-WP-Nonce': restNonce,
+        'X-Gutendocs-Base-Hash': installStatus.currentHash,
+      },
+      body: JSON.stringify({
+        slug: 'setup',
+        title: 'Setup Guide',
+        gutendocs_move: {
+          proposedKey: 'pages/getting-started/setup',
+          snapshotDigest: impactJson.report.snapshotDigest,
+          keepOldUrlAsAlias: true,
+        },
+      }),
+    });
     assert.equal(renameRes.status, 200);
+    const renamedJson = await renameRes.json();
+    assert.equal(renamedJson.gutendocs?.key, 'pages/getting-started/setup');
+    assert.deepEqual(renamedJson.gutendocs?.aliases, ['/getting-started/install/']);
     assert.equal(existsSync(path.join(projectDir, 'docs', 'pages', 'getting-started', 'install.md')), false);
     assert.equal(existsSync(path.join(projectDir, 'docs', 'pages', 'getting-started', 'setup.md')), true);
-    assert.match(
-      readFileSync(path.join(projectDir, 'docs', 'pages', 'getting-started', 'setup.md'), 'utf8'),
-      /Setup Guide/,
+    const setupDiskContent = readFileSync(
+      path.join(projectDir, 'docs', 'pages', 'getting-started', 'setup.md'),
+      'utf8',
     );
+    assert.match(setupDiskContent, /Setup Guide/);
+    assert.match(setupDiskContent, /\/getting-started\/install\//);
 
     // 16. Create a new page via WP REST API -> writes a brand new Markdown file on disk
     const createRes = await fetch(`${origin}/wp-json/wp/v2/pages`, {

@@ -186,7 +186,6 @@ export function stripWordPressCoreNoise(document, playgroundOrigin) {
     if (node.tagName === 'script') {
       const id = (getAttr(node, 'id') ?? '').toLowerCase();
       const type = (getAttr(node, 'type') ?? '').toLowerCase();
-      const text = getTextContent(node);
 
       if (type === 'speculationrules') {
         toRemove.push(node);
@@ -196,12 +195,12 @@ export function stripWordPressCoreNoise(document, playgroundOrigin) {
         toRemove.push(node);
         return;
       }
-      if (
-        !hasAttr(node, 'src') &&
-        (text.includes('wpEmojiSettingsSupports') || text.includes('wp-emoji-loader'))
-      ) {
-        toRemove.push(node);
-        return;
+      if (!hasAttr(node, 'src')) {
+        const text = getTextContent(node);
+        if (text.includes('wpEmojiSettingsSupports') || text.includes('wp-emoji-loader')) {
+          toRemove.push(node);
+          return;
+        }
       }
     }
 
@@ -362,12 +361,43 @@ export function scanCssReferences(cssText) {
  */
 function parseSrcset(srcset) {
   const candidates = [];
-  for (const part of String(srcset || '').split(',')) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const match = trimmed.match(/^(\S+)(?:\s+(.+))?$/);
-    if (match) {
-      candidates.push({ url: match[1], descriptor: match[2]?.trim() ?? '' });
+  const text = String(srcset || '');
+  let i = 0;
+  const len = text.length;
+
+  while (i < len) {
+    while (i < len && (text[i] === ',' || /\s/.test(text[i]))) i += 1;
+    if (i >= len) break;
+
+    const urlStart = i;
+    while (i < len && !/\s/.test(text[i])) i += 1;
+    let urlEnd = i;
+
+    if (text[urlEnd - 1] === ',') {
+      while (urlEnd > urlStart && text[urlEnd - 1] === ',') {
+        urlEnd -= 1;
+      }
+      if (urlEnd > urlStart) {
+        candidates.push({ url: text.slice(urlStart, urlEnd), descriptor: '' });
+      }
+      continue;
+    }
+
+    const url = text.slice(urlStart, urlEnd);
+    const descStart = i;
+    let parenDepth = 0;
+    while (i < len) {
+      const ch = text[i];
+      if (ch === '(') parenDepth += 1;
+      else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+      else if (ch === ',' && parenDepth === 0) break;
+      i += 1;
+    }
+    const descriptor = text.slice(descStart, i).trim();
+    if (i < len && text[i] === ',') i += 1;
+
+    if (url) {
+      candidates.push({ url, descriptor });
     }
   }
   return candidates;
@@ -384,6 +414,7 @@ export class AssetPipeline {
    *   playgroundOrigin: string,
    *   documents: Array<object>,
    *   allDocuments?: Array<object>,
+   *   aliasRoutes?: Map<string, any>|Record<string, any>|null,
    *   imageProcessor: import('./images.js').ResponsiveImageProcessor,
    *   fetchImpl?: typeof fetch,
    * }} options
@@ -394,6 +425,7 @@ export class AssetPipeline {
     playgroundOrigin,
     documents,
     allDocuments = documents,
+    aliasRoutes = null,
     imageProcessor,
     fetchImpl = globalThis.fetch,
   }) {
@@ -424,6 +456,32 @@ export class AssetPipeline {
       if (!this.docByRelPath.has(doc.relPath)) {
         this.excludedDraftByRelPath.set(doc.relPath, doc);
         this.excludedDraftByRoute.set(normalizeRoute(doc.route), doc);
+      }
+    }
+
+    /** @type {Map<string, string>} normalized published alias route -> canonical target route */
+    this.aliasRoutes = new Map();
+    if (aliasRoutes instanceof Map) {
+      for (const [aliasRoute, target] of aliasRoutes.entries()) {
+        if (target && typeof target === 'object' && target.ownerStatus && target.ownerStatus !== 'publish') {
+          continue;
+        }
+        const normAlias = normalizeRoute(aliasRoute);
+        const targetRoute = typeof target === 'string' ? target : target?.to;
+        if (typeof targetRoute === 'string' && targetRoute.length > 0) {
+          this.aliasRoutes.set(normAlias, normalizeRoute(targetRoute));
+        }
+      }
+    } else if (aliasRoutes && typeof aliasRoutes === 'object') {
+      for (const [aliasRoute, target] of Object.entries(aliasRoutes)) {
+        if (target && typeof target === 'object' && target.ownerStatus && target.ownerStatus !== 'publish') {
+          continue;
+        }
+        const normAlias = normalizeRoute(aliasRoute);
+        const targetRoute = typeof target === 'string' ? target : target?.to;
+        if (typeof targetRoute === 'string' && targetRoute.length > 0) {
+          this.aliasRoutes.set(normAlias, normalizeRoute(targetRoute));
+        }
       }
     }
 
@@ -790,10 +848,6 @@ export class AssetPipeline {
     const isCss = context.forceCss || ext === '.css';
     const memoKey = `${loaded.cacheKey}:${isCss ? 'css' : 'bin'}`;
 
-    if (this.assetCache.has(memoKey)) {
-      return this.assetCache.get(memoKey);
-    }
-
     const activeStack = context.activeStack ?? new Set();
     if (activeStack.has(memoKey)) {
       throw new BuildError(
@@ -804,6 +858,10 @@ export class AssetPipeline {
           target: rawUrl,
         },
       );
+    }
+
+    if (this.assetCache.has(memoKey)) {
+      return this.assetCache.get(memoKey);
     }
 
     const task = (async () => {
@@ -832,6 +890,9 @@ export class AssetPipeline {
     })();
 
     this.assetCache.set(memoKey, task);
+    task.catch(() => {
+      this.assetCache.delete(memoKey);
+    });
     return task;
   }
 
@@ -987,6 +1048,10 @@ export class AssetPipeline {
         return relativePageHref(fromOutputRelPath, targetDoc.route, hash);
       }
 
+      if (this.aliasRoutes.has(normRoute)) {
+        return relativePageHref(fromOutputRelPath, normRoute, hash);
+      }
+
       if (this.excludedDraftByRoute.has(normRoute)) {
         const draftDoc = this.excludedDraftByRoute.get(normRoute);
         throw new BuildError(
@@ -1094,6 +1159,10 @@ export class AssetPipeline {
     const routeTargetDoc = this.docByRoute.get(normResolvedRoute);
     if (routeTargetDoc) {
       return relativePageHref(fromOutputRelPath, routeTargetDoc.route, hash);
+    }
+
+    if (this.aliasRoutes.has(normResolvedRoute)) {
+      return relativePageHref(fromOutputRelPath, normResolvedRoute, hash);
     }
 
     if (this.excludedDraftByRoute.has(normResolvedRoute)) {
@@ -1319,30 +1388,26 @@ export class AssetPipeline {
    */
   validateFinalPage(document, serializedHtml, { doc }) {
     const sourceFile = doc.relPath;
+    const attrNames = ['href', 'src', 'action', 'poster', 'data'];
 
-    // 1. Check for wp-admin chrome (admin bar, admin body classes)
-    const adminBars = findElements(
-      document,
-      (n) =>
-        getAttr(n, 'id') === 'wpadminbar' ||
-        (n.tagName === 'body' && (getAttr(n, 'class') ?? '').split(/\s+/).includes('admin-bar')),
-    );
-    if (adminBars.length > 0) {
-      throw new BuildError(
-        `WordPress admin chrome detected in rendered output for "${sourceFile}".`,
-        {
-          stage: 'validate',
-          path: sourceFile,
-          target: '#wpadminbar',
-          hint: 'Ensure build requests are strictly anonymous with no logged-in WordPress session.',
-        },
-      );
-    }
-
-    // 2. Validate every URL-bearing attribute in the final DOM
+    // Single pass: reject wp-admin chrome and validate every URL-bearing attribute in the final DOM
     walkElements(document, (node) => {
+      if (
+        getAttr(node, 'id') === 'wpadminbar' ||
+        (node.tagName === 'body' && (getAttr(node, 'class') ?? '').split(/\s+/).includes('admin-bar'))
+      ) {
+        throw new BuildError(
+          `WordPress admin chrome detected in rendered output for "${sourceFile}".`,
+          {
+            stage: 'validate',
+            path: sourceFile,
+            target: '#wpadminbar',
+            hint: 'Ensure build requests are strictly anonymous with no logged-in WordPress session.',
+          },
+        );
+      }
+
       const tag = node.tagName;
-      const attrNames = ['href', 'src', 'action', 'poster', 'data'];
 
       for (const attrName of attrNames) {
         const val = getAttr(node, attrName);

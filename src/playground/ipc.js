@@ -14,7 +14,7 @@ import path from 'node:path';
 
 export const IPC_PROTOCOL_VERSION = 1;
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
-const ALLOWED_OPERATIONS = new Set(['ping', 'check', 'save', 'delete', 'result', 'media']);
+const ALLOWED_OPERATIONS = new Set(['ping', 'check', 'impact', 'save', 'delete', 'result', 'media']);
 const MAX_JSON_BYTES = 4 * 1024 * 1024; // 4 MiB for text/doc requests
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024; // 20 MiB for base64 media staging
 const MAX_OUTCOME_CACHE = 2000;
@@ -22,8 +22,17 @@ const MAX_OUTCOME_CACHE = 2000;
 function writeAtomicJson(targetPath, payload) {
   const dir = path.dirname(targetPath);
   const tmpPath = path.join(dir, `.tmp-${process.pid}-${randomBytes(6).toString('hex')}.json`);
-  writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmpPath, targetPath);
+  try {
+    writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // ignore temp cleanup errors
+    }
+    throw err;
+  }
 }
 
 /**
@@ -233,40 +242,54 @@ export class FileIpcServer {
       return;
     }
 
+    // If an identical requestId is already in flight, wait for it and replay its outcome
+    const existingInFlight = this.inFlightByRequestId.get(replyId);
+    if (existingInFlight) {
+      await existingInFlight.catch(() => undefined);
+      if (this.outcomes.has(replyId)) {
+        this._publishReply(replyId, this.outcomes.get(replyId));
+        return;
+      }
+    }
+
     let resolveInFlight;
     const inFlightDone = new Promise((resolve) => {
       resolveInFlight = resolve;
     });
     this.inFlightByRequestId.set(replyId, inFlightDone);
 
-    let result;
+    let reply;
     try {
-      result = await this.handler(envelope);
-    } catch (err) {
-      result = {
-        status: 'error',
-        currentHash: null,
-        message: err?.message ?? 'Internal IPC handler error.',
+      let result;
+      try {
+        result = await this.handler(envelope);
+      } catch (err) {
+        result = {
+          status: 'error',
+          currentHash: null,
+          message: err?.message ?? 'Internal IPC handler error.',
+        };
+      }
+
+      reply = {
+        version: IPC_PROTOCOL_VERSION,
+        requestId: replyId,
+        status: result?.status ?? 'error',
+        currentHash: result?.currentHash ?? null,
+        ...result,
       };
-    }
 
-    const reply = {
-      version: IPC_PROTOCOL_VERSION,
-      requestId: replyId,
-      status: result?.status ?? 'error',
-      currentHash: result?.currentHash ?? null,
-      ...result,
-    };
-
-    // Cache outcomes by requestId (bounded FIFO) so retries and result queries stay exact without unbounded memory growth
-    this.outcomes.set(replyId, reply);
-    while (this.outcomes.size > MAX_OUTCOME_CACHE) {
-      const oldestKey = this.outcomes.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.outcomes.delete(oldestKey);
+      // Cache outcomes by requestId (bounded FIFO) so retries and result queries stay exact without unbounded memory growth
+      this.outcomes.set(replyId, reply);
+      while (this.outcomes.size > MAX_OUTCOME_CACHE) {
+        const oldestKey = this.outcomes.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.outcomes.delete(oldestKey);
+      }
+    } finally {
+      this.inFlightByRequestId.delete(replyId);
+      resolveInFlight();
     }
-    this.inFlightByRequestId.delete(replyId);
-    resolveInFlight();
     this._publishReply(replyId, reply);
   }
 

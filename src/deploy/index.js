@@ -25,9 +25,23 @@ import {
   redactSecrets,
 } from './redact.js';
 import {
+  ALL_NATIVE_REDIRECT_FILES,
+  ALLOWED_REDIRECT_FORMATS,
+  ALLOWED_TARGET_REDIRECTS,
+  NATIVE_REDIRECT_FILE_BY_FORMAT,
+  generateHtaccess,
+  generateRedirectsFile,
+  normalizeDeploySiteUrl,
+  resolveTargetRedirectFormat,
+  stageNativeRedirectSnapshot,
+  validateRedirectExclusions,
+} from './redirects.js';
+import {
   BUILTIN_ADAPTERS,
   BUILTIN_ADAPTER_NAMES,
+  DEFAULT_REDIRECT_CAPABILITIES,
   assertValidAdapterContract,
+  getAdapterRedirectCapabilities,
   loadAdapter,
 } from './registry.js';
 import { assertValidSlug, isSameOrInside, resolveCanonicalPath } from './safety.js';
@@ -41,7 +55,6 @@ const DEFAULT_PROJECT_PATHS = Object.freeze({
 });
 
 const ALLOWED_TARGET_KEYS = new Set(['plugin', 'options', 'redirects']);
-const ALLOWED_REDIRECT_FORMATS = new Set(['auto', 'html', 'htaccess', '_redirects']);
 
 /**
  * Recursively freeze a plain value clone so adapters cannot mutate caller data.
@@ -266,20 +279,24 @@ export async function resolveDeployTarget({
     }
   }
 
-  let redirects = /** @type {'auto' | 'html' | 'htaccess' | '_redirects'} */ ('auto');
-  if (targetObj.redirects !== undefined) {
-    if (typeof targetObj.redirects !== 'string' || !ALLOWED_REDIRECT_FORMATS.has(targetObj.redirects)) {
-      throw new DeployError(
-        `Invalid "redirects" value (${JSON.stringify(targetObj.redirects)}) on deploy target "${targetName}" (allowed: auto, html, htaccess, _redirects).`,
-        {
-          code: 'INVALID_TARGET',
-          stage: 'config',
-          target: targetName,
-          extraSecrets,
-        },
-      );
-    }
-    redirects = /** @type {'auto' | 'html' | 'htaccess' | '_redirects'} */ (targetObj.redirects);
+  const siteUrl = normalizeDeploySiteUrl(config.siteUrl, {
+    target: targetName,
+    stage: 'config',
+  });
+
+  if (
+    targetObj.redirects !== undefined &&
+    (typeof targetObj.redirects !== 'string' || !ALLOWED_TARGET_REDIRECTS.includes(targetObj.redirects))
+  ) {
+    throw new DeployError(
+      `Invalid "redirects" value (${JSON.stringify(targetObj.redirects)}) on deploy target "${targetName}" (allowed: ${ALLOWED_TARGET_REDIRECTS.join(', ')}).`,
+      {
+        code: 'INVALID_TARGET',
+        stage: 'config',
+        target: targetName,
+        extraSecrets,
+      },
+    );
   }
 
   const pluginSlug = assertValidSlug(targetObj.plugin, `plugin for target "${targetName}"`, 'config');
@@ -337,6 +354,16 @@ export async function resolveDeployTarget({
     target: targetName,
   });
 
+  // Validate target redirects mode against adapter capabilities BEFORE building
+  const redirectsMode = targetObj.redirects === undefined ? 'auto' : targetObj.redirects;
+  const redirectCapabilities = getAdapterRedirectCapabilities(loaded.adapter);
+  const resolvedRedirectFormat = resolveTargetRedirectFormat({
+    targetRedirects: redirectsMode,
+    capabilities: redirectCapabilities,
+    target: targetName,
+    plugin: pluginSlug,
+  });
+
   // Run adapter.validate(options) BEFORE any build executes
   const validationOptions = deepFreezeClone({ ...rawOptions });
   try {
@@ -381,12 +408,16 @@ export async function resolveDeployTarget({
   return {
     target: targetName,
     plugin: pluginSlug,
-    redirects,
+    redirects: /** @type {'auto' | 'html' | 'htaccess' | '_redirects'} */ (redirectsMode),
     builtin: loaded.builtin,
     sourcePath: loaded.sourcePath,
     adapter: loaded.adapter,
     options: rawOptions,
     excludePatterns,
+    redirectsMode: /** @type {'auto' | 'html' | 'htaccess' | '_redirects'} */ (redirectsMode),
+    resolvedRedirectFormat,
+    redirectCapabilities,
+    siteUrl,
     destinationKey,
     projectRoot: canonicalProjectRoot,
     paths: resolvedPaths,
@@ -617,167 +648,297 @@ export async function deploy(params) {
     }
   }
 
-  // 3. Verify build manifest against resolved paths.output
+  // 3. Verify build manifest against resolved paths.output (including redirects & siteUrl)
   const snapshot = await verifyBuildManifest({
     projectRoot: resolved.projectRoot,
     outputDir: resolved.paths.output,
     manifestPath,
     target: resolved.target,
     signal,
+    siteUrl: resolved.siteUrl,
   });
 
-  // 4. Filter optional options.exclude project-style globs relative to output
-  const { included, excluded } = filterExcludedFiles(snapshot.files, resolved.excludePatterns);
-  const filteredFiles = Object.freeze(included);
+  // 3.5 Prepare target-specific native redirect rules staging & validate exclusions
+  const desiredNativeFile =
+    resolved.resolvedRedirectFormat !== 'html' && snapshot.redirects.length > 0
+      ? NATIVE_REDIRECT_FILE_BY_FORMAT[resolved.resolvedRedirectFormat]
+      : null;
 
-  // 5. Compute deployment plan & validated deletion list
-  const plan = planDeploy({
-    files: filteredFiles,
-    priorState: priorStateLookup.state,
-    deleteFlag: Boolean(deleteFlag),
+  const priorManagedRedirectFiles =
+    priorStateLookup.matched && priorStateLookup.state
+      ? [...priorStateLookup.state.managedRedirectFiles]
+      : [];
+  const staleManagedRedirectFiles = priorManagedRedirectFiles.filter(
+    (p) => p !== desiredNativeFile,
+  );
+
+  validateRedirectExclusions({
+    redirects: snapshot.redirects,
+    nativeRulesPath: desiredNativeFile,
     excludePatterns: resolved.excludePatterns,
+    priorManagedRedirectFiles,
     target: resolved.target,
     plugin: resolved.plugin,
-    destinationKey: resolved.destinationKey,
-    stateReason: priorStateLookup.reason,
   });
 
-  // 6. Execute adapter with frozen contract inputs + redacted logger
-  const adapterOptions = deepFreezeClone({
-    ...resolved.options,
-    delete: Boolean(deleteFlag),
-  });
+  // 4. Filter optional options.exclude before staging so excluded files are never copied into tempDir
+  const { included: includedBaseFiles, excluded } = filterExcludedFiles(
+    snapshot.files,
+    resolved.excludePatterns,
+  );
 
-  if (signal.aborted) {
-    throw new DeployError('Deployment aborted before invoking adapter.', {
-      code: 'DEPLOY_ABORTED',
-      stage: 'deploy',
+  let stagedSnapshot = null;
+  if (desiredNativeFile !== null) {
+    const rulesContent =
+      resolved.resolvedRedirectFormat === 'htaccess'
+        ? generateHtaccess(snapshot.redirects, resolved.siteUrl)
+        : generateRedirectsFile(snapshot.redirects, resolved.siteUrl);
+
+    stagedSnapshot = await stageNativeRedirectSnapshot({
+      snapshotRoot: snapshot.root,
+      snapshotFiles: includedBaseFiles,
+      nativeRulesPath: desiredNativeFile,
+      content: rulesContent,
       target: resolved.target,
       plugin: resolved.plugin,
-      extraSecrets,
     });
   }
 
-  let adapterResult;
   try {
-    const adapterContext = resolved.builtin
-      ? {
-          root: snapshot.root,
-          files: filteredFiles,
-          options: adapterOptions,
-          dryRun: Boolean(dryRun),
-          signal,
-          log,
-          deletePaths: plan.deletePaths,
-          previousFiles: priorStateLookup.state ? priorStateLookup.state.files : null,
-          plan,
-          target: resolved.target,
-          projectRoot: resolved.projectRoot,
-          projectPaths: resolved.paths,
-          env,
-        }
-      : {
-          root: snapshot.root,
-          files: filteredFiles,
-          options: adapterOptions,
-          dryRun: Boolean(dryRun),
-          signal,
-          log,
-        };
-    adapterResult = await resolved.adapter.deploy(adapterContext);
-  } catch (err) {
-    throw toDeployError(err, {
-      code: signal.aborted ? 'DEPLOY_ABORTED' : 'DEPLOY_FAILED',
-      stage: 'deploy',
-      target: resolved.target,
-      plugin: resolved.plugin,
-      extraSecrets,
-    });
-  }
+    const effectiveRoot = stagedSnapshot ? stagedSnapshot.root : snapshot.root;
+    const filteredFiles = stagedSnapshot ? stagedSnapshot.files : Object.freeze(includedBaseFiles);
 
-  // If adapter returned cleanly while signal was aborted, still treat as aborted & never update state
-  if (signal.aborted) {
-    const partial = Array.isArray(adapterResult?.affectedFiles) ? adapterResult.affectedFiles : [];
-    throw new DeployError('Deployment aborted before completion.', {
-      code: 'DEPLOY_ABORTED',
-      stage: 'deploy',
-      target: resolved.target,
-      plugin: resolved.plugin,
-      affectedFiles: partial,
-      extraSecrets,
-    });
-  }
-
-  // 7. Update deployment state ONLY after complete non-dry-run success.
-  // For additive deploys (!deleteFlag), preserve prior tracked non-excluded files still
-  // present on destination so a subsequent `--delete` can still clean them up.
-  let stateUpdated = false;
-  if (!dryRun) {
-    let nextStateFiles = [...filteredFiles];
-    if (!deleteFlag && priorStateLookup.matched && priorStateLookup.state) {
-      const currentPaths = new Set(filteredFiles.map((f) => f.path));
-      const isExcluded = compileExcludeMatcher(resolved.excludePatterns);
-      for (const priorFile of priorStateLookup.state.files) {
-        if (!currentPaths.has(priorFile.path) && !isExcluded(priorFile.path)) {
-          nextStateFiles.push(priorFile);
-        }
-      }
-      nextStateFiles.sort((a, b) => comparePosixPaths(a.path, b.path));
-    }
-
-    await writeDeployState({
-      projectRoot: resolved.projectRoot,
+    // 5. Compute deployment plan & validated deletion list
+    const plan = planDeploy({
+      files: filteredFiles,
+      priorState: priorStateLookup.state,
+      deleteFlag: Boolean(deleteFlag),
+      excludePatterns: resolved.excludePatterns,
       target: resolved.target,
       plugin: resolved.plugin,
       destinationKey: resolved.destinationKey,
-      files: nextStateFiles,
-      stateDir,
+      stateReason: priorStateLookup.reason,
     });
-    stateUpdated = true;
-  }
 
-  return {
-    target: resolved.target,
-    plugin: resolved.plugin,
-    destinationKey: resolved.destinationKey,
-    dryRun: Boolean(dryRun),
-    skipBuild: Boolean(skipBuild),
-    buildExecuted,
-    stateUpdated,
-    root: snapshot.root,
-    fileCount: filteredFiles.length,
-    excludedCount: excluded.length,
-    plan,
-    result: adapterResult ?? {
+    // 5.5 Prepare native redirect rules ownership/stale preflight guard
+    const priorFileMap = new Map(
+      (priorStateLookup.matched && priorStateLookup.state ? priorStateLookup.state.files : []).map(
+        (f) => [f.path, f],
+      ),
+    );
+    const priorManagedSet = new Set(priorManagedRedirectFiles);
+
+    const writePaths =
+      desiredNativeFile !== null
+        ? [
+            Object.freeze({
+              path: desiredNativeFile,
+              priorManagedSha256: priorManagedSet.has(desiredNativeFile)
+                ? (priorFileMap.get(desiredNativeFile)?.sha256 ?? null)
+                : null,
+            }),
+          ]
+        : [];
+    const stalePaths = staleManagedRedirectFiles.map((stalePath) =>
+      Object.freeze({
+        path: stalePath,
+        priorManagedSha256: priorFileMap.get(stalePath)?.sha256 ?? null,
+      }),
+    );
+
+    // Custom third-party adapters keep v1 context untouched; fail closed on stale managed native rules
+    // when --delete is not explicitly requested.
+    if (!resolved.builtin && stalePaths.length > 0 && !deleteFlag) {
+      const staleList = stalePaths.map((s) => s.path).join(', ');
+      throw new DeployError(
+        `Stale managed native redirect rules (${staleList}) would remain on target "${resolved.target}".`,
+        {
+          code: 'STALE_NATIVE_REDIRECTS',
+          stage: 'plan',
+          target: resolved.target,
+          plugin: resolved.plugin,
+          path: stalePaths[0].path,
+          hint: `Re-run with \`--delete\` if plugin "${resolved.plugin}" supports managed cleanup, or delete ${staleList} manually on the destination.`,
+          extraSecrets,
+        },
+      );
+    }
+
+    const redirectRulesGuard = Object.freeze({
+      writePaths: Object.freeze(writePaths),
+      stalePaths: Object.freeze(stalePaths),
+      deleteFlag: Boolean(deleteFlag),
+    });
+
+    // 6. Execute adapter with frozen contract inputs + redacted logger
+    const adapterOptions = deepFreezeClone({
+      ...resolved.options,
+      delete: Boolean(deleteFlag),
+    });
+
+    if (signal.aborted) {
+      throw new DeployError('Deployment aborted before invoking adapter.', {
+        code: 'DEPLOY_ABORTED',
+        stage: 'deploy',
+        target: resolved.target,
+        plugin: resolved.plugin,
+        extraSecrets,
+      });
+    }
+
+    let adapterResult;
+    try {
+      const adapterContext = resolved.builtin
+        ? {
+            root: effectiveRoot,
+            files: filteredFiles,
+            options: adapterOptions,
+            dryRun: Boolean(dryRun),
+            signal,
+            log,
+            deletePaths: plan.deletePaths,
+            previousFiles: priorStateLookup.state ? priorStateLookup.state.files : null,
+            plan,
+            target: resolved.target,
+            projectRoot: resolved.projectRoot,
+            projectPaths: resolved.paths,
+            env,
+            redirectRulesGuard,
+          }
+        : {
+            root: effectiveRoot,
+            files: filteredFiles,
+            options: adapterOptions,
+            dryRun: Boolean(dryRun),
+            signal,
+            log,
+          };
+      adapterResult = await resolved.adapter.deploy(adapterContext);
+    } catch (err) {
+      throw toDeployError(err, {
+        code: signal.aborted ? 'DEPLOY_ABORTED' : 'DEPLOY_FAILED',
+        stage: 'deploy',
+        target: resolved.target,
+        plugin: resolved.plugin,
+        extraSecrets,
+      });
+    }
+
+    // If adapter returned cleanly while signal was aborted, still treat as aborted & never update state
+    if (signal.aborted) {
+      const partial = Array.isArray(adapterResult?.affectedFiles) ? adapterResult.affectedFiles : [];
+      throw new DeployError('Deployment aborted before completion.', {
+        code: 'DEPLOY_ABORTED',
+        stage: 'deploy',
+        target: resolved.target,
+        plugin: resolved.plugin,
+        affectedFiles: partial,
+        extraSecrets,
+      });
+    }
+
+    // 7. Update deployment state ONLY after complete non-dry-run success.
+    // For additive deploys (!deleteFlag), preserve prior tracked non-excluded files still
+    // present on destination so a subsequent `--delete` can still clean them up,
+    // while retiring any stale managed redirect files confirmed absent.
+    let stateUpdated = false;
+    if (!dryRun) {
+      const absentStaleSet = new Set(
+        Array.isArray(adapterResult?.absentStaleRedirectFiles)
+          ? adapterResult.absentStaleRedirectFiles
+          : [],
+      );
+      let nextStateFiles = [...filteredFiles];
+      if (!deleteFlag && priorStateLookup.matched && priorStateLookup.state) {
+        const currentPaths = new Set(filteredFiles.map((f) => f.path));
+        const isExcluded = compileExcludeMatcher(resolved.excludePatterns);
+        for (const priorFile of priorStateLookup.state.files) {
+          if (
+            !currentPaths.has(priorFile.path) &&
+            !isExcluded(priorFile.path) &&
+            !absentStaleSet.has(priorFile.path)
+          ) {
+            nextStateFiles.push(priorFile);
+          }
+        }
+        nextStateFiles.sort((a, b) => comparePosixPaths(a.path, b.path));
+      }
+
+      const nextManagedRedirectFiles = desiredNativeFile ? [desiredNativeFile] : [];
+
+      await writeDeployState({
+        projectRoot: resolved.projectRoot,
+        target: resolved.target,
+        plugin: resolved.plugin,
+        destinationKey: resolved.destinationKey,
+        files: nextStateFiles,
+        managedRedirectFiles: nextManagedRedirectFiles,
+        stateDir,
+      });
+      stateUpdated = true;
+    }
+
+    return {
+      target: resolved.target,
+      plugin: resolved.plugin,
+      destinationKey: resolved.destinationKey,
+      redirectFormat: resolved.resolvedRedirectFormat,
+      nativeRedirectFile: desiredNativeFile,
       dryRun: Boolean(dryRun),
-      added: [...plan.add],
-      updated: [...plan.update],
-      deleted: [...plan.deletePaths],
-      unchanged: [...plan.unchanged],
-      affectedFiles: [],
-    },
-  };
+      skipBuild: Boolean(skipBuild),
+      buildExecuted,
+      stateUpdated,
+      root: snapshot.root,
+      fileCount: filteredFiles.length,
+      excludedCount: excluded.length,
+      plan,
+      result: adapterResult ?? {
+        dryRun: Boolean(dryRun),
+        added: [...plan.add],
+        updated: [...plan.update],
+        deleted: [...plan.deletePaths],
+        unchanged: [...plan.unchanged],
+        affectedFiles: [],
+      },
+    };
+  } finally {
+    if (stagedSnapshot) {
+      await stagedSnapshot.cleanup();
+    }
+  }
 }
 
 export {
+  ALL_NATIVE_REDIRECT_FILES,
+  ALLOWED_REDIRECT_FORMATS,
+  ALLOWED_TARGET_REDIRECTS,
   BUILD_MANIFEST_RELATIVE_PATH,
   BUILTIN_ADAPTERS,
   BUILTIN_ADAPTER_NAMES,
+  DEFAULT_REDIRECT_CAPABILITIES,
   DEPLOY_STATE_RELATIVE_DIR,
   DeployError,
+  NATIVE_REDIRECT_FILE_BY_FORMAT,
   assertValidAdapterContract,
   collectEnvSecrets,
   compileExcludeMatcher,
   createBuildManifest,
   createRedactedLogger,
   filterExcludedFiles,
+  generateHtaccess,
+  generateRedirectsFile,
+  getAdapterRedirectCapabilities,
   getDeployStatePath,
   hashFileSha256,
   loadAdapter,
+  normalizeDeploySiteUrl,
   readDeployState,
   redactSecrets,
+  resolveTargetRedirectFormat,
+  stageNativeRedirectSnapshot,
   toDeployError,
   validateExcludePatterns,
+  validateRedirectExclusions,
   verifyBuildManifest,
   writeDeployState,
 };

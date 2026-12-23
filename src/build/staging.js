@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
 } from 'node:fs';
@@ -70,6 +71,16 @@ export function findForbiddenArtifactReason(relPosix, basename = path.posix.base
  * @returns {{ fileCount: number, files: string[] }}
  */
 export function validateStagingTree(stagingDir) {
+  const rootStat = lstatSync(stagingDir, { throwIfNoEntry: false });
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new BuildError(
+      `Staging directory "${stagingDir}" must be a real directory (not a symbolic link or missing path).`,
+      {
+        stage: 'validate',
+        path: stagingDir,
+      },
+    );
+  }
   const files = [];
 
   function walk(currentDir, prefix = '') {
@@ -136,7 +147,7 @@ export function createStagingDirectory(outputDir) {
     parentDir,
     `.gutendocs-staging-${process.pid}-${randomBytes(6).toString('hex')}`,
   );
-  mkdirSync(stagingDir, { recursive: true, mode: 0o755 });
+  mkdirSync(stagingDir, { recursive: false, mode: 0o755 });
   return stagingDir;
 }
 
@@ -151,6 +162,8 @@ export function createStagingDirectory(outputDir) {
  *   stagingDir: string,
  *   wordpressVersion: string,
  *   preview: boolean,
+ *   redirects?: Array<{ from: string, to: string, status: number }>,
+ *   redirectSiteUrl?: string|null,
  *   beforeSwapHook?: () => void|Promise<void>,
  *   afterSwapHook?: () => void|Promise<void>,
  * }} options
@@ -161,11 +174,36 @@ export async function atomicSwapWithManifest({
   stagingDir,
   wordpressVersion,
   preview,
+  redirects = [],
+  redirectSiteUrl = null,
   beforeSwapHook = null,
   afterSwapHook = null,
 }) {
   const parentDir = path.dirname(outputDir);
   mkdirSync(parentDir, { recursive: true });
+
+  const realProjectRoot = realpathSync(projectRoot);
+  const realParentDir = realpathSync(parentDir);
+  const relParent = path.relative(realProjectRoot, realParentDir);
+  if (relParent.startsWith('..') || path.isAbsolute(relParent)) {
+    throw new BuildError(
+      `Output parent directory "${parentDir}" resolves outside project root "${projectRoot}".`,
+      {
+        stage: 'output',
+        path: outputDir,
+        hint: 'Ensure paths.output stays strictly inside the project root without symlink escapes.',
+      },
+    );
+  }
+  if (path.resolve(realParentDir, path.basename(outputDir)) === realProjectRoot) {
+    throw new BuildError(
+      `Configured output path "${outputDir}" must not equal the project root.`,
+      {
+        stage: 'output',
+        path: outputDir,
+      },
+    );
+  }
 
   const backupDir = path.join(
     parentDir,
@@ -219,6 +257,8 @@ export async function atomicSwapWithManifest({
       outputDir,
       wordpressVersion,
       preview: Boolean(preview),
+      redirects,
+      redirectSiteUrl,
     });
   } catch (err) {
     // Roll back safely: move failed new output aside BEFORE restoring backup, then remove failed copy

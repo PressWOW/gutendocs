@@ -1,3 +1,4 @@
+import { resolveHeadingIds, slugifyHeading } from '../content/headings.js';
 import {
   escapeAttr,
   escapeHtml,
@@ -10,23 +11,9 @@ import {
 } from './html-utils.js';
 import { isNestedContentArticle } from './slots.js';
 
-const TOC_HEADING_TAGS = new Set(['h2', 'h3', 'h4']);
+export { slugifyHeading };
 
-/**
- * Turn heading text into a clean ASCII anchor slug.
- *
- * @param {string} text
- * @returns {string}
- */
-export function slugifyHeading(text) {
-  const normalized = String(text ?? '')
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return normalized || 'section';
-}
+const TOC_HEADING_TAGS = new Set(['h2', 'h3', 'h4']);
 
 /**
  * Locate the primary article prose container for heading extraction.
@@ -35,16 +22,34 @@ export function slugifyHeading(text) {
  * @returns {any|null}
  */
 export function findArticleContentRoot(document) {
-  return (
-    findElements(
-      document,
-      (n) => hasClass(n, 'gd-prose') || hasClass(n, 'wp-block-post-content') || hasClass(n, 'entry-content'),
-    )[0] ??
-    findElements(document, (n) => n.tagName === 'article' && hasClass(n, 'gd-article'))[0] ??
-    findElements(document, (n) => n.tagName === 'article' && !isNestedContentArticle(n))[0] ??
-    findElements(document, (n) => n.tagName === 'main')[0] ??
-    null
-  );
+  let tier2 = null;
+  let tier3 = null;
+  let tier4 = null;
+
+  function visit(node) {
+    if (!node || typeof node !== 'object') return null;
+    if (typeof node.tagName === 'string') {
+      if (hasClass(node, 'gd-prose') || hasClass(node, 'wp-block-post-content') || hasClass(node, 'entry-content')) {
+        return node;
+      }
+      if (!tier2 && node.tagName === 'article' && hasClass(node, 'gd-article')) {
+        tier2 = node;
+      } else if (!tier3 && node.tagName === 'article' && !isNestedContentArticle(node)) {
+        tier3 = node;
+      } else if (!tier4 && node.tagName === 'main') {
+        tier4 = node;
+      }
+    }
+    if (Array.isArray(node.childNodes)) {
+      for (const child of node.childNodes) {
+        const hit = visit(child);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  return visit(document) ?? tier2 ?? tier3 ?? tier4 ?? null;
 }
 
 /**
@@ -82,7 +87,8 @@ export function extractTocAndStampHeadings(document) {
 
   const headingSet = new Set(headingRecords.map((r) => r.node));
 
-  // Reserve all existing non-heading IDs across the whole document so headings never collide
+  // Reserve all existing non-heading IDs and <a name> anchors across the document
+  // so stamped heading IDs stay aligned with src/content/headings.js and collectRenderedAnchors.
   const usedIds = new Set();
   walkElements(document, (node) => {
     if (headingSet.has(node)) return;
@@ -90,36 +96,19 @@ export function extractTocAndStampHeadings(document) {
     if (id && id.trim().length > 0) {
       usedIds.add(id.trim());
     }
+    if (node.tagName === 'a') {
+      const name = getAttr(node, 'name');
+      if (name && name.trim().length > 0) {
+        usedIds.add(name.trim());
+      }
+    }
   });
 
-  function allocateUniqueId(base) {
-    const cleanBase = base.trim() || 'section';
-    if (!usedIds.has(cleanBase)) {
-      usedIds.add(cleanBase);
-      return cleanBase;
-    }
-    let counter = 2;
-    while (usedIds.has(`${cleanBase}-${counter}`)) {
-      counter += 1;
-    }
-    const unique = `${cleanBase}-${counter}`;
-    usedIds.add(unique);
-    return unique;
-  }
+  const resolvedIds = resolveHeadingIds(headingRecords, usedIds);
 
-  // Pass 1: preserve unique explicit heading IDs before generating any slugs
-  for (const record of headingRecords) {
-    if (record.explicitId) {
-      record.resolvedId = allocateUniqueId(record.explicitId);
-    }
-  }
-
-  // Pass 2: generate deduplicated anchor slugs for headings without explicit IDs
-  for (const record of headingRecords) {
-    if (!record.resolvedId) {
-      record.resolvedId = allocateUniqueId(slugifyHeading(record.text));
-    }
-    setAttr(record.node, 'id', record.resolvedId);
+  for (let i = 0; i < headingRecords.length; i += 1) {
+    headingRecords[i].resolvedId = resolvedIds[i];
+    setAttr(headingRecords[i].node, 'id', resolvedIds[i]);
   }
 
   const entries = headingRecords.map((record) => ({

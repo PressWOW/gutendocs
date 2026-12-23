@@ -1,6 +1,35 @@
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import * as pagefind from 'pagefind';
 import { BuildError } from './errors.js';
+
+/**
+ * Read the actual number of indexed pages from Pagefind's written `pagefind-entry.json`.
+ * `index.addDirectory().page_count` counts all scanned HTML files before `data-pagefind-ignore`
+ * filtering, whereas `entry.languages[lang].page_count` reflects pages actually indexed.
+ *
+ * @param {string} outputDir
+ * @param {number|undefined} fallbackCount
+ * @returns {number}
+ */
+function readIndexedPageCount(outputDir, fallbackCount) {
+  try {
+    const entryPath = path.join(outputDir, 'pagefind-entry.json');
+    const entry = JSON.parse(readFileSync(entryPath, 'utf8'));
+    if (entry && typeof entry.languages === 'object' && entry.languages !== null) {
+      let total = 0;
+      for (const lang of Object.values(entry.languages)) {
+        if (lang && typeof lang.page_count === 'number') {
+          total += lang.page_count;
+        }
+      }
+      return total;
+    }
+  } catch {
+    // Fall back to addDirectory's count if entry JSON cannot be read or parsed
+  }
+  return typeof fallbackCount === 'number' ? fallbackCount : 0;
+}
 
 /**
  * Run Pagefind against the completed HTML staging tree and write the local search index
@@ -11,6 +40,7 @@ import { BuildError } from './errors.js';
  */
 export async function buildPagefindIndex(stagingDir) {
   const outputDir = path.join(stagingDir, 'pagefind');
+  let primaryError = null;
 
   try {
     const created = await pagefind.createIndex();
@@ -48,10 +78,19 @@ export async function buildPagefindIndex(stagingDir) {
     }
 
     return {
-      indexedPages: typeof added.page_count === 'number' ? added.page_count : 0,
+      indexedPages: readIndexedPageCount(outputDir, added.page_count),
       outputDir,
     };
+  } catch (err) {
+    primaryError = err;
+    throw err;
   } finally {
-    await pagefind.close();
+    try {
+      await pagefind.close();
+    } catch (closeErr) {
+      if (!primaryError) {
+        throw closeErr;
+      }
+    }
   }
 }

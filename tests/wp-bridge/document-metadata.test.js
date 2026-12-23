@@ -304,10 +304,18 @@ test('DocumentStore v1.1 saves overrides + featuredImage, clears without deletin
     });
     assert.equal(reattached.status, 'ok');
 
+    const moveImpact = store.impact({
+      oldKey: 'guides/install',
+      proposedKey: 'guides/nested/install',
+      baseHash: reattached.currentHash,
+    });
+    assert.equal(moveImpact.status, 'ok');
+
     const moved = await store.save({
       key: 'guides/install',
       newKey: 'guides/nested/install',
       baseHash: reattached.currentHash,
+      snapshotDigest: moveImpact.report.snapshotDigest,
       metadata: { title: 'Install CLI', status: 'publish', order: 0 },
       postContent: '<!-- wp:paragraph -->\n<p>Updated body.</p>\n<!-- /wp:paragraph -->',
     });

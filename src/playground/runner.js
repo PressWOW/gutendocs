@@ -551,6 +551,12 @@ export async function startPlaygroundSession({
               baseHash: envelope.baseHash ?? null,
               includeDocument: Boolean(envelope.payload?.includeDocument),
             });
+          case 'impact':
+            return store.impact({
+              oldKey: envelope.key,
+              proposedKey: envelope.payload?.proposedKey ?? null,
+              baseHash: envelope.baseHash ?? null,
+            });
           case 'save': {
             const payload = envelope.payload ?? {};
             const hasOverrides = Object.prototype.hasOwnProperty.call(payload, 'overrides');
@@ -561,6 +567,8 @@ export async function startPlaygroundSession({
               baseHash: envelope.baseHash ?? null,
               metadata: payload.metadata ?? {},
               postContent: payload.postContent ?? '',
+              snapshotDigest: payload.snapshotDigest ?? null,
+              keepOldUrlAsAlias: Boolean(payload.keepOldUrlAsAlias),
               hasOverrides,
               ...(hasOverrides ? { overrides: payload.overrides } : {}),
               hasFeaturedImage,

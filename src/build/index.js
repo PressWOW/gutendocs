@@ -9,8 +9,12 @@ import {
 } from '../config/index.js';
 import { extractMetadataAssets } from '../content/metadata.js';
 import {
+  buildContentGraph,
+  diagnoseRenderedLinks,
+  validateContentGraph,
+} from '../content/graph.js';
+import {
   loadContentAdapter,
-  scanProjectDocuments,
   startPlaygroundSession,
 } from '../playground/index.js';
 import { AssetPipeline, stripWordPressCoreNoise } from './assets.js';
@@ -27,12 +31,19 @@ import {
   appendHtmlFragment,
   escapeAttr,
   findElements,
+  getAttr,
   relativeFileHref,
   routeToOutputRelPath,
   siteRootRelativePath,
+  walkElements,
 } from './html-utils.js';
 import { ResponsiveImageProcessor } from './images.js';
 import { buildNavigation, renderPrevNextHtml, renderSidebarHtml } from './navigation.js';
+import {
+  isGeneratedRedirectStub,
+  renderRedirectStub,
+  writeRedirectStubs,
+} from './redirects.js';
 import { buildPagefindIndex } from './search.js';
 import { applySlotsAndPagefind, renderSearchSlotHtml } from './slots.js';
 import {
@@ -40,7 +51,83 @@ import {
   createStagingDirectory,
   validateStagingTree,
 } from './staging.js';
-import { extractTocAndStampHeadings } from './toc.js';
+import { extractTocAndStampHeadings, slugifyHeading } from './toc.js';
+
+function normalizeBuildErrorPath(file, config) {
+  if (!file || typeof file !== 'string') return null;
+  const posix = file.replace(/\\/g, '/');
+  const relDocs = config?.relativePaths?.docs
+    ? config.relativePaths.docs.replace(/\\/g, '/').replace(/\/+$/, '')
+    : null;
+  if (path.isAbsolute(file)) {
+    if (config?.paths?.docs) {
+      const relFromDocs = path.relative(config.paths.docs, file).replace(/\\/g, '/');
+      if (relFromDocs && !relFromDocs.startsWith('..') && !path.isAbsolute(relFromDocs)) {
+        return relFromDocs;
+      }
+    }
+    if (config?.projectRoot) {
+      const relFromRoot = path.relative(config.projectRoot, file).replace(/\\/g, '/');
+      if (relFromRoot && !relFromRoot.startsWith('..') && !path.isAbsolute(relFromRoot)) {
+        return relFromRoot;
+      }
+    }
+    return posix;
+  }
+  if (relDocs && posix.startsWith(`${relDocs}/`)) {
+    return posix.slice(relDocs.length + 1);
+  }
+  return posix;
+}
+
+function formatDiagnosticLine(diag) {
+  const loc =
+    diag.file && Number.isInteger(diag.line) && diag.line > 0
+      ? `${diag.file}:${diag.line}${Number.isInteger(diag.column) && diag.column > 0 ? `:${diag.column}` : ''}`
+      : diag.file || '(unknown)';
+  const codePrefix = diag.code ? `[${diag.code}] ` : '';
+  const targetSuffix =
+    diag.target && !String(diag.message || '').includes(diag.target)
+      ? ` (${diag.target})`
+      : '';
+  const fixSuffix = diag.fix ? ` Fix: ${diag.fix}` : '';
+  return `${loc}: ${codePrefix}${diag.message}${targetSuffix}${fixSuffix}`;
+}
+
+function createValidationBuildError(errors, config, stage = 'validate') {
+  const first = errors[0];
+  const lines = errors.map((d) => formatDiagnosticLine(d));
+  const message =
+    errors.length === 1
+      ? lines[0]
+      : `Build validation failed with ${errors.length} errors:\n${lines.map((l) => `- ${l}`).join('\n')}`;
+  const err = new BuildError(message, {
+    stage,
+    path: normalizeBuildErrorPath(first?.file, config),
+    target: first?.target ?? null,
+    hint: first?.fix ?? null,
+  });
+  err.code = first?.code ?? null;
+  err.diagnostics = errors;
+  return err;
+}
+
+function collectRenderedAnchors(document) {
+  const anchors = new Set();
+  walkElements(document, (node) => {
+    const id = getAttr(node, 'id');
+    if (id && id.trim().length > 0) {
+      anchors.add(id.trim());
+    }
+    if (node.tagName === 'a') {
+      const name = getAttr(node, 'name');
+      if (name && name.trim().length > 0) {
+        anchors.add(name.trim());
+      }
+    }
+  });
+  return anchors;
+}
 
 /**
  * Execute the full Gutendocs static build pipeline:
@@ -90,7 +177,18 @@ export async function runBuild({
     });
   }
 
-  // 1. Freeze inputs, lightweight block directives, and canonical routes before starting Playground
+  const emittedWarnings = new Set();
+  function emitWarnings(warnings) {
+    if (!stderr || !Array.isArray(warnings)) return;
+    for (const diag of warnings) {
+      const dedupeKey = `${diag.code ?? ''}|${diag.file ?? ''}|${diag.line ?? ''}|${diag.column ?? ''}|${diag.target ?? ''}|${diag.message ?? ''}`;
+      if (emittedWarnings.has(dedupeKey)) continue;
+      emittedWarnings.add(dedupeKey);
+      stderr.write(`Warning: ${formatDiagnosticLine(diag)}\n`);
+    }
+  }
+
+  // 1. Freeze inputs, lightweight block directives, content graph, and canonical routes before starting Playground
   const contentAdapter = await loadContentAdapter(injectedContentAdapter);
   const blockRegistry = discoverBlocks({ blocks: config.paths.blocks });
   const parseOptions = {
@@ -98,14 +196,58 @@ export async function runBuild({
     fencedCode: blockRegistry.fencedCode,
   };
   const contentTypes = getContentTypes(config);
-  const fullScan = scanProjectDocuments(config, contentAdapter, {
-    includeDrafts: true,
-    parseOptions,
-  });
-  const allDocuments = fullScan.documents;
+  let graph;
+  try {
+    graph = buildContentGraph(config, {
+      contentAdapter,
+      includeDrafts: true,
+      parseOptions,
+      blocks: blockRegistry.blocks,
+    });
+  } catch (err) {
+    if (err instanceof BuildError) {
+      throw err;
+    }
+    const wrapped = new BuildError(err?.message ?? String(err), {
+      stage: 'validate',
+      path: normalizeBuildErrorPath(err?.path, config),
+      target: err?.diagnostics?.[0]?.target ?? null,
+      hint: err?.hint ?? null,
+      cause: err,
+    });
+    wrapped.code = err?.code ?? err?.diagnostics?.[0]?.code ?? null;
+    if (Array.isArray(err?.diagnostics) && err.diagnostics.length > 0) {
+      wrapped.diagnostics = err.diagnostics;
+    }
+    throw wrapped;
+  }
+  const graphValidation = validateContentGraph(graph, { config });
+  emitWarnings(graphValidation.warnings);
+  if (!graphValidation.ok && graphValidation.errors.length > 0) {
+    throw createValidationBuildError(graphValidation.errors, config, 'validate');
+  }
+
+  const allDocuments = graph.documents;
   const includedDocuments = includeDrafts
     ? allDocuments
     : allDocuments.filter((doc) => (doc.metadata?.status ?? 'publish') !== 'draft');
+
+  // Active redirects include ONLY aliases owned by published documents (even in preview builds)
+  const activeRedirects = Array.isArray(graph.redirects)
+    ? graph.redirects
+        .filter((entry) => {
+          const aliasInfo = graph.aliasMap?.get(entry.from);
+          return !aliasInfo || aliasInfo.ownerStatus === 'publish';
+        })
+        .map((entry) => ({
+          from: entry.from,
+          to: entry.to,
+          status: 301,
+        }))
+        .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
+    : [];
+  const activeAliasRoutes = new Map(activeRedirects.map((entry) => [entry.from, entry.to]));
+  const redirectSiteUrl = config.siteUrl ?? null;
 
   if (includedDocuments.length === 0) {
     throw new BuildError(
@@ -257,6 +399,7 @@ export async function runBuild({
       playgroundOrigin: session.playgroundOrigin,
       documents: includedDocuments,
       allDocuments,
+      aliasRoutes: activeAliasRoutes,
       imageProcessor,
       fetchImpl,
     });
@@ -272,6 +415,8 @@ export async function runBuild({
     }
 
     const searchSlotMarkup = renderSearchSlotHtml();
+    const allRenderedAnchors = new Map();
+    const finalPages = [];
 
     for (const { doc, rawHtml } of renderedPages) {
       const outputRelPath = routeToOutputRelPath(doc.route);
@@ -326,8 +471,8 @@ export async function runBuild({
       if (slotResult.hasSearchSlot || slotResult.hasSidebarToggle) {
         const scriptRel = ensureClientScript();
         const scriptHref = relativeFileHref(outputRelPath, scriptRel);
-        const bodyEl = findElements(ast, (n) => n.tagName === 'body')[0];
-        const htmlEl = findElements(ast, (n) => n.tagName === 'html')[0];
+        const htmlEl = ast.childNodes?.find((n) => n.tagName === 'html') ?? null;
+        const bodyEl = htmlEl?.childNodes?.find((n) => n.tagName === 'body') ?? null;
         const targetContainer = bodyEl ?? htmlEl ?? ast;
         appendHtmlFragment(
           targetContainer,
@@ -335,11 +480,41 @@ export async function runBuild({
         );
       }
 
+      allRenderedAnchors.set(doc.key, collectRenderedAnchors(ast));
+
       const finalHtml = parse5.serialize(ast);
 
       // Defense-in-depth validation before writing to staging
       assetPipeline.validateFinalPage(ast, finalHtml, { doc });
 
+      finalPages.push({ doc, outputRelPath, finalHtml });
+    }
+    const renderedPageCount = renderedPages.length;
+    renderedPages.length = 0;
+
+    // Verify rendered-only links and plugin/theme anchors across all rendered pages
+    const renderedErrors = [];
+    const renderedWarnings = [];
+    for (const { doc, finalHtml } of finalPages) {
+      const renderedDiagnostics = diagnoseRenderedLinks(graph, {
+        key: doc.key,
+        html: finalHtml,
+        allRenderedAnchors,
+      });
+      for (const diag of renderedDiagnostics) {
+        if (diag.severity === 'error') {
+          renderedErrors.push(diag);
+        } else if (diag.severity === 'warning') {
+          renderedWarnings.push(diag);
+        }
+      }
+    }
+    emitWarnings(renderedWarnings);
+    if (renderedErrors.length > 0) {
+      throw createValidationBuildError(renderedErrors, config, 'validate');
+    }
+
+    for (const { outputRelPath, finalHtml } of finalPages) {
       const destAbsPath = path.join(stagingDir, ...outputRelPath.split('/'));
       mkdirSync(path.dirname(destAbsPath), { recursive: true });
       writeFileSync(destAbsPath, finalHtml, 'utf8');
@@ -358,6 +533,9 @@ export async function runBuild({
     // 7. Run Pagefind search indexer against the completed HTML staging tree
     const searchResult = await buildPagefindIndex(stagingDir);
 
+    // 7b. Write static HTML redirect stubs AFTER Pagefind indexing so stubs are never indexed
+    writeRedirectStubs(stagingDir, activeRedirects, redirectSiteUrl);
+
     // 8. Validate staging tree, swap atomically into paths.output with rollback, and write .gutendocs/build-manifest.json
     const manifest = await atomicSwapWithManifest({
       projectRoot: config.projectRoot,
@@ -365,6 +543,8 @@ export async function runBuild({
       stagingDir,
       wordpressVersion,
       preview: Boolean(includeDrafts),
+      redirects: activeRedirects,
+      redirectSiteUrl,
       beforeSwapHook,
       afterSwapHook,
     });
@@ -374,9 +554,10 @@ export async function runBuild({
       relativeOutputDir: config.relativePaths.output,
       wordpressVersion,
       preview: Boolean(includeDrafts),
-      renderedPages: renderedPages.length,
+      renderedPages: renderedPageCount,
       processedAssets: assetPipeline.processedAssetCount,
       indexedPages: searchResult.indexedPages,
+      redirects: activeRedirects,
       warnings,
       manifest,
     };
@@ -416,7 +597,11 @@ export async function runBuild({
     throw err;
   } finally {
     if (session) {
-      await session.stop();
+      try {
+        await session.stop();
+      } catch {
+        // Ignore shutdown errors when unwinding a build failure
+      }
     }
   }
 }
@@ -435,15 +620,19 @@ export {
   createStagingDirectory,
   emitClientScript,
   extractTocAndStampHeadings,
+  isGeneratedRedirectStub,
   planDiscovery,
   renderPrevNextHtml,
+  renderRedirectStub,
   renderSearchSlotHtml,
   renderSidebarHtml,
   resolveSearchResultUrl,
   ResponsiveImageProcessor,
+  slugifyHeading,
   stripManagedHead,
   stripWordPressCoreNoise,
   validateReservedOutputCollisions,
   validateStagingTree,
   writeDiscovery,
+  writeRedirectStubs,
 };

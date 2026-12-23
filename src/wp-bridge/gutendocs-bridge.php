@@ -86,6 +86,7 @@ require_once GUTENDOCS_BRIDGE_DIR . '/includes/import.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/document-metadata.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/admin-cleanup.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/sync.php';
+require_once GUTENDOCS_BRIDGE_DIR . '/includes/rename-impact.php';
 
 // Register custom post types AFTER third-party plugins (default priority 10) so CPT conflicts are caught cleanly.
 add_action( 'init', 'gutendocs_register_content_types', 99 );
@@ -160,4 +161,5 @@ gutendocs_register_document_metadata_hooks();
 if ( 'edit' === gutendocs_bridge_mode() ) {
 	gutendocs_register_admin_cleanup_hooks();
 	gutendocs_register_sync_hooks();
+	gutendocs_register_rename_impact_hooks();
 }

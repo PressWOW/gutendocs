@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import ssh2 from 'ssh2';
 import { DeployError } from '../errors.js';
 import { collectEnvSecrets, redactSecrets } from '../redact.js';
+import { runRedirectRulesPreflight } from '../redirects.js';
 import {
   assertSafeRelativePosixPath,
   validatePort,
@@ -126,7 +127,28 @@ function wrapSftp(sftp) {
     createWriteStream(p, opts) {
       return sftp.createWriteStream(p, opts);
     },
+    /** @param {string} p */
+    createReadStream(p) {
+      return sftp.createReadStream(p);
+    },
   };
+}
+
+/**
+ * Stream a remote SFTP file and compute its SHA-256 hex digest.
+ *
+ * @param {ReturnType<typeof wrapSftp>} sftp
+ * @param {string} remoteFile
+ * @returns {Promise<string>}
+ */
+async function hashRemoteSftpFile(sftp, remoteFile) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = sftp.createReadStream(remoteFile);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
 }
 
 /**
@@ -694,6 +716,12 @@ async function runBoundedPool(items, limit, signal, worker) {
  */
 const sftpAdapter = {
   version: 1,
+  capabilities: Object.freeze({
+    redirects: Object.freeze({
+      formats: Object.freeze(['html', 'htaccess', '_redirects']),
+      default: 'html',
+    }),
+  }),
   validate,
 
   /**
@@ -737,6 +765,7 @@ const sftpAdapter = {
     previousFiles = null,
     env = process.env,
     target,
+    redirectRulesGuard = null,
   }) {
     const host = validateSshHost(options.host, { plugin: 'sftp', target });
     const remotePath = validateRemotePath(options.path, { plugin: 'sftp', target });
@@ -827,6 +856,37 @@ const sftpAdapter = {
       const priorMap = new Map((previousFiles ?? []).map((f) => [f.path, f]));
       /** @type {Set<string>} */
       const verifiedDirs = new Set(remoteBaseExists ? [remoteBase] : []);
+
+      // Preflight native redirect rules before any upload or delete (including dry-run & unchanged plans)
+      const preflight = await runRedirectRulesPreflight({
+        guard: redirectRulesGuard,
+        target,
+        plugin: 'sftp',
+        inspectPath: async (relPath) => {
+          if (!remoteBaseExists) {
+            return { status: 'absent' };
+          }
+          const safeRel = assertSafeRelativePosixPath(relPath, { stage: 'deploy', target });
+          await ensureRemoteParentDirs(sftp, remoteBase, safeRel, verifiedDirs, false, target);
+          const remoteFile = path.posix.join(remoteBase, safeRel);
+          try {
+            const stat = await sftp.lstat(remoteFile);
+            if (stat.isSymbolicLink()) {
+              return { status: 'symlink', path: remoteFile };
+            }
+            if (!stat.isFile()) {
+              return { status: 'non_file', path: remoteFile };
+            }
+            const sha256 = await hashRemoteSftpFile(sftp, remoteFile);
+            return { status: 'file', sha256, path: remoteFile };
+          } catch (err) {
+            if (isSftpNotFound(err)) {
+              return { status: 'absent' };
+            }
+            throw err;
+          }
+        },
+      });
 
       /** @type {Array<{ path: string, size: number, sha256: string }>} */
       const toAdd = [];
@@ -951,6 +1011,7 @@ const sftpAdapter = {
           deleted: [...toDelete],
           unchanged,
           affectedFiles: [],
+          absentStaleRedirectFiles: preflight.absentStalePaths,
         };
       }
 
@@ -1128,6 +1189,7 @@ const sftpAdapter = {
         deleted: deletedDone,
         unchanged,
         affectedFiles: [...affectedFiles].sort(),
+        absentStaleRedirectFiles: preflight.absentStalePaths,
       };
     } catch (err) {
       if (err instanceof DeployError) {

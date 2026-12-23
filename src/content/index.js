@@ -36,6 +36,48 @@ export {
 } from './metadata.js';
 export { sortDiagnostics } from './registry.js';
 export { documentIdentity, validateTree } from './routes.js';
+export {
+  allocateDeterministicPostIds,
+  compareUtf8Bytes,
+  computeBasePostId,
+  computeCanonicalRoute,
+  computeRenamedStem,
+  POST_ID_MAX,
+  POST_ID_MIN,
+  POST_ID_RANGE,
+  stemToSlug,
+  validateStem,
+} from './ids.js';
+export {
+  compareDiagnostics,
+  createDiagnostic,
+  DIAGNOSTIC_CODES,
+} from './diagnostics.js';
+export {
+  createHeadingIdAllocator,
+  extractHeadingsFromHtml,
+  extractHeadingsFromMarkdown,
+  resolveHeadingIds,
+  slugifyHeading,
+} from './headings.js';
+export {
+  AliasError,
+  normalizeAlias,
+  validateAliases,
+} from './aliases.js';
+export {
+  DocumentStoreError,
+  scanProjectDocuments,
+  sha256Hex,
+} from './discovery.js';
+export {
+  buildContentGraph,
+  computeRenameImpact,
+  diagnoseRenderedLinks,
+  loadContentGraph,
+  renameImpact,
+  validateContentGraph,
+} from './graph.js';
 
 /** Map directive slugs to names or {name, defaults?, validate?(attrs)} descriptors. */
 export function createDirectiveRegistry(entries = {}) {

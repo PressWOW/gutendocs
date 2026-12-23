@@ -35,6 +35,7 @@ For edits, the skill sets these rules:
 - Use the built-in documentation directives: callouts (`note`, `tip`, `warning`, `danger`), `tabs` with `tab` children, `steps`, `cards` with `card` children, and `since` for a version badge. A fenced code block with a language and `title="..."` becomes the enhanced code block with a filename header and copy button.
 - Project blocks in `blocks/<slug>/` can add a `gutendocs.json` file with a static `render` setting, so `gutendocs build` writes the block's static HTML without PHP. Blocks have no PHP and no build step.
 - Run the CLI as `gutendocs init`, `gutendocs edit`, `gutendocs build`, and `gutendocs deploy`. When asked to prepare, check, or verify a release, stop at `gutendocs deploy [target] --dry-run` (with `--skip-build` after a separate `gutendocs build`) and report the plan. Run a live `gutendocs deploy` only when expressly asked to publish.
+- Use `aliases` for old published routes. A URL alias preserves published URL links when a page moves, while relative `.md` links and `parent` keys point to files and navigation and need a manual update. Set `deploy.<target>.redirects` when a host needs native redirect rules instead of HTML stubs.
 
 ## Working with an agent in a Gutendocs project
 

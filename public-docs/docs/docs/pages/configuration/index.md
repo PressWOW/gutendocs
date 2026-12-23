@@ -79,9 +79,11 @@ Folder keys must use lowercase ASCII letters, digits, and hyphens (`[a-z0-9-]`),
 
 ### deploy
 
-`deploy` maps target names to adapters. Each target needs a `plugin` slug and an `options` object, and the adapter validates those options before any build or upload starts. Target names must use lowercase ASCII letters, digits, and hyphens (`[a-z0-9-]`), with no leading, trailing, or consecutive hyphens. Running `gutendocs deploy` with no target name uses the target named `default`.
+`deploy` maps target names to adapters. Each target needs a `plugin` slug and an `options` object, and the adapter validates those options before any build or upload starts. A target can also set `redirects` beside `plugin` and `options`. Target names must use lowercase ASCII letters, digits, and hyphens (`[a-z0-9-]`), with no leading, trailing, or consecutive hyphens. Running `gutendocs deploy` with no target name uses the target named `default`.
 
-All three built-in adapters accept an optional `exclude` option: an array of POSIX globs matched against files in the build output.
+`redirects` takes `"auto"` (the default), `"html"`, `"htaccess"`, or `"_redirects"`. The `folder`, `rsync`, and `sftp` adapters work with any static host, so under `"auto"` they default to `"html"` and ship the HTML redirect stubs that `gutendocs build` writes for each alias. Set `"htaccess"` for exact Apache 301 rules, or `"_redirects"` for exact source, destination, and `301` lines; both respect the `siteUrl` subpath. Native rules are staged in a temporary copy made for that target at deploy time, so `paths.output` and its build manifest stay unchanged and can be reused for other targets. Gutendocs never overwrites an unmanaged `.htaccess` or `_redirects` file. Removing native rules or switching away from them needs explicit managed cleanup with `--delete`; without it, deploy stops and gives instructions.
+
+All three built-in adapters accept an optional `exclude` option: an array of POSIX globs matched against files in the build output. Exclude patterns that would drop active redirect stubs, their destinations, or generated native rules are rejected.
 
 | Adapter | Required options | Notes |
 | --- | --- | --- |
@@ -101,7 +103,11 @@ For `rsync`, `host` accepts a hostname, an IP address, or an alias from your SSH
   "title": "Docs",
   "deploy": {
     "default": { "plugin": "folder", "options": { "path": "../site-output" } },
-    "docs-server": { "plugin": "sftp", "options": { "host": "docs.example.com", "path": "/var/www/docs", "user": "deploy" } }
+    "docs-server": {
+      "plugin": "sftp",
+      "redirects": "htaccess",
+      "options": { "host": "docs.example.com", "path": "/var/www/docs", "user": "deploy" }
+    }
   }
 }
 ```
@@ -112,7 +118,7 @@ Don’t set `options.delete` in `gutendocs.json`; Gutendocs rejects it. Pass `--
 Passwords and keys in config get committed to Git. The deploy adapters read credentials from your SSH agent, SSH key files, or environment variables instead, and Gutendocs rejects plaintext passwords, keys, and tokens in deploy options.
 :::
 
-Project-specific adapters live in `deploy-plugins/<slug>/index.mjs` and implement the same contract as the built-ins. See [Extending Gutendocs](../extending/index.md).
+Project-specific adapters live in `deploy-plugins/<slug>/index.mjs` and implement the same contract as the built-ins. See [Extending Gutendocs](../extending/index.md). A custom adapter can declare optional `capabilities.redirects`, for example `{ "formats": ["html", "htaccess"], "default": "html" }`. If it omits `capabilities.redirects`, the target ships HTML redirect stubs only.
 
 ## Site URL, SEO defaults, sitemap, and feeds
 
