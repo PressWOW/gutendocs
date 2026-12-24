@@ -31,6 +31,7 @@ import {
   hasClass,
   routeToOutputRelPath,
 } from '../../src/build/html-utils.js';
+import { isGeneratedRedirectStub } from '../../src/build/redirects.js';
 import { runCli } from '../../src/cli/index.js';
 import { joinSiteUrl, loadConfig, resolveEntryMetadata } from '../../src/config/index.js';
 import { parseDocument, serializeDocument, validateTree } from '../../src/content/index.js';
@@ -360,7 +361,7 @@ function resolveSitePageMetadata(site) {
   return { config, pages };
 }
 
-function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
+function assertCleanBuiltHtmlAndLinks(distDir, siteName, { requireSearchDialog = false } = {}) {
   const emittedFiles = listFilesRecursive(distDir);
   assert.equal(
     emittedFiles.some((f) => f.endsWith('.md')),
@@ -411,12 +412,18 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
   const htmlFiles = emittedFiles.filter((f) => f.endsWith('.html'));
   const astByAbsPath = new Map();
   const idsByAbsPath = new Map();
+  const redirectStubAbsPaths = new Set();
   for (const rel of htmlFiles) {
     const abs = path.join(distDir, ...rel.split('/'));
-    const ast = parse5.parse(readFileSync(abs, 'utf8'));
+    const rawHtml = readFileSync(abs, 'utf8');
+    const ast = parse5.parse(rawHtml);
     astByAbsPath.set(abs, ast);
+    const isRedirectStub = isGeneratedRedirectStub(rawHtml);
+    if (isRedirectStub) {
+      redirectStubAbsPaths.add(abs);
+    }
 
-    // Every id attribute must be non-empty and unique; skip link target #gd-main-content must exist
+    // Every id attribute must be non-empty and unique; non-redirect pages must expose #gd-main-content
     const idsOnPage = new Set();
     for (const el of findElements(ast, (n) => hasAttr(n, 'id'))) {
       const id = (getAttr(el, 'id') || '').trim();
@@ -428,10 +435,12 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
       );
       idsOnPage.add(id);
     }
-    assert.ok(
-      idsOnPage.has('gd-main-content'),
-      `${siteName}: ${rel} is missing skip link target #gd-main-content`,
-    );
+    if (!isRedirectStub) {
+      assert.ok(
+        idsOnPage.has('gd-main-content'),
+        `${siteName}: ${rel} is missing skip link target #gd-main-content`,
+      );
+    }
     idsByAbsPath.set(abs, idsOnPage);
   }
 
@@ -439,6 +448,7 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
     const abs = path.join(distDir, ...rel.split('/'));
     const ast = astByAbsPath.get(abs);
     const idsOnPage = idsByAbsPath.get(abs);
+    const isRedirectStub = redirectStubAbsPaths.has(abs);
 
     // Every built page must have a non-empty <html lang> and non-empty <head><title>
     const htmlEl = findElements(ast, (n) => n.tagName === 'html')[0];
@@ -453,28 +463,98 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
       `${siteName}: ${rel} must render a non-empty <title> inside <head>`,
     );
 
-    // Every built page must render exactly one <h1> (frontmatter title, no duplicate body H1)
-    const h1s = findElements(ast, (n) => n.tagName === 'h1');
-    assert.equal(
-      h1s.length,
-      1,
-      `${siteName}: ${rel} must render exactly one <h1>, found ${h1s.length}`,
-    );
-
-    // Headings must not skip levels (starting at <h1>, each subsequent heading <= prev + 1)
-    const headings = findElements(ast, (n) => /^h[1-6]$/.test(n.tagName || ''));
-    assert.ok(headings.length >= 1, `${siteName}: ${rel} must contain at least one heading`);
-    assert.equal(
-      Number(headings[0].tagName[1]),
-      1,
-      `${siteName}: ${rel} first heading must be <h1>, found <${headings[0].tagName}> ("${textContent(headings[0]).trim()}")`,
-    );
-    for (let i = 1; i < headings.length; i += 1) {
-      const prevLevel = Number(headings[i - 1].tagName[1]);
-      const currLevel = Number(headings[i].tagName[1]);
+    if (isRedirectStub) {
+      const bodyEl = findElements(ast, (n) => n.tagName === 'body')[0];
       assert.ok(
-        currLevel <= prevLevel + 1,
-        `${siteName}: ${rel} skips heading level from <${headings[i - 1].tagName}> ("${textContent(headings[i - 1]).trim()}") to <${headings[i].tagName}> ("${textContent(headings[i]).trim()}")`,
+        bodyEl && hasAttr(bodyEl, 'data-pagefind-ignore'),
+        `${siteName}: ${rel} redirect stub <body> must carry data-pagefind-ignore so obsolete URLs stay out of Pagefind`,
+      );
+    } else {
+      // Every built page must render exactly one <h1> (frontmatter title, no duplicate body H1)
+      const h1s = findElements(ast, (n) => n.tagName === 'h1');
+      assert.equal(
+        h1s.length,
+        1,
+        `${siteName}: ${rel} must render exactly one <h1>, found ${h1s.length}`,
+      );
+
+      // Headings must not skip levels (starting at <h1>, each subsequent heading <= prev + 1)
+      const headings = findElements(ast, (n) => /^h[1-6]$/.test(n.tagName || ''));
+      assert.ok(headings.length >= 1, `${siteName}: ${rel} must contain at least one heading`);
+      assert.equal(
+        Number(headings[0].tagName[1]),
+        1,
+        `${siteName}: ${rel} first heading must be <h1>, found <${headings[0].tagName}> ("${textContent(headings[0]).trim()}")`,
+      );
+      for (let i = 1; i < headings.length; i += 1) {
+        const prevLevel = Number(headings[i - 1].tagName[1]);
+        const currLevel = Number(headings[i].tagName[1]);
+        assert.ok(
+          currLevel <= prevLevel + 1,
+          `${siteName}: ${rel} skips heading level from <${headings[i - 1].tagName}> ("${textContent(headings[i - 1]).trim()}") to <${headings[i].tagName}> ("${textContent(headings[i]).trim()}")`,
+        );
+      }
+
+      // Every built page with a search dialog (and all real public builds) must provide a visible close control and named results region
+      const searchDialog = findElements(ast, (n) => n.tagName === 'dialog' && getAttr(n, 'id') === 'gd-search-dialog')[0];
+      if (requireSearchDialog) {
+        assert.ok(searchDialog, `${siteName}: ${rel} missing #gd-search-dialog`);
+      }
+      if (searchDialog) {
+        const searchInput = findElements(searchDialog, (n) => n.tagName === 'input' && hasClass(n, 'gd-search-input'))[0];
+        assert.ok(
+          searchInput && hasAttr(searchInput, 'autofocus') && (getAttr(searchInput, 'aria-label') || '').trim().length > 0,
+          `${siteName}: ${rel} search input must have autofocus and aria-label`,
+        );
+        const searchClose = findElements(searchDialog, (n) => n.tagName === 'button' && hasClass(n, 'gd-search-close'))[0];
+        assert.ok(
+          searchClose &&
+            getAttr(searchClose, 'type') === 'button' &&
+            (getAttr(searchClose, 'aria-label') || '').trim().length > 0 &&
+            textContent(searchClose).trim().length > 0,
+          `${siteName}: ${rel} search dialog must include a visible accessible Close button`,
+        );
+        const searchResults = findElements(searchDialog, (n) => hasClass(n, 'gd-search-results'))[0];
+        assert.ok(
+          searchResults &&
+            getAttr(searchResults, 'role') === 'region' &&
+            (getAttr(searchResults, 'aria-label') || '').trim().length > 0 &&
+            getAttr(searchResults, 'aria-live') === 'polite',
+          `${siteName}: ${rel} search results region must have role="region", aria-label, and aria-live="polite"`,
+        );
+      }
+    }
+
+    // Every <aside> landmark on built pages must carry an accessible name, and built-in callouts must use <div role="note">
+    for (const asideEl of findElements(ast, (n) => n.tagName === 'aside')) {
+      const hasName =
+        (getAttr(asideEl, 'aria-label') || '').trim().length > 0 ||
+        (getAttr(asideEl, 'aria-labelledby') || '').trim().length > 0;
+      assert.ok(hasName, `${siteName}: ${rel} contains an unnamed <aside> landmark`);
+      assert.equal(
+        hasClass(asideEl, 'wp-block-gutendocs-callout'),
+        false,
+        `${siteName}: ${rel} callout must not render as an <aside> landmark`,
+      );
+    }
+    for (const calloutEl of findElements(ast, (n) => hasClass(n, 'wp-block-gutendocs-callout'))) {
+      assert.equal(calloutEl.tagName, 'div', `${siteName}: ${rel} callout must render as <div>`);
+      assert.equal(getAttr(calloutEl, 'role'), 'note', `${siteName}: ${rel} callout must set role="note"`);
+    }
+
+    // Every code block copy-button chrome element must carry data-pagefind-ignore
+    for (const chromeEl of findElements(
+      ast,
+      (n) =>
+        hasClass(n, 'gd-code__actions') ||
+        hasClass(n, 'gd-code__copy') ||
+        hasAttr(n, 'data-gd-copy') ||
+        hasClass(n, 'gd-code__status'),
+    )) {
+      assert.equal(
+        hasAttr(chromeEl, 'data-pagefind-ignore'),
+        true,
+        `${siteName}: ${rel} code copy chrome <${chromeEl.tagName}> must carry data-pagefind-ignore`,
       );
     }
 
@@ -1215,7 +1295,9 @@ test(
         assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
         const distDir = path.join(marketingProject, 'dist');
-        const { emittedFiles } = assertCleanBuiltHtmlAndLinks(distDir, 'marketing');
+        const { emittedFiles } = assertCleanBuiltHtmlAndLinks(distDir, 'marketing', {
+          requireSearchDialog: true,
+        });
 
         // Expected routes
         assert.equal(existsSync(path.join(distDir, 'index.html')), true);
@@ -1374,7 +1456,9 @@ test(
         assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
         const distDir = path.join(docsProject, 'dist');
-        const { emittedFiles } = assertCleanBuiltHtmlAndLinks(distDir, 'docs');
+        const { emittedFiles } = assertCleanBuiltHtmlAndLinks(distDir, 'docs', {
+          requireSearchDialog: true,
+        });
 
         // Expected routes (root + nested)
         const expectedPages = [
@@ -1582,8 +1666,14 @@ test(
         );
 
         // All 6 built-in doc blocks rendered on blocks/index.html
-        // 1. Callouts (all 4 tones)
+        // 1. Callouts (all 4 tones, rendered as non-landmark <div role="note">, leaving only 2 page <aside> landmarks)
         const callouts = findElements(blocksAst, (n) => hasClass(n, 'wp-block-gutendocs-callout'));
+        assert.equal(callouts.length, 4, 'blocks/index.html renders all 4 callout tones');
+        assert.equal(
+          findElements(blocksAst, (n) => n.tagName === 'aside').length,
+          2,
+          'blocks/index.html should have only sidebar and ToC <aside> landmarks (no <aside> callouts)',
+        );
         const renderedTones = new Set(callouts.map((c) => getAttr(c, 'data-tone')));
         for (const tone of ['note', 'tip', 'warning', 'danger']) {
           assert.ok(renderedTones.has(tone), `callout tone "${tone}" rendered`);
@@ -1657,9 +1747,18 @@ test(
           '.wp-block-gutendocs-cards',
           '.wp-block-gutendocs-card',
           '.wp-block-gutendocs-since',
+          '.gd-search-close',
+          '.gd-search-result-title',
+          '.gd-search-result-excerpt',
+          '.gd-search-status',
         ]) {
-          assert.ok(blocksCss.includes(selector), `block CSS missing rules for ${selector}`);
+          assert.ok(blocksCss.includes(selector), `block/theme CSS missing rules for ${selector}`);
         }
+        assert.doesNotMatch(
+          blocksCss,
+          /--wp--preset--(?:color--(?:base|base-2|contrast|contrast-2|contrast-3|primary)|font-family--monospace)\b/,
+          'built blocks/index.html CSS must not reference undefined Twenty Twenty-Four CSS variables',
+        );
 
         const scriptSrcs = findElements(blocksAst, (n) => n.tagName === 'script' && hasAttr(n, 'src')).map(
           (s) => getAttr(s, 'src'),
@@ -1698,6 +1797,8 @@ test(
           'Ctrl+K',
           'resized variants',
           'first-build',
+          'Copy',
+          'scripts/release.sh',
         ]);
         assert.ok(
           search['deploy-plugins'].some((item) => item.url.includes('/extending/')),
@@ -1715,6 +1816,32 @@ test(
           search['first-build'].some((item) => item.url.includes('/getting-started/first-build/')),
           'Pagefind search for "first-build" returns /getting-started/first-build/',
         );
+        assert.ok(
+          search['scripts/release.sh'].some((item) => item.url.includes('/blocks/')),
+          'Pagefind search for code filename "scripts/release.sh" returns /blocks/',
+        );
+        // Searching "Copy" preserves genuine prose matches (including /blocks/ and /extending/)
+        // while excluding pages with no prose copy (/, /licensing/) and keeping excerpts free of copy-button chrome
+        assert.ok(
+          search.Copy.some((item) => item.url.includes('/blocks/')),
+          'Pagefind search for "Copy" returns /blocks/ prose match',
+        );
+        assert.ok(
+          search.Copy.some((item) => item.url.includes('/extending/')),
+          'Pagefind search for "Copy" returns /extending/ prose match',
+        );
+        assert.equal(
+          search.Copy.some((item) => item.url === '/' || item.url === '/index.html' || item.url.includes('/licensing/')),
+          false,
+          'Pagefind search for "Copy" must not match pages without prose copy (/ or /licensing/)',
+        );
+        for (const item of search.Copy) {
+          assert.doesNotMatch(
+            item.excerpt || '',
+            /\b(?:sh|bash|md|json|text|js|ts|html|css|php)\s+<mark>Copy<\/mark>/,
+            `Pagefind "Copy" excerpt on ${item.url} must not include copy-button/language-badge chrome: ${item.excerpt}`,
+          );
+        }
       });
 
       await t.test(

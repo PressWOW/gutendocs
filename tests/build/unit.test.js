@@ -40,6 +40,7 @@ import {
 } from '../../src/build/index.js';
 import { buildClientScriptSource } from '../../src/build/client.js';
 import { isApngBuffer } from '../../src/build/images.js';
+import { renderRedirectStub } from '../../src/build/redirects.js';
 import {
   findElements,
   getAttr,
@@ -49,7 +50,7 @@ import {
   routeToOutputRelPath,
   siteRootRelativePath,
 } from '../../src/build/html-utils.js';
-import { renderCustomThemePage, renderThemeTemplate } from '../theme/fixture.js';
+import { renderCustomThemePage, renderThemeTemplate, SAMPLE_SLOTS } from '../theme/fixture.js';
 
 function sha256(buf) {
   return createHash('sha256').update(buf).digest('hex');
@@ -271,7 +272,8 @@ test('custom theme omitting outer <article> with nested card/callout/header/foot
   assert.equal(findElements(ast, (n) => hasAttr(n, 'data-pagefind-body')).length, 1);
   assert.ok(findElements(ast, (n) => n.tagName === 'header' && hasAttr(n, 'data-pagefind-ignore')).length === 1);
 
-  // Bare theme with <main> (no outer <article>) containing a gutendocs/card <article> + in-article <header>/<footer>/<aside>
+  // Bare theme with <main> (no outer <article>) containing a gutendocs/card <article>, note callout,
+  // code copy-button chrome, and in-article <header>/<footer>/<aside>
   const bareWithCardHtml = [
     '<!doctype html><html><body>',
     '<header class="site-hdr"><p>Site Header</p></header>',
@@ -279,8 +281,10 @@ test('custom theme omitting outer <article> with nested card/callout/header/foot
     '<h1>Bare Title</h1>',
     '<div class="wp-block-post-content">',
     '<p>Primary prose text.</p>',
-    '<aside class="wp-block-gutendocs-callout"><strong>Note</strong><p>Callout text</p></aside>',
+    '<div class="wp-block-gutendocs-callout" role="note" data-tone="note"><strong>Note</strong><p>Callout text</p></div>',
+    '<div class="wp-block-gutendocs-code gd-code" data-gd-code><div class="gd-code__header"><span class="gd-code__title">deploy.sh</span><div class="gd-code__actions"><span class="gd-code__lang">sh</span><button type="button" class="gd-code__copy" data-gd-copy>Copy</button></div><span class="gd-code__status"></span></div><pre><code>echo hi</code></pre></div>',
     '<article class="wp-block-gutendocs-card"><strong>Card</strong><p>Card body</p></article>',
+    '<aside class="article-aside">Inline note</aside>',
     '<header class="article-subhead">Subhead</header>',
     '<footer class="article-subfoot">Subfoot</footer>',
     '</div>',
@@ -298,16 +302,40 @@ test('custom theme omitting outer <article> with nested card/callout/header/foot
   const cardNode = findElements(bareAst, (n) => (getAttr(n, 'class') ?? '').includes('wp-block-gutendocs-card'))[0];
   assert.equal(hasAttr(cardNode, 'data-pagefind-body'), false);
 
-  // In-article <aside>, <header>, <footer> must NOT receive data-pagefind-ignore
-  for (const cls of ['wp-block-gutendocs-callout', 'article-subhead', 'article-subfoot']) {
+  // In-article callout, code title, and <aside>/<header>/<footer> must NOT receive data-pagefind-ignore
+  for (const cls of ['wp-block-gutendocs-callout', 'gd-code__title', 'article-aside', 'article-subhead', 'article-subfoot']) {
     const el = findElements(bareAst, (n) => (getAttr(n, 'class') ?? '').includes(cls))[0];
     assert.equal(hasAttr(el, 'data-pagefind-ignore'), false, `in-article .${cls} must remain indexable`);
+  }
+  // Code copy-button chrome MUST always receive data-pagefind-ignore even if omitted from block markup
+  for (const cls of ['gd-code__actions', 'gd-code__copy', 'gd-code__status']) {
+    const el = findElements(bareAst, (n) => (getAttr(n, 'class') ?? '').includes(cls))[0];
+    assert.equal(hasAttr(el, 'data-pagefind-ignore'), true, `in-article .${cls} copy chrome must be ignored by Pagefind`);
   }
   // Outer site header & footer MUST receive data-pagefind-ignore
   for (const cls of ['site-hdr', 'site-ftr']) {
     const el = findElements(bareAst, (n) => (getAttr(n, 'class') ?? '').includes(cls))[0];
     assert.equal(hasAttr(el, 'data-pagefind-ignore'), true, `outer .${cls} must be ignored by Pagefind`);
   }
+});
+
+test('renderSearchSlotHtml matches shared theme fixture and includes accessible close control and named results region', () => {
+  const html = renderSearchSlotHtml();
+  assert.equal(html, SAMPLE_SLOTS.search, 'renderSearchSlotHtml() must stay in sync with tests/theme/fixture.js SAMPLE_SLOTS.search');
+  const frag = parse5.parseFragment(html);
+  const dialog = findElements(frag, (n) => n.tagName === 'dialog' && getAttr(n, 'id') === 'gd-search-dialog')[0];
+  assert.ok(dialog, 'search dialog present');
+  const closeBtn = findElements(dialog, (n) => n.tagName === 'button' && (getAttr(n, 'class') ?? '').includes('gd-search-close'))[0];
+  assert.ok(closeBtn, 'visible close button present');
+  assert.equal(getAttr(closeBtn, 'type'), 'button');
+  assert.equal(getAttr(closeBtn, 'aria-label'), 'Close search');
+  const input = findElements(dialog, (n) => n.tagName === 'input' && (getAttr(n, 'class') ?? '').includes('gd-search-input'))[0];
+  assert.ok(input && hasAttr(input, 'autofocus'), 'search input carries autofocus');
+  const results = findElements(dialog, (n) => (getAttr(n, 'class') ?? '').includes('gd-search-results'))[0];
+  assert.ok(results, 'search results region present');
+  assert.equal(getAttr(results, 'role'), 'region');
+  assert.equal(getAttr(results, 'aria-label'), 'Search results');
+  assert.equal(getAttr(results, 'aria-live'), 'polite');
 });
 
 test('ResponsiveImageProcessor generates EXIF-oriented variants (480/960/1440), deduplicates, keeps originals untouched, and passes SVG/animated GIF through', async () => {
@@ -661,6 +689,151 @@ test('Pagefind indexes data-pagefind-body article content and ignores data-pagef
   });
 });
 
+test('Pagefind excludes code copy-button chrome and redirect stubs while preserving real prose "Copy" matches, filenames, and callout content', async () => {
+  await withTempDir(async (dir) => {
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(path.join(stagingDir, 'code-only'), { recursive: true });
+    mkdirSync(path.join(stagingDir, 'prose-copy'), { recursive: true });
+    mkdirSync(path.join(stagingDir, 'legacy-copy'), { recursive: true });
+
+    const codeOnlyHtml = renderThemeTemplate('page', {
+      siteTitle: 'Search Docs',
+      title: 'Deploy Script',
+      contentHtml: [
+        '<p>Run the deployment script from your project root.</p>',
+        '<div class="wp-block-gutendocs-callout" role="note" data-tone="tip"><strong>Tip</strong><p>Callout-token-cobalt stays searchable.</p></div>',
+        '<div class="wp-block-gutendocs-code gd-code" data-gd-code data-language="sh">',
+        '<div class="gd-code__header">',
+        '<span class="gd-code__title">scripts/ship-release.sh</span>',
+        '<div class="gd-code__actions" data-pagefind-ignore="">',
+        '<span class="gd-code__lang">sh</span>',
+        '<button type="button" class="gd-code__copy" data-gd-copy aria-label="Copy code from scripts/ship-release.sh" data-pagefind-ignore="">Copy</button>',
+        '</div>',
+        '<span class="gd-code__status gd-sr-only" role="status" aria-live="polite" aria-atomic="true" data-pagefind-ignore=""></span>',
+        '</div>',
+        '<pre class="gd-code__pre" tabindex="0"><code class="gd-code__body language-sh">gutendocs build</code></pre>',
+        '</div>',
+      ].join(''),
+    });
+
+    const proseCopyHtml = renderThemeTemplate('page', {
+      siteTitle: 'Search Docs',
+      title: 'Template Guide',
+      contentHtml: [
+        '<p>Use this workflow to copy starter configuration templates into your repository.</p>',
+        '<div class="wp-block-gutendocs-code gd-code" data-gd-code data-language="json">',
+        '<div class="gd-code__header">',
+        '<span class="gd-code__title">starter-config.json</span>',
+        '<div class="gd-code__actions">',
+        '<span class="gd-code__lang">json</span>',
+        '<button type="button" class="gd-code__copy" data-gd-copy aria-label="Copy code from starter-config.json">Copy</button>',
+        '</div>',
+        '<span class="gd-code__status gd-sr-only" role="status" aria-live="polite" aria-atomic="true"></span>',
+        '</div>',
+        '<pre class="gd-code__pre" tabindex="0"><code class="gd-code__body language-json">{"version":1}</code></pre>',
+        '</div>',
+      ].join(''),
+    });
+
+    for (const [slug, rawHtml] of [
+      ['code-only', codeOnlyHtml],
+      ['prose-copy', proseCopyHtml],
+    ]) {
+      const ast = parse5.parse(rawHtml);
+      applySlotsAndPagefind(ast, {
+        slots: { search: renderSearchSlotHtml() },
+        indexable: true,
+      });
+      writeFileSync(path.join(stagingDir, slug, 'index.html'), parse5.serialize(ast), 'utf8');
+    }
+
+    // Write a GD-15 redirect stub for an obsolete alias route to verify it never enters Pagefind results
+    writeFileSync(
+      path.join(stagingDir, 'legacy-copy', 'index.html'),
+      renderRedirectStub({ from: '/legacy-copy/', to: '/prose-copy/' }),
+      'utf8',
+    );
+
+    const result = await buildPagefindIndex(stagingDir);
+    assert.equal(result.indexedPages, 2);
+
+    const server = http.createServer((req, res) => {
+      const cleanPath = (req.url || '/').split('?')[0].replace(/^\/+/, '');
+      const full = path.join(stagingDir, ...cleanPath.split('/'));
+      if (existsSync(full) && readFileSync(full)) {
+        res.writeHead(200);
+        res.end(readFileSync(full));
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    const base = `${origin}/`;
+
+    const prevLocation = globalThis.location;
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const origFetch = globalThis.fetch;
+
+    try {
+      globalThis.location = { origin, href: base };
+      globalThis.window = { location: globalThis.location };
+      globalThis.document = {
+        currentScript: null,
+        querySelector: () => ({ getAttribute: () => 'en' }),
+      };
+      globalThis.fetch = (u, opts) => origFetch(new URL(u, base).href, opts);
+
+      const pfClient = await import(
+        `${path.join(stagingDir, 'pagefind', 'pagefind.js')}?copy-test=${Date.now()}`
+      );
+      await pfClient.options({ basePath: '/pagefind/', baseUrl: '/' });
+      await pfClient.init();
+
+      // Searching "Copy" must match ONLY prose-copy/ and never code-only/
+      const copyRes = await pfClient.search('Copy');
+      const copyItems = await Promise.all(copyRes.results.map((r) => r.data()));
+      assert.deepEqual(
+        copyItems.map((item) => item.url),
+        ['/prose-copy/'],
+        'searching "Copy" must exclude pages that only contain copy buttons',
+      );
+      assert.match(copyItems[0].excerpt, /<mark>copy<\/mark>/i);
+      assert.doesNotMatch(
+        copyItems[0].excerpt,
+        /starter-config\.json\s+json\s+<mark>Copy<\/mark>/i,
+        'prose excerpt must not include copy-button or language-badge chrome',
+      );
+
+      // Obsolete redirect stub URL must never appear in Pagefind search results
+      for (const stubQuery of ['Page moved', 'legacy-copy']) {
+        const stubRes = await pfClient.search(stubQuery);
+        assert.equal(stubRes.results.length, 0, `redirect stub query "${stubQuery}" must not be indexed`);
+      }
+
+      // Filenames and callout body on code-only/ remain fully searchable
+      const fileRes = await pfClient.search('ship-release.sh');
+      assert.equal(fileRes.results.length, 1, 'code block filename must remain searchable');
+      assert.equal((await fileRes.results[0].data()).url, '/code-only/');
+
+      const calloutRes = await pfClient.search('Callout-token-cobalt');
+      assert.equal(calloutRes.results.length, 1, 'callout role="note" content must remain searchable');
+      assert.equal((await calloutRes.results[0].data()).url, '/code-only/');
+
+      await pfClient.destroy?.();
+    } finally {
+      globalThis.fetch = origFetch;
+      globalThis.location = prevLocation;
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
 test('runBuild fails cleanly on unexpected HTTP redirects, non-2xx responses, and empty published docs', async () => {
   await withTempDir(async (dir) => {
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
@@ -904,7 +1077,7 @@ test('atomicSwapWithManifest rejects dangling symlink at outputDir', async () =>
   });
 });
 
-test('client search script runtime blocks DOM-XSS/javascript: URLs, supports Cmd/Ctrl+K + Escape + focus return, and retries after load failure', async () => {
+test('client search script runtime blocks DOM-XSS/javascript: URLs, supports keyboard/close/backdrop/sidebar-Escape/fallback focus return, and retries after load failure', async () => {
   const baseHref = 'https://example.com/sub/docs/guide/install/';
   assert.equal(resolveSearchResultUrl('javascript:alert(1)', baseHref, '../../'), 'https://example.com/sub/docs/');
   assert.equal(resolveSearchResultUrl('data:text/html,<script>', baseHref, '../../'), 'https://example.com/sub/docs/');
@@ -912,177 +1085,272 @@ test('client search script runtime blocks DOM-XSS/javascript: URLs, supports Cmd
   assert.equal(resolveSearchResultUrl('//evil.example/phish', baseHref, '../../'), 'https://example.com/sub/docs/');
   assert.equal(resolveSearchResultUrl('/../outside/', baseHref, '../../'), 'https://example.com/sub/docs/');
 
-  // Execute buildClientScriptSource() in a sandboxed VM with a minimal DOM mock
-  function createMockEl(tag, attrs = {}) {
-    const listeners = new Map();
-    const el = {
-      tagName: tag.toUpperCase(),
-      attrs: { ...attrs },
-      children: [],
-      className: attrs.class || '',
-      value: '',
-      open: false,
-      focused: false,
-      _textContent: '',
-      get textContent() {
-        return this._textContent;
-      },
-      set textContent(v) {
-        this._textContent = String(v);
-        this.children = [];
-      },
-      set innerHTML(_v) {
-        throw new Error('innerHTML must NEVER be used in client search script');
-      },
-      getAttribute(k) {
-        return this.attrs[k] ?? null;
-      },
-      setAttribute(k, v) {
-        this.attrs[k] = String(v);
-      },
-      removeAttribute(k) {
-        delete this.attrs[k];
-      },
-      hasAttribute(k) {
-        return Object.prototype.hasOwnProperty.call(this.attrs, k);
-      },
-      addEventListener(type, fn) {
-        if (!listeners.has(type)) listeners.set(type, []);
-        listeners.get(type).push(fn);
-      },
-      dispatch(type, event = {}) {
-        const ev = { preventDefault() {}, ...event };
-        for (const fn of listeners.get(type) ?? []) fn(ev);
-      },
-      appendChild(child) {
-        this.children.push(child);
-        return child;
-      },
-      focus() {
-        this.focused = true;
-        mockDoc.activeElement = this;
-      },
-      select() {},
+  function runClientHarness({ supportsShowModal = true, platform = 'Linux', failFirstImport = true } = {}) {
+    function createMockEl(tag, attrs = {}) {
+      const listeners = new Map();
+      const el = {
+        tagName: tag.toUpperCase(),
+        attrs: { ...attrs },
+        children: [],
+        parentNode: null,
+        isConnected: true,
+        className: attrs.class || '',
+        href: attrs.href || '',
+        value: '',
+        open: false,
+        focused: false,
+        scrolledIntoViewCount: 0,
+        _textContent: '',
+        get textContent() {
+          return this._textContent;
+        },
+        set textContent(v) {
+          this._textContent = String(v);
+          for (const child of this.children) {
+            if (child && typeof child === 'object') child.parentNode = null;
+          }
+          this.children = [];
+        },
+        set innerHTML(_v) {
+          throw new Error('innerHTML must NEVER be used in client search script');
+        },
+        getAttribute(k) {
+          return this.attrs[k] ?? null;
+        },
+        setAttribute(k, v) {
+          this.attrs[k] = String(v);
+        },
+        removeAttribute(k) {
+          delete this.attrs[k];
+        },
+        hasAttribute(k) {
+          return Object.prototype.hasOwnProperty.call(this.attrs, k);
+        },
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        dispatch(type, event = {}) {
+          let defaultPrevented = false;
+          const ev = {
+            target: this,
+            preventDefault() {
+              defaultPrevented = true;
+            },
+            get defaultPrevented() {
+              return defaultPrevented;
+            },
+            ...event,
+          };
+          for (const fn of listeners.get(type) ?? []) fn(ev);
+          return ev;
+        },
+        appendChild(child) {
+          if (child && typeof child === 'object') child.parentNode = this;
+          this.children.push(child);
+          return child;
+        },
+        contains(node) {
+          let cursor = node;
+          while (cursor) {
+            if (cursor === this) return true;
+            cursor = cursor.parentNode;
+          }
+          return false;
+        },
+        focus() {
+          this.focused = true;
+          mockDoc.activeElement = this;
+        },
+        select() {},
+        scrollIntoView() {
+          this.scrolledIntoViewCount += 1;
+        },
+        getBoundingClientRect() {
+          return { left: 100, right: 500, top: 80, bottom: 420 };
+        },
+        querySelector(sel) {
+          if (sel === 'kbd') return kbdEl;
+          if (sel === '.gd-search-input') return inputEl;
+          if (sel === '.gd-search-close') return closeBtnEl;
+          if (sel === '.gd-search-results') return resultsEl;
+          return null;
+        },
+        querySelectorAll(sel) {
+          if (sel === 'a.gd-search-result-link[href]') {
+            return this.children.filter(
+              (child) =>
+                child.tagName === 'A' &&
+                String(child.className).split(/\s+/).includes('gd-search-result-link') &&
+                Boolean(child.href),
+            );
+          }
+          return [];
+        },
+      };
+      if (supportsShowModal && tag === 'dialog') {
+        el.showModal = function showModal() {
+          this.open = true;
+        };
+        el.close = function close() {
+          this.open = false;
+          this.dispatch('close');
+        };
+      }
+      return el;
+    }
+
+    const prevFocusedBtn = createMockEl('button');
+    const sidebarToggleEl = createMockEl('button', { 'aria-expanded': 'false' });
+    const sidebarEl = createMockEl('aside', { id: 'gd-sidebar', 'data-open': 'false' });
+    const kbdEl = createMockEl('kbd');
+    const triggerEl = createMockEl('button');
+    const controlsEl = createMockEl('div', { class: 'gd-search-controls' });
+    const inputEl = createMockEl('input', { class: 'gd-search-input' });
+    const closeBtnEl = createMockEl('button', { class: 'gd-search-close', 'aria-label': 'Close search' });
+    const resultsEl = createMockEl('div', {
+      class: 'gd-search-results',
+      role: 'region',
+      'aria-label': 'Search results',
+      'aria-live': 'polite',
+    });
+    const dialogEl = createMockEl('dialog', { id: 'gd-search-dialog', class: 'gd-search-dialog' });
+    controlsEl.appendChild(inputEl);
+    controlsEl.appendChild(closeBtnEl);
+    dialogEl.appendChild(controlsEl);
+    dialogEl.appendChild(resultsEl);
+
+    const docListeners = new Map();
+    const mockDoc = {
+      body: createMockEl('body'),
+      documentElement: createMockEl('html'),
+      currentScript: { getAttribute: (k) => (k === 'data-gutendocs-root' ? '../../' : null) },
+      activeElement: prevFocusedBtn,
       querySelector(sel) {
-        if (sel === 'kbd') return kbdEl;
-        if (sel === '.gd-search-input') return inputEl;
-        if (sel === '.gd-search-results') return resultsEl;
+        if (sel === '[data-gutendocs-search-trigger]') return triggerEl;
+        if (sel === '[data-gutendocs-search-modal]') return dialogEl;
+        if (sel === '[data-gutendocs-toggle="sidebar"]') return sidebarToggleEl;
         return null;
       },
-      showModal() {
-        this.open = true;
+      getElementById(id) {
+        if (id === 'gd-sidebar') return sidebarEl;
+        return null;
       },
-      close() {
-        this.open = false;
-        this.dispatch('close');
+      createElement(tag) {
+        return createMockEl(tag);
+      },
+      createTextNode(text) {
+        return { nodeName: '#text', textContent: String(text) };
+      },
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      dispatch(type, event = {}) {
+        let defaultPrevented = false;
+        const ev = {
+          preventDefault() {
+            defaultPrevented = true;
+          },
+          get defaultPrevented() {
+            return defaultPrevented;
+          },
+          ...event,
+        };
+        for (const fn of docListeners.get(type) ?? []) fn(ev);
+        return ev;
       },
     };
-    return el;
+
+    let importAttempts = 0;
+    const mockPagefindModule = {
+      async options() {},
+      async init() {},
+      async debouncedSearch() {
+        return {
+          results: [
+            {
+              async data() {
+                return {
+                  url: '/sub/docs/guide/config/',
+                  meta: { title: 'Config' },
+                  excerpt: 'Safe <mark>term</mark> and <img src=x onerror=alert(1)> tail',
+                };
+              },
+            },
+            {
+              async data() {
+                return {
+                  url: 'javascript:alert(1)',
+                  meta: { title: 'Evil' },
+                  excerpt: '<script>evil()</script>clean <mark>hit</mark>',
+                };
+              },
+            },
+          ],
+        };
+      },
+    };
+
+    const testableSource = buildClientScriptSource().replace(
+      'import(entryUrl)',
+      '__mockImport(entryUrl)',
+    );
+
+    const context = vm.createContext({
+      URL,
+      navigator: { platform },
+      window: { location: { href: baseHref } },
+      document: mockDoc,
+      __mockImport: async () => {
+        importAttempts += 1;
+        if (failFirstImport && importAttempts === 1) {
+          throw new Error('Transient network error');
+        }
+        return mockPagefindModule;
+      },
+    });
+
+    vm.runInContext(testableSource, context);
+
+    return {
+      mockDoc,
+      prevFocusedBtn,
+      sidebarToggleEl,
+      sidebarEl,
+      kbdEl,
+      triggerEl,
+      controlsEl,
+      inputEl,
+      closeBtnEl,
+      resultsEl,
+      dialogEl,
+      getImportAttempts: () => importAttempts,
+    };
   }
 
-  const prevFocusedBtn = createMockEl('button');
-  const kbdEl = createMockEl('kbd');
-  const triggerEl = createMockEl('button');
-  const inputEl = createMockEl('input');
-  const resultsEl = createMockEl('div');
-  const dialogEl = createMockEl('dialog');
-  const docListeners = new Map();
+  // Track 1: Modern native <dialog> flow
+  const h = runClientHarness({ supportsShowModal: true, platform: 'Linux', failFirstImport: true });
+  assert.equal(h.kbdEl.textContent, 'Ctrl K');
 
-  const mockDoc = {
-    currentScript: { getAttribute: (k) => (k === 'data-gutendocs-root' ? '../../' : null) },
-    activeElement: prevFocusedBtn,
-    querySelector(sel) {
-      if (sel === '[data-gutendocs-search-trigger]') return triggerEl;
-      if (sel === '[data-gutendocs-search-modal]') return dialogEl;
-      return null;
-    },
-    getElementById() {
-      return null;
-    },
-    createElement(tag) {
-      return createMockEl(tag);
-    },
-    createTextNode(text) {
-      return { nodeName: '#text', textContent: String(text) };
-    },
-    addEventListener(type, fn) {
-      if (!docListeners.has(type)) docListeners.set(type, []);
-      docListeners.get(type).push(fn);
-    },
-    dispatch(type, event = {}) {
-      const ev = { preventDefault() {}, ...event };
-      for (const fn of docListeners.get(type) ?? []) fn(ev);
-    },
-  };
-
-  let importAttempts = 0;
-  const mockPagefindModule = {
-    async options() {},
-    async init() {},
-    async debouncedSearch() {
-      return {
-        results: [
-          {
-            async data() {
-              return {
-                url: '/sub/docs/guide/config/',
-                meta: { title: 'Config' },
-                excerpt: 'Safe <mark>term</mark> and <img src=x onerror=alert(1)> tail',
-              };
-            },
-          },
-          {
-            async data() {
-              return {
-                url: 'javascript:alert(1)',
-                meta: { title: 'Evil' },
-                excerpt: '<script>evil()</script>clean <mark>hit</mark>',
-              };
-            },
-          },
-        ],
-      };
-    },
-  };
-
-  // Replace dynamic `import(entryUrl)` with a mock hook for VM testing
-  const testableSource = buildClientScriptSource().replace(
-    'import(entryUrl)',
-    '__mockImport(entryUrl)',
-  );
-
-  const context = vm.createContext({
-    URL,
-    navigator: { platform: 'Linux' },
-    window: { location: { href: baseHref } },
-    document: mockDoc,
-    __mockImport: async () => {
-      importAttempts += 1;
-      if (importAttempts === 1) {
-        throw new Error('Transient network error');
-      }
-      return mockPagefindModule;
-    },
-  });
-
-  vm.runInContext(testableSource, context);
-  assert.equal(kbdEl.textContent, 'Ctrl K');
-
-  // 1. Ctrl+K opens dialog, focuses input, and triggers lazy load (attempt 1 fails transiently)
-  mockDoc.dispatch('keydown', { ctrlKey: true, key: 'k' });
-  assert.equal(dialogEl.open, true);
-  assert.equal(mockDoc.activeElement, inputEl);
+  // 1. Ctrl+K opens dialog, focuses input, and renders status paragraph on transient Pagefind load failure
+  h.mockDoc.dispatch('keydown', { ctrlKey: true, key: 'k' });
+  assert.equal(h.dialogEl.open, true);
+  assert.equal(h.mockDoc.activeElement, h.inputEl);
   await new Promise((r) => setTimeout(r, 15));
-  assert.equal(importAttempts, 1);
+  assert.equal(h.getImportAttempts(), 1);
+  assert.equal(h.resultsEl.children.length, 1);
+  assert.equal(h.resultsEl.children[0].className, 'gd-search-status');
+  assert.match(h.resultsEl.children[0].textContent, /unavailable/i);
 
   // 2. Typing retries Pagefind load cleanly (attempt 2 succeeds) and renders safe DOM-only nodes
-  inputEl.value = 'term';
-  inputEl.dispatch('input');
+  h.inputEl.value = 'term';
+  h.inputEl.dispatch('input');
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(importAttempts, 2);
-  assert.equal(resultsEl.children.length, 2);
+  assert.equal(h.getImportAttempts(), 2);
+  assert.equal(h.resultsEl.children.length, 2);
 
-  const firstLink = resultsEl.children[0];
+  const firstLink = h.resultsEl.children[0];
   assert.equal(firstLink.href, 'https://example.com/sub/docs/guide/config/');
   const excerptChildren = firstLink.children[1].children;
   assert.ok(excerptChildren.some((c) => c.tagName === 'MARK' && c.textContent === 'term'));
@@ -1092,15 +1360,84 @@ test('client search script runtime blocks DOM-XSS/javascript: URLs, supports Cmd
     'excerpt must allow ONLY text and <mark> nodes',
   );
 
-  const secondLink = resultsEl.children[1];
+  const secondLink = h.resultsEl.children[1];
   assert.equal(
     secondLink.href,
     'https://example.com/sub/docs/',
     'javascript: search result URL must fall back safely to site root',
   );
 
-  // 3. Escape closes dialog and restores focus to prevFocusedBtn
-  mockDoc.dispatch('keydown', { key: 'Escape' });
-  assert.equal(dialogEl.open, false);
-  assert.equal(mockDoc.activeElement, prevFocusedBtn);
+  // 3. Tab and Shift+Tab wrap cleanly across input -> closeBtn -> result links -> input
+  h.mockDoc.dispatch('keydown', { key: 'Tab' });
+  assert.equal(h.mockDoc.activeElement, h.closeBtnEl);
+  h.mockDoc.dispatch('keydown', { key: 'Tab' });
+  assert.equal(h.mockDoc.activeElement, firstLink);
+  assert.equal(firstLink.scrolledIntoViewCount, 1);
+  h.mockDoc.dispatch('keydown', { key: 'Tab' });
+  assert.equal(h.mockDoc.activeElement, secondLink);
+  h.mockDoc.dispatch('keydown', { key: 'Tab' });
+  assert.equal(h.mockDoc.activeElement, h.inputEl);
+  h.mockDoc.dispatch('keydown', { key: 'Tab', shiftKey: true });
+  assert.equal(h.mockDoc.activeElement, secondLink);
+
+  // 4. ArrowDown and ArrowUp cycle between input and result links
+  h.inputEl.focus();
+  h.mockDoc.dispatch('keydown', { key: 'ArrowDown' });
+  assert.equal(h.mockDoc.activeElement, firstLink);
+  h.mockDoc.dispatch('keydown', { key: 'ArrowDown' });
+  assert.equal(h.mockDoc.activeElement, secondLink);
+  h.mockDoc.dispatch('keydown', { key: 'ArrowUp' });
+  assert.equal(h.mockDoc.activeElement, firstLink);
+  h.mockDoc.dispatch('keydown', { key: 'ArrowUp' });
+  assert.equal(h.mockDoc.activeElement, h.inputEl);
+
+  // 5. Clicking inside dialog bounds does NOT close; clicking outside bounds (backdrop) closes and restores focus
+  h.dialogEl.dispatch('click', { target: h.controlsEl, clientX: 200, clientY: 120 });
+  assert.equal(h.dialogEl.open, true, 'click on inner controls must not close dialog');
+  h.dialogEl.dispatch('click', { target: h.dialogEl, clientX: 250, clientY: 200 });
+  assert.equal(h.dialogEl.open, true, 'click inside dialog bounding box must not close dialog');
+  h.dialogEl.dispatch('click', { target: h.dialogEl, clientX: 20, clientY: 20 });
+  assert.equal(h.dialogEl.open, false, 'backdrop click outside dialog rect must close dialog');
+  assert.equal(h.mockDoc.activeElement, h.prevFocusedBtn, 'backdrop close must restore focus to opener');
+
+  // 6. Opening from trigger button and closing via Close button returns focus to trigger
+  h.triggerEl.focus();
+  h.triggerEl.dispatch('click');
+  assert.equal(h.dialogEl.open, true);
+  assert.equal(h.mockDoc.activeElement, h.inputEl);
+  h.closeBtnEl.dispatch('click');
+  assert.equal(h.dialogEl.open, false);
+  assert.equal(h.mockDoc.activeElement, h.triggerEl, 'Close button must restore focus to opener');
+
+  // 7. Escape closes only search modal when mobile sidebar is also open; next Escape closes sidebar
+  h.sidebarToggleEl.dispatch('click');
+  assert.equal(h.sidebarEl.getAttribute('data-open'), 'true');
+  h.prevFocusedBtn.focus();
+  h.mockDoc.dispatch('keydown', { ctrlKey: true, key: 'k' });
+  assert.equal(h.dialogEl.open, true);
+  h.mockDoc.dispatch('keydown', { key: 'Escape' });
+  assert.equal(h.dialogEl.open, false);
+  assert.equal(h.mockDoc.activeElement, h.prevFocusedBtn);
+  assert.equal(h.sidebarEl.getAttribute('data-open'), 'true', 'Escape while search is open must leave sidebar open');
+  h.mockDoc.dispatch('keydown', { key: 'Escape' });
+  assert.equal(h.sidebarEl.getAttribute('data-open'), 'false');
+  assert.equal(h.mockDoc.activeElement, h.sidebarToggleEl);
+
+  // 8. If prior opener was detached while search was open, closing falls back to trigger
+  h.prevFocusedBtn.focus();
+  h.mockDoc.dispatch('keydown', { ctrlKey: true, key: 'k' });
+  h.prevFocusedBtn.isConnected = false;
+  h.closeBtnEl.dispatch('click');
+  assert.equal(h.dialogEl.open, false);
+  assert.equal(h.mockDoc.activeElement, h.triggerEl);
+
+  // Track 2: Fallback dialog mode without showModal()
+  const fb = runClientHarness({ supportsShowModal: false, platform: 'MacIntel', failFirstImport: false });
+  fb.prevFocusedBtn.focus();
+  fb.mockDoc.dispatch('keydown', { metaKey: true, key: 'k' });
+  assert.equal(fb.dialogEl.hasAttribute('open'), true);
+  assert.equal(fb.mockDoc.activeElement, fb.inputEl);
+  fb.closeBtnEl.dispatch('click');
+  assert.equal(fb.dialogEl.hasAttribute('open'), false);
+  assert.equal(fb.mockDoc.activeElement, fb.prevFocusedBtn);
 });

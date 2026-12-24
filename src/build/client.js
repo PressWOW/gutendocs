@@ -143,6 +143,26 @@ export function buildClientScriptSource() {
     }
   }
 
+  function isNodeInside(container, node) {
+    if (!container || !node) return false;
+    if (typeof container.contains === 'function') {
+      return container.contains(node);
+    }
+    var cursor = node;
+    while (cursor) {
+      if (cursor === container) return true;
+      cursor = cursor.parentNode;
+    }
+    return false;
+  }
+
+  var trigger = document.querySelector('[data-gutendocs-search-trigger]');
+  var dialog = document.querySelector('[data-gutendocs-search-modal]');
+
+  function isDialogOpen() {
+    return Boolean(dialog && (dialog.open || (typeof dialog.hasAttribute === 'function' && dialog.hasAttribute('open'))));
+  }
+
   // Mobile sidebar drawer toggle
   var sidebarToggle = document.querySelector('[data-gutendocs-toggle="sidebar"]');
   var sidebarEl = document.getElementById('gd-sidebar');
@@ -156,7 +176,11 @@ export function buildClientScriptSource() {
       setSidebarOpen(!isOpen);
     });
     document.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape' && sidebarEl.getAttribute('data-open') === 'true') {
+      if (
+        event.key === 'Escape' &&
+        sidebarEl.getAttribute('data-open') === 'true' &&
+        !(dialog && isDialogOpen())
+      ) {
         setSidebarOpen(false);
         sidebarToggle.focus();
       }
@@ -164,16 +188,18 @@ export function buildClientScriptSource() {
   }
 
   // On-demand Pagefind search modal
-  var trigger = document.querySelector('[data-gutendocs-search-trigger]');
-  var dialog = document.querySelector('[data-gutendocs-search-modal]');
   if (!trigger || !dialog) {
     return;
   }
 
   var input = dialog.querySelector('.gd-search-input');
+  var closeBtn = dialog.querySelector('.gd-search-close');
   var resultsContainer = dialog.querySelector('.gd-search-results');
   var pagefindPromise = null;
   var lastFocused = null;
+  var openedModally = false;
+  var openGeneration = 0;
+  var pendingRestoreGen = 0;
   var activeQuerySeq = 0;
 
   // Adapt shortcut label for non-Apple platforms
@@ -206,23 +232,76 @@ export function buildClientScriptSource() {
   }
 
   function restoreFocus() {
-    var target = lastFocused && typeof lastFocused.focus === 'function' ? lastFocused : trigger;
+    var target =
+      lastFocused &&
+      lastFocused.isConnected !== false &&
+      typeof lastFocused.focus === 'function'
+        ? lastFocused
+        : trigger;
     lastFocused = null;
-    if (target && typeof target.focus === 'function') {
+    if (target && target.isConnected !== false && typeof target.focus === 'function') {
       target.focus();
+    }
+    if (
+      document.activeElement !== target &&
+      trigger &&
+      trigger.isConnected !== false &&
+      typeof trigger.focus === 'function'
+    ) {
+      trigger.focus();
     }
   }
 
-  function isDialogOpen() {
-    return Boolean(dialog.open || dialog.hasAttribute('open'));
+  function clearResults() {
+    if (!resultsContainer) return;
+    if (input && isNodeInside(resultsContainer, document.activeElement)) {
+      input.focus();
+    }
+    resultsContainer.textContent = '';
+  }
+
+  function renderStatus(message) {
+    if (!resultsContainer) return;
+    clearResults();
+    if (!message) return;
+    var p = document.createElement('p');
+    p.className = 'gd-search-status';
+    p.textContent = message;
+    resultsContainer.appendChild(p);
+  }
+
+  function getResultLinks() {
+    if (!resultsContainer) return [];
+    return Array.prototype.slice.call(
+      resultsContainer.querySelectorAll('a.gd-search-result-link[href]')
+    );
+  }
+
+  function focusDialogTarget(el, isLink) {
+    if (!el || typeof el.focus !== 'function') return;
+    el.focus();
+    if (isLink && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   function openSearch() {
     if (isDialogOpen()) return;
-    lastFocused = document.activeElement && typeof document.activeElement.focus === 'function' ? document.activeElement : trigger;
+    var active = document.activeElement;
+    lastFocused =
+      active &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      typeof active.focus === 'function'
+        ? active
+        : trigger;
+    openGeneration += 1;
+    pendingRestoreGen = openGeneration;
     if (typeof dialog.showModal === 'function') {
+      openedModally = true;
       dialog.showModal();
     } else {
+      openedModally = false;
       dialog.setAttribute('open', '');
     }
     if (input) {
@@ -230,17 +309,18 @@ export function buildClientScriptSource() {
       if (typeof input.select === 'function') input.select();
     }
     loadPagefind().catch(function () {
-      if (resultsContainer) {
-        resultsContainer.textContent = 'Search index is unavailable.';
-      }
+      renderStatus('Search index is unavailable.');
     });
   }
 
   function closeSearch() {
     if (!isDialogOpen()) return;
-    if (typeof dialog.close === 'function') {
+    var wasModal = openedModally;
+    openedModally = false;
+    if (wasModal && typeof dialog.close === 'function') {
       dialog.close();
     } else {
+      pendingRestoreGen = 0;
       dialog.removeAttribute('open');
       restoreFocus();
     }
@@ -248,7 +328,14 @@ export function buildClientScriptSource() {
 
   trigger.addEventListener('click', openSearch);
 
+  if (closeBtn) {
+    closeBtn.addEventListener('click', closeSearch);
+  }
+
   dialog.addEventListener('close', function () {
+    if (isDialogOpen() || pendingRestoreGen === 0) return;
+    pendingRestoreGen = 0;
+    openedModally = false;
     restoreFocus();
   });
 
@@ -258,7 +345,16 @@ export function buildClientScriptSource() {
   });
 
   dialog.addEventListener('click', function (event) {
-    if (event.target === dialog) {
+    if (event.target !== dialog || typeof dialog.getBoundingClientRect !== 'function') {
+      return;
+    }
+    var rect = dialog.getBoundingClientRect();
+    var isOutside =
+      event.clientX < rect.left ||
+      event.clientX >= rect.right ||
+      event.clientY < rect.top ||
+      event.clientY >= rect.bottom;
+    if (isOutside) {
       closeSearch();
     }
   });
@@ -273,21 +369,60 @@ export function buildClientScriptSource() {
       }
       return;
     }
-    if (event.key === 'Escape' && isDialogOpen()) {
+    if (!isDialogOpen()) return;
+
+    if (event.key === 'Escape') {
       event.preventDefault();
       closeSearch();
+      return;
+    }
+
+    if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      var currentLinks = getResultLinks();
+      var tabbable = [];
+      if (input) tabbable.push(input);
+      if (closeBtn) tabbable.push(closeBtn);
+      for (var ti = 0; ti < currentLinks.length; ti += 1) {
+        if (currentLinks[ti]) tabbable.push(currentLinks[ti]);
+      }
+      if (tabbable.length === 0) return;
+      event.preventDefault();
+      var currentIndex = tabbable.indexOf(document.activeElement);
+      var nextIndex;
+      if (currentIndex === -1) {
+        nextIndex = event.shiftKey ? tabbable.length - 1 : 0;
+      } else {
+        nextIndex = (currentIndex + (event.shiftKey ? -1 : 1) + tabbable.length) % tabbable.length;
+      }
+      var nextTarget = tabbable[nextIndex];
+      focusDialogTarget(nextTarget, currentLinks.indexOf(nextTarget) !== -1);
+      return;
+    }
+
+    if (
+      (event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
+      !event.isComposing &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    ) {
+      var arrowLinks = getResultLinks();
+      if (arrowLinks.length === 0) return;
+      var cycle = [];
+      if (input) cycle.push(input);
+      for (var ai = 0; ai < arrowLinks.length; ai += 1) {
+        if (arrowLinks[ai]) cycle.push(arrowLinks[ai]);
+      }
+      var activeIdx = cycle.indexOf(document.activeElement);
+      if (activeIdx === -1) return;
+      event.preventDefault();
+      var step = event.key === 'ArrowDown' ? 1 : -1;
+      var targetIdx = (activeIdx + step + cycle.length) % cycle.length;
+      var arrowTarget = cycle[targetIdx];
+      focusDialogTarget(arrowTarget, arrowLinks.indexOf(arrowTarget) !== -1);
     }
   });
-
-  function renderStatus(message) {
-    if (!resultsContainer) return;
-    resultsContainer.textContent = '';
-    if (!message) return;
-    var p = document.createElement('p');
-    p.className = 'gd-search-status';
-    p.textContent = message;
-    resultsContainer.appendChild(p);
-  }
 
   if (input && resultsContainer) {
     input.addEventListener('input', function () {
@@ -315,7 +450,7 @@ export function buildClientScriptSource() {
           var items = await Promise.all(topResults.map(function (r) { return r.data(); }));
           if (seq !== activeQuerySeq) return;
 
-          resultsContainer.textContent = '';
+          clearResults();
           for (var i = 0; i < items.length; i += 1) {
             var item = items[i];
             var link = document.createElement('a');

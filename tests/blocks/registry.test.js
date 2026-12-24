@@ -105,10 +105,10 @@ test('local plugin never executes in Node and handles nested edits, aliases and 
   // Build-mode postContent emits the default wrapper, data-*, nested built-in callout, and one warning.
   const { html, warnings } = renderWithWarnings(doc, registry, 'docs/pages/demo.md');
   assert.match(html, /^<!-- wp:demo\/hint \{"level":2\} -->\n<div class="wp-block-demo-hint" data-level="2">/);
-  assert.match(html, /<!-- wp:gutendocs\/callout \{"tone":"tip"\} -->\n<aside class="wp-block-gutendocs-callout" data-tone="tip"><strong>Tip<\/strong>/);
+  assert.match(html, /<!-- wp:gutendocs\/callout \{"tone":"tip"\} -->\n<div class="wp-block-gutendocs-callout" role="note" data-tone="tip"><strong>Tip<\/strong>/);
   assert.match(html, /<\/div>\n<!-- \/wp:demo\/hint -->$/);
   assert.equal(html.match(/<div class="wp-block-demo-hint"/g).length, 1);
-  assert.equal(html.match(/<\/div>/g).length, 1);
+  assert.equal(html.match(/<\/div>/g).length, 2);
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0].kind, 'default-render');
   assert.equal(warnings[0].blockName, 'demo/hint');
@@ -654,8 +654,13 @@ test('aliases set aliasAttribute on directives only (never inferred on raw comme
     2,
   );
   assert.equal(
-    findElements(frag, (n) => n.tagName === 'aside' && getAttr(n, 'class') === 'wp-block-gutendocs-callout')
-      .length,
+    findElements(
+      frag,
+      (n) =>
+        n.tagName === 'div' &&
+        getAttr(n, 'class') === 'wp-block-gutendocs-callout' &&
+        getAttr(n, 'role') === 'note',
+    ).length,
     1,
   );
   assert.equal((nestedBuild.html.match(/Leaf text\./g) ?? []).length, 1);
@@ -692,7 +697,7 @@ test('raw HTML wrapper on mapped local block is preserved verbatim with deduplic
   assert.match(wrappedOnlyRes.warnings[0].message, /markup-only/);
   assert.doesNotMatch(wrappedOnlyRes.html, /wp-block-my-docs-clue/, 'must not double-wrap saved wrapper');
   assert.match(wrappedOnlyRes.html, /<aside class="custom-legacy"><strong>Legacy<\/strong>/);
-  assert.match(wrappedOnlyRes.html, /<aside class="wp-block-gutendocs-callout" data-tone="tip">/);
+  assert.match(wrappedOnlyRes.html, /<div class="wp-block-gutendocs-callout" role="note" data-tone="tip">/);
 
   // Raw wrapper + whitespace-only wrapperless block + normal directive -> 1 saved-wrapper, 1 default-render in order.
   const mixedDoc = parseDocument(
@@ -766,7 +771,7 @@ test('markup-only blocks and built-in gutendocs/* blocks stay unchanged with zer
   const doc = parseDocument(Buffer.from(source), registry);
   const { html, warnings } = renderWithWarnings(doc, registry);
   assert.deepEqual(warnings, []);
-  assert.match(html, /<aside class="wp-block-gutendocs-callout" data-tone="note"><strong>Built-in<\/strong>/);
+  assert.match(html, /<div class="wp-block-gutendocs-callout" role="note" data-tone="note"><strong>Built-in<\/strong>/);
   assert.match(html, /<div class="raw-markup"><p>Raw<\/p><\/div>/);
   assert.match(html, /<!-- wp:my-docs\/markup \/-->/);
   assert.doesNotMatch(html, /wp-block-my-docs-markup/);

@@ -1,8 +1,9 @@
 .wp-block-gutendocs-card {
   padding: 1.25rem;
-  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border: 1px solid var(--wp--preset--color--border-strong, #64748b);
   border-radius: .65rem;
   overflow-wrap: anywhere;
 }
-.wp-block-gutendocs-card:focus-within { border-color: currentColor; }
+.wp-block-gutendocs-card:focus-within { border-color: var(--wp--preset--color--accent, #0f52ba); }
+.wp-block-gutendocs-card a:focus-visible { outline: 2px solid var(--wp--preset--color--accent, #0f52ba); outline-offset: 2px; }
 .wp-block-gutendocs-card > :last-child { margin-bottom: 0; }

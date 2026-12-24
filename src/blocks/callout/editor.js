@@ -8,8 +8,8 @@
         if (!attributes.tone) setAttributes({ tone });
       }, [attributes.tone]);
       return h(
-        'aside',
-        useBlockProps({ 'data-tone': tone }),
+        'div',
+        useBlockProps({ role: 'note', 'data-tone': tone }),
         h(
           'select',
           { 'aria-label': 'Tone', value: tone, onChange: (e) => setAttributes({ tone: e.target.value }) },

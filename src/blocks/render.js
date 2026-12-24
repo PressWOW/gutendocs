@@ -47,11 +47,11 @@ function code(attrs) {
   return `<div class="wp-block-gutendocs-code gd-code" data-gd-code${language ? ' data-language="' + attribute(language) + '"' : ''}>
 <div class="gd-code__header">
 ${title ? '<span class="gd-code__title">' + escape(title) + '</span>' : ''}
-<div class="gd-code__actions">
+<div class="gd-code__actions" data-pagefind-ignore="">
 ${language ? '<span class="gd-code__lang">' + escape(language) + '</span>' : ''}
-<button type="button" class="gd-code__copy" data-gd-copy aria-label="${attribute(label)}">Copy</button>
+<button type="button" class="gd-code__copy" data-gd-copy aria-label="${attribute(label)}" data-pagefind-ignore="">Copy</button>
 </div>
-<span class="gd-code__status gd-sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
+<span class="gd-code__status gd-sr-only" role="status" aria-live="polite" aria-atomic="true" data-pagefind-ignore=""></span>
 </div>
 <pre class="gd-code__pre" tabindex="0"><code class="gd-code__body${token ? ' language-' + token : ''}">${escape(string(attrs.content))}</code></pre>
 </div>`;
@@ -154,7 +154,7 @@ export function buildPostContent(document, options = {}) {
       case 'gutendocs/callout': {
         const tone = string(attrs.tone) || 'note';
         const title = string(attrs.title) || tone[0].toUpperCase() + tone.slice(1);
-        html = `<aside class="wp-block-gutendocs-callout" data-tone="${attribute(tone)}"><strong>${escape(title)}</strong>${body()}</aside>`;
+        html = `<div class="wp-block-gutendocs-callout" role="note" data-tone="${attribute(tone)}"><strong>${escape(title)}</strong>${body()}</div>`;
         break;
       }
       case 'gutendocs/cards':

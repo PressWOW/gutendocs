@@ -135,16 +135,24 @@ test('copy includes only raw code, reports success or rejection and resets', asy
     },
   };
   const { document, reset } = page('```js title="app.js"\n' + raw + '\n```', undefined, clipboard);
+  const title = document.querySelector('.gd-code__title');
+  const actions = document.querySelector('.gd-code__actions');
   const button = document.querySelector('[data-gd-copy]');
   const status = document.querySelector('[role="status"]');
+  assert.equal(title.getAttribute('data-pagefind-ignore'), null, 'code title must remain searchable');
+  assert.equal(actions.getAttribute('data-pagefind-ignore'), '', 'code actions must be excluded from Pagefind');
+  assert.equal(button.getAttribute('data-pagefind-ignore'), '', 'copy button must be excluded from Pagefind');
+  assert.equal(status.getAttribute('data-pagefind-ignore'), '', 'copy status must be excluded from Pagefind');
   assert.equal(status.getAttribute('aria-live'), 'polite');
   await button.emit('click');
   assert.equal(copied, raw);
   assert.equal(button.textContent, 'Copied!');
   assert.match(status.textContent, /Copied/);
+  assert.equal(button.getAttribute('data-pagefind-ignore'), '');
   reset();
   assert.equal(button.textContent, 'Copy');
   assert.equal(status.textContent, '');
+  assert.equal(button.getAttribute('data-pagefind-ignore'), '');
   clipboard.writeText = async () => {
     throw new Error('blocked');
   };

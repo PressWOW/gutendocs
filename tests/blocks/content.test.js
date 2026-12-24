@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { parseDocument, serializeDocument } from '../../src/content/index.js';
 import { buildPostContent, discoverBlocks } from '../../src/blocks/index.js';
 
@@ -69,6 +70,12 @@ test('build import retains core blocks, semantic HTML, link destinations and acc
   assert.match(html, /<a href="\.\.\/index.md">Home<\/a>/);
   assert.match(html, /<em>back<\/em>/);
   assert.match(html, /<span>v1\.2\+<\/span>/);
+  assert.match(html, /<div class="wp-block-gutendocs-callout" role="note" data-tone="note"><strong>Setup\] guide<\/strong>/);
+  assert.doesNotMatch(html, /<aside\b[^>]*wp-block-gutendocs-callout/);
+  assert.match(html, /<span class="gd-code__title">src\/main\.ts<\/span>/);
+  assert.match(html, /<div class="gd-code__actions" data-pagefind-ignore="">/);
+  assert.match(html, /<button type="button" class="gd-code__copy" data-gd-copy aria-label="Copy code from src\/main\.ts" data-pagefind-ignore="">Copy<\/button>/);
+  assert.match(html, /<span class="gd-code__status gd-sr-only" role="status" aria-live="polite" aria-atomic="true" data-pagefind-ignore=""><\/span>/);
   assert.match(html, /role="tablist"/);
   assert.match(html, /aria-controls="gd-panel-0-0".*data-gd-tab-key="sh"/);
   assert.match(html, /role="tabpanel" id="gd-panel-0-1".* hidden>/);
@@ -169,7 +176,8 @@ test('shared builtin-blocks fixture parses all 8 built-in blocks and preserves u
 
   // Build HTML output contains semantic wrappers for all built-in blocks
   const buildHtml = buildPostContent(doc);
-  assert.match(buildHtml, /wp-block-gutendocs-callout/);
+  assert.match(buildHtml, /<div class="wp-block-gutendocs-callout" role="note"/);
+  assert.doesNotMatch(buildHtml, /<aside\b[^>]*wp-block-gutendocs-callout/);
   assert.match(buildHtml, /wp-block-gutendocs-tabs/);
   assert.match(buildHtml, /wp-block-gutendocs-tab/);
   assert.match(buildHtml, /wp-block-gutendocs-code/);
@@ -177,4 +185,39 @@ test('shared builtin-blocks fixture parses all 8 built-in blocks and preserves u
   assert.match(buildHtml, /wp-block-gutendocs-cards/);
   assert.match(buildHtml, /wp-block-gutendocs-card/);
   assert.match(buildHtml, /wp-block-gutendocs-since/);
+});
+
+test('callout editor.js renders div role="note" and preserves InnerBlocks.Content save()', () => {
+  const editorPath = new URL('../../src/blocks/callout/editor.js', import.meta.url);
+  let registered = null;
+  const InnerBlocks = () => null;
+  InnerBlocks.Content = Symbol('InnerBlocks.Content');
+  runInNewContext(
+    readFileSync(editorPath, 'utf8'),
+    {
+      wp: {
+        element: {
+          createElement: (type, props, ...children) => ({ type, props, children }),
+          useEffect: () => {},
+        },
+        blockEditor: {
+          InnerBlocks,
+          useBlockProps: (extra = {}) => ({ ...extra }),
+        },
+        blocks: {
+          registerBlockType: (name, config) => {
+            registered = { name, config };
+          },
+        },
+      },
+    },
+    { filename: editorPath.pathname },
+  );
+  assert.equal(registered?.name, 'gutendocs/callout');
+  const tree = registered.config.edit({ attributes: { tone: 'warning', title: 'Watch out' }, setAttributes() {} });
+  assert.equal(tree.type, 'div');
+  assert.equal(tree.props.role, 'note');
+  assert.equal(tree.props['data-tone'], 'warning');
+  const saved = registered.config.save();
+  assert.equal(saved.type, InnerBlocks.Content);
 });

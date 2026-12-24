@@ -22,8 +22,11 @@ export function renderSearchSlotHtml() {
     '<kbd>⌘K</kbd>',
     '</button>',
     '<dialog id="gd-search-dialog" class="gd-search-dialog" aria-label="Search documentation" data-gutendocs-search-modal>',
-    '<input type="search" class="gd-search-input" placeholder="Search documentation..." aria-label="Search documentation" autocomplete="off">',
-    '<div class="gd-search-results" role="region" aria-live="polite"></div>',
+    '<div class="gd-search-controls">',
+    '<input type="search" class="gd-search-input" placeholder="Search documentation..." aria-label="Search documentation" autocomplete="off" autofocus>',
+    '<button type="button" class="gd-search-close" aria-label="Close search">Close</button>',
+    '</div>',
+    '<div class="gd-search-results" role="region" aria-label="Search results" aria-live="polite"></div>',
     '</dialog>',
   ].join('');
 }
@@ -97,7 +100,13 @@ export function applyPagefindMarkers(document, { indexable = true } = {}) {
 
   walkElements(document, (node) => {
     const id = getAttr(node, 'id');
-    const isAlwaysChrome = id === 'wp-skip-link' || hasAttr(node, 'data-gutendocs');
+    const isAlwaysChrome =
+      id === 'wp-skip-link' ||
+      hasAttr(node, 'data-gutendocs') ||
+      hasClass(node, 'gd-code__actions') ||
+      hasClass(node, 'gd-code__copy') ||
+      hasAttr(node, 'data-gd-copy') ||
+      hasClass(node, 'gd-code__status');
     const isOuterLandmarkChrome =
       (node.tagName === 'header' ||
         node.tagName === 'footer' ||

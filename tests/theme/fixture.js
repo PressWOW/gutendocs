@@ -320,50 +320,69 @@ export function findElements(document, predicate) {
   return matches;
 }
 
+function isDescendantOf(node, ancestor) {
+  if (!ancestor) return false;
+  let cursor = node?.parentNode;
+  while (cursor) {
+    if (cursor === ancestor) return true;
+    cursor = cursor.parentNode;
+  }
+  return false;
+}
+
+function hasClass(node, className) {
+  return (getAttr(node, 'class') ?? '').split(/\s+/).includes(className);
+}
+
 /**
  * Stamp Pagefind indexing boundaries onto rendered HTML (the GD-7 static build contract):
  * - Marks the primary article body (`article.gd-article`, or fallback `<article>`/`<main>`)
  *   with `data-pagefind-body` when `indexable` is true.
- * - Marks chrome landmarks (`header`, `aside`, `footer`, `#wp-skip-link`, and `[data-gutendocs]`
- *   slots) with `data-pagefind-ignore`.
+ * - Marks outer chrome landmarks (`header`, `aside`, `footer`, `nav` outside `bodyTarget`),
+ *   `#wp-skip-link`, `[data-gutendocs]` slots, and code copy-button chrome with `data-pagefind-ignore`.
  */
 export function applyPagefindMarkers(document, { indexable = true } = {}) {
+  let bodyTarget = null;
+  if (indexable) {
+    const existingBody = findElements(document, (n) => hasAttr(n, 'data-pagefind-body'));
+    if (existingBody.length > 0) {
+      bodyTarget = existingBody[0];
+    } else {
+      bodyTarget =
+        findElements(
+          document,
+          (n) => n.tagName === 'article' && hasClass(n, 'gd-article'),
+        )[0] ??
+        findElements(document, (n) => n.tagName === 'article')[0] ??
+        findElements(document, (n) => n.tagName === 'main')[0] ??
+        null;
+
+      if (bodyTarget) {
+        setAttr(bodyTarget, 'data-pagefind-body', '');
+      }
+    }
+  }
+
   walkElements(document, (node) => {
     const id = getAttr(node, 'id');
-    const isChrome =
-      node.tagName === 'header' ||
-      node.tagName === 'aside' ||
-      node.tagName === 'footer' ||
+    const isAlwaysChrome =
       id === 'wp-skip-link' ||
-      hasAttr(node, 'data-gutendocs');
+      hasAttr(node, 'data-gutendocs') ||
+      hasClass(node, 'gd-code__actions') ||
+      hasClass(node, 'gd-code__copy') ||
+      hasAttr(node, 'data-gd-copy') ||
+      hasClass(node, 'gd-code__status');
+    const isOuterLandmarkChrome =
+      (node.tagName === 'header' ||
+        node.tagName === 'footer' ||
+        node.tagName === 'nav' ||
+        node.tagName === 'aside') &&
+      !isDescendantOf(node, bodyTarget);
 
-    if (isChrome) {
+    if (isAlwaysChrome || isOuterLandmarkChrome) {
       setAttr(node, 'data-pagefind-ignore', '');
     }
   });
-
-  if (!indexable) {
-    return;
-  }
-
-  const existingBody = findElements(document, (n) => hasAttr(n, 'data-pagefind-body'));
-  if (existingBody.length > 0) {
-    return;
-  }
-
-  const target =
-    findElements(
-      document,
-      (n) =>
-        n.tagName === 'article' &&
-        (getAttr(n, 'class') ?? '').split(/\s+/).includes('gd-article'),
-    )[0] ??
-    findElements(document, (n) => n.tagName === 'article')[0] ??
-    findElements(document, (n) => n.tagName === 'main')[0];
-
-  if (target) {
-    setAttr(target, 'data-pagefind-body', '');
-  }
 }
 
 /**
@@ -420,8 +439,11 @@ export const SAMPLE_SLOTS = Object.freeze({
     '<kbd>⌘K</kbd>',
     '</button>',
     '<dialog id="gd-search-dialog" class="gd-search-dialog" aria-label="Search documentation" data-gutendocs-search-modal>',
-    '<input type="search" class="gd-search-input" placeholder="Search documentation..." aria-label="Search documentation">',
-    '<div class="gd-search-results" role="region" aria-live="polite"></div>',
+    '<div class="gd-search-controls">',
+    '<input type="search" class="gd-search-input" placeholder="Search documentation..." aria-label="Search documentation" autocomplete="off" autofocus>',
+    '<button type="button" class="gd-search-close" aria-label="Close search">Close</button>',
+    '</div>',
+    '<div class="gd-search-results" role="region" aria-label="Search results" aria-live="polite"></div>',
     '</dialog>',
   ].join(''),
   sidebar: [

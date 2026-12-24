@@ -1,13 +1,13 @@
 :where(.wp-block-gutendocs-tabs, .gd-tabs) {
-  --gd-tabs-border: var(--wp--preset--color--contrast-3, #d4d4d8);
-  --gd-tabs-surface: var(--wp--preset--color--base-2, #f8fafc);
-  --gd-tabs-panel-bg: var(--wp--preset--color--base, #ffffff);
-  --gd-tabs-text: var(--wp--preset--color--contrast, #18181b);
-  --gd-tabs-muted: var(--wp--preset--color--contrast-2, #52525b);
-  --gd-tabs-accent: var(--wp--preset--color--primary, #1d4ed8);
+  --gd-tabs-border: var(--wp--preset--color--border-strong, #64748b);
+  --gd-tabs-surface: var(--wp--preset--color--surface, #f7f8fa);
+  --gd-tabs-panel-bg: var(--wp--preset--color--paper, #ffffff);
+  --gd-tabs-text: var(--wp--preset--color--ink, #12161f);
+  --gd-tabs-muted: var(--wp--preset--color--muted, #4d5768);
+  --gd-tabs-accent: var(--wp--preset--color--accent, #0f52ba);
   --gd-tabs-radius: 0.5rem;
 
-  margin-block: var(--wp--preset--spacing--40, 1.5rem);
+  margin-block: var(--wp--preset--spacing--40, 1.25rem);
   border: 1px solid var(--gd-tabs-border);
   border-radius: var(--gd-tabs-radius);
   background: var(--gd-tabs-panel-bg);
@@ -25,6 +25,7 @@
   background: var(--gd-tabs-surface);
   border-bottom: 1px solid var(--gd-tabs-border);
   padding-inline: 0.375rem;
+  padding-bottom: 2px;
 }
 
 .gd-tabs__tab {
@@ -52,7 +53,7 @@
 
 .gd-tabs__tab:hover {
   color: var(--gd-tabs-text);
-  background: color-mix(in srgb, var(--gd-tabs-text) 4%, transparent);
+  background: var(--wp--preset--color--surface-subtle, #eff2f6);
 }
 
 .gd-tabs__tab[aria-selected="true"] {
