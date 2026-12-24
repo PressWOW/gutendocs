@@ -1122,3 +1122,52 @@ describe('new-split', () => {
     assert.equal(existsSync(splitRan), false, 'obsolete monolith retry must not execute split scenarios');
   });
 });
+
+test('resource error detector ignores passing test titles (including inotify limit) while catching real EMFILE/inotify failures', async () => {
+  await withTempDir('gutendocs-resource-filter-', async (dir) => {
+    const negDir = path.join(dir, 'neg');
+    const posDir = path.join(dir, 'pos');
+    const env = { GUTENDOCS_RUN_STORE_DIR: path.join(dir, 'runs') };
+    const negTiming = path.join(dir, 'neg-timing.json');
+    const posTiming = path.join(dir, 'pos-timing.json');
+
+    // Negative control: passing test titles mention "(host inotify limit)" in both a passing file
+    // and as a passing sibling inside a failing file.
+    writeFile(negDir, 'package.json', JSON.stringify({ type: 'module' }));
+    writeFile(
+      negDir,
+      'tests/a-pass.test.js',
+      `import test from 'node:test';\ntest('guards against (host inotify limit)', () => {});\n`,
+    );
+    writeFile(
+      negDir,
+      'tests/b-fail.test.js',
+      `import test from 'node:test';\ntest('sibling avoids (host inotify limit)', () => {});\ntest('unrelated-boom', () => { throw new Error('expected 404 to equal 200'); });\n`,
+    );
+    const negRes = runRunner(
+      ['--full', '--repo-root', negDir, '--concurrency=2', '--timing-json', negTiming],
+      { env },
+    );
+    assert.notEqual(negRes.status, 0);
+    assert.doesNotMatch(negRes.stderr, /Host resource error detected/);
+    const negData = JSON.parse(readFileSync(negTiming, 'utf8'));
+    assert.deepEqual(negData.resourceErrors, []);
+
+    // Positive control: real EMFILE / inotify limit error in a failing test still triggers telemetry and fails closed.
+    writeFile(posDir, 'package.json', JSON.stringify({ type: 'module' }));
+    writeFile(
+      posDir,
+      'tests/c-emfile.test.js',
+      `import test from 'node:test';\ntest('hits-limit', () => { console.error('EMFILE: inotify instances exhausted'); throw new Error('inotify limit reached (EMFILE: too many open files)'); });\n`,
+    );
+    const posRes = runRunner(
+      ['--full', '--repo-root', posDir, '--concurrency=1', '--timing-json', posTiming],
+      { env },
+    );
+    assert.notEqual(posRes.status, 0);
+    assert.match(posRes.stderr, /Host resource error detected/);
+    assert.match(posRes.stderr, /EMFILE/);
+    const posData = JSON.parse(readFileSync(posTiming, 'utf8'));
+    assert.equal(posData.resourceErrors.some((e) => e.code === 'EMFILE'), true);
+  });
+});

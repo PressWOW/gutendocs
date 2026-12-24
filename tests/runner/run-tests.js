@@ -483,15 +483,31 @@ export function parseRunnerArgs(argv = [], env = process.env) {
   };
 }
 
+function stripNonDiagnosticLines(text) {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.replace(ANSI_ESCAPE_RE, ''))
+    .filter((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return false;
+      // Ignore passing/informational spec-reporter and TAP lines (e.g., passing test titles).
+      if (/^(?:\[[^\]]+\]\s+)?(?:[✔▶ℹ⊘−]\s|ok\s+\d+\b)/.test(trimmed)) return false;
+      return true;
+    })
+    .join('\n');
+}
+
 /**
- * Detect shared-host OS/browser resource exhaustion errors in test output.
+ * Detect shared-host OS/browser resource exhaustion errors in diagnostic test output.
  * Always informational: callers MUST still fail closed with a non-zero exit code.
  */
 export function detectResourceErrors(text) {
   if (!text || typeof text !== 'string') return [];
+  const diagnosticText = stripNonDiagnosticLines(text);
+  if (!diagnosticText) return [];
   const hits = [];
   for (const entry of RESOURCE_ERROR_PATTERNS) {
-    const match = text.match(entry.re);
+    const match = diagnosticText.match(entry.re);
     if (match) {
       hits.push({
         code: entry.code,
@@ -1505,6 +1521,13 @@ export async function runFilePool({
     cancelledFiles,
     unrunFiles,
     combinedOutput: results.map((r) => r.output).join('\n'),
+    failedDiagnosticOutput: results
+      .filter((r) => !r.passed && r.terminateReason !== 'CANCELLED')
+      .map((r) => {
+        const errMsgs = (r.failures || []).map((f) => f.errorMessage).filter(Boolean).join('\n');
+        return `${r.output || ''}\n${errMsgs}`;
+      })
+      .join('\n'),
   };
 }
 
@@ -1828,6 +1851,7 @@ export async function runTestsCli(
   const tier2Hard = opts.hardTimeoutMs ?? DEFAULT_TIER2_HARD_TIMEOUT_MS;
 
   let combinedOutput = '';
+  let failedDiagnosticOutput = '';
   const allFailures = [];
   const cancelledFiles = [];
   const unrunFiles = [];
@@ -1858,6 +1882,9 @@ export async function runTestsCli(
       timing.tier1.exitCode = firstFailedT1 ? (firstFailedT1.exitCode || 1) : 0;
       timing.tier1.signal = firstFailedT1?.signal ?? null;
       combinedOutput += t1Res.combinedOutput;
+      if (t1Res.failedDiagnosticOutput) {
+        failedDiagnosticOutput += `${t1Res.failedDiagnosticOutput}\n`;
+      }
       allFailures.push(...t1Res.failures);
       cancelledFiles.push(...t1Res.cancelledFiles);
       unrunFiles.push(...t1Res.unrunFiles);
@@ -1897,6 +1924,9 @@ export async function runTestsCli(
       timing.tier2.durationMs = t2Res.durationMs;
       timing.tier2.results = t2Res.results.map(({ output, ...rest }) => rest);
       combinedOutput += `\n${t2Res.combinedOutput}`;
+      if (t2Res.failedDiagnosticOutput) {
+        failedDiagnosticOutput += `${t2Res.failedDiagnosticOutput}\n`;
+      }
       allFailures.push(...t2Res.failures);
       cancelledFiles.push(...t2Res.cancelledFiles);
       unrunFiles.push(...t2Res.unrunFiles);
@@ -1964,7 +1994,7 @@ export async function runTestsCli(
   timing.exitCode = exitCode;
 
   if (exitCode !== 0) {
-    const resourceHits = detectResourceErrors(combinedOutput);
+    const resourceHits = detectResourceErrors(failedDiagnosticOutput);
     const sigkillSeen =
       timing.tier1.results.some((r) => !r.passed && r.signal === 'SIGKILL') ||
       timing.tier2.results.some((r) => !r.passed && r.signal === 'SIGKILL');

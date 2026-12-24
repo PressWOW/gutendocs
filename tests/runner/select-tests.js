@@ -5,6 +5,7 @@ import path from 'node:path';
 export const TIER2_LPT_ORDER = Object.freeze([
   'tests/playground/gd29-refresh-browser.test.js',
   'tests/playground/editor-browser.test.js',
+  'tests/playground/wp-baseline.e2e.test.js',
   'tests/build/e2e.test.js',
   'tests/playground/live-integration.test.js',
   'tests/cli/e2e-check-preview.test.js',
@@ -89,6 +90,7 @@ const WP_BRIDGE_NARROW_PHP = new Set([
 ]);
 
 const PLAYGROUND_BOOTSTRAP_FULL_FILES = new Set([
+  'src/playground/baseline.js',
   'src/playground/runner.js',
   'src/playground/wp-version.js',
   'src/playground/plugins.js',
@@ -96,7 +98,9 @@ const PLAYGROUND_BOOTSTRAP_FULL_FILES = new Set([
   'src/playground/fallback-content.js',
   'src/playground/ids.js',
   'src/playground/index.js',
+  'src/wp-bridge/baseline-capture.php',
   'src/wp-bridge/gutendocs-bridge.php',
+  'src/wp-bridge/health-probe.php',
   'src/wp-bridge/includes/import.php',
   'src/wp-bridge/LICENSE',
   'src/wp-bridge/README.md',
@@ -105,6 +109,7 @@ const PLAYGROUND_BOOTSTRAP_FULL_FILES = new Set([
 const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/gd29-refresh-browser.test.js': 'editor-browser',
   'tests/playground/editor-browser.test.js': 'editor-browser',
+  'tests/playground/wp-baseline.e2e.test.js': 'playground-runtime',
   'tests/playground/live-integration.test.js': 'playground-runtime',
   'tests/playground/gd14-live-e2e.test.js': 'playground-runtime',
   'tests/build/e2e.test.js': 'static-build',

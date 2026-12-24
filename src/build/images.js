@@ -1,8 +1,24 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import sharp from 'sharp';
 import { getAttr, hasClass, removeAttr, setAttr } from './html-utils.js';
+
+let sharpPromise = null;
+
+/**
+ * Lazily load `sharp` on first raster image so SVG-only or imageless builds pay zero native load cost.
+ */
+async function loadSharp() {
+  if (!sharpPromise) {
+    sharpPromise = import('sharp')
+      .then((mod) => mod.default ?? mod)
+      .catch((err) => {
+        sharpPromise = null;
+        throw err;
+      });
+  }
+  return sharpPromise;
+}
 
 export const RESPONSIVE_IMAGE_WIDTHS = Object.freeze([480, 960, 1440]);
 
@@ -265,7 +281,8 @@ export class ResponsiveImageProcessor {
       };
     }
 
-    // 3. Inspect raster metadata with animated frame detection enabled
+    // 3. Inspect raster metadata with animated frame detection enabled (lazy-load sharp here only)
+    const sharp = await loadSharp();
     let metadata;
     try {
       metadata = await sharp(buffer, { animated: true }).metadata();

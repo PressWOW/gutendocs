@@ -134,6 +134,7 @@ export async function runEditCommand({
       session,
       host,
       port,
+      ...(session.assetRoots ? { assetRoots: session.assetRoots } : {}),
     });
     if (signal?.aborted) {
       throw createAbortError(signal.reason);

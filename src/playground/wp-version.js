@@ -156,12 +156,14 @@ function isUsablePlaygroundCacheZip(version, cachedZip, cacheDir = getPlayground
  *   version: string,
  *   cacheDir?: string,
  *   initialCachedZip?: string | null,
+ *   postDownloadPhase?: { id: string, label: string } | null,
  * }} options
  */
 export function createWordPressDownloadObserver({
   version,
   cacheDir = getPlaygroundCacheDir(),
   initialCachedZip = null,
+  postDownloadPhase = { id: 'boot', label: 'Starting WordPress and importing docs' },
 }) {
   const zipPath = path.join(cacheDir, `${version}.zip`);
   const partialPath = path.join(cacheDir, `${version}.zip.partial`);
@@ -225,7 +227,9 @@ export function createWordPressDownloadObserver({
         !sameFileSnapshot(zipSnap, initialZipSnap)
       ) {
         progress.update?.({ bytes: zipSnap.size });
-        progress.phase?.('boot', 'Starting WordPress and importing docs');
+        if (postDownloadPhase?.id && postDownloadPhase?.label) {
+          progress.phase?.(postDownloadPhase.id, postDownloadPhase.label);
+        }
         inDownloadPhase = false;
         stopped = true;
       }

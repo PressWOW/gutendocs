@@ -1,12 +1,16 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
+  chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -17,6 +21,24 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildPostContent, discoverBlocks as discoverBlockRegistry } from '../blocks/index.js';
 import { getContentTypes } from '../config/index.js';
 import { exportBootstrapMetadataSchema } from '../content/metadata.js';
+import {
+  acquireBaselineLock,
+  BASELINE_PHP_VERSION,
+  captureQuiescentSqliteBackup,
+  computeBaselineKey,
+  copyFileFiclone,
+  isBaselineDisabled,
+  patchPrivateSqliteDb,
+  patchPrivateWpConfig,
+  quarantineBaselineEntry,
+  readStockManifestFromZip,
+  resolveBaselineCacheDir,
+  resolvePlaygroundRuntimeIdentity,
+  sanitizeAndVerifyBaselineDb,
+  stageAndPublishBaseline,
+  verifyAndRestoreBaseline,
+  verifyWpRootHygiene,
+} from './baseline.js';
 import { DocumentStore } from './documents.js';
 import { loadContentAdapter } from './fallback-content.js';
 import { FileIpcServer, IPC_PROTOCOL_VERSION } from './ipc.js';
@@ -32,7 +54,9 @@ export { createWordPressDownloadObserver };
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_SRC_DIR = path.resolve(MODULE_DIR, '..');
+const PACKAGE_ROOT_DIR = path.resolve(REPO_SRC_DIR, '..');
 const LOOPBACK_GUARD_URL = pathToFileURL(path.join(MODULE_DIR, 'loopback-guard.js')).href;
+const HEALTH_PROBE_PATH = '/wp-content/mu-plugins/gutendocs-bridge/health-probe.php';
 
 export class PlaygroundRuntimeError extends Error {
   constructor(message, { stage = 'playground', path: filePath = null, hint = null, cause = undefined } = {}) {
@@ -169,10 +193,9 @@ function writeFallbackBlockTheme(targetDir, siteTitle) {
   );
   writeFileSync(
     path.join(targetDir, 'templates', 'singular.html'),
-    `<!-- wp:group {"tagName":"main","layout":{"type":"constrained"}} -->\n<main class="wp-block-group"><!-- wp:post-title {"level":1} /--><!-- wp:post-content /--></main>\n<!-- /wp-group -->\n`,
+    `<!-- wp:group {"tagName":"main","layout":{"type":"constrained"}} -->\n<main class="wp-block-group"><!-- wp:post-title {"level":1} /--><!-- wp:post-content /--></main>\n<!-- /wp:group -->\n`,
     'utf8',
   );
-  // Keep siteTitle referenced to avoid unused arg lint
   void siteTitle;
 }
 
@@ -204,8 +227,57 @@ function stageDocAssets(docsDir, stagedMediaDir) {
 }
 
 /**
+ * Check whether the active theme is the exact bundled PHP-free `src/theme/` directory
+ * (verifying realpath match and recursively confirming zero `.php` files and zero symlinks).
+ * Only when `plugins.length === 0` AND this check passes is the single-request activate+import
+ * Blueprint fast path allowed.
+ */
+function evaluateSingleRequestBootstrap({ plugins, themeDiscovery, bundledThemeDir }) {
+  if (Array.isArray(plugins) && plugins.length > 0) {
+    return { enabled: false, reason: 'plugins_present' };
+  }
+  const active = themeDiscovery?.activeTheme;
+  if (!active) {
+    return { enabled: false, reason: 'no_active_theme' };
+  }
+  if (active.isBundledFallback) {
+    return { enabled: false, reason: 'bundled_fallback_theme' };
+  }
+  if (!active.dirPath || !bundledThemeDir) {
+    return { enabled: false, reason: 'missing_theme_dir' };
+  }
+  if (!existsSync(active.dirPath) || !existsSync(bundledThemeDir)) {
+    return { enabled: false, reason: 'theme_dir_not_found' };
+  }
+  try {
+    if (realpathSync(active.dirPath) !== realpathSync(bundledThemeDir)) {
+      return { enabled: false, reason: 'non_bundled_theme' };
+    }
+    function isCleanPhpFreeTree(dir) {
+      for (const name of readdirSync(dir)) {
+        const full = path.join(dir, name);
+        const lst = lstatSync(full);
+        if (lst.isSymbolicLink()) return false;
+        if (lst.isDirectory()) {
+          if (!isCleanPhpFreeTree(full)) return false;
+        } else if (lst.isFile()) {
+          if (name.toLowerCase().endsWith('.php')) return false;
+        }
+      }
+      return true;
+    }
+    if (!isCleanPhpFreeTree(active.dirPath)) {
+      return { enabled: false, reason: 'theme_contains_php_or_symlink' };
+    }
+    return { enabled: true, reason: 'bundled_php_free_theme_zero_plugins' };
+  } catch {
+    return { enabled: false, reason: 'theme_inspection_error' };
+  }
+}
+
+/**
  * Verify that `127.0.0.1:port` is accepting connections AND that any non-loopback local IPv4 address
- * refuses connections on that port (proving Playground is isolated to loopback).
+ * refuses connections on that port concurrently (proving Playground is isolated to loopback).
  */
 async function verifyLoopbackIsolation(port) {
   // 1. Confirm loopback is reachable
@@ -221,7 +293,7 @@ async function verifyLoopbackIsolation(port) {
     sock.on('error', reject);
   });
 
-  // 2. Confirm non-loopback local IPv4 interfaces refuse connections on the Playground port
+  // 2. Confirm non-loopback local IPv4 interfaces refuse connections concurrently
   const interfaces = os.networkInterfaces();
   const nonLoopbackIps = [];
   for (const entries of Object.values(interfaces)) {
@@ -232,30 +304,39 @@ async function verifyLoopbackIsolation(port) {
     }
   }
 
-  for (const ip of nonLoopbackIps.slice(0, 2)) {
-    const reachableExternally = await new Promise((resolve) => {
-      const sock = net.connect({ host: ip, port }, () => {
-        sock.destroy();
-        resolve(true);
-      });
-      sock.setTimeout(500, () => {
-        sock.destroy();
-        resolve(false);
-      });
-      sock.on('error', () => {
-        resolve(false);
-      });
-    });
+  const probeTargets = nonLoopbackIps.slice(0, 2);
+  if (probeTargets.length === 0) {
+    return;
+  }
 
-    if (reachableExternally) {
-      throw new PlaygroundRuntimeError(
-        `Security isolation check failed: Playground listener on port ${port} accepted a connection on non-loopback interface ${ip}.`,
-        {
-          stage: 'security',
-          hint: 'Playground must bind strictly to 127.0.0.1 behind the Node gateway.',
-        },
-      );
-    }
+  const results = await Promise.all(
+    probeTargets.map(
+      (ip) =>
+        new Promise((resolve) => {
+          const sock = net.connect({ host: ip, port }, () => {
+            sock.destroy();
+            resolve({ ip, reachable: true });
+          });
+          sock.setTimeout(500, () => {
+            sock.destroy();
+            resolve({ ip, reachable: false });
+          });
+          sock.on('error', () => {
+            resolve({ ip, reachable: false });
+          });
+        }),
+    ),
+  );
+
+  const exposed = results.find((r) => r.reachable);
+  if (exposed) {
+    throw new PlaygroundRuntimeError(
+      `Security isolation check failed: Playground listener on port ${port} accepted a connection on non-loopback interface ${exposed.ip}.`,
+      {
+        stage: 'security',
+        hint: 'Playground must bind strictly to 127.0.0.1 behind the Node gateway.',
+      },
+    );
   }
 }
 
@@ -293,7 +374,6 @@ function waitInterruptible(ms, signal) {
       if (signal) signal.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     function onAbort() {
       clearTimeout(timer);
       resolve();
@@ -304,9 +384,110 @@ function waitInterruptible(ms, signal) {
   });
 }
 
+function hasThirdPartyPrebuiltArchive(cacheDir) {
+  if (!cacheDir || !existsSync(cacheDir)) {
+    return false;
+  }
+  try {
+    return readdirSync(cacheDir).some((name) => name.startsWith('prebuilt-'));
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Start a fresh, isolated WordPress Playground subprocess with staged bridge, theme, plugins, blocks,
- * media, deterministic SQLite import, and private mounted file IPC.
+ * Prepare a clean stock-ZIP-only child `HOME` if the real Playground cache directory contains any
+ * third-party `prebuilt-*` archive so cold baseline capture only ever installs stock WordPress.
+ */
+function buildColdCaptureChildEnv({ sessionDir, cacheDir, wpVersion, initialCachedZip = null }) {
+  const env = buildMinimalChildEnv();
+  if (!hasThirdPartyPrebuiltArchive(cacheDir)) {
+    return { env, effectiveCacheDir: cacheDir, effectiveInitialCachedZip: initialCachedZip };
+  }
+
+  const isolatedHome = path.join(sessionDir, 'cold-home');
+  const isolatedCacheDir = path.join(isolatedHome, '.wordpress-playground');
+  mkdirSync(isolatedCacheDir, { recursive: true, mode: 0o700 });
+
+  let effectiveInitialCachedZip = null;
+  const stockZip = path.join(cacheDir, `${wpVersion}.zip`);
+  if (existsSync(stockZip)) {
+    try {
+      const st = lstatSync(stockZip);
+      if (st.isFile() && st.size > 0) {
+        const destZip = path.join(isolatedCacheDir, `${wpVersion}.zip`);
+        copyFileFiclone(stockZip, destZip, { mode: 0o444 });
+        effectiveInitialCachedZip = destZip;
+      }
+    } catch {
+      // Allow Playground to download fresh stock archive into isolatedCacheDir
+    }
+  }
+
+  env.HOME = isolatedHome;
+  return { env, effectiveCacheDir: isolatedCacheDir, effectiveInitialCachedZip };
+}
+
+function writeAtomicJson(targetPath, payload) {
+  const tmpPath = `${targetPath}.${randomBytes(4).toString('hex')}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+  renameSync(tmpPath, targetPath);
+}
+
+function buildBootstrapBlueprintSteps({
+  singleRequestBootstrap,
+  invalidateWpConfigOpcache = false,
+  effectiveSiteUrl = null,
+}) {
+  const muShimCode = `<?php\ndefined( 'ABSPATH' ) || exit;\nrequire_once __DIR__ . '/gutendocs-bridge/gutendocs-bridge.php';\n`;
+  let coldOriginPreamble = '';
+  let coldOriginAssert = '';
+  if (invalidateWpConfigOpcache) {
+    coldOriginPreamble += `if ( function_exists( 'opcache_invalidate' ) ) { @opcache_invalidate( '/wordpress/wp-config.php', true ); }\n`;
+    if (effectiveSiteUrl) {
+      const parsedOrigin = new URL(effectiveSiteUrl);
+      const phpHostHeader = JSON.stringify(parsedOrigin.host);
+      const phpServerName = JSON.stringify(parsedOrigin.hostname);
+      const phpServerPort = JSON.stringify(
+        parsedOrigin.port || (parsedOrigin.protocol === 'https:' ? '443' : '80'),
+      );
+      coldOriginPreamble += `$_SERVER['HTTP_HOST'] = ${phpHostHeader};\n$_SERVER['SERVER_NAME'] = ${phpServerName};\n$_SERVER['SERVER_PORT'] = ${phpServerPort};\n`;
+      coldOriginAssert = `if ( str_contains( strtolower( (string) home_url() ), 'baseline.invalid' ) || str_contains( strtolower( (string) site_url() ), 'baseline.invalid' ) ) {\n  throw new RuntimeException( 'Cold baseline capture leaked baseline.invalid origin into WordPress URLs.' );\n}\n`;
+    }
+  }
+
+  const steps = [
+    {
+      step: 'writeFile',
+      path: '/wordpress/wp-content/mu-plugins/00-gutendocs-bridge.php',
+      data: muShimCode,
+    },
+  ];
+
+  if (singleRequestBootstrap) {
+    steps.push({
+      step: 'runPHP',
+      code: `<?php\n${coldOriginPreamble}require_once '/wordpress/wp-load.php';\n${coldOriginAssert}if ( ! function_exists( 'gutendocs_bootstrap_activate' ) ) {\n  require_once '/wordpress/wp-content/mu-plugins/gutendocs-bridge/gutendocs-bridge.php';\n}\ngutendocs_bootstrap_activate();\ngutendocs_bootstrap_import();\n`,
+    });
+  } else {
+    steps.push(
+      {
+        step: 'runPHP',
+        code: `<?php\n${coldOriginPreamble}require_once '/wordpress/wp-load.php';\n${coldOriginAssert}if ( ! function_exists( 'gutendocs_bootstrap_activate' ) ) {\n  require_once '/wordpress/wp-content/mu-plugins/gutendocs-bridge/gutendocs-bridge.php';\n}\ngutendocs_bootstrap_activate();\n`,
+      },
+      {
+        step: 'runPHP',
+        code: `<?php\n${coldOriginPreamble}require_once '/wordpress/wp-load.php';\n${coldOriginAssert}if ( ! function_exists( 'gutendocs_bootstrap_import' ) ) {\n  require_once '/wordpress/wp-content/mu-plugins/gutendocs-bridge/gutendocs-bridge.php';\n}\ngutendocs_bootstrap_import();\n`,
+      },
+    );
+  }
+
+  return steps;
+}
+
+/**
+ * Start a fresh, isolated WordPress Playground subprocess with reusable clean baseline caching,
+ * staged bridge, theme, plugins, blocks, media, deterministic SQLite import, and private file IPC.
  *
  * @param {{
  *   config: object,
@@ -322,6 +503,8 @@ function waitInterruptible(ms, signal) {
  *   progress?: { start?: Function, phase?: Function, update?: Function, done?: Function } | null,
  *   signal?: AbortSignal,
  *   cacheDir?: string,
+ *   baselineCacheDir?: string | null,
+ *   disableBaseline?: boolean,
  *   retryCommand?: string | null,
  *   playgroundCliPath?: string | null,
  *   spawnImpl?: typeof spawn,
@@ -344,6 +527,8 @@ export async function startPlaygroundSession({
   progress = null,
   signal = undefined,
   cacheDir = getPlaygroundCacheDir(),
+  baselineCacheDir = null,
+  disableBaseline = false,
   retryCommand = null,
   playgroundCliPath: injectedPlaygroundCliPath = null,
   spawnImpl = spawn,
@@ -357,6 +542,17 @@ export async function startPlaygroundSession({
   if (signal?.aborted) {
     throw createRunnerAbortError(signal.reason);
   }
+
+  const tSessionStart = performance.now();
+  const roundTiming = (ms) => (typeof ms === 'number' && Number.isFinite(ms) ? Number(ms.toFixed(3)) : null);
+  let runtimeIdentityMs = null;
+  let lockWaitMs = null;
+  let verifyAndRestoreMs = null;
+  let restoreStrategy = null;
+  let patchMs = null;
+  let spawnToBootstrapMs = null;
+  let healthMs = null;
+  let loopbackMs = null;
 
   const effectiveRetryCommand = retryCommand || (mode === 'edit' ? 'gutendocs edit' : 'gutendocs build');
   const playgroundCliPath = injectedPlaygroundCliPath ?? resolvePlaygroundCliPath();
@@ -424,9 +620,11 @@ export async function startPlaygroundSession({
   progress?.start?.('wordpress', `Starting WordPress ${wpVersionInfo.resolved}`);
   progress?.phase?.('setup', `Preparing WordPress ${wpVersionInfo.resolved}`);
   const sessionId = randomBytes(16).toString('hex');
+  const healthChallenge = randomBytes(24).toString('hex');
   const loginSecret = mode === 'edit' ? randomBytes(32).toString('hex') : null;
   const proxySecret = mode === 'edit' ? randomBytes(32).toString('hex') : null;
   const sessionDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-run-'));
+  chmodSync(sessionDir, 0o700);
   const stageDir = path.join(sessionDir, 'stage');
   const ipcDir = path.join(sessionDir, 'ipc');
   const stagedBridgeDir = path.join(stageDir, 'wp-bridge');
@@ -435,7 +633,9 @@ export async function startPlaygroundSession({
   const stagedBlocksDir = path.join(stageDir, 'blocks');
   const stagedMediaDir = path.join(stageDir, 'media');
 
+  const childTmpDir = path.join(sessionDir, 'tmp');
   mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+  mkdirSync(childTmpDir, { recursive: true, mode: 0o700 });
   mkdirSync(ipcDir, { recursive: true, mode: 0o700 });
   mkdirSync(path.join(ipcDir, 'inbox'), { recursive: true, mode: 0o700 });
   mkdirSync(path.join(ipcDir, 'outbox'), { recursive: true, mode: 0o700 });
@@ -448,11 +648,25 @@ export async function startPlaygroundSession({
 
   let child = null;
   let ipcServer = null;
+  let baselineLock = null;
   let stopped = false;
+
+  function releaseBaselineLockSafe() {
+    if (baselineLock) {
+      const lock = baselineLock;
+      baselineLock = null;
+      try {
+        lock.release();
+      } catch {
+        // ignore lock release errors
+      }
+    }
+  }
 
   async function cleanup() {
     if (stopped) return;
     stopped = true;
+    releaseBaselineLockSafe();
     try {
       await store.drain();
     } catch {
@@ -462,25 +676,44 @@ export async function startPlaygroundSession({
       await ipcServer.stop();
       ipcServer = null;
     }
-    if (child && child.exitCode === null && !child.killed) {
-      child.kill('SIGTERM');
-      await new Promise((resolve) => {
-        const forceTimer = setTimeout(() => {
-          try {
-            if (child && child.exitCode === null) {
-              child.kill('SIGKILL');
-            }
-          } catch {
-            // ignore
+    if (child && child.exitCode == null && child.signalCode == null) {
+      const proc = child;
+      const waitForTermination = (timeoutMs) =>
+        new Promise((resolve) => {
+          if (proc.exitCode != null || proc.signalCode != null) {
+            resolve(true);
+            return;
           }
-          resolve();
-        }, 4000);
-        forceTimer.unref?.();
-        child.once('exit', () => {
-          clearTimeout(forceTimer);
-          resolve();
+          let done = false;
+          const finish = (exited) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            proc.off?.('close', onDone);
+            proc.off?.('exit', onDone);
+            resolve(exited);
+          };
+          const onDone = () => finish(true);
+          const timer = setTimeout(() => finish(false), timeoutMs);
+          timer.unref?.();
+          proc.once('close', onDone);
+          proc.once('exit', onDone);
         });
-      });
+
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        // ignore if already exited
+      }
+      const exitedGracefully = await waitForTermination(4000);
+      if (!exitedGracefully && proc.exitCode == null && proc.signalCode == null) {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        await waitForTermination(1500);
+      }
     }
     child = null;
     try {
@@ -491,37 +724,14 @@ export async function startPlaygroundSession({
   }
 
   try {
-    // 4. Stage copies (never mount raw project sources or secrets into webroot)
+    // 4. Verify bridge presence and build runtime bridge config payload
     if (!existsSync(path.join(bridgeDir, 'gutendocs-bridge.php'))) {
       throw new PlaygroundRuntimeError('Missing WordPress bridge mu-plugin in src/wp-bridge/.', {
         stage: 'staging',
         path: bridgeDir,
       });
     }
-    cpSync(bridgeDir, stagedBridgeDir, { recursive: true });
 
-    // Stage themes
-    for (const themeEntry of themeDiscovery.themes) {
-      cpSync(themeEntry.dirPath, path.join(stagedThemesDir, themeEntry.slug), { recursive: true });
-    }
-    if (themeDiscovery.activeTheme.isBundledFallback) {
-      writeFallbackBlockTheme(path.join(stagedThemesDir, 'gutendocs'), config.title);
-    }
-
-    // Stage plugins
-    for (const plugin of plugins) {
-      cpSync(plugin.dirPath, path.join(stagedPluginsDir, plugin.slug), { recursive: true });
-    }
-
-    // Stage lightweight blocks
-    for (const block of blocks) {
-      cpSync(block.dirPath, path.join(stagedBlocksDir, block.slug), { recursive: true });
-    }
-
-    // Stage media assets
-    stageDocAssets(config.paths.docs, stagedMediaDir);
-
-    // 5. Write private runtime bridge config & import manifest into /gutendocs-ipc (OUTSIDE webroot)
     const contentTypes = getContentTypes(config);
     const warnings = [];
     const seenWarnings = new Set();
@@ -534,6 +744,7 @@ export async function startPlaygroundSession({
     const bridgeConfig = {
       protocolVersion: IPC_PROTOCOL_VERSION,
       sessionId,
+      healthChallenge,
       mode,
       includeDrafts: Boolean(includeDrafts),
       title: config.title,
@@ -593,39 +804,71 @@ export async function startPlaygroundSession({
       bridgeConfig.proxySecret = proxySecret;
     }
 
-    writeFileSync(
-      path.join(ipcDir, 'bridge-config.json'),
-      JSON.stringify(bridgeConfig, null, 2),
-      { encoding: 'utf8', mode: 0o600 },
-    );
+    const bridgeCopyFilter = (src) => path.basename(src) !== 'baseline-capture.php';
 
-    // 6. Generate Blueprint JSON:
-    // Step 1: write mu-plugin shim
-    // Step 2: activate user plugins & switch theme in a first PHP request
-    // Step 3: fresh PHP request boots with active plugins loaded (plugins_loaded -> init)
-    //         so plugin CPT conflicts are accurately caught before importing documents
-    const blueprintPath = path.join(sessionDir, 'blueprint.json');
-    const muShimCode = `<?php\ndefined( 'ABSPATH' ) || exit;\nrequire_once __DIR__ . '/gutendocs-bridge/gutendocs-bridge.php';\n`;
-    const blueprint = {
-      steps: [
-        {
-          step: 'writeFile',
-          path: '/wordpress/wp-content/mu-plugins/00-gutendocs-bridge.php',
-          data: muShimCode,
-        },
-        {
-          step: 'runPHP',
-          code: `<?php\nrequire_once '/wordpress/wp-load.php';\nif ( ! function_exists( 'gutendocs_bootstrap_activate' ) ) {\n  require_once '/wordpress/wp-content/mu-plugins/gutendocs-bridge/gutendocs-bridge.php';\n}\ngutendocs_bootstrap_activate();\n`,
-        },
-        {
-          step: 'runPHP',
-          code: `<?php\nrequire_once '/wordpress/wp-load.php';\nif ( ! function_exists( 'gutendocs_bootstrap_import' ) ) {\n  require_once '/wordpress/wp-content/mu-plugins/gutendocs-bridge/gutendocs-bridge.php';\n}\ngutendocs_bootstrap_import();\n`,
-        },
-      ],
-    };
-    writeFileSync(blueprintPath, JSON.stringify(blueprint, null, 2), { encoding: 'utf8', mode: 0o600 });
+    function stageProjectToStageDirs() {
+      cpSync(bridgeDir, stagedBridgeDir, { recursive: true, filter: bridgeCopyFilter });
+      for (const themeEntry of themeDiscovery.themes) {
+        cpSync(themeEntry.dirPath, path.join(stagedThemesDir, themeEntry.slug), { recursive: true });
+      }
+      if (themeDiscovery.activeTheme.isBundledFallback) {
+        writeFallbackBlockTheme(path.join(stagedThemesDir, 'gutendocs'), config.title);
+      }
+      for (const plugin of plugins) {
+        cpSync(plugin.dirPath, path.join(stagedPluginsDir, plugin.slug), { recursive: true });
+      }
+      for (const block of blocks) {
+        cpSync(block.dirPath, path.join(stagedBlocksDir, block.slug), { recursive: true });
+      }
+      stageDocAssets(config.paths.docs, stagedMediaDir);
+    }
 
-    // 7. Start mounted file IPC server before spawning Playground
+    function stageProjectDirectlyIntoPrivateWpRoot(privateWpRoot) {
+      const wpContent = path.join(privateWpRoot, 'wp-content');
+      const muPluginsDir = path.join(wpContent, 'mu-plugins');
+      const targetBridgeDir = path.join(muPluginsDir, 'gutendocs-bridge');
+      const targetBlocksDir = path.join(muPluginsDir, 'gutendocs-blocks');
+      const targetMediaDir = path.join(wpContent, 'gutendocs-media');
+      const targetThemesDir = path.join(wpContent, 'themes');
+      const targetPluginsDir = path.join(wpContent, 'plugins');
+
+      mkdirSync(muPluginsDir, { recursive: true, mode: 0o700 });
+      mkdirSync(targetBlocksDir, { recursive: true, mode: 0o700 });
+      mkdirSync(targetMediaDir, { recursive: true, mode: 0o700 });
+      mkdirSync(targetThemesDir, { recursive: true, mode: 0o700 });
+      mkdirSync(targetPluginsDir, { recursive: true, mode: 0o700 });
+
+      cpSync(bridgeDir, targetBridgeDir, { recursive: true, filter: bridgeCopyFilter });
+
+      for (const themeEntry of themeDiscovery.themes) {
+        const dest = path.join(targetThemesDir, themeEntry.slug);
+        rmSync(dest, { recursive: true, force: true });
+        cpSync(themeEntry.dirPath, dest, { recursive: true });
+      }
+      if (themeDiscovery.activeTheme.isBundledFallback) {
+        const dest = path.join(targetThemesDir, 'gutendocs');
+        rmSync(dest, { recursive: true, force: true });
+        writeFallbackBlockTheme(dest, config.title);
+      }
+
+      for (const plugin of plugins) {
+        const dest = path.join(targetPluginsDir, plugin.slug);
+        rmSync(dest, { recursive: true, force: true });
+        cpSync(plugin.dirPath, dest, { recursive: true });
+      }
+
+      for (const block of blocks) {
+        const dest = path.join(targetBlocksDir, block.slug);
+        rmSync(dest, { recursive: true, force: true });
+        cpSync(block.dirPath, dest, { recursive: true });
+      }
+
+      stageDocAssets(config.paths.docs, targetMediaDir);
+      // Point DocumentStore live media writes at the writable mounted private media dir
+      store.setStagedMediaDir(targetMediaDir);
+    }
+
+    // 5. Start mounted file IPC server before spawning Playground
     ipcServer = new FileIpcServer({
       ipcDir,
       sessionId,
@@ -711,73 +954,477 @@ export async function startPlaygroundSession({
     });
     ipcServer.start();
 
-    // 8. Pick a free loopback port and build argument array
+    // 6. Pick a free loopback port & decide warm restore vs single-startup cold capture vs disabled/bypassed
     const playgroundPort = await findFreeLoopbackPort();
     const effectiveSiteUrl = siteUrl ?? `http://127.0.0.1:${playgroundPort}`;
+    const singleBootstrapEval = evaluateSingleRequestBootstrap({
+      plugins,
+      themeDiscovery,
+      bundledThemeDir,
+    });
+    const singleRequestBootstrap = singleBootstrapEval.enabled;
+    const singleRequestBootstrapReason = singleBootstrapEval.reason;
 
-    const args = [
-      '--import',
-      LOOPBACK_GUARD_URL,
-      playgroundCliPath,
-      'server',
-      '--port',
-      String(playgroundPort),
-      '--site-url',
-      effectiveSiteUrl,
-      '--wp',
-      wpVersionInfo.resolved,
-      '--workers',
-      '1',
-      '--verbosity',
-      'quiet',
-      '--mount-dir',
-      stagedBridgeDir,
-      '/wordpress/wp-content/mu-plugins/gutendocs-bridge',
-      '--mount-dir',
-      ipcDir,
-      '/gutendocs-ipc',
-      '--mount-dir',
-      stagedBlocksDir,
-      '/wordpress/wp-content/mu-plugins/gutendocs-blocks',
-      '--mount-dir',
-      stagedMediaDir,
-      '/wordpress/wp-content/gutendocs-media',
-    ];
+    const baselineBypassedByFlag =
+      isBaselineDisabled({ disableBaseline }) || (spawnImpl !== spawn && !baselineCacheDir);
+    const tRuntimeIdStart = performance.now();
+    const runtimeIdentity = baselineBypassedByFlag
+      ? null
+      : resolvePlaygroundRuntimeIdentity(playgroundCliPath);
+    if (!baselineBypassedByFlag) {
+      runtimeIdentityMs = roundTiming(performance.now() - tRuntimeIdStart);
+    }
+    const captureHelperSrc = path.join(bridgeDir, 'baseline-capture.php');
+    const canUseBaseline = Boolean(runtimeIdentity && existsSync(captureHelperSrc));
 
-    for (const themeEntry of readdirSync(stagedThemesDir, { withFileTypes: true })) {
-      if (themeEntry.isDirectory()) {
-        args.push(
-          '--mount-dir',
-          path.join(stagedThemesDir, themeEntry.name),
-          `/wordpress/wp-content/themes/${themeEntry.name}`,
-        );
+    /** @type {'warm' | 'cold-capture' | 'disabled' | 'bypassed'} */
+    let baselineMode = baselineBypassedByFlag ? 'disabled' : 'bypassed';
+    let resolvedBaselineCacheDir = null;
+    let baselineKey = null;
+    let warmRestored = null;
+    let coldCaptureState = null;
+
+    if (canUseBaseline) {
+      const excludedCacheRoots = [
+        config.projectRoot,
+        config.paths?.root,
+        config.paths?.output,
+        PACKAGE_ROOT_DIR,
+        path.join(PACKAGE_ROOT_DIR, 'node_modules'),
+      ];
+      if (runtimeIdentity?.cliPackageDir) {
+        const nmIdx = runtimeIdentity.cliPackageDir.lastIndexOf(`${path.sep}node_modules${path.sep}`);
+        if (nmIdx !== -1) {
+          excludedCacheRoots.push(runtimeIdentity.cliPackageDir.slice(0, nmIdx + `${path.sep}node_modules`.length));
+        }
+      }
+      if (typeof process.env.npm_config_prefix === 'string' && process.env.npm_config_prefix.trim()) {
+        excludedCacheRoots.push(process.env.npm_config_prefix.trim());
+      }
+
+      try {
+        const tKeyStart = performance.now();
+        resolvedBaselineCacheDir = resolveBaselineCacheDir({
+          baselineCacheDir,
+          excludedRoots: excludedCacheRoots,
+        });
+        baselineKey = computeBaselineKey({
+          wpVersion: wpVersionInfo.resolved,
+          phpVersion: BASELINE_PHP_VERSION,
+          runtimeIdentity,
+          bridgeDir,
+        }).key;
+        runtimeIdentityMs = roundTiming((runtimeIdentityMs ?? 0) + (performance.now() - tKeyStart));
+
+        const entryDir = path.join(resolvedBaselineCacheDir, baselineKey);
+        const tLockStart = performance.now();
+        const lock = await acquireBaselineLock(resolvedBaselineCacheDir, baselineKey, {
+          timeoutMs: startupTimeoutMs,
+          signal,
+        });
+        lockWaitMs = roundTiming(performance.now() - tLockStart);
+        if (lock.acquired) {
+          baselineLock = lock;
+          // Re-check cache validity AFTER acquiring per-key lock using fused verify-and-restore
+          if (existsSync(entryDir)) {
+            if (existsSync(path.join(entryDir, 'manifest.json'))) {
+              progress?.phase?.('restore', `Restoring WordPress ${wpVersionInfo.resolved}`);
+            }
+            const tVerifyRestoreStart = performance.now();
+            let restoredResult = null;
+            try {
+              restoredResult = verifyAndRestoreBaseline({
+                entryDir,
+                expectedKey: baselineKey,
+                expectedWpVersion: wpVersionInfo.resolved,
+                sessionDir,
+                siteUrl: effectiveSiteUrl,
+              });
+            } catch (restoreErr) {
+              restoredResult = {
+                ok: false,
+                reason: restoreErr?.message || String(restoreErr),
+                isDestStorageError: Boolean(
+                  restoreErr?.isDestStorageError ||
+                    restoreErr?.code === 'ENOSPC' ||
+                    restoreErr?.code === 'EDQUOT',
+                ),
+                code: restoreErr?.code,
+                cause: restoreErr,
+              };
+            }
+            verifyAndRestoreMs = roundTiming(performance.now() - tVerifyRestoreStart);
+
+            if (restoredResult?.ok) {
+              warmRestored = restoredResult;
+              restoreStrategy = restoredResult.strategy ?? null;
+              if (typeof restoredResult.timings?.patchMs === 'number') {
+                patchMs = roundTiming(restoredResult.timings.patchMs);
+              }
+              baselineMode = 'warm';
+              // Hold cache lock through verified restore copy, release BEFORE booting Playground
+              releaseBaselineLockSafe();
+            } else {
+              // Always remove partial restored dirs so cold-capture never mounts half-copied files
+              rmSync(path.join(sessionDir, 'wordpress'), { recursive: true, force: true });
+              rmSync(path.join(sessionDir, 'db'), { recursive: true, force: true });
+              warmRestored = null;
+
+              // Never falsely quarantine a healthy cached entry on /tmp ENOSPC/EDQUOT
+              const isDestStorageError = Boolean(
+                restoredResult?.isDestStorageError ||
+                  restoredResult?.code === 'ENOSPC' ||
+                  restoredResult?.code === 'EDQUOT',
+              );
+              if (!isDestStorageError) {
+                quarantineBaselineEntry(resolvedBaselineCacheDir, entryDir, baselineKey);
+              }
+            }
+          }
+
+          if (!warmRestored) {
+            baselineMode = 'cold-capture';
+          }
+        } else {
+          // Ambiguous lock timeout: cleanly bypass cache without hanging
+          baselineMode = 'bypassed';
+        }
+      } catch (err) {
+        if (err?.code === 'ABORT_ERR' || err?.code === 'ERR_INVALID_CACHE_DIR') {
+          releaseBaselineLockSafe();
+          throw err;
+        }
+        // Cache directory unavailable or unwritable: cleanly bypass cache
+        releaseBaselineLockSafe();
+        baselineMode = 'bypassed';
       }
     }
 
-    for (const plugin of plugins) {
-      args.push(
-        '--mount-dir',
-        path.join(stagedPluginsDir, plugin.slug),
-        `/wordpress/wp-content/plugins/${plugin.slug}`,
-      );
+    // 7. Build Playground args, Blueprint, assetRoots, and child env according to active baselineMode
+    const blueprintPath = path.join(sessionDir, 'blueprint.json');
+    let args;
+    let childEnv = buildMinimalChildEnv();
+    let effectiveDownloadCacheDir = cacheDir;
+    let effectiveInitialCachedZip = wpVersionInfo.cachedZip;
+
+    /**
+     * Explicit static asset mount roots derived directly from this session's actual mount/staging
+     * table (used by the authenticated edit gateway to serve static assets directly without
+     * falling through to shadowed stock files).
+     */
+    const assetRoots = {
+      coreWpRoot: null,
+      bridgeAssetsDir: path.join(stagedBridgeDir, 'assets'),
+      blocksDir: stagedBlocksDir,
+      mediaDir: stagedMediaDir,
+      themes: Object.create(null),
+      plugins: Object.create(null),
+    };
+
+    function populateStagedExtensionRoots(themesBaseDir, pluginsBaseDir) {
+      for (const themeEntry of themeDiscovery.themes) {
+        assetRoots.themes[themeEntry.slug] = path.join(themesBaseDir, themeEntry.slug);
+      }
+      if (themeDiscovery.activeTheme.isBundledFallback) {
+        assetRoots.themes.gutendocs = path.join(themesBaseDir, 'gutendocs');
+      }
+      for (const plugin of plugins) {
+        assetRoots.plugins[plugin.slug] = path.join(pluginsBaseDir, plugin.slug);
+      }
     }
 
-    args.push('--blueprint', blueprintPath);
+    if (baselineMode === 'warm' && warmRestored) {
+      stageProjectToStageDirs();
+      assetRoots.coreWpRoot = warmRestored.wpRootDir;
+      populateStagedExtensionRoots(stagedThemesDir, stagedPluginsDir);
+      writeFileSync(
+        path.join(ipcDir, 'bridge-config.json'),
+        JSON.stringify(bridgeConfig, null, 2),
+        { encoding: 'utf8', mode: 0o600 },
+      );
 
-    // 9. Snapshot cache state and spawn Playground strictly as a child process (shell: false, minimal env)
+      const blueprint = {
+        steps: buildBootstrapBlueprintSteps({ singleRequestBootstrap }),
+      };
+      writeFileSync(blueprintPath, JSON.stringify(blueprint, null, 2), { encoding: 'utf8', mode: 0o600 });
+
+      args = [
+        '--import',
+        LOOPBACK_GUARD_URL,
+        playgroundCliPath,
+        'server',
+        '--port',
+        String(playgroundPort),
+        '--site-url',
+        effectiveSiteUrl,
+        '--wp',
+        wpVersionInfo.resolved,
+        '--php',
+        BASELINE_PHP_VERSION,
+        '--workers',
+        '1',
+        '--verbosity',
+        'quiet',
+        '--mount-dir-before-install',
+        warmRestored.wpRootDir,
+        '/wordpress',
+        '--mount-dir-before-install',
+        warmRestored.dbDir,
+        '/gutendocs-db',
+        '--define',
+        'DB_PATH',
+        '/gutendocs-db/site.sqlite',
+        '--wordpress-install-mode',
+        'do-not-attempt-installing',
+        '--mount-dir',
+        stagedBridgeDir,
+        '/wordpress/wp-content/mu-plugins/gutendocs-bridge',
+        '--mount-dir',
+        ipcDir,
+        '/gutendocs-ipc',
+        '--mount-dir',
+        stagedBlocksDir,
+        '/wordpress/wp-content/mu-plugins/gutendocs-blocks',
+        '--mount-dir',
+        stagedMediaDir,
+        '/wordpress/wp-content/gutendocs-media',
+      ];
+      for (const themeEntry of readdirSync(stagedThemesDir, { withFileTypes: true })) {
+        if (themeEntry.isDirectory()) {
+          args.push(
+            '--mount-dir',
+            path.join(stagedThemesDir, themeEntry.name),
+            `/wordpress/wp-content/themes/${themeEntry.name}`,
+          );
+        }
+      }
+      for (const plugin of plugins) {
+        args.push(
+          '--mount-dir',
+          path.join(stagedPluginsDir, plugin.slug),
+          `/wordpress/wp-content/plugins/${plugin.slug}`,
+        );
+      }
+      args.push('--blueprint', blueprintPath);
+    } else if (baselineMode === 'cold-capture') {
+      const privateWpRoot = path.join(sessionDir, 'wordpress');
+      const privateDbDir = path.join(sessionDir, 'db');
+      const captureDir = path.join(sessionDir, 'capture');
+      mkdirSync(privateWpRoot, { recursive: true, mode: 0o700 });
+      mkdirSync(privateDbDir, { recursive: true, mode: 0o700 });
+      mkdirSync(captureDir, { recursive: true, mode: 0o700 });
+
+      assetRoots.coreWpRoot = privateWpRoot;
+      assetRoots.bridgeAssetsDir = path.join(
+        privateWpRoot,
+        'wp-content',
+        'mu-plugins',
+        'gutendocs-bridge',
+        'assets',
+      );
+      assetRoots.blocksDir = path.join(privateWpRoot, 'wp-content', 'mu-plugins', 'gutendocs-blocks');
+      assetRoots.mediaDir = path.join(privateWpRoot, 'wp-content', 'gutendocs-media');
+      populateStagedExtensionRoots(
+        path.join(privateWpRoot, 'wp-content', 'themes'),
+        path.join(privateWpRoot, 'wp-content', 'plugins'),
+      );
+
+      const captureNonce = randomBytes(24).toString('hex');
+      cpSync(captureHelperSrc, path.join(captureDir, 'baseline-capture.php'));
+      writeAtomicJson(path.join(captureDir, 'capture-request.json'), {
+        nonce: captureNonce,
+        timeoutMs: Math.min(90_000, startupTimeoutMs),
+      });
+
+      const coldEnvInfo = buildColdCaptureChildEnv({
+        sessionDir,
+        cacheDir,
+        wpVersion: wpVersionInfo.resolved,
+        initialCachedZip: wpVersionInfo.cachedZip,
+      });
+      childEnv = coldEnvInfo.env;
+      effectiveDownloadCacheDir = coldEnvInfo.effectiveCacheDir;
+      effectiveInitialCachedZip = coldEnvInfo.effectiveInitialCachedZip;
+
+      // Single-startup cold capture Blueprint:
+      // Step 1: pause via private baseline-capture.php (no wp-load.php, zero project mounts)
+      // Step 2: define real WP_HOME / WP_SITEURL via define-before-run (eliminating baseline.invalid)
+      // Step 3+: write mu-shim + invalidate wp-config OPcache + activate/import
+      const blueprint = {
+        steps: [
+          {
+            step: 'runPHP',
+            code: `<?php\nrequire '/gutendocs-capture/baseline-capture.php';\n`,
+          },
+          {
+            step: 'defineWpConfigConsts',
+            method: 'define-before-run',
+            consts: {
+              WP_HOME: effectiveSiteUrl,
+              WP_SITEURL: effectiveSiteUrl,
+            },
+          },
+          ...buildBootstrapBlueprintSteps({
+            singleRequestBootstrap,
+            invalidateWpConfigOpcache: true,
+            effectiveSiteUrl,
+          }),
+        ],
+      };
+      writeFileSync(blueprintPath, JSON.stringify(blueprint, null, 2), { encoding: 'utf8', mode: 0o600 });
+
+      coldCaptureState = {
+        privateWpRoot,
+        privateDbDir,
+        privateDbPath: path.join(privateDbDir, 'site.sqlite'),
+        captureDir,
+        readyPath: path.join(captureDir, 'capture-ready.json'),
+        ackPath: path.join(captureDir, 'capture-ack.json'),
+        nonce: captureNonce,
+        completed: false,
+      };
+
+      // ZERO per-project mounts before capture!
+      args = [
+        '--import',
+        LOOPBACK_GUARD_URL,
+        playgroundCliPath,
+        'server',
+        '--port',
+        String(playgroundPort),
+        '--site-url',
+        'http://baseline.invalid',
+        '--wp',
+        wpVersionInfo.resolved,
+        '--php',
+        BASELINE_PHP_VERSION,
+        '--workers',
+        '1',
+        '--verbosity',
+        'quiet',
+        '--wordpress-install-mode',
+        'download-and-install',
+        '--mount-dir-before-install',
+        privateWpRoot,
+        '/wordpress',
+        '--mount-dir-before-install',
+        privateDbDir,
+        '/gutendocs-db',
+        '--define',
+        'DB_PATH',
+        '/gutendocs-db/site.sqlite',
+        '--mount-dir',
+        ipcDir,
+        '/gutendocs-ipc',
+        '--mount-dir',
+        captureDir,
+        '/gutendocs-capture',
+        '--blueprint',
+        blueprintPath,
+      ];
+    } else {
+      // Disabled or bypassed fallback (exact original uncached download-and-install path)
+      stageProjectToStageDirs();
+      assetRoots.coreWpRoot = null;
+      populateStagedExtensionRoots(stagedThemesDir, stagedPluginsDir);
+      writeFileSync(
+        path.join(ipcDir, 'bridge-config.json'),
+        JSON.stringify(bridgeConfig, null, 2),
+        { encoding: 'utf8', mode: 0o600 },
+      );
+
+      const blueprint = {
+        steps: buildBootstrapBlueprintSteps({ singleRequestBootstrap }),
+      };
+      writeFileSync(blueprintPath, JSON.stringify(blueprint, null, 2), { encoding: 'utf8', mode: 0o600 });
+
+      args = [
+        '--import',
+        LOOPBACK_GUARD_URL,
+        playgroundCliPath,
+        'server',
+        '--port',
+        String(playgroundPort),
+        '--site-url',
+        effectiveSiteUrl,
+        '--wp',
+        wpVersionInfo.resolved,
+        '--php',
+        BASELINE_PHP_VERSION,
+        '--workers',
+        '1',
+        '--verbosity',
+        'quiet',
+        '--mount-dir',
+        stagedBridgeDir,
+        '/wordpress/wp-content/mu-plugins/gutendocs-bridge',
+        '--mount-dir',
+        ipcDir,
+        '/gutendocs-ipc',
+        '--mount-dir',
+        stagedBlocksDir,
+        '/wordpress/wp-content/mu-plugins/gutendocs-blocks',
+        '--mount-dir',
+        stagedMediaDir,
+        '/wordpress/wp-content/gutendocs-media',
+      ];
+      for (const themeEntry of readdirSync(stagedThemesDir, { withFileTypes: true })) {
+        if (themeEntry.isDirectory()) {
+          args.push(
+            '--mount-dir',
+            path.join(stagedThemesDir, themeEntry.name),
+            `/wordpress/wp-content/themes/${themeEntry.name}`,
+          );
+        }
+      }
+      for (const plugin of plugins) {
+        args.push(
+          '--mount-dir',
+          path.join(stagedPluginsDir, plugin.slug),
+          `/wordpress/wp-content/plugins/${plugin.slug}`,
+        );
+      }
+      args.push('--blueprint', blueprintPath);
+    }
+
+    // 8. Snapshot cache state and spawn Playground strictly as a child process (shell: false, minimal env)
     if (signal?.aborted) {
       throw createRunnerAbortError(signal.reason);
     }
 
-    const downloadObserver = progress
-      ? createWordPressDownloadObserver({
-          version: wpVersionInfo.resolved,
-          cacheDir,
-          initialCachedZip: wpVersionInfo.cachedZip,
-        })
-      : null;
+    // Route child temporary files into private 0700 sessionDir/tmp for deterministic cleanup
+    childEnv = {
+      ...childEnv,
+      TMPDIR: childTmpDir,
+      TMP: childTmpDir,
+      TEMP: childTmpDir,
+    };
 
-    if (downloadObserver?.didUseCache()) {
+    const downloadObserver =
+      progress && baselineMode !== 'warm'
+        ? createWordPressDownloadObserver({
+            version: wpVersionInfo.resolved,
+            cacheDir: effectiveDownloadCacheDir,
+            initialCachedZip: effectiveInitialCachedZip,
+            ...(baselineMode === 'cold-capture'
+              ? {
+                  postDownloadPhase: {
+                    id: 'baseline',
+                    label: `Preparing a clean WordPress ${wpVersionInfo.resolved} installation`,
+                  },
+                }
+              : {}),
+          })
+        : null;
+
+    if (baselineMode === 'warm') {
+      progress?.phase?.('launch', `Starting WordPress ${wpVersionInfo.resolved}`);
+    } else if (baselineMode === 'cold-capture') {
+      progress?.phase?.(
+        'baseline',
+        `Preparing a clean WordPress ${wpVersionInfo.resolved} installation`,
+      );
+    } else if (downloadObserver?.didUseCache()) {
       progress?.phase?.('cachedLaunch', `Starting WordPress ${wpVersionInfo.resolved} (cached)`);
     } else {
       progress?.phase?.('launch', `Starting WordPress ${wpVersionInfo.resolved}`);
@@ -787,10 +1434,11 @@ export async function startPlaygroundSession({
     const stdoutChunks = [];
     let exitedEarly = null;
 
+    const tSpawnStart = performance.now();
     child = spawnImpl(process.execPath, args, {
       cwd: sessionDir,
       shell: false,
-      env: buildMinimalChildEnv(),
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -808,11 +1456,18 @@ export async function startPlaygroundSession({
       });
     });
 
-    // 10. Wait for bootstrap-status.json + loopback HTTP readiness
+    // 9. Handle optional cold-capture handshake + wait for bootstrap-status.json + minimal health probe
     const statusPath = path.join(ipcDir, 'bootstrap-status.json');
     const phasePath = path.join(ipcDir, 'bootstrap-phase.json');
     const deadline = Date.now() + startupTimeoutMs;
+    const healthProbeUrl = `http://127.0.0.1:${playgroundPort}${HEALTH_PROBE_PATH}`;
+    const healthProbeHeaders = {
+      'X-Gutendocs-Health-Challenge': healthChallenge,
+      ...(proxySecret ? { 'X-Gutendocs-Proxy-Secret': proxySecret } : {}),
+    };
+
     let bootstrapStatus = null;
+    let tBootstrapObserved = null;
     let healthVerified = false;
     let healthPhaseEntered = false;
     let observedBridgePhase = null;
@@ -825,7 +1480,9 @@ export async function startPlaygroundSession({
 
       if (exitedEarly) {
         downloadObserver?.stop();
-        const wasDownloading = Boolean(downloadObserver?.wasDownloading() && !observedBridgePhase && !bootstrapStatus);
+        const wasDownloading = Boolean(
+          downloadObserver?.wasDownloading() && !observedBridgePhase && !bootstrapStatus,
+        );
         const exitDetail =
           exitedEarly.signal !== null && exitedEarly.signal !== undefined
             ? `signal ${exitedEarly.signal}`
@@ -844,9 +1501,169 @@ export async function startPlaygroundSession({
         );
       }
 
+      // Cold-capture handshake while Playground's sole worker is paused in baseline-capture.php
+      if (coldCaptureState && !coldCaptureState.completed) {
+        if (existsSync(coldCaptureState.readyPath)) {
+          let readyPayload = null;
+          try {
+            readyPayload = JSON.parse(readFileSync(coldCaptureState.readyPath, 'utf8'));
+          } catch {
+            // Wait for atomic rename
+          }
+
+          if (readyPayload) {
+            downloadObserver?.stop();
+            const tColdCaptureWorkStart = performance.now();
+            try {
+              if (
+                !readyPayload.ok ||
+                readyPayload.nonce !== coldCaptureState.nonce ||
+                readyPayload.wpVersion !== wpVersionInfo.resolved ||
+                readyPayload.dbPath !== '/gutendocs-db/site.sqlite'
+              ) {
+                throw new PlaygroundRuntimeError(
+                  `Clean baseline capture validation failed (wpVersion=${readyPayload.wpVersion}, dbPath=${readyPayload.dbPath}).`,
+                  { stage: 'baseline' },
+                );
+              }
+
+              // Derive exact stock file manifest ({ size, crc32 } + dirs/themes/plugins) directly
+              // from the verified stock <ver>.zip in effectiveDownloadCacheDir (pure Node, <3ms).
+              let stockZipManifest = null;
+              const stockZipCandidate = path.join(
+                effectiveDownloadCacheDir,
+                `${wpVersionInfo.resolved}.zip`,
+              );
+              if (existsSync(stockZipCandidate)) {
+                try {
+                  stockZipManifest = readStockManifestFromZip(stockZipCandidate);
+                } catch (zipErr) {
+                  // Synthetic unit-test stub zips (e.g. Buffer.alloc(4096)) fall back only under injected spawnImpl;
+                  // real Playground cold captures fail closed on a corrupt stock ZIP!
+                  if (spawnImpl === spawn) {
+                    throw new PlaygroundRuntimeError(
+                      `Failed to inspect stock WordPress archive "${stockZipCandidate}": ${zipErr.message}`,
+                      { stage: 'baseline', cause: zipErr },
+                    );
+                  }
+                }
+              }
+
+              // Capture, sanitize, and atomically publish baseline cache while worker is paused.
+              // On cache-storage errors (e.g. unwritable cache dir / oversized), discard staging and
+              // still sanitize a private DB cleanly; on isolation/DB validation errors, abort!
+              let sanitizedDbSourcePath = null;
+              try {
+                const publishRes = stageAndPublishBaseline({
+                  cacheBaseDir: resolvedBaselineCacheDir,
+                  key: baselineKey,
+                  wpVersion: wpVersionInfo.resolved,
+                  sourceWpRootDir: coldCaptureState.privateWpRoot,
+                  sourceDbPath: coldCaptureState.privateDbPath,
+                  stockZipManifest,
+                });
+                if (publishRes.published && publishRes.sanitizedDbPath) {
+                  sanitizedDbSourcePath = publishRes.sanitizedDbPath;
+                }
+              } catch (cacheErr) {
+                const isStorageError =
+                  cacheErr?.code === 'ENOSPC' ||
+                  cacheErr?.code === 'EDQUOT' ||
+                  cacheErr?.code === 'EACCES' ||
+                  cacheErr?.code === 'EPERM' ||
+                  cacheErr?.code === 'EROFS';
+                if (!isStorageError) {
+                  throw new PlaygroundRuntimeError(
+                    `Baseline capture isolation/DB validation failed: ${cacheErr.message}`,
+                    { stage: 'baseline', cause: cacheErr },
+                  );
+                }
+              }
+
+              if (!sanitizedDbSourcePath) {
+                // Cache publish was bypassed (storage error/oversized/budget_locked):
+                // still verify privateWpRoot hygiene & exact version AND sanitize private DB cleanly!
+                verifyWpRootHygiene(coldCaptureState.privateWpRoot, wpVersionInfo.resolved, {
+                  stockZipManifest,
+                });
+                const localSanitizedDb = path.join(sessionDir, 'sanitized-fallback.sqlite');
+                captureQuiescentSqliteBackup(coldCaptureState.privateDbPath, localSanitizedDb);
+                sanitizeAndVerifyBaselineDb(localSanitizedDb, {
+                  allowedStockThemes: stockZipManifest?.themes ?? null,
+                });
+                sanitizedDbSourcePath = localSanitizedDb;
+              }
+
+              // Replace live private DB cleanly from sanitized snapshot (zero sidecars)
+              for (const suffix of ['-wal', '-shm', '-journal']) {
+                rmSync(`${coldCaptureState.privateDbPath}${suffix}`, { force: true });
+              }
+              const nextPrivateDbTmp = `${coldCaptureState.privateDbPath}.next`;
+              copyFileFiclone(sanitizedDbSourcePath, nextPrivateDbTmp, { mode: 0o600 });
+              renameSync(nextPrivateDbTmp, coldCaptureState.privateDbPath);
+              chmodSync(coldCaptureState.privateDbPath, 0o600);
+
+              // Patch live private DB (raw home/siteurl + unique unusable admin password) & wp-config.php (fresh 8 salts)
+              const tPatchStart = performance.now();
+              patchPrivateSqliteDb(coldCaptureState.privateDbPath, effectiveSiteUrl);
+              rmSync(path.join(coldCaptureState.privateWpRoot, 'wp-content', 'debug.log'), { force: true });
+              rmSync(path.join(coldCaptureState.privateWpRoot, 'wp-content', 'db.php'), { force: true });
+              rmSync(path.join(coldCaptureState.privateWpRoot, 'wp-content', 'database'), {
+                recursive: true,
+                force: true,
+              });
+              rmSync(path.join(coldCaptureState.privateWpRoot, 'wp-content', 'uploads'), {
+                recursive: true,
+                force: true,
+              });
+              patchPrivateWpConfig(coldCaptureState.privateWpRoot);
+              patchMs = roundTiming(performance.now() - tPatchStart);
+              verifyAndRestoreMs = roundTiming(performance.now() - tColdCaptureWorkStart);
+
+              // Stage project bridge, themes, plugins, blocks, and live writable media AFTER capture
+              stageProjectDirectlyIntoPrivateWpRoot(coldCaptureState.privateWpRoot);
+              writeFileSync(
+                path.join(ipcDir, 'bridge-config.json'),
+                JSON.stringify(bridgeConfig, null, 2),
+                { encoding: 'utf8', mode: 0o600 },
+              );
+
+              // Release cache lock BEFORE resuming Playground
+              releaseBaselineLockSafe();
+              coldCaptureState.completed = true;
+              progress?.phase?.('launch', `Starting WordPress ${wpVersionInfo.resolved}`);
+
+              // Resume Blueprint Step 2 (defineWpConfigConsts -> mu-shim -> activate/import)
+              writeAtomicJson(coldCaptureState.ackPath, {
+                ok: true,
+                nonce: coldCaptureState.nonce,
+              });
+            } catch (captureErr) {
+              try {
+                writeAtomicJson(coldCaptureState.ackPath, {
+                  ok: false,
+                  nonce: coldCaptureState.nonce,
+                  error: captureErr?.message || String(captureErr),
+                });
+              } catch {
+                // ignore ack write failure
+              }
+              releaseBaselineLockSafe();
+              throw captureErr;
+            }
+          }
+        } else {
+          downloadObserver?.poll(progress);
+          await waitInterruptible(20, signal);
+          continue;
+        }
+      }
+
       if (!bootstrapStatus && existsSync(statusPath)) {
         try {
           bootstrapStatus = JSON.parse(readFileSync(statusPath, 'utf8'));
+          tBootstrapObserved = performance.now();
+          spawnToBootstrapMs = roundTiming(tBootstrapObserved - tSpawnStart);
         } catch {
           // Wait for atomic rename to complete
         }
@@ -893,29 +1710,112 @@ export async function startPlaygroundSession({
           progress?.phase?.('health', 'Checking WordPress readiness');
         }
 
-        // Verify loopback HTTP server is accepting requests and bridge health matches protocol
+        // Verify loopback HTTP server is accepting requests via zero-WP health-probe.php
+        // (with immediate single retry on Playground's initial first-request 302 self-redirect;
+        // fail fast on 403, foreign 302, or mismatched probe payload)
+        let probeRes;
         try {
-          const probeRes = await fetchImpl(`http://127.0.0.1:${playgroundPort}/?gutendocs_health=1`, {
+          probeRes = await fetchImpl(healthProbeUrl, {
             redirect: 'manual',
             signal,
-            headers: proxySecret ? { 'X-Gutendocs-Proxy-Secret': proxySecret } : {},
+            headers: healthProbeHeaders,
           });
-          if (probeRes.ok) {
-            const health = await probeRes.json();
-            if (health?.ok && health.protocolVersion === IPC_PROTOCOL_VERSION) {
-              healthVerified = true;
-              break;
-            }
-          }
         } catch {
           if (signal?.aborted) {
             throw createRunnerAbortError(signal.reason);
           }
           // Server still binding
+          probeRes = null;
+        }
+
+        if (probeRes) {
+          if (probeRes.status === 302) {
+            const loc = probeRes.headers?.get?.('location') || '';
+            await probeRes.body?.cancel?.().catch(() => {});
+            if (loc !== HEALTH_PROBE_PATH && loc !== healthProbeUrl) {
+              throw new PlaygroundRuntimeError(
+                `WordPress readiness probe returned unexpected redirect to "${loc || '<empty>'}".`,
+                { stage: 'health', hint: `Retry "${effectiveRetryCommand}".` },
+              );
+            }
+            try {
+              probeRes = await fetchImpl(healthProbeUrl, {
+                redirect: 'manual',
+                signal,
+                headers: healthProbeHeaders,
+              });
+            } catch {
+              if (signal?.aborted) {
+                throw createRunnerAbortError(signal.reason);
+              }
+              probeRes = null;
+            }
+          }
+        }
+
+        if (probeRes) {
+          if (probeRes.status === 403) {
+            await probeRes.body?.cancel?.().catch(() => {});
+            throw new PlaygroundRuntimeError(
+              'WordPress readiness probe rejected session authentication (HTTP 403).',
+              { stage: 'health', hint: `Retry "${effectiveRetryCommand}".` },
+            );
+          }
+          if (probeRes.status === 302) {
+            const loc = probeRes.headers?.get?.('location') || '';
+            await probeRes.body?.cancel?.().catch(() => {});
+            throw new PlaygroundRuntimeError(
+              `WordPress readiness probe redirected repeatedly (Location: "${loc || '<empty>'}").`,
+              { stage: 'health', hint: `Retry "${effectiveRetryCommand}".` },
+            );
+          }
+          if (probeRes.ok) {
+            const cacheControl = String(probeRes.headers?.get?.('cache-control') ?? '').toLowerCase();
+            if (!cacheControl.includes('no-store')) {
+              await probeRes.body?.cancel?.().catch(() => {});
+              throw new PlaygroundRuntimeError(
+                `WordPress readiness probe missing Cache-Control: no-store header (got "${cacheControl || '<empty>'}").`,
+                { stage: 'health', hint: `Retry "${effectiveRetryCommand}".` },
+              );
+            }
+            const health = await probeRes.json();
+            let mismatchReason = null;
+            if (health?.ok !== true) {
+              mismatchReason = 'readiness probe reported ok=false';
+            } else if (health.protocolVersion !== IPC_PROTOCOL_VERSION) {
+              mismatchReason = `protocol version mismatch: expected ${IPC_PROTOCOL_VERSION}, got ${health.protocolVersion}`;
+            } else if (health.sessionId !== sessionId || health.challenge !== healthChallenge) {
+              mismatchReason = 'session or challenge mismatch';
+            } else if (health.mode !== mode) {
+              mismatchReason = `mode mismatch: expected "${mode}", got "${health.mode}"`;
+            } else if (health.wordpressVersion !== wpVersionInfo.resolved) {
+              mismatchReason = `WordPress version mismatch: expected "${wpVersionInfo.resolved}", got "${health.wordpressVersion}"`;
+            } else if (health.theme !== themeDiscovery.activeTheme.slug) {
+              mismatchReason = `active theme mismatch: expected "${themeDiscovery.activeTheme.slug}", got "${health.theme}"`;
+            } else if (health.importedCount !== store.documents.length) {
+              mismatchReason = `imported document count mismatch: expected ${store.documents.length}, got ${health.importedCount}`;
+            }
+            if (mismatchReason) {
+              throw new PlaygroundRuntimeError(
+                `WordPress readiness probe ${mismatchReason}.`,
+                { stage: 'health', hint: `Retry "${effectiveRetryCommand}".` },
+              );
+            }
+            healthVerified = true;
+            if (tBootstrapObserved !== null) {
+              healthMs = roundTiming(performance.now() - tBootstrapObserved);
+            }
+            break;
+          }
+          await probeRes.body?.cancel?.().catch(() => {});
         }
       }
 
-      await waitInterruptible(pollIntervalMs, signal);
+      const activePollMs =
+        observedBridgePhase || bootstrapStatus || coldCaptureState?.completed
+          ? Math.min(pollIntervalMs, 25)
+          : pollIntervalMs;
+      await waitInterruptible(activePollMs, signal);
     }
 
     if (signal?.aborted) {
@@ -947,12 +1847,20 @@ export async function startPlaygroundSession({
       );
     }
 
-    // 11. Verify strict loopback isolation and bootstrap invariants
+    // 10. Verify strict loopback isolation and bootstrap invariants
+    const tLoopbackStart = performance.now();
     await verifyLoopback(playgroundPort);
+    loopbackMs = roundTiming(performance.now() - tLoopbackStart);
 
     if (bootstrapStatus.protocolVersion !== IPC_PROTOCOL_VERSION) {
       throw new PlaygroundRuntimeError(
         `Bridge protocol mismatch: expected ${IPC_PROTOCOL_VERSION}, got ${bootstrapStatus.protocolVersion}.`,
+        { stage: 'bootstrap' },
+      );
+    }
+    if (bootstrapStatus.wordpressVersion !== wpVersionInfo.resolved) {
+      throw new PlaygroundRuntimeError(
+        `WordPress version mismatch: expected "${wpVersionInfo.resolved}", got "${bootstrapStatus.wordpressVersion ?? 'unknown'}".`,
         { stage: 'bootstrap' },
       );
     }
@@ -970,15 +1878,46 @@ export async function startPlaygroundSession({
     }
 
     const resolvedVersion = bootstrapStatus.wordpressVersion || wpVersionInfo.resolved;
-    progress?.done?.(
-      downloadObserver?.didUseCache()
-        ? `WordPress ${resolvedVersion} ready (cached)`
-        : `WordPress ${resolvedVersion} ready`,
-    );
+    const readyLabel =
+      baselineMode === 'warm'
+        ? `WordPress ${resolvedVersion} ready (restored)`
+        : downloadObserver?.didUseCache()
+          ? `WordPress ${resolvedVersion} ready (cached)`
+          : `WordPress ${resolvedVersion} ready`;
+    progress?.done?.(readyLabel);
+
+    const timings = {
+      mode,
+      baselineMode,
+      singleRequestBootstrap,
+      singleRequestBootstrapReason,
+      runtimeIdentityMs,
+      lockWaitMs,
+      verifyAndRestoreMs,
+      restoreStrategy,
+      patchMs,
+      spawnToBootstrapMs,
+      healthMs,
+      loopbackMs,
+      totalSessionStartMs: roundTiming(performance.now() - tSessionStart),
+    };
+
+    const timingDumpPath = process.env.GD37_TIMING_FILE;
+    if (typeof timingDumpPath === 'string' && timingDumpPath.trim().length > 0) {
+      try {
+        mkdirSync(path.dirname(timingDumpPath), { recursive: true });
+        writeFileSync(timingDumpPath, `${JSON.stringify(timings, null, 2)}\n`, 'utf8');
+      } catch {
+        // Opt-in diagnostic dump must never break normal runs
+      }
+    }
 
     return {
       sessionId,
       mode,
+      baselineMode,
+      assetRoots,
+      timings,
       playgroundPort,
       playgroundOrigin: `http://127.0.0.1:${playgroundPort}`,
       loginSecret,

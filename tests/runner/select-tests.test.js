@@ -75,13 +75,16 @@ const POST_SPLIT_TESTS = [
   'tests/deploy/redirects.test.js',
   'tests/deploy/rsync-adapter.test.js',
   'tests/deploy/sftp-adapter.test.js',
+  'tests/playground/baseline-unit.test.js',
   'tests/playground/editor-browser.test.js',
+  'tests/playground/gateway-static.test.js',
   'tests/playground/gd14-live-e2e.test.js',
   'tests/playground/gd29-refresh-browser.test.js',
   'tests/playground/ids-plugins-ipc.test.js',
   'tests/playground/live-integration.test.js',
   'tests/playground/live-refresh-unit.test.js',
   'tests/playground/rename-impact.test.js',
+  'tests/playground/wp-baseline.e2e.test.js',
   'tests/public-docs/docs-build.e2e.test.js',
   'tests/public-docs/marketing-build.e2e.test.js',
   'tests/public-docs/sites.test.js',
@@ -101,6 +104,8 @@ const PRE_SPLIT_TESTS = POST_SPLIT_TESTS.filter(
     t !== 'tests/cli/help.test.js' &&
     t !== 'tests/cli/progress.test.js' &&
     t !== 'tests/cli/progress-wiring.test.js' &&
+    t !== 'tests/playground/baseline-unit.test.js' &&
+    t !== 'tests/playground/gateway-static.test.js' &&
     !t.endsWith('.e2e.test.js'),
 );
 
@@ -171,7 +176,10 @@ test('classifyTests handles both post-split LPT ordering and pre-split legacy fi
   assert.ok(post.tier1.includes('tests/public-docs/sites.test.js'));
   assert.ok(post.tier1.includes('tests/skill/skill.test.js'));
   assert.ok(post.tier1.includes('tests/build/gd14-metadata-discovery.test.js'));
+  assert.ok(post.tier1.includes('tests/playground/baseline-unit.test.js'));
+  assert.ok(post.tier1.includes('tests/playground/gateway-static.test.js'));
   assert.ok(post.tier1.includes('tests/runner/select-tests.test.js'));
+  assert.ok(post.tier2.includes('tests/playground/wp-baseline.e2e.test.js'));
 
   const pre = classifyTests(PRE_SPLIT_TESTS);
   assert.ok(pre.tier2.includes('tests/build/gd14-metadata-discovery.test.js'));
@@ -406,6 +414,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   ]);
 
   for (const bootstrapFile of [
+    'src/playground/baseline.js',
     'src/playground/runner.js',
     'src/playground/wp-version.js',
     'src/playground/plugins.js',
@@ -413,7 +422,9 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'src/playground/fallback-content.js',
     'src/playground/ids.js',
     'src/playground/index.js',
+    'src/wp-bridge/baseline-capture.php',
     'src/wp-bridge/gutendocs-bridge.php',
+    'src/wp-bridge/health-probe.php',
     'src/wp-bridge/includes/import.php',
     'src/wp-bridge/LICENSE',
     'src/wp-bridge/README.md',
@@ -422,6 +433,11 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     assert.equal(r.mode, 'full', bootstrapFile);
     assert.equal(r.escalated, true, bootstrapFile);
   }
+
+  const gwSel = sel(['src/playground/gateway.js']);
+  assert.equal(gwSel.mode, 'select');
+  assert.ok(gwSel.tier1.includes('tests/playground/baseline-unit.test.js'));
+  assert.ok(gwSel.tier1.includes('tests/playground/gateway-static.test.js'));
 
   // Content leaf vs core content/config
   const contentCheck = sel(['src/content/check.js']);

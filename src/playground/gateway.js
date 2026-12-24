@@ -1,13 +1,47 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  closeSync,
+  constants as fsConstants,
+  createReadStream,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 const GATEWAY_COOKIE_NAME = 'gutendocs_gateway_session';
 const DEFAULT_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+const DIRECT_STATIC_MIME_BY_EXT = Object.freeze({
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.eot': 'application/vnd.ms-fontobject',
+  '.otf': 'font/otf',
+});
+
+const ENCODED_DANGEROUS_PATH_RE = /%00|%2e|%2f|%5c/i;
 
 export class GatewayError extends Error {
   constructor(message, { stage = 'gateway', hint = null, cause = undefined } = {}) {
@@ -30,7 +64,10 @@ export function redactSecrets(text) {
     .replace(/(gutendocs_gateway_session=)[^;\s]+/gi, '$1[REDACTED]')
     .replace(/(wordpress_logged_in_[a-f0-9]+=)[^;\s]+/gi, '$1[REDACTED]')
     .replace(/(wordpress_[a-f0-9]+=)[^;\s]+/gi, '$1[REDACTED]')
-    .replace(/(x-gutendocs-(?:internal|login|proxy)-secret:\s*)[^\r\n]+/gi, '$1[REDACTED]');
+    .replace(
+      /(x-gutendocs-(?:(?:internal|login|proxy)-secret|health-challenge):\s*)[^\r\n]+/gi,
+      '$1[REDACTED]',
+    );
 }
 
 /**
@@ -254,6 +291,14 @@ function buildLaunchHtml() {
  *   port?: number,
  *   tokenTtlMs?: number,
  *   networkHost?: string,
+ *   assetRoots?: {
+ *     coreWpRoot?: string | null,
+ *     bridgeAssetsDir?: string | null,
+ *     blocksDir?: string | null,
+ *     mediaDir?: string | null,
+ *     themes?: Record<string, string> | null,
+ *     plugins?: Record<string, string> | null,
+ *   } | null,
  * }} options
  */
 export async function startEditGateway({
@@ -262,6 +307,7 @@ export async function startEditGateway({
   port = 0,
   tokenTtlMs = DEFAULT_TOKEN_TTL_MS,
   networkHost = detectReachableHost(),
+  assetRoots = session?.assetRoots ?? null,
 }) {
   if (!session || session.mode !== 'edit' || !session.loginSecret) {
     throw new GatewayError('Edit gateway requires an active Playground edit session with a login secret.');
@@ -270,7 +316,295 @@ export async function startEditGateway({
   const tokens = new Map(); // token -> { expiresAt, used }
   const sessions = new Map(); // sessionToken -> { expiresAt }
   const allowedHostnames = collectAllowedHostnames(host, networkHost);
+  const gatewaySessionSalt = randomBytes(16).toString('hex');
+  const stats = {
+    directStaticHits: 0,
+    directStatic304: 0,
+    directStaticBytes: 0,
+    proxiedRequests: 0,
+    proxiedBytes: 0,
+  };
   let boundPort = 0;
+
+  function matchesIfNoneMatch(headerVal, etag) {
+    if (typeof headerVal !== 'string' || headerVal.trim() === '') return false;
+    if (headerVal.trim() === '*') return true;
+    for (const rawPart of headerVal.split(',')) {
+      const part = rawPart.trim();
+      const unweak = part.startsWith('W/') ? part.slice(2).trim() : part;
+      if (unweak === etag) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Resolve and safely serve an authenticated static asset directly from an explicitly
+   * registered session mount root, avoiding single-threaded PHP-WASM for static JS/CSS/fonts/images.
+   *
+   * Returns:
+   * - `'handled'` when response (200/304/403) was sent
+   * - `'proxy'` when request should continue to upstream Playground proxy
+   */
+  async function tryServeDirectStaticAsset(req, res) {
+    if (!assetRoots) return 'proxy';
+    const method = req.method || 'GET';
+    if (method !== 'GET' && method !== 'HEAD') return 'proxy';
+    if (req.headers.range !== undefined) return 'proxy';
+
+    const rawUrl = String(req.url || '/');
+    const qIdx = rawUrl.indexOf('?');
+    const hIdx = rawUrl.indexOf('#');
+    let cutIdx = rawUrl.length;
+    if (qIdx !== -1 && qIdx < cutIdx) cutIdx = qIdx;
+    if (hIdx !== -1 && hIdx < cutIdx) cutIdx = hIdx;
+    const rawPath = rawUrl.slice(0, cutIdx);
+
+    const isStaticCandidatePrefix =
+      rawPath.startsWith('/wp-includes/') ||
+      rawPath.startsWith('/wp-admin/') ||
+      rawPath.startsWith('/wp-content/');
+    if (!isStaticCandidatePrefix) {
+      return 'proxy';
+    }
+
+    const sendForbidden = () => {
+      res.writeHead(403, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(JSON.stringify({ error: 'Forbidden static asset path.' }));
+      return 'handled';
+    };
+
+    // 1. Validate raw pathname BEFORE any normalization (reject null bytes, backslashes, encoded
+    //    separators/dots, empty/dot/hidden segments, and PHP PATH_INFO)
+    if (
+      rawPath.includes('\0') ||
+      rawPath.includes('\\') ||
+      ENCODED_DANGEROUS_PATH_RE.test(rawPath)
+    ) {
+      return sendForbidden();
+    }
+
+    const rawSegments = rawPath.slice(1).split('/');
+    let decodedSegments;
+    try {
+      decodedSegments = rawSegments.map((seg) => decodeURIComponent(seg));
+    } catch {
+      return sendForbidden();
+    }
+
+    for (let i = 0; i < decodedSegments.length; i += 1) {
+      const seg = decodedSegments[i];
+      if (
+        seg === '' ||
+        seg === '.' ||
+        seg === '..' ||
+        seg.startsWith('.') ||
+        seg.includes('/') ||
+        seg.includes('\\') ||
+        seg.includes('\0')
+      ) {
+        return sendForbidden();
+      }
+      // Reject PHP PATH_INFO (a .php segment followed by additional path segments)
+      if (seg.toLowerCase().endsWith('.php') && i < decodedSegments.length - 1) {
+        return sendForbidden();
+      }
+    }
+
+    // Check extension allowlist on the leaf segment; non-static files (e.g. .php, .json, .map) proxy upstream
+    const leafName = decodedSegments[decodedSegments.length - 1];
+    const ext = path.posix.extname(leafName).toLowerCase();
+    const contentType = DIRECT_STATIC_MIME_BY_EXT[ext];
+    if (!contentType) {
+      return 'proxy';
+    }
+
+    // 2. Match explicit registered session mount roots (never falling back to shadowed stock dirs)
+    let rootDir = null;
+    let relSegments = null;
+    let isMedia = false;
+
+    if (decodedSegments[0] === 'wp-includes' && decodedSegments.length >= 2) {
+      rootDir = assetRoots.coreWpRoot ? path.join(assetRoots.coreWpRoot, 'wp-includes') : null;
+      relSegments = decodedSegments.slice(1);
+    } else if (decodedSegments[0] === 'wp-admin' && decodedSegments.length >= 2) {
+      rootDir = assetRoots.coreWpRoot ? path.join(assetRoots.coreWpRoot, 'wp-admin') : null;
+      relSegments = decodedSegments.slice(1);
+    } else if (
+      decodedSegments[0] === 'wp-content' &&
+      decodedSegments[1] === 'mu-plugins' &&
+      decodedSegments[2] === 'gutendocs-blocks' &&
+      decodedSegments.length >= 4
+    ) {
+      rootDir = assetRoots.blocksDir || null;
+      relSegments = decodedSegments.slice(3);
+    } else if (
+      decodedSegments[0] === 'wp-content' &&
+      decodedSegments[1] === 'mu-plugins' &&
+      decodedSegments[2] === 'gutendocs-bridge' &&
+      decodedSegments[3] === 'assets' &&
+      decodedSegments.length >= 5
+    ) {
+      rootDir = assetRoots.bridgeAssetsDir || null;
+      relSegments = decodedSegments.slice(4);
+    } else if (
+      decodedSegments[0] === 'wp-content' &&
+      decodedSegments[1] === 'themes' &&
+      decodedSegments.length >= 4
+    ) {
+      const slug = decodedSegments[2];
+      const themeMap = assetRoots.themes;
+      rootDir =
+        themeMap && Object.prototype.hasOwnProperty.call(themeMap, slug) ? themeMap[slug] : null;
+      relSegments = decodedSegments.slice(3);
+    } else if (
+      decodedSegments[0] === 'wp-content' &&
+      decodedSegments[1] === 'plugins' &&
+      decodedSegments.length >= 4
+    ) {
+      const slug = decodedSegments[2];
+      const pluginMap = assetRoots.plugins;
+      rootDir =
+        pluginMap && Object.prototype.hasOwnProperty.call(pluginMap, slug) ? pluginMap[slug] : null;
+      relSegments = decodedSegments.slice(3);
+    } else if (
+      decodedSegments[0] === 'wp-content' &&
+      decodedSegments[1] === 'gutendocs-media' &&
+      decodedSegments.length >= 3
+    ) {
+      rootDir = assetRoots.mediaDir || null;
+      relSegments = decodedSegments.slice(2);
+      isMedia = true;
+    }
+
+    if (!rootDir || !relSegments || relSegments.length === 0) {
+      return 'proxy';
+    }
+
+    // 3. Verify root + every intermediate directory (no symlinks) and open leaf with O_NOFOLLOW
+    let realRoot;
+    try {
+      realRoot = realpathSync(rootDir);
+    } catch {
+      return 'proxy';
+    }
+
+    let dirCursor = realRoot;
+    for (let i = 0; i < relSegments.length - 1; i += 1) {
+      dirCursor = path.join(dirCursor, relSegments[i]);
+      let dirStat;
+      try {
+        dirStat = lstatSync(dirCursor);
+      } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+          return 'proxy';
+        }
+        return sendForbidden();
+      }
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        return sendForbidden();
+      }
+    }
+
+    const resolvedFile = path.join(realRoot, ...relSegments);
+    if (!resolvedFile.startsWith(`${realRoot}${path.sep}`)) {
+      return sendForbidden();
+    }
+
+    const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0);
+    let fd;
+    try {
+      fd = openSync(resolvedFile, openFlags);
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+        return 'proxy';
+      }
+      if (err?.code === 'ELOOP' || err?.code === 'EISDIR' || err?.code === 'EACCES' || err?.code === 'EPERM') {
+        return sendForbidden();
+      }
+      return 'proxy';
+    }
+
+    let st;
+    try {
+      st = fstatSync(fd);
+      if (!st.isFile()) {
+        closeSync(fd);
+        return sendForbidden();
+      }
+      const realFile = realpathSync(resolvedFile);
+      if (!realFile.startsWith(`${realRoot}${path.sep}`)) {
+        closeSync(fd);
+        return sendForbidden();
+      }
+    } catch {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+      return sendForbidden();
+    }
+
+    // 4. Set security & caching headers (session-scoped ETag for trusted static; no-store for live media)
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Vary', 'Cookie');
+    if (isMedia && ext === '.svg') {
+      res.setHeader('Content-Security-Policy', 'sandbox');
+    }
+
+    if (isMedia) {
+      res.setHeader('Cache-Control', 'no-store');
+    } else {
+      const etag = `"${gatewaySessionSalt}-${st.ino}-${st.size}-${Math.trunc(st.mtimeMs)}"`;
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', 'private, no-cache');
+
+      if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+        closeSync(fd);
+        stats.directStatic304 += 1;
+        res.statusCode = 304;
+        res.end();
+        return 'handled';
+      }
+    }
+
+    res.setHeader('Content-Length', String(st.size));
+    res.statusCode = 200;
+
+    if (method === 'HEAD') {
+      closeSync(fd);
+      stats.directStaticHits += 1;
+      res.end();
+      return 'handled';
+    }
+
+    stats.directStaticHits += 1;
+    stats.directStaticBytes += st.size;
+
+    const fileStream = createReadStream(null, { fd, autoClose: true });
+    const destroyStream = () => {
+      if (!fileStream.destroyed) {
+        fileStream.destroy();
+      }
+    };
+    res.once('close', destroyStream);
+    try {
+      await pipeline(fileStream, res);
+    } catch (streamErr) {
+      if (streamErr?.code === 'ERR_STREAM_PREMATURE_CLOSE' || streamErr?.name === 'AbortError') {
+        return 'handled';
+      }
+      throw streamErr;
+    } finally {
+      res.off('close', destroyStream);
+    }
+    return 'handled';
+  }
 
   function isValidHost(hostHeader) {
     const parsed = parseHostHeader(hostHeader);
@@ -281,6 +615,62 @@ export async function startEditGateway({
     }
     // On any non-default port, Host MUST explicitly carry :<boundPort>.
     return parsed.port === String(boundPort);
+  }
+
+  function isBlockedInternalPath(rawPathname) {
+    let candidate = String(rawPathname || '');
+    let malformedEscape = false;
+    for (let round = 0; round < 5; round += 1) {
+      try {
+        const decoded = decodeURIComponent(candidate);
+        if (decoded === candidate) break;
+        candidate = decoded;
+      } catch {
+        malformedEscape = true;
+        break;
+      }
+    }
+
+    const slashClean = candidate.replace(/\\/g, '/');
+    const lowerRaw = slashClean.toLowerCase();
+    // Fail closed on malformed percent-encoding targeting the bridge or internal PHP files
+    if (
+      malformedEscape &&
+      (lowerRaw.includes('gutendocs-bridge') ||
+        lowerRaw.includes('health-probe') ||
+        lowerRaw.includes('baseline-capture') ||
+        lowerRaw.includes('.php'))
+    ) {
+      return true;
+    }
+
+    const normalized = path.posix.normalize(slashClean.startsWith('/') ? slashClean : `/${slashClean}`).toLowerCase();
+    const segments = normalized.split('/').filter(Boolean);
+
+    // Block if ANY path segment matches an internal bridge PHP file (defeats PATH_INFO & dot-segment bypasses)
+    for (const seg of segments) {
+      if (
+        seg === 'health-probe.php' ||
+        seg === 'baseline-capture.php' ||
+        seg === '00-gutendocs-bridge.php' ||
+        seg === 'gutendocs-bridge.php'
+      ) {
+        return true;
+      }
+    }
+
+    // Under /wp-content/mu-plugins/gutendocs-bridge/, only allow non-PHP static assets under /assets/
+    const bridgePrefix = '/wp-content/mu-plugins/gutendocs-bridge';
+    if (normalized === bridgePrefix || normalized.startsWith(`${bridgePrefix}/`)) {
+      if (segments.some((seg) => seg.endsWith('.php'))) {
+        return true;
+      }
+      if (!normalized.startsWith(`${bridgePrefix}/assets/`)) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   function hasBlockedInternalQueryParam(urlObj) {
@@ -452,51 +842,134 @@ export async function startEditGateway({
       forwardHeaders['content-length'] = String(body.length);
     }
 
-    const upstreamRes = await fetch(upstreamUrl, {
-      method: req.method,
-      headers: forwardHeaders,
-      body,
-      redirect: 'manual',
-    });
-
-    const responseHeaders = {};
-    const setCookies = upstreamRes.headers.getSetCookie?.() ?? [];
-    for (const [k, v] of upstreamRes.headers.entries()) {
-      const lower = k.toLowerCase();
-      // Node fetch() transparently decompresses response bodies; strip content-encoding and stale content-length.
-      if (
-        lower === 'set-cookie' ||
-        lower === 'transfer-encoding' ||
-        lower === 'connection' ||
-        lower === 'content-encoding' ||
-        lower === 'content-length'
-      ) {
-        continue;
+    const upstreamAbort = new AbortController();
+    const onClientAbort = () => {
+      if (!res.writableEnded) {
+        upstreamAbort.abort();
       }
-      if (lower === 'location') {
-        // Rewrite any internal 127.0.0.1/localhost:<playgroundPort> redirects to the gateway's active origin
-        responseHeaders[k] = rewritePlaygroundLocationHeader(v, session.playgroundPort, forwardedOrigin);
-      } else {
-        responseHeaders[k] = v;
+    };
+    req.once('aborted', onClientAbort);
+    res.once('close', onClientAbort);
+
+    let upstreamRes;
+    try {
+      upstreamRes = await fetch(upstreamUrl, {
+        method: req.method,
+        headers: forwardHeaders,
+        body,
+        redirect: 'manual',
+        signal: upstreamAbort.signal,
+      });
+
+      const responseHeaders = {};
+      const setCookies = upstreamRes.headers.getSetCookie?.() ?? [];
+      const hasContentEncoding = upstreamRes.headers.has('content-encoding');
+      const preserveHeadContentLength = req.method === 'HEAD' && !hasContentEncoding;
+
+      for (const [k, v] of upstreamRes.headers.entries()) {
+        const lower = k.toLowerCase();
+        // Node fetch() transparently decompresses response bodies; strip content-encoding and stale content-length
+        // (except on uncompressed HEAD responses where Content-Length is authoritative metadata).
+        if (
+          lower === 'set-cookie' ||
+          lower === 'transfer-encoding' ||
+          lower === 'connection' ||
+          lower === 'content-encoding' ||
+          (lower === 'content-length' && !preserveHeadContentLength)
+        ) {
+          continue;
+        }
+        if (lower === 'location') {
+          // Rewrite any internal 127.0.0.1/localhost:<playgroundPort> redirects to the gateway's active origin
+          responseHeaders[k] = rewritePlaygroundLocationHeader(v, session.playgroundPort, forwardedOrigin);
+        } else {
+          responseHeaders[k] = v;
+        }
       }
-    }
 
-    // Ensure caching is disabled on admin/API responses
-    if (!responseHeaders['cache-control']) {
-      responseHeaders['cache-control'] = 'no-store';
-    }
+      // Ensure caching is disabled on admin/API responses
+      if (!responseHeaders['cache-control']) {
+        responseHeaders['cache-control'] = 'no-store';
+      }
 
-    const responseBody = Buffer.from(await upstreamRes.arrayBuffer());
-    responseHeaders['content-length'] = String(responseBody.length);
+      const status = upstreamRes.status;
+      const isNoBodyResponse = req.method === 'HEAD' || status === 204 || status === 304;
 
-    if (setCookies.length > 0) {
-      res.setHeader('Set-Cookie', setCookies);
+      if (isNoBodyResponse) {
+        stats.proxiedRequests += 1;
+        await upstreamRes.body?.cancel?.().catch(() => {});
+        if (setCookies.length > 0) {
+          res.setHeader('Set-Cookie', setCookies);
+        }
+        for (const [k, v] of Object.entries(responseHeaders)) {
+          res.setHeader(k, v);
+        }
+        res.statusCode = status;
+        res.end();
+        return;
+      }
+
+      // Stream upstream GET bodies directly without waiting for full arrayBuffer() buffering
+      if (req.method === 'GET' && upstreamRes.body) {
+        stats.proxiedRequests += 1;
+        if (setCookies.length > 0) {
+          res.setHeader('Set-Cookie', setCookies);
+        }
+        for (const [k, v] of Object.entries(responseHeaders)) {
+          res.setHeader(k, v);
+        }
+        res.statusCode = status;
+        res.flushHeaders?.();
+
+        const nodeReadable = Readable.fromWeb(upstreamRes.body);
+        nodeReadable.on('data', (chunk) => {
+          stats.proxiedBytes += chunk.length;
+        });
+        const destroyReadable = () => {
+          if (!nodeReadable.destroyed) {
+            nodeReadable.destroy();
+          }
+        };
+        res.once('close', destroyReadable);
+        try {
+          await pipeline(nodeReadable, res);
+        } catch (streamErr) {
+          if (
+            upstreamAbort.signal.aborted ||
+            streamErr?.code === 'ERR_STREAM_PREMATURE_CLOSE' ||
+            streamErr?.name === 'AbortError'
+          ) {
+            return;
+          }
+          throw streamErr;
+        } finally {
+          res.off('close', destroyReadable);
+        }
+        return;
+      }
+
+      const responseBody = Buffer.from(await upstreamRes.arrayBuffer());
+      stats.proxiedRequests += 1;
+      stats.proxiedBytes += responseBody.length;
+      responseHeaders['content-length'] = String(responseBody.length);
+
+      if (setCookies.length > 0) {
+        res.setHeader('Set-Cookie', setCookies);
+      }
+      for (const [k, v] of Object.entries(responseHeaders)) {
+        res.setHeader(k, v);
+      }
+      res.statusCode = status;
+      res.end(responseBody);
+    } catch (err) {
+      if (upstreamAbort.signal.aborted && err?.name === 'AbortError') {
+        return;
+      }
+      throw err;
+    } finally {
+      req.off('aborted', onClientAbort);
+      res.off('close', onClientAbort);
     }
-    for (const [k, v] of Object.entries(responseHeaders)) {
-      res.setHeader(k, v);
-    }
-    res.statusCode = upstreamRes.status;
-    res.end(responseBody);
   }
 
   const server = http.createServer(async (req, res) => {
@@ -622,8 +1095,8 @@ export async function startEditGateway({
         return;
       }
 
-      // 6. Block any direct attempt to hit internal login/health query params (including PHP parse_str variants)
-      if (hasBlockedInternalQueryParam(urlObj)) {
+      // 6. Block any direct attempt to hit internal bridge PHP probes or login/health query params
+      if (isBlockedInternalPath(pathname) || hasBlockedInternalQueryParam(urlObj)) {
         res.writeHead(403, {
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store',
@@ -676,6 +1149,13 @@ export async function startEditGateway({
         return;
       }
 
+      // 6c. Serve verified authenticated static assets directly from explicit session mount roots
+      //     (strictly after cookie auth, Host/Origin checks, internal route 403 guard, and poll)
+      const staticResult = await tryServeDirectStaticAsset(req, res);
+      if (staticResult === 'handled') {
+        return;
+      }
+
       // 7. Proxy authenticated request to private Playground instance
       await proxyToPlayground(req, res, { forwardedOrigin });
     } catch (err) {
@@ -686,7 +1166,7 @@ export async function startEditGateway({
         });
         res.end(JSON.stringify({ error: `Gateway proxy error: ${err.message}` }));
       } else {
-        res.end();
+        res.destroy(err);
       }
     }
   });
@@ -747,7 +1227,19 @@ export async function startEditGateway({
         browserUrl: formatLaunchUrl(localOrigin, browserToken),
       };
     },
+    getStats() {
+      return { ...stats };
+    },
     async stop() {
+      const statsDumpPath = process.env.GD37_GATEWAY_STATS_FILE;
+      if (typeof statsDumpPath === 'string' && statsDumpPath.trim().length > 0) {
+        try {
+          mkdirSync(path.dirname(statsDumpPath), { recursive: true });
+          writeFileSync(statsDumpPath, `${JSON.stringify({ ...stats }, null, 2)}\n`, 'utf8');
+        } catch {
+          // Opt-in diagnostic dump must never break shutdown
+        }
+      }
       await new Promise((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections?.();

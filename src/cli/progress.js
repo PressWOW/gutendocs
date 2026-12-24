@@ -31,7 +31,7 @@ const AUTH_HEADER_RE =
 const BEARER_RE = /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})/g;
 const COOKIE_HEADER_RE = /\b((?:Set-)?Cookie\s*:\s*)([^\r\n]+)/gi;
 const INTERNAL_SECRET_HEADER_RE =
-  /\b(x-gutendocs-(?:internal|login|proxy)-secret\s*:\s*)([^\r\n]+)/gi;
+  /\b(x-gutendocs-(?:(?:internal|login|proxy)-secret|health-challenge)\s*:\s*)([^\r\n]+)/gi;
 const API_KEY_HEADER_RE = /\b(x-api-key\s*:\s*)([^\s'"\r\n]+)/gi;
 const SESSION_COOKIE_RE =
   /\b((?:gutendocs_gateway_session|wordpress_logged_in_[a-f0-9]+|wordpress_sec_[a-f0-9]+|wordpress_[a-f0-9]+|PHPSESSID)=)[^;\s'"]+/gi;

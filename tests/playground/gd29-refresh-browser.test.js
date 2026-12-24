@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -14,14 +15,17 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { discoverBlocks } from '../../src/blocks/index.js';
 import { loadConfig } from '../../src/config/index.js';
 import { runBuild } from '../../src/build/index.js';
 import {
   DocumentStore,
+  isBaselineDisabled,
   loadContentAdapter,
   startEditGateway,
   startPlaygroundSession,
@@ -667,6 +671,65 @@ function buildIsolatedJourneyProject(sourceProjectDir, journeyMdPath) {
   return buildDir;
 }
 
+function listFilesRecursive(dir, prefix = '', acc = []) {
+  if (!existsSync(dir)) return acc;
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(dir, entry.name);
+    const lst = lstatSync(full);
+    if (lst.isDirectory()) listFilesRecursive(full, rel, acc);
+    else if (lst.isFile()) acc.push(rel);
+  }
+  return acc;
+}
+
+async function queryBuiltPagefind(distDir, query, mountPrefix = '/') {
+  const server = http.createServer((req, res) => {
+    const cleanPath = (req.url || '/').split('?')[0].replace(new RegExp(`^${mountPrefix}`), '');
+    const full = path.join(distDir, ...cleanPath.split('/'));
+    if (existsSync(full) && statSync(full).isFile()) {
+      res.writeHead(200);
+      res.end(readFileSync(full));
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}${mountPrefix}`;
+  const savedHas = {
+    location: Object.prototype.hasOwnProperty.call(globalThis, 'location'),
+    window: Object.prototype.hasOwnProperty.call(globalThis, 'window'),
+    document: Object.prototype.hasOwnProperty.call(globalThis, 'document'),
+    fetch: Object.prototype.hasOwnProperty.call(globalThis, 'fetch'),
+  };
+  const savedVals = {
+    location: globalThis.location,
+    window: globalThis.window,
+    document: globalThis.document,
+    fetch: globalThis.fetch,
+  };
+  try {
+    globalThis.location = { origin: `http://127.0.0.1:${server.address().port}`, href: base };
+    globalThis.window = { location: globalThis.location };
+    globalThis.document = { currentScript: null, querySelector: () => ({ getAttribute: () => 'en' }) };
+    globalThis.fetch = (u, opts) => savedVals.fetch(new URL(u, base).href, opts);
+    const pf = await import(`${pathToFileURL(path.join(distDir, 'pagefind', 'pagefind.js')).href}?q=${Date.now()}-${Math.random()}`);
+    await pf.options({ basePath: `${mountPrefix}pagefind/`, baseUrl: mountPrefix });
+    await pf.init();
+    const res = await pf.search(query);
+    const items = await Promise.all(res.results.map((r) => r.data()));
+    await pf.destroy?.();
+    return items;
+  } finally {
+    for (const k of ['location', 'window', 'document', 'fetch']) {
+      if (savedHas[k]) globalThis[k] = savedVals[k];
+      else delete globalThis[k];
+    }
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
 describe('GD-29 live WordPress browser refresh and conflict sync', { concurrency: false }, () => {
   let projectDir = null;
   let session = null;
@@ -869,6 +932,17 @@ describe('GD-29 live WordPress browser refresh and conflict sync', { concurrency
         await tab.navigate(`${gateway.localOrigin}/wp-admin/post.php?post=${journeyId}&action=edit`);
         await tab.waitForEditorReady();
 
+        if (!isBaselineDisabled()) {
+          assert.ok(
+            session.baselineMode === 'warm' || session.baselineMode === 'cold-capture',
+            `Expected reusable baselineMode ("warm" or "cold-capture"), got ${JSON.stringify(session.baselineMode)}`,
+          );
+          assert.ok(
+            gateway.getStats().directStaticHits >= 1,
+            `Expected direct static asset serving on real Chromium editor load (got ${gateway.getStats().directStaticHits})`,
+          );
+        }
+
         // 2a. Actual writer visual save #1 in Gutenberg (update callout block attribute)
         await tab.evaluate(`
           const beSelect = window.wp.data.select('core/block-editor');
@@ -1064,6 +1138,29 @@ describe('GD-29 live WordPress browser refresh and conflict sync', { concurrency
         assert.match(builtHtml, /Untouched Preserved Section/, 'Built HTML must contain untouched Markdown section');
         assert.match(builtHtml, /<strong>untouched<\/strong>/, 'Built HTML must preserve untouched Markdown formatting');
         assert.match(builtHtml, /<code>inline code<\/code>/, 'Built HTML must preserve untouched inline code');
+        const distFiles = listFilesRecursive(buildConfig.paths.output);
+        assert.equal(
+          distFiles.some((rel) => /two-tabs/i.test(rel)),
+          false,
+          'Isolated journey build must not contain unrelated two-tabs files',
+        );
+        for (const rel of distFiles) {
+          if (!/\.(?:html|xml|json|txt|js|css|svg)$/i.test(rel)) continue;
+          const text = readFileSync(path.join(buildConfig.paths.output, ...rel.split('/')), 'utf8');
+          assert.equal(text.includes('baseline.invalid'), false, `baseline.invalid leaked into ${rel}`);
+          assert.equal(text.includes('Two Tabs'), false, `Unrelated GD-29 document "Two Tabs" leaked into ${rel}`);
+        }
+        const journeyHits = await queryBuiltPagefind(buildConfig.paths.output, 'Visual Save Two edit');
+        assert.equal(journeyHits.length, 1, 'Expected isolated journey build to return exactly 1 Pagefind hit');
+        for (const hit of journeyHits) {
+          assert.equal(hit.url, '/journey/', `Expected Pagefind hit URL "/journey/", got ${JSON.stringify(hit.url)}`);
+          assert.ok(
+            String(hit.content || '').includes('Visual Save Two edit'),
+            `Expected Pagefind hit content to include "Visual Save Two edit", got ${JSON.stringify(hit.content)}`,
+          );
+        }
+        const unrelatedHits = await queryBuiltPagefind(buildConfig.paths.output, 'disconnect');
+        assert.equal(unrelatedHits.length, 0, 'Expected Pagefind index of isolated build to exclude sibling offline-page "disconnect"');
         console.log(`[GD-29 stage] journey build complete: runBuild() verified (${buildElapsedMs}ms)`);
       } finally {
         if (buildProjectDir) rmSync(buildProjectDir, { recursive: true, force: true });

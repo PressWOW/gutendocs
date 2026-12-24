@@ -571,6 +571,7 @@ test(
       clearInterval: () => {},
     });
 
+    let capturedIpcDir = null;
     const cachedSession = await startPlaygroundSession({
       config,
       mode: 'build',
@@ -583,6 +584,7 @@ test(
       spawnImpl: (_bin, args) => {
         const ipcIdx = args.indexOf('/gutendocs-ipc');
         const ipcDir = args[ipcIdx - 1];
+        capturedIpcDir = ipcDir;
         return createFakeChildProcess(() => {
           setTimeout(() => {
             writeFileSync(path.join(ipcDir, 'bootstrap-phase.json'), JSON.stringify({ phase: 'bootstrap' }));
@@ -607,10 +609,24 @@ test(
           }, 35);
         });
       },
-      fetchImpl: async () => ({
-        ok: true,
-        json: async () => ({ ok: true, protocolVersion: 1 }),
-      }),
+      fetchImpl: async (_url, init) => {
+        const cfg = JSON.parse(readFileSync(path.join(capturedIpcDir, 'bridge-config.json'), 'utf8'));
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'cache-control': 'no-store' }),
+          json: async () => ({
+            ok: true,
+            protocolVersion: 1,
+            sessionId: cfg.sessionId,
+            challenge: init?.headers?.['X-Gutendocs-Health-Challenge'] ?? cfg.healthChallenge,
+            mode: cfg.mode,
+            wordpressVersion: '7.2',
+            theme: 'gutendocs',
+            importedCount: 1,
+          }),
+        };
+      },
     });
     await cachedSession.stop();
 
@@ -824,6 +840,7 @@ test(
 
     // G. Programmatic startPlaygroundSession without progress writes zero bytes to process.stderr
     const silentRunner = await captureProcessStderr(async () => {
+      let silentIpcDir = null;
       const s = await startPlaygroundSession({
         config,
         mode: 'build',
@@ -834,6 +851,7 @@ test(
         spawnImpl: (_bin, args) => {
           const ipcIdx = args.indexOf('/gutendocs-ipc');
           const ipcDir = args[ipcIdx - 1];
+          silentIpcDir = ipcDir;
           return createFakeChildProcess(() => {
             setTimeout(() => {
               writeFileSync(
@@ -852,10 +870,24 @@ test(
             }, 5);
           });
         },
-        fetchImpl: async () => ({
-          ok: true,
-          json: async () => ({ ok: true, protocolVersion: 1 }),
-        }),
+        fetchImpl: async (_url, init) => {
+          const cfg = JSON.parse(readFileSync(path.join(silentIpcDir, 'bridge-config.json'), 'utf8'));
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'cache-control': 'no-store' }),
+            json: async () => ({
+              ok: true,
+              protocolVersion: 1,
+              sessionId: cfg.sessionId,
+              challenge: init?.headers?.['X-Gutendocs-Health-Challenge'] ?? cfg.healthChallenge,
+              mode: cfg.mode,
+              wordpressVersion: '7.2',
+              theme: 'gutendocs',
+              importedCount: 1,
+            }),
+          };
+        },
       });
       await s.stop();
       return s;
