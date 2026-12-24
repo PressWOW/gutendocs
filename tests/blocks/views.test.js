@@ -355,6 +355,64 @@ test('plain .gd-prose pre.wp-block-code gets progressive copy control, copies fu
   assert.equal(button.textContent, 'Copy failed');
   assert.equal(button.getAttribute('data-copy-error'), 'true');
   assert.equal(status.textContent, 'Copy failed.');
+  reset();
+  assert.equal(button.textContent, 'Copy');
+  assert.equal(status.textContent, '');
+
+  // Scroll-end preservation: when pre is scrolled to the end and button text narrows clientWidth
+  // (e.g. Copy -> Copied! or Copy failed -> Copy), scrollLeft stays pinned at scrollWidth - clientWidth;
+  // start (0) and mid-scroll (60) positions remain untouched.
+  plainPre.scrollWidth = 450;
+  Object.defineProperty(plainPre, 'clientWidth', {
+    configurable: true,
+    get() {
+      if (button.textContent === 'Copy failed') return 260;
+      if (button.textContent === 'Copied!') return 281;
+      return 293;
+    },
+  });
+
+  // 1. At end -> Copied! (narrower clientWidth) -> reset (wider clientWidth)
+  clipboard.writeText = async (text) => {
+    copied = text;
+  };
+  plainPre.scrollLeft = plainPre.scrollWidth - plainPre.clientWidth; // 157
+  await button.emit('click');
+  assert.equal(button.textContent, 'Copied!');
+  assert.equal(status.textContent, 'Copied to clipboard.');
+  assert.equal(plainPre.scrollLeft, 450 - 281, 'scrollLeft must pin to new end when clientWidth narrows on Copied!');
+  reset();
+  assert.equal(button.textContent, 'Copy');
+  assert.equal(status.textContent, '');
+  assert.equal(plainPre.scrollLeft, 450 - 293, 'scrollLeft must stay pinned at end after reset');
+
+  // 2. At end -> Copy failed (even narrower clientWidth) -> reset
+  clipboard.writeText = async () => {
+    throw new Error('blocked');
+  };
+  plainPre.scrollLeft = plainPre.scrollWidth - plainPre.clientWidth; // 157
+  await button.emit('click');
+  assert.equal(button.textContent, 'Copy failed');
+  assert.equal(status.textContent, 'Copy failed.');
+  assert.equal(plainPre.scrollLeft, 450 - 260, 'scrollLeft must pin to new end when clientWidth narrows on Copy failed');
+  reset();
+  assert.equal(button.textContent, 'Copy');
+  assert.equal(status.textContent, '');
+  assert.equal(plainPre.scrollLeft, 450 - 293, 'scrollLeft must stay pinned at end after failure reset');
+
+  // 3. Start (0) and mid-scroll (60) positions are NEVER shifted
+  clipboard.writeText = async (text) => {
+    copied = text;
+  };
+  for (const pos of [0, 60]) {
+    plainPre.scrollLeft = pos;
+    await button.emit('click');
+    assert.equal(status.textContent, 'Copied to clipboard.');
+    assert.equal(plainPre.scrollLeft, pos, `scrollLeft (${pos}) must not change on Copied!`);
+    reset();
+    assert.equal(status.textContent, '');
+    assert.equal(plainPre.scrollLeft, pos, `scrollLeft (${pos}) must not change on reset`);
+  }
 
   // Custom theme pre outside .gd-prose and enhanced [data-gd-code] pre were NOT marked data-gd-plain-code
   const allMarkedPlain = document.querySelectorAll('[data-gd-plain-code]');

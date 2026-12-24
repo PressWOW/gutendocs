@@ -35,30 +35,46 @@
 
   const boundButtons = new WeakSet();
 
-  function bindCopyButton(button, code, status) {
+  function preserveEndScroll(el, fn) {
+    const wasAtEnd = Boolean(
+      el &&
+        el.scrollWidth > el.clientWidth &&
+        Math.abs(el.scrollLeft + el.clientWidth - el.scrollWidth) <= 2,
+    );
+    fn();
+    if (wasAtEnd) {
+      el.scrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    }
+  }
+
+  function bindCopyButton(button, code, status, scrollContainer = null) {
     if (!button || !code || !status || boundButtons.has(button)) return;
     boundButtons.add(button);
     let timer;
     button.addEventListener('click', async () => {
       status.textContent = '';
       const ok = await copyText(code.textContent);
-      if (ok) {
-        button.textContent = 'Copied!';
-        button.setAttribute('data-copied', 'true');
-        button.removeAttribute('data-copy-error');
-        status.textContent = 'Copied to clipboard.';
-      } else {
-        button.textContent = 'Copy failed';
-        button.removeAttribute('data-copied');
-        button.setAttribute('data-copy-error', 'true');
-        status.textContent = 'Copy failed.';
-      }
+      preserveEndScroll(scrollContainer, () => {
+        if (ok) {
+          button.textContent = 'Copied!';
+          button.setAttribute('data-copied', 'true');
+          button.removeAttribute('data-copy-error');
+          status.textContent = 'Copied to clipboard.';
+        } else {
+          button.textContent = 'Copy failed';
+          button.removeAttribute('data-copied');
+          button.setAttribute('data-copy-error', 'true');
+          status.textContent = 'Copy failed.';
+        }
+      });
       clearTimeout(timer);
       timer = setTimeout(() => {
-        button.textContent = 'Copy';
-        button.removeAttribute('data-copied');
-        button.removeAttribute('data-copy-error');
-        status.textContent = '';
+        preserveEndScroll(scrollContainer, () => {
+          button.textContent = 'Copy';
+          button.removeAttribute('data-copied');
+          button.removeAttribute('data-copy-error');
+          status.textContent = '';
+        });
       }, 2000);
     });
   }
@@ -123,7 +139,7 @@
       wrapper.appendChild(pre);
       wrapper.appendChild(actions);
 
-      bindCopyButton(button, code, status);
+      bindCopyButton(button, code, status, pre);
     }
   }
 

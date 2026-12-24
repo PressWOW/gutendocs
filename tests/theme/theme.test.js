@@ -269,7 +269,7 @@ test('style.css defines valid WordPress headers, zero-specificity prose fallback
   assert.match(css, /\.gd-plain-code pre\.wp-block-code\s*\{[^}]*flex:\s*1 1 auto[^}]*min-width:\s*0/);
   assert.match(css, /\.gd-plain-code__actions\s*\{[^}]*flex:\s*none/);
   assert.doesNotMatch(css, /\.gd-plain-code__actions\s*\{[^}]*position:\s*absolute/);
-  assert.match(css, /\.gd-plain-code__copy\s*\{[^}]*min-height:\s*2\.25rem/);
+  assert.match(css, /\.gd-plain-code__copy\s*\{[^}]*min-height:\s*2\.25rem[^}]*min-width:\s*5rem/);
   assert.match(css, /\.gd-plain-code__copy:focus-visible[\s\S]*?outline:\s*var\(--wp--custom--focus-ring\)/);
   assert.match(css, /\.gd-sr-only\s*\{[^}]*position:\s*absolute/);
 

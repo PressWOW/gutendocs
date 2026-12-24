@@ -557,7 +557,7 @@ pre.wp-block-preformatted code {
   align-items: center;
   justify-content: center;
   min-height: 2.25rem;
-  min-width: 4rem;
+  min-width: 5rem;
   padding: 0.375rem 0.75rem;
   border: 1px solid var(--wp--preset--color--border-strong);
   border-radius: var(--wp--custom--radius--md);
