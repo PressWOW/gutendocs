@@ -71,7 +71,9 @@ The document sidebar has a Gutendocs panel for SEO title, description, `noindex`
 | `--port N` | Port to listen on, 1 to 65535. Omit it to get a free port automatically. |
 | `--no-open` | Print the editor address without opening a browser. |
 
-Stop the editor with `Ctrl+C` before you hand a page to a coding agent or edit the same file elsewhere. New Markdown files created on disk are picked up when `gutendocs edit` starts, not while it’s running. If a file changes on disk while it’s open in Gutenberg, the editor detects the change within about three seconds and blocks the stale save instead of overwriting the file on disk. You can then reload the page from disk or overwrite the file with your editor changes. See [Agent skill](../agent-skill/index.md) for the full handoff workflow.
+Work on a page in one place at a time, because Gutendocs does not merge simultaneous edits. Save in Gutenberg, let the developer or coding agent finish editing the file, and wait for the updated page to appear before typing again. You do not need to restart `gutendocs edit` when a Markdown file changes or a new valid file is added: opening a page loads the latest file, an open page with no unsaved edits refreshes on its own, and admin lists show a notice with a refresh link when new files are available.
+
+If a file changes while you have unsaved edits in Gutenberg, Gutendocs warns you instead of replacing either version. See [Authoring](../authoring/index.md#when-the-markdown-file-changes-on-disk) for how to handle conflicts, invalid files, and deleted files. Stop the editor with `Ctrl+C` when you are done, and see [Agent skill](../agent-skill/index.md) for the agent handoff workflow.
 
 ## Check the project
 

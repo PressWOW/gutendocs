@@ -835,29 +835,15 @@ test(
         assert.equal(afterReload.firstCard?.title, 'Updated Guide Card');
         assert.equal(afterReload.since?.version, 'v2.5');
 
-        // 7. Local conflict detection sanity check: external disk edit -> notice -> Reload from disk
+        // 7. Local clean auto-refresh sanity check: external disk edit -> auto-refreshes cleanly with zero conflict banner
         const localExternalMarker = 'Local external edit marker.';
         writeFileSync(indexMdPath, `${savedMd.trimEnd()}\n\n${localExternalMarker}\n`, 'utf8');
 
         await localPage.waitFor(
-          'local conflict warning notice',
-          `window.wp.data.select('core/notices').getNotices().some((n) => n.id === 'gutendocs-disk-conflict-notice')`,
-          15_000,
-        );
-
-        await localPage.evaluate(`
-          const notice = window.wp.data.select('core/notices').getNotices().find((n) => n.id === 'gutendocs-disk-conflict-notice');
-          const reloadAction = notice?.actions?.find((a) => a.label === 'Reload from disk');
-          if (!reloadAction || typeof reloadAction.onClick !== 'function') {
-            throw new Error('Reload from disk action missing on local conflict notice');
-          }
-          await reloadAction.onClick();
-        `);
-
-        await localPage.waitFor(
-          'local reload clears conflict notice and updates blocks',
-          `!window.wp.data.select('core/notices').getNotices().some((n) => n.id === 'gutendocs-disk-conflict-notice')
-            && window.wp.blocks.serialize(window.wp.data.select('core/block-editor').getBlocks()).includes(${JSON.stringify(localExternalMarker)})`,
+          'local clean editor auto-refreshes from disk and stays clean',
+          `window.wp.blocks.serialize(window.wp.data.select('core/block-editor').getBlocks()).includes(${JSON.stringify(localExternalMarker)})
+            && !window.wp.data.select('core/editor').isEditedPostDirty()
+            && !window.wp.data.select('core/notices').getNotices().some((n) => n.id === 'gutendocs-disk-conflict-notice')`,
           15_000,
         );
       } finally {
@@ -929,25 +915,41 @@ test(
         assert.deepEqual(remoteBlocks.missingBlocks, [], 'Expected zero core/missing blocks in remote editor');
         assert.deepEqual(remoteBlocks.invalidBlocks, [], 'Expected zero invalid blocks in remote editor');
 
-        // 4. External edit on disk while remote editor is open -> triggers conflict warning notice
-        const diskBeforeConflictA = readFileSync(indexMdPath, 'utf8');
-        const remoteExternalA = 'Remote external edit marker A.';
-        const diskWithConflictA = `${diskBeforeConflictA.trimEnd()}\n\n${remoteExternalA}\n`;
-        writeFileSync(indexMdPath, diskWithConflictA, 'utf8');
+        // 4. Clean remote auto-refresh -> picks up external disk edit automatically and stays clean
+        const diskBeforeAuto = readFileSync(indexMdPath, 'utf8');
+        const remoteAutoMarker = 'Remote clean auto-refresh marker.';
+        const diskAfterAuto = `${diskBeforeAuto.trimEnd()}\n\n${remoteAutoMarker}\n`;
+        writeFileSync(indexMdPath, diskAfterAuto, 'utf8');
 
         await remotePage.waitFor(
-          'remote conflict warning notice after external edit A',
-          `window.wp.data.select('core/notices').getNotices().some((n) => n.id === 'gutendocs-disk-conflict-notice' && n.status === 'warning')`,
+          'remote clean editor auto-refreshes and remains clean',
+          `window.wp.blocks.serialize(window.wp.data.select('core/block-editor').getBlocks()).includes(${JSON.stringify(remoteAutoMarker)})
+            && !window.wp.data.select('core/editor').isEditedPostDirty()
+            && !window.wp.data.select('core/notices').getNotices().some((n) => n.id === 'gutendocs-disk-conflict-notice')`,
           15_000,
         );
 
-        // 5. Stale save returns HTTP 409 without overwriting disk
-        const responseCountBeforeStaleSave = remotePage.responses.length;
+        // 5. Dirty remote editor + external edit on disk -> triggers conflict warning notice (never silently replaces edits)
         await remotePage.evaluate(`
           const beSelect = window.wp.data.select('core/block-editor');
           const beDispatch = window.wp.data.dispatch('core/block-editor');
           const callout = beSelect.getBlocks().find((b) => b.name === 'gutendocs/callout');
           beDispatch.updateBlockAttributes(callout.clientId, { title: 'Stale Save Attempt' });
+        `);
+
+        const remoteExternalA = 'Remote external edit marker A.';
+        const diskWithConflictA = `${diskAfterAuto.trimEnd()}\n\n${remoteExternalA}\n`;
+        writeFileSync(indexMdPath, diskWithConflictA, 'utf8');
+
+        await remotePage.waitFor(
+          'remote conflict warning notice after external edit A while dirty',
+          `window.wp.data.select('core/notices').getNotices().some((n) => n.id === 'gutendocs-disk-conflict-notice' && n.status === 'warning')`,
+          15_000,
+        );
+
+        // 5b. Stale save returns HTTP 409 without overwriting disk
+        const responseCountBeforeStaleSave = remotePage.responses.length;
+        await remotePage.evaluate(`
           try {
             await window.wp.data.dispatch('core/editor').savePost();
           } catch (_) {
@@ -983,7 +985,7 @@ test(
           'Stale save must NOT overwrite external disk edit',
         );
 
-        // 6. Trigger "Reload from disk" -> refreshes editor content and clears conflict notice
+        // 6. Trigger "Reload from disk" -> refreshes editor content, clears conflict notice, AND leaves editor clean
         await remotePage.evaluate(`
           const notice = window.wp.data.select('core/notices').getNotices().find((n) => n.id === 'gutendocs-disk-conflict-notice');
           const reloadAction = notice?.actions?.find((a) => a.label === 'Reload from disk');
@@ -994,32 +996,35 @@ test(
         `);
 
         await remotePage.waitFor(
-          'remote reload refreshes blocks from disk',
+          'remote reload refreshes blocks from disk and leaves editor clean',
           `!window.wp.data.select('core/notices').getNotices().some((n) => n.id === 'gutendocs-disk-conflict-notice')
+            && !window.wp.data.select('core/editor').isEditedPostDirty()
             && window.wp.blocks.serialize(window.wp.data.select('core/block-editor').getBlocks()).includes(${JSON.stringify(remoteExternalA)})`,
           15_000,
         );
 
-        // 7. Second external edit -> notice reappears -> explicit "Overwrite disk with my edits" succeeds
-        const remoteExternalB = 'Remote external edit marker B.';
-        writeFileSync(indexMdPath, `${diskWithConflictA.trimEnd()}\n\n${remoteExternalB}\n`, 'utf8');
-
-        await remotePage.waitFor(
-          'remote conflict warning notice after external edit B',
-          `window.wp.data.select('core/notices').getNotices().some((n) => n.id === 'gutendocs-disk-conflict-notice')`,
-          15_000,
-        );
-
+        // 7. Dirty remote editor -> second external edit -> notice reappears -> explicit "Overwrite file on disk" succeeds
         await remotePage.evaluate(`
           const beSelect = window.wp.data.select('core/block-editor');
           const beDispatch = window.wp.data.dispatch('core/block-editor');
           const callout = beSelect.getBlocks().find((b) => b.name === 'gutendocs/callout');
           beDispatch.updateBlockAttributes(callout.clientId, { title: 'Network Overwrite Title' });
+        `);
 
+        const remoteExternalB = 'Remote external edit marker B.';
+        writeFileSync(indexMdPath, `${diskWithConflictA.trimEnd()}\n\n${remoteExternalB}\n`, 'utf8');
+
+        await remotePage.waitFor(
+          'remote conflict warning notice after external edit B while dirty',
+          `window.wp.data.select('core/notices').getNotices().some((n) => n.id === 'gutendocs-disk-conflict-notice')`,
+          15_000,
+        );
+
+        await remotePage.evaluate(`
           const notice = window.wp.data.select('core/notices').getNotices().find((n) => n.id === 'gutendocs-disk-conflict-notice');
-          const overwriteAction = notice?.actions?.find((a) => a.label === 'Overwrite disk with my edits');
+          const overwriteAction = notice?.actions?.find((a) => a.label === 'Overwrite file on disk');
           if (!overwriteAction || typeof overwriteAction.onClick !== 'function') {
-            throw new Error('Overwrite disk with my edits action missing on remote conflict notice');
+            throw new Error('Overwrite file on disk action missing on remote conflict notice');
           }
           await overwriteAction.onClick();
         `);

@@ -336,7 +336,9 @@ test('live Playground subprocess integration: isolation, auto-login, admin clean
     const initialStatus = await initialStatusRes.json();
     assert.equal(initialStatus.status, 'ok');
     const originalHash = initialStatus.currentHash;
+    const homeGen = initialStatus.sourceGeneration;
     assert.match(originalHash, /^[a-f0-9]{64}$/);
+    assert.match(homeGen || '', /^g[1-9][0-9]*$/);
 
     const updateRes = await fetch(`${origin}/wp-json/wp/v2/pages/${expectedHomeId}`, {
       method: 'POST',
@@ -345,6 +347,8 @@ test('live Playground subprocess integration: isolation, auto-login, admin clean
         Origin: origin,
         'Content-Type': 'application/json',
         'X-WP-Nonce': restNonce,
+        'X-Gutendocs-Key': 'pages/index',
+        'X-Gutendocs-Source-Generation': homeGen,
         'X-Gutendocs-Base-Hash': originalHash,
       },
       body: JSON.stringify({
@@ -416,6 +420,8 @@ test('live Playground subprocess integration: isolation, auto-login, admin clean
         Origin: origin,
         'Content-Type': 'application/json',
         'X-WP-Nonce': restNonce,
+        'X-Gutendocs-Key': 'pages/index',
+        'X-Gutendocs-Source-Generation': homeGen,
         'X-Gutendocs-Base-Hash': originalHash, // stale hash!
       },
       body: JSON.stringify({
@@ -466,6 +472,8 @@ test('live Playground subprocess integration: isolation, auto-login, admin clean
         Origin: origin,
         'Content-Type': 'application/json',
         'X-WP-Nonce': restNonce,
+        'X-Gutendocs-Key': 'pages/getting-started/install',
+        'X-Gutendocs-Source-Generation': installStatus.sourceGeneration,
         'X-Gutendocs-Base-Hash': installStatus.currentHash,
       },
       body: JSON.stringify({
@@ -505,6 +513,8 @@ test('live Playground subprocess integration: isolation, auto-login, admin clean
         Origin: origin,
         'Content-Type': 'application/json',
         'X-WP-Nonce': restNonce,
+        'X-Gutendocs-Key': 'pages/getting-started/install',
+        'X-Gutendocs-Source-Generation': installStatus.sourceGeneration,
         'X-Gutendocs-Base-Hash': installStatus.currentHash,
       },
       body: JSON.stringify({
@@ -564,6 +574,8 @@ test('live Playground subprocess integration: isolation, auto-login, admin clean
         Origin: origin,
         'Content-Type': 'application/json',
         'X-WP-Nonce': restNonce,
+        'X-Gutendocs-Key': createdPage.gutendocs.key,
+        'X-Gutendocs-Source-Generation': createdPage.gutendocs.sourceGeneration,
         'X-Gutendocs-Base-Hash': createdPage.gutendocs.baseHash,
       },
       body: JSON.stringify({ slug: 'index', title: 'Should Roll Back' }),

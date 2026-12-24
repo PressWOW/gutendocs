@@ -5,7 +5,7 @@ seo:
   description: Write pages as Markdown files with frontmatter, edit them in Gutenberg, and set SEO, Featured Image, and feed fields.
 ---
 
-Pages are Markdown files with YAML frontmatter. A writer can edit a page visually with `gutendocs edit` in Gutenberg. A developer or coding agent can edit the same file in a text editor. Take turns on a page rather than editing it in two places at once, and stop `gutendocs edit` before a file edit. Saving in Gutenberg updates the Markdown file, and sections that were not changed keep their exact text.
+Pages are Markdown files with YAML frontmatter. A writer can edit a page visually with `gutendocs edit` in Gutenberg. A developer or coding agent can edit the same file in a text editor. Take turns on a page rather than editing it in two places at the same time. Gutendocs is turn-based and does not merge simultaneous edits. Saving in Gutenberg updates the Markdown file, and sections that were not changed keep their exact text.
 
 ## Folder structure
 
@@ -90,6 +90,26 @@ Inside the panel:
 Use the Featured Image control that WordPress itself provides. It is enabled for `page`, `post`, and every custom post type you register. Pick an image and Gutendocs stores a portable path relative to the entry file in `featuredImage`, for example `./assets/install.jpg`. It never stores a database attachment ID or a temporary editor address, so the file stays valid when the repository moves to another machine.
 
 Clear the Featured Image in the editor to remove `featuredImage` from the frontmatter. The image file stays on disk, so other entries can still use it and you can set it again later.
+
+## When the Markdown file changes on disk
+
+Opening a Page, Post, or configured custom post type in Gutenberg loads the latest valid Markdown file from disk without restarting `gutendocs edit`. Opening a valid page does not write to disk and does not show a conflict warning.
+
+If the page is already open in Gutenberg with no unsaved edits, a finished edit to its Markdown file or a referenced image refreshes the editor automatically within a few seconds. The editor stays clean after the refresh.
+
+If you have unsaved edits in Gutenberg when the file changes on disk (including typing that starts before a refresh finishes), Gutendocs does not replace or merge either version. A warning that you cannot dismiss states: "Reload from disk keeps the file and discards your unsaved editor edits. Overwrite file on disk keeps your editor edits and replaces the file."
+
+Neither option is a safe default, because both discard one version. Preserve any edits you want to keep separately before choosing:
+
+- **Reload from disk** discards your unsaved editor edits and loads the file from disk, leaving the editor clean.
+- **Overwrite file on disk** discards the external change on disk and saves your editor edits. Gutendocs rechecks the file before writing and rejects the overwrite if another external change arrived in the meantime.
+- **To keep both versions**, copy your unsaved editor edits somewhere safe first, choose **Reload from disk**, and reapply them.
+
+If the file on disk becomes invalid, Gutenberg keeps the last valid view, shows the file and field error, blocks saving until the file is valid again, and recovers once it is fixed.
+
+If the file is deleted or moved while it is open, Gutenberg shows "File deleted or moved. Copy your edits to rescue them." It locks saving, removes reload and overwrite actions, and keeps unsaved text visible so you can copy it without recreating the deleted file.
+
+In wp-admin, the Pages, Posts, and configured custom post type lists pick up disk changes without restarting `gutendocs edit`. When valid new files are available, the list shows a notice with a refresh link without interrupting a bulk or quick edit in progress, and file errors stay visible in the list.
 
 ## Markdown and Gutenberg blocks together
 

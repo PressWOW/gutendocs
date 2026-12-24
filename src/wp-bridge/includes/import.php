@@ -552,24 +552,37 @@ function gutendocs_bootstrap_import(): void {
 				return;
 			}
 
-			$base_hash = (string) ( $doc['baseHash'] ?? '' );
+			$base_hash        = (string) ( $doc['baseHash'] ?? '' );
+			$source_gen       = (string) ( $doc['sourceGeneration'] ?? '' );
+			$projection_hash  = (string) ( $doc['projectionHash'] ?? '' );
+			$doc_revision     = isset( $doc['revision'] ) ? (int) $doc['revision'] : 1;
 			update_post_meta( $inserted_id, '_gutendocs_key', $key );
 			if ( $is_build_mode ) {
 				update_post_meta( $inserted_id, '_gutendocs_route', $route );
 			}
 			update_post_meta( $inserted_id, '_gutendocs_base_hash', $base_hash );
+			if ( '' !== $source_gen ) {
+				update_post_meta( $inserted_id, '_gutendocs_source_generation', $source_gen );
+			}
+			if ( '' !== $projection_hash ) {
+				update_post_meta( $inserted_id, '_gutendocs_projection_hash', $projection_hash );
+			}
+			update_post_meta( $inserted_id, '_gutendocs_revision', $doc_revision );
 			update_post_meta( $inserted_id, '_gutendocs_metadata', wp_json_encode( $metadata ) );
 
 			$confirmed_post = array(
-				'key'          => $key,
-				'baseHash'     => $base_hash,
-				'post_title'   => $post_title,
-				'post_name'    => $slug,
-				'post_content' => $post_content,
-				'post_status'  => $post_status,
-				'menu_order'   => $menu_order,
-				'post_parent'  => $post_parent,
-				'metadata'     => $metadata,
+				'key'              => $key,
+				'baseHash'         => $base_hash,
+				'sourceGeneration' => $source_gen,
+				'projectionHash'   => $projection_hash,
+				'revision'         => $doc_revision,
+				'post_title'       => $post_title,
+				'post_name'        => $slug,
+				'post_content'     => $post_content,
+				'post_status'      => $post_status,
+				'menu_order'       => $menu_order,
+				'post_parent'      => $post_parent,
+				'metadata'         => $metadata,
 			);
 			if ( function_exists( 'gutendocs_apply_document_metadata_projection' ) ) {
 				gutendocs_apply_document_metadata_projection( (int) $inserted_id, $doc, $confirmed_post );

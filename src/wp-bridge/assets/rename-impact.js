@@ -319,6 +319,41 @@
     }
   }
 
+  if (typeof window !== 'undefined') {
+    window.gutendocsRenameImpactBridge = {
+      hasPendingMove: function () {
+        return Boolean(state.pendingMoveStem && state.pendingMoveStem !== state.stem);
+      },
+    };
+
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('gutendocs:snapshot-updated', function (event) {
+        var detail = event && event.detail;
+        if (!detail || typeof detail !== 'object' || !detail.acceptedRefresh) {
+          return;
+        }
+        if (typeof detail.key === 'string' && detail.key.length > 0) {
+          state.key = detail.key;
+          var parts = splitKey(detail.key);
+          state.folder = detail.folder || parts.folder;
+          state.stem = detail.stem || parts.stem;
+          state.route = detail.route || computeCanonicalRoute(state.folder, state.stem);
+        }
+        if (typeof detail.baseHash === 'string' && detail.baseHash.length > 0) {
+          state.baseHash = detail.baseHash;
+        }
+        if (detail.overrides && Array.isArray(detail.overrides.aliases)) {
+          state.aliases = detail.overrides.aliases.slice();
+        } else if (Array.isArray(detail.aliases)) {
+          state.aliases = detail.aliases.slice();
+        }
+        // Reset pending rename draft strictly on accepted refresh without emitting any editor edits
+        state.pendingMoveStem = '';
+        notifyListeners();
+      });
+    }
+  }
+
   function subscribeState(fn) {
     listeners.push(fn);
     return function () {
@@ -454,29 +489,8 @@
       (reqPath.indexOf('/gutendocs/v1/reload/' + String(state.postId)) !== -1 ||
         reqPath.indexOf('/gutendocs/v1/status/' + String(state.postId)) !== -1)
     ) {
-      return next(options).then(function (result) {
-        if (result && typeof result === 'object') {
-          if (typeof result.baseHash === 'string' && result.baseHash.length > 0) {
-            state.baseHash = result.baseHash;
-          } else if (
-            result.status === 'ok' &&
-            typeof result.currentHash === 'string' &&
-            result.currentHash.length > 0
-          ) {
-            state.baseHash = result.currentHash;
-          }
-          if (typeof result.key === 'string' && result.key.length > 0 && result.key !== state.key) {
-            var reloadedParts = splitKey(result.key);
-            state.key = result.key;
-            state.folder = reloadedParts.folder;
-            state.stem = reloadedParts.stem;
-            state.route = computeCanonicalRoute(state.folder, state.stem);
-            state.pendingMoveStem = '';
-            notifyListeners();
-          }
-        }
-        return result;
-      });
+      // Never advance state.baseHash from status polling; accepted reloads update via gutendocs:snapshot-updated.
+      return next(options);
     }
 
     if (!isManagedPostSaveRequest(options, state.postId)) {
@@ -509,10 +523,6 @@
             syncStateFromResponse(result);
             return result;
           });
-        }
-
-        if (impactResponse.currentHash) {
-          state.baseHash = impactResponse.currentHash;
         }
 
         function promptAndCommit(report, staleNotice) {

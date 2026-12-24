@@ -467,32 +467,34 @@ export async function startPlaygroundSession({
         slug: b.slug,
         name: b.name,
       })),
-      documents: store.documents.map((doc) => ({
-        key: doc.key,
-        folder: doc.folder,
-        wpType: doc.wpType,
-        hierarchical: doc.hierarchical,
-        stem: doc.stem,
-        slug: doc.slug,
-        route: doc.route,
-        postId: doc.postId,
-        parentKey: doc.parentKey,
-        baseHash: doc.baseHash,
-        metadata: doc.metadata,
-        overrides: doc.overrides ?? {},
-        inherited: doc.inherited ?? {},
-        effective: doc.effective ?? {},
-        provenance: doc.provenance ?? {},
-        featuredImage: doc.featuredImage ?? null,
-        postContent:
-          mode === 'build' && doc.parsedDocument?.tree
-            ? buildPostContent(doc.parsedDocument, {
-                blocks: blockRegistry.blocks,
-                documentPath: doc.relPath,
-                onWarning: recordBuildWarning,
-              })
-            : doc.postContent,
-      })),
+      documents:
+        mode === 'edit'
+          ? store.projectBootstrapDocumentsForEdit()
+          : store.documents.map((doc) => ({
+              key: doc.key,
+              folder: doc.folder,
+              wpType: doc.wpType,
+              hierarchical: doc.hierarchical,
+              stem: doc.stem,
+              slug: doc.slug,
+              route: doc.route,
+              postId: doc.postId,
+              parentKey: doc.parentKey,
+              baseHash: doc.baseHash,
+              metadata: doc.metadata,
+              overrides: doc.overrides ?? {},
+              inherited: doc.inherited ?? {},
+              effective: doc.effective ?? {},
+              provenance: doc.provenance ?? {},
+              featuredImage: doc.featuredImage ?? null,
+              postContent: doc.parsedDocument?.tree
+                ? buildPostContent(doc.parsedDocument, {
+                    blocks: blockRegistry.blocks,
+                    documentPath: doc.relPath,
+                    onWarning: recordBuildWarning,
+                  })
+                : doc.postContent,
+            })),
     };
     if (mode === 'edit' && loginSecret && proxySecret) {
       bridgeConfig.loginSecret = loginSecret;
@@ -549,7 +551,25 @@ export async function startPlaygroundSession({
             return store.check({
               key: envelope.key,
               baseHash: envelope.baseHash ?? null,
+              projectionHash: envelope.payload?.projectionHash ?? null,
+              sourceGeneration: envelope.payload?.sourceGeneration ?? null,
               includeDocument: Boolean(envelope.payload?.includeDocument),
+              includeDocumentOnChange: Boolean(envelope.payload?.includeDocumentOnChange),
+              includeAncestors: Boolean(envelope.payload?.includeAncestors),
+            });
+          case 'reconcile':
+            if (mode !== 'edit') {
+              return {
+                status: 'invalid',
+                currentHash: null,
+                message: 'reconcile operation is only available in edit mode.',
+              };
+            }
+            return store.reconcile({
+              type: envelope.payload?.type ?? null,
+              folder: envelope.payload?.folder ?? null,
+              known: envelope.payload?.known ?? {},
+              knownGenerations: envelope.payload?.knownGenerations ?? {},
             });
           case 'impact':
             return store.impact({
@@ -565,6 +585,7 @@ export async function startPlaygroundSession({
               key: envelope.key,
               newKey: payload.newKey ?? null,
               baseHash: envelope.baseHash ?? null,
+              sourceGeneration: payload.sourceGeneration ?? null,
               metadata: payload.metadata ?? {},
               postContent: payload.postContent ?? '',
               snapshotDigest: payload.snapshotDigest ?? null,
@@ -579,6 +600,7 @@ export async function startPlaygroundSession({
             return store.delete({
               key: envelope.key,
               baseHash: envelope.baseHash ?? null,
+              sourceGeneration: envelope.payload?.sourceGeneration ?? null,
             });
           case 'media':
             return store.stageMedia({

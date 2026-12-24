@@ -17,7 +17,13 @@ Writers edit pages visually in the WordPress block editor (Gutenberg); developer
    - Fix build errors caused by your own edits.
    - If `gutendocs build` fails on a pre-existing error in an unrelated file (even an obvious fixable typo like `status: published` or a broken link in another page), leave that unrelated file untouched and report the file, line, and error as an existing blocker.
 4. When asked to prepare, check, or verify a release, run `gutendocs build` and `gutendocs deploy [target] --dry-run --skip-build` (or `gutendocs deploy [target] --dry-run` to build and preview in one step), then stop and report the plan. Do not run a live `gutendocs deploy` unless the user expressly asks to publish.
-5. Use `gutendocs edit` only when a human needs the visual Gutenberg editor. Avoid editing a page while someone has unsaved edits open in `gutendocs edit`: the editor polls disk every ~3 seconds and blocks stale browser saves with HTTP 409 (offering `Reload from disk` or `Overwrite disk with my edits`), and newly created `.md` files only appear in Gutenberg after restarting `gutendocs edit`. Do not hand-edit generated output.
+5. Use `gutendocs edit` only when a human needs the visual Gutenberg editor. Gutendocs is turn-based and does not merge simultaneous edits: confirm the writer has finished saving in Gutenberg before editing a file, write complete valid files cleanly (atomic save or rename; avoid leaving partial or broken YAML or a missing `title` on disk), and do not hand-edit generated output. No restart of `gutendocs edit` is required for external Markdown edits or new files:
+   - Opening a Page, Post, or configured custom post type in Gutenberg loads the latest valid file from disk with no write-back and no conflict warning.
+   - An open editor with no unsaved edits refreshes automatically within a few seconds and stays clean.
+   - Admin lists reconcile against disk without restarting `gutendocs edit`, show a notice with a `Refresh list` link for valid new files, and keep parse and field errors visible.
+   - Unsaved editor edits (including typing that starts before a refresh finishes) trigger a non-dismissible conflict warning with no default action: `Reload from disk` discards unsaved editor edits to load the file; `Overwrite file on disk` discards the external change after rechecking disk. If both versions are needed, copy unsaved edits first, reload, and reapply.
+   - Invalid files keep the last valid view intact in Gutenberg, show the file and field error, block saving until fixed, and recover once valid again.
+   - Deleting or moving an open file locks saving (`"File deleted or moved. Copy your edits to rescue them."`), removes reload and overwrite actions, keeps unsaved text copyable, and blocks recreating the deleted file.
 
 ## Project structure
 
@@ -352,7 +358,7 @@ gutendocs deploy [target] [--dry-run] [--skip-build] [--delete]
 ```
 
 - `gutendocs init [directory]` scaffolds `gutendocs.json`, `docs/pages/index.md`, `docs/posts/`, `.agents/skills/gutendocs/SKILL.md`, and `.gitignore` rules. It never overwrites existing files, including a customized skill - re-running it only adds what is missing.
-- `gutendocs edit` starts the local Gutenberg editor and opens the browser. `--no-open` prints the link without opening it; `--host` and `--port` pick the listen address. Edits in the editor are written back to the Markdown files. Restart `gutendocs edit` to load newly created `.md` files.
+- `gutendocs edit` starts the local Gutenberg editor and opens the browser. `--no-open` prints the link without opening it; `--host` and `--port` pick the listen address. Edits in the editor are written back to the Markdown files. Opening a page loads the latest valid Markdown from disk, clean open editors refresh automatically within a few seconds, and admin lists show a `Refresh list` notice for valid new files without restarting `gutendocs edit`.
 - `gutendocs check` validates config, frontmatter, links, heading anchors, local images, aliases, local block configs, and round-trip integrity with zero WordPress startup, disk writes, or network. It exits `0` on pass or warnings only and `1` on errors. Run it after content edits; fix errors caused by your changes and report pre-existing errors in unrelated files without modifying them.
 - `gutendocs build` builds the static site into `paths.output` (default `dist/`). Drafts are excluded unless `--include-drafts` is passed. Run it after content edits; fix errors caused by your changes and report pre-existing errors in unrelated files without modifying them.
 - `gutendocs preview` serves the existing build in `paths.output` without WordPress, automatic rebuilding, or file watching, so run `gutendocs build` again after edits. It honors the `siteUrl` subpath, serves built redirect stubs, and returns real HTTP `404` responses with `404.html` when one was built. It warns when the build used `--include-drafts`. It binds `0.0.0.0` by default, so use `--host 127.0.0.1` for a private local-only preview of draft builds.
@@ -361,6 +367,7 @@ gutendocs deploy [target] [--dry-run] [--skip-build] [--delete]
 
 ## Pitfalls
 
+- Do not edit, move, or delete a Markdown file while a writer has unsaved edits in `gutendocs edit`, and do not leave partial or broken YAML on disk. Gutendocs is turn-based and does not merge simultaneous edits; confirm the writer has finished saving first and write complete valid files atomically.
 - Do not silently edit unrelated files to fix pre-existing build errors during a scoped task. Report the failing file, line, and error to the user instead.
 - Do not put wildcards, query strings, fragments, dot segments, external URLs, redirect cycles or chains, or routes that collide with live or generated paths in `aliases`. Use literal site-root-relative routes with a leading and trailing `/`.
 - Do not silently rewrite unrelated files when a page is renamed or moved unless the user asks for that. A URL alias fixes published URL links only; relative `.md` links and `parent` keys need their own update.

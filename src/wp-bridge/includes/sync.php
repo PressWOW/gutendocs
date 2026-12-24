@@ -7,10 +7,13 @@
 
 defined( 'ABSPATH' ) || exit;
 
+require_once __DIR__ . '/reconcile.php';
+
 /**
  * Register all edit-mode synchronization hooks, REST routes, and block editor assets.
  */
 function gutendocs_register_sync_hooks(): void {
+	gutendocs_register_reconcile_hooks();
 	add_action( 'rest_api_init', 'gutendocs_register_rest_routes' );
 	add_action( 'enqueue_block_editor_assets', 'gutendocs_enqueue_editor_sync_assets' );
 
@@ -47,22 +50,40 @@ function gutendocs_register_rest_pre_insert_guards(): void {
  * @return WP_REST_Response
  */
 function gutendocs_rest_attach_sync_metadata( WP_REST_Response $response, WP_Post $post, ?WP_REST_Request $request = null ): WP_REST_Response {
-	$key       = (string) get_post_meta( $post->ID, '_gutendocs_key', true );
-	$base_hash = (string) get_post_meta( $post->ID, '_gutendocs_base_hash', true );
+	$key        = (string) get_post_meta( $post->ID, '_gutendocs_key', true );
+	$base_hash  = (string) get_post_meta( $post->ID, '_gutendocs_base_hash', true );
+	$source_gen = (string) get_post_meta( $post->ID, '_gutendocs_source_generation', true );
+	$proj_hash  = (string) get_post_meta( $post->ID, '_gutendocs_projection_hash', true );
+	$revision   = (int) get_post_meta( $post->ID, '_gutendocs_revision', true );
+	$retired    = function_exists( 'gutendocs_is_post_tombstoned' ) && gutendocs_is_post_tombstoned( (int) $post->ID );
+
 	if ( '' !== $key ) {
 		$response->header( 'X-Gutendocs-Key', $key );
 	}
 	if ( '' !== $base_hash ) {
 		$response->header( 'X-Gutendocs-Base-Hash', $base_hash );
 	}
+	if ( '' !== $source_gen ) {
+		$response->header( 'X-Gutendocs-Source-Generation', $source_gen );
+	}
 	$data = $response->get_data();
 	if ( is_array( $data ) ) {
 		$gutendocs_data = array(
-			'key'      => $key,
-			'baseHash' => '' !== $base_hash ? $base_hash : null,
+			'key'              => $key,
+			'baseHash'         => '' !== $base_hash ? $base_hash : null,
+			'sourceGeneration' => '' !== $source_gen ? $source_gen : null,
+			'projectionHash'   => '' !== $proj_hash ? $proj_hash : null,
+			'revision'         => $revision,
+			'retired'          => $retired,
 		);
 		if ( $request instanceof WP_REST_Request && function_exists( 'gutendocs_attach_edit_snapshot_to_rest_data' ) ) {
 			$gutendocs_data = gutendocs_attach_edit_snapshot_to_rest_data( $gutendocs_data, (int) $post->ID, $request );
+		}
+		if ( $request instanceof WP_REST_Request && 'edit' === $request->get_param( 'context' ) && function_exists( 'gutendocs_get_pinned_post_state' ) ) {
+			$pinned = gutendocs_get_pinned_post_state( (int) $post->ID );
+			if ( is_array( $pinned ) && ! empty( $pinned['diagnostics'] ) ) {
+				$gutendocs_data['diagnostics'] = array_values( (array) $pinned['diagnostics'] );
+			}
 		}
 		$data['gutendocs'] = apply_filters( 'gutendocs_rest_sync_metadata', $gutendocs_data, $post );
 		$response->set_data( $data );
@@ -112,19 +133,42 @@ function gutendocs_enqueue_editor_sync_assets(): void {
 		'gutendocs-editor-sync',
 		gutendocs_bridge_url( 'assets/editor-sync.js' ),
 		array( 'wp-api-fetch', 'wp-data', 'wp-notices', 'wp-element', 'wp-components', 'wp-plugins', 'wp-editor', 'wp-blocks' ),
-		'1.0.0',
+		'1.1.0',
 		true
 	);
+
+	$pinned      = function_exists( 'gutendocs_get_pinned_post_state' )
+		? gutendocs_get_pinned_post_state( (int) $post->ID )
+		: null;
+	$rest_base   = function_exists( 'gutendocs_get_post_type_rest_route_base' )
+		? ( gutendocs_get_post_type_rest_route_base( $post->post_type ) ?? ( '/wp/v2/' . $post->post_type ) )
+		: ( '/wp/v2/' . $post->post_type );
+	$retired     = ( function_exists( 'gutendocs_is_post_tombstoned' ) && gutendocs_is_post_tombstoned( (int) $post->ID ) )
+		|| ( is_array( $pinned ) && ! empty( $pinned['retired'] ) );
+	$diagnostics = is_array( $pinned ) && ! empty( $pinned['diagnostics'] ) && is_array( $pinned['diagnostics'] )
+		? array_values( $pinned['diagnostics'] )
+		: array();
+	$init_status = is_array( $pinned ) && isset( $pinned['status'] ) ? (string) $pinned['status'] : 'ok';
 
 	wp_localize_script(
 		'gutendocs-editor-sync',
 		'gutendocsEditorState',
 		array(
-			'postId'       => (int) $post->ID,
-			'key'          => (string) get_post_meta( $post->ID, '_gutendocs_key', true ),
-			'baseHash'     => (string) get_post_meta( $post->ID, '_gutendocs_base_hash', true ),
-			'pollInterval' => 3000,
-			'writeLocked'  => (bool) get_option( 'gutendocs_write_locked', false ),
+			'postId'             => (int) $post->ID,
+			'postType'           => (string) $post->post_type,
+			'restBase'           => $rest_base,
+			'hierarchical'       => is_post_type_hierarchical( $post->post_type ),
+			'key'                => (string) get_post_meta( $post->ID, '_gutendocs_key', true ),
+			'baseHash'           => (string) get_post_meta( $post->ID, '_gutendocs_base_hash', true ),
+			'sourceGeneration'   => (string) get_post_meta( $post->ID, '_gutendocs_source_generation', true ),
+			'projectionHash'     => (string) get_post_meta( $post->ID, '_gutendocs_projection_hash', true ),
+			'revision'           => (int) get_post_meta( $post->ID, '_gutendocs_revision', true ),
+			'retired'            => $retired,
+			'initialStatus'      => $init_status,
+			'initialDiagnostics' => $diagnostics,
+			'initialMessage'     => is_array( $pinned ) && isset( $pinned['message'] ) ? (string) $pinned['message'] : '',
+			'pollInterval'       => 750,
+			'writeLocked'        => (bool) get_option( 'gutendocs_write_locked', false ),
 		)
 	);
 }
@@ -175,28 +219,60 @@ function gutendocs_compute_sibling_key( string $current_key, string $new_slug ):
 }
 
 /**
- * Extract the effective baseHash submitted for a REST request (preferring the tab's own
- * X-Gutendocs-Base-Hash header, falling back to stored post meta).
+ * Extract an explicit 64-hex SHA-256 header from a REST request or PHP `$_SERVER`.
  */
-function gutendocs_request_base_hash( int $post_id, ?WP_REST_Request $request = null ): ?string {
+function gutendocs_extract_hex64_header( string $header_name, ?WP_REST_Request $request = null ): ?string {
+	$raw = null;
 	if ( $request instanceof WP_REST_Request ) {
-		$header = $request->get_header( 'x-gutendocs-base-hash' );
-		if ( is_string( $header ) && preg_match( '/^[a-f0-9]{64}$/i', trim( $header ) ) ) {
-			return strtolower( trim( $header ) );
-		}
-	} elseif ( isset( $_SERVER['HTTP_X_GUTENDOCS_BASE_HASH'] ) ) {
-		$header = trim( (string) $_SERVER['HTTP_X_GUTENDOCS_BASE_HASH'] );
-		if ( preg_match( '/^[a-f0-9]{64}$/i', $header ) ) {
-			return strtolower( $header );
+		$raw = $request->get_header( strtolower( $header_name ) );
+	} else {
+		$server_key = 'HTTP_' . strtoupper( str_replace( '-', '_', $header_name ) );
+		if ( isset( $_SERVER[ $server_key ] ) ) {
+			$raw = (string) $_SERVER[ $server_key ];
 		}
 	}
+	if ( is_string( $raw ) && preg_match( '/\A[a-f0-9]{64}\z/i', trim( $raw ) ) ) {
+		return strtolower( trim( $raw ) );
+	}
+	return null;
+}
 
+/**
+ * Extract an explicit `sourceGeneration` header (`g1`, `g2`, ...) from a REST request or `$_SERVER`.
+ */
+function gutendocs_extract_generation_header( string $header_name, ?WP_REST_Request $request = null ): ?string {
+	$raw = null;
+	if ( $request instanceof WP_REST_Request ) {
+		$raw = $request->get_header( strtolower( $header_name ) );
+	} else {
+		$server_key = 'HTTP_' . strtoupper( str_replace( '-', '_', $header_name ) );
+		if ( isset( $_SERVER[ $server_key ] ) ) {
+			$raw = (string) $_SERVER[ $server_key ];
+		}
+	}
+	if ( is_string( $raw ) && preg_match( '/\Ag[1-9][0-9]{0,15}\z/', trim( $raw ) ) ) {
+		return trim( $raw );
+	}
+	return null;
+}
+
+/**
+ * Extract the effective baseHash submitted for a request (used for non-REST admin hooks and read checks).
+ * Tracked REST mutations MUST use `gutendocs_extract_hex64_header()` directly with zero SQLite fallback.
+ */
+function gutendocs_request_base_hash( int $post_id, ?WP_REST_Request $request = null ): ?string {
+	$header = gutendocs_extract_hex64_header( 'x-gutendocs-base-hash', $request );
+	if ( null !== $header ) {
+		return $header;
+	}
 	$stored = get_post_meta( $post_id, '_gutendocs_base_hash', true );
 	return is_string( $stored ) && '' !== $stored ? $stored : null;
 }
 
 /**
- * REST pre-insert conflict guard: rejects stale saves with HTTP 409 BEFORE WordPress mutates SQLite.
+ * REST pre-insert conflict guard: validates version tuple V = (key, sourceGeneration, baseHash),
+ * enforces tombstones, handles one-shot explicit overwrites, and rejects stale/invalid saves
+ * BEFORE WordPress mutates SQLite.
  *
  * @param stdClass        $prepared_post Prepared post object.
  * @param WP_REST_Request $request       REST request.
@@ -207,8 +283,12 @@ function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Reque
 		return $prepared_post;
 	}
 
-	// Ignore autosave routes.
-	if ( false !== strpos( $request->get_route(), '/autosaves' ) ) {
+	// Ignore autosave routes and internal autosave execution completely.
+	if (
+		( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) ||
+		! empty( $GLOBALS['gutendocs_handling_autosave'] ) ||
+		false !== strpos( $request->get_route(), '/autosaves' )
+	) {
 		return $prepared_post;
 	}
 
@@ -241,34 +321,35 @@ function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Reque
 		unset( $GLOBALS['gutendocs_requested_slug'] );
 	}
 
-	if ( $post_id <= 0 ) {
-		// Create path: nothing to conflict-check against an existing baseHash yet (free destination enforced on save).
-		$GLOBALS['gutendocs_active_rest_base_hash'] = null;
-		if ( function_exists( 'gutendocs_begin_pending_rest_write' ) ) {
-			gutendocs_begin_pending_rest_write(
-				array(
-					'is_create'      => true,
-					'post_id'        => 0,
-					'post_type'      => $post_type,
-					'base_hash'      => null,
-					'requested_slug' => $requested_slug,
-				)
-			);
-		}
-		return $prepared_post;
+	// Check tombstone BEFORE auto-draft / create branch so a retired post can NEVER recreate a deleted file!
+	if ( $post_id > 0 && function_exists( 'gutendocs_is_post_tombstoned' ) && gutendocs_is_post_tombstoned( $post_id ) ) {
+		return new WP_Error(
+			'gutendocs_document_retired',
+			'File deleted or moved. Copy your edits to rescue them.',
+			array(
+				'status'    => 409,
+				'gutendocs' => array(
+					'key'     => (string) get_post_meta( $post_id, '_gutendocs_key', true ),
+					'retired' => true,
+					'exists'  => false,
+				),
+			)
+		);
 	}
 
-	$existing = get_post( $post_id );
-	if ( ! $existing instanceof WP_Post || 'auto-draft' === $existing->post_status ) {
+	if ( $post_id <= 0 ) {
+		// Genuinely new untracked item: create path (collision-safe exclusive write enforced on save).
 		$GLOBALS['gutendocs_active_rest_base_hash'] = null;
 		if ( function_exists( 'gutendocs_begin_pending_rest_write' ) ) {
 			gutendocs_begin_pending_rest_write(
 				array(
-					'is_create'      => true,
-					'post_id'        => $post_id,
-					'post_type'      => $post_type,
-					'base_hash'      => null,
-					'requested_slug' => $requested_slug,
+					'is_create'            => true,
+					'post_id'              => 0,
+					'post_type'            => $post_type,
+					'base_hash'            => null,
+					'source_generation'    => null,
+					'explicit_parent_sent' => $request->has_param( 'parent' ),
+					'requested_slug'       => $requested_slug,
 				)
 			);
 		}
@@ -276,38 +357,233 @@ function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Reque
 	}
 
 	$key = (string) get_post_meta( $post_id, '_gutendocs_key', true );
+
+	// Only genuinely never-keyed items (e.g. post-new.php auto-drafts) may take the create branch
 	if ( '' === $key ) {
 		$GLOBALS['gutendocs_active_rest_base_hash'] = null;
 		if ( function_exists( 'gutendocs_begin_pending_rest_write' ) ) {
 			gutendocs_begin_pending_rest_write(
 				array(
-					'is_create'      => true,
-					'post_id'        => $post_id,
-					'post_type'      => $post_type,
-					'base_hash'      => null,
-					'requested_slug' => $requested_slug,
+					'is_create'            => true,
+					'post_id'              => $post_id,
+					'post_type'            => $post_type,
+					'base_hash'            => null,
+					'source_generation'    => null,
+					'explicit_parent_sent' => $request->has_param( 'parent' ),
+					'requested_slug'       => $requested_slug,
 				)
 			);
 		}
 		return $prepared_post;
 	}
 
-	$base_hash = gutendocs_request_base_hash( $post_id, $request );
-	$GLOBALS['gutendocs_active_rest_base_hash'] = $base_hash;
+	// Tracked document update: strictly require tab's version tuple V = (key, sourceGeneration, baseHash) (NO SQLite fallback!)
+	$stored_gen     = (string) get_post_meta( $post_id, '_gutendocs_source_generation', true );
+	$stored_hash    = (string) get_post_meta( $post_id, '_gutendocs_base_hash', true );
+	$stored_rev     = (int) get_post_meta( $post_id, '_gutendocs_revision', true );
+	$tab_base_hash  = gutendocs_extract_hex64_header( 'x-gutendocs-base-hash', $request );
+	$tab_gen        = gutendocs_extract_generation_header( 'x-gutendocs-source-generation', $request );
+	$tab_key_raw    = $request->get_header( 'x-gutendocs-key' );
+	$tab_key        = is_string( $tab_key_raw ) ? trim( $tab_key_raw ) : '';
+	$overwrite_hash = gutendocs_extract_hex64_header( 'x-gutendocs-overwrite-hash', $request );
+	$overwrite_gen  = gutendocs_extract_generation_header( 'x-gutendocs-overwrite-generation', $request );
+	$is_overwrite   = ( null !== $overwrite_hash );
 
-	$check = gutendocs_ipc_request( 'check', $key, $base_hash, array( 'includeDocument' => false ), 10000 );
-	if ( 'ok' !== ( $check['status'] ?? '' ) ) {
-		$status_code = 'conflict' === ( $check['status'] ?? '' ) ? 409 : 500;
+	if ( null === $tab_base_hash ) {
 		return new WP_Error(
-			'conflict' === ( $check['status'] ?? '' ) ? 'gutendocs_disk_conflict' : 'gutendocs_check_failed',
+			'gutendocs_missing_version',
+			'Missing or invalid X-Gutendocs-Base-Hash header for tracked document save. Reload the editor and try again.',
+			array(
+				'status'    => 409,
+				'gutendocs' => array(
+					'key'              => $key,
+					'sourceGeneration' => $stored_gen,
+					'currentHash'      => $stored_hash,
+					'exists'           => true,
+				),
+			)
+		);
+	}
+
+	if ( '' !== $stored_gen && null === $tab_gen ) {
+		return new WP_Error(
+			'gutendocs_missing_version',
+			'Missing or invalid X-Gutendocs-Source-Generation header for tracked document save. Reload the editor and try again.',
+			array(
+				'status'    => 409,
+				'gutendocs' => array(
+					'key'              => $key,
+					'sourceGeneration' => $stored_gen,
+					'currentHash'      => $stored_hash,
+					'exists'           => true,
+				),
+			)
+		);
+	}
+
+	if ( '' === $tab_key || $tab_key !== $key ) {
+		return new WP_Error(
+			'' === $tab_key ? 'gutendocs_missing_version' : 'gutendocs_key_mismatch',
+			'' === $tab_key
+				? 'Missing X-Gutendocs-Key header for tracked document save. Reload the editor and try again.'
+				: sprintf( 'Document identity changed from "%s" to "%s". Reload the editor.', $tab_key, $key ),
+			array(
+				'status'    => 409,
+				'gutendocs' => array(
+					'key'              => $key,
+					'sourceGeneration' => $stored_gen,
+					'currentHash'      => $stored_hash,
+					'exists'           => true,
+				),
+			)
+		);
+	}
+
+	if ( $is_overwrite && '' !== $stored_gen && null === $overwrite_gen ) {
+		return new WP_Error(
+			'gutendocs_missing_version',
+			'Explicit overwrite requires X-Gutendocs-Overwrite-Generation matching the reviewed disk generation.',
+			array(
+				'status'    => 409,
+				'gutendocs' => array(
+					'key'              => $key,
+					'sourceGeneration' => $stored_gen,
+					'currentHash'      => $stored_hash,
+					'exists'           => true,
+				),
+			)
+		);
+	}
+
+	$expected_hash = $is_overwrite ? $overwrite_hash : $tab_base_hash;
+	$expected_gen  = $is_overwrite
+		? ( $overwrite_gen ?? $tab_gen ?? ( '' !== $stored_gen ? $stored_gen : null ) )
+		: ( $tab_gen ?? ( '' !== $stored_gen ? $stored_gen : null ) );
+
+	if ( '' !== $stored_gen && null !== $expected_gen && $expected_gen !== $stored_gen ) {
+		return new WP_Error(
+			'gutendocs_generation_mismatch',
+			'This editor tab holds an outdated document generation. Reload or rescue your edits.',
+			array(
+				'status'    => 409,
+				'gutendocs' => array(
+					'key'              => $key,
+					'sourceGeneration' => $stored_gen,
+					'currentHash'      => $stored_hash,
+					'exists'           => true,
+				),
+			)
+		);
+	}
+
+	// Ordinary save (non-overwrite) must also match SQLite's confirmed baseHash so a partial REST update
+	// from a stale tab never mixes in another tab's newer SQLite fields.
+	if ( ! $is_overwrite && '' !== $stored_hash && $expected_hash !== $stored_hash ) {
+		$live_check = gutendocs_ipc_request(
+			'check',
+			$key,
+			$expected_hash,
+			array(
+				'includeDocument'  => false,
+				'sourceGeneration' => $expected_gen,
+			),
+			10000
+		);
+		$is_retired = ! empty( $live_check['retired'] ) || 'missing' === ( $live_check['status'] ?? '' );
+		if ( $is_retired && function_exists( 'gutendocs_quarantine_post' ) ) {
+			gutendocs_quarantine_post( $post_id, 'deleted' );
+		}
+		return new WP_Error(
+			$is_retired ? 'gutendocs_document_retired' : 'gutendocs_disk_conflict',
+			(string) ( $live_check['message'] ?? 'This document changed since you opened it.' ),
+			array(
+				'status'    => 409,
+				'gutendocs' => array(
+					'key'              => $key,
+					'baseHash'         => $expected_hash,
+					'currentHash'      => $live_check['currentHash'] ?? $stored_hash,
+					'sourceGeneration' => $live_check['sourceGeneration'] ?? $stored_gen,
+					'projectionHash'   => $live_check['projectionHash'] ?? null,
+					'exists'           => $live_check['exists'] ?? ! $is_retired,
+					'retired'          => $is_retired,
+				),
+			)
+		);
+	}
+
+	$GLOBALS['gutendocs_active_rest_base_hash'] = $expected_hash;
+
+	$check = gutendocs_ipc_request(
+		'check',
+		$key,
+		$expected_hash,
+		array(
+			'includeDocument'  => false,
+			'sourceGeneration' => $expected_gen,
+		),
+		10000
+	);
+
+	$check_status = (string) ( $check['status'] ?? 'error' );
+	if ( 'ok' !== $check_status ) {
+		if ( 'missing' === $check_status || ! empty( $check['retired'] ) ) {
+			if ( function_exists( 'gutendocs_quarantine_post' ) ) {
+				gutendocs_quarantine_post( $post_id, 'deleted' );
+			}
+			return new WP_Error(
+				'gutendocs_document_retired',
+				(string) ( $check['message'] ?? 'File deleted or moved. Copy your edits to rescue them.' ),
+				array(
+					'status'    => 409,
+					'gutendocs' => array(
+						'key'              => $key,
+						'baseHash'         => $expected_hash,
+						'currentHash'      => null,
+						'sourceGeneration' => null,
+						'exists'           => false,
+						'retired'          => true,
+					),
+				)
+			);
+		}
+		if ( 'invalid' === $check_status ) {
+			return new WP_Error(
+				'gutendocs_document_invalid',
+				(string) ( $check['message'] ?? 'Markdown file on disk has validation errors. Fix the file before saving.' ),
+				array(
+					'status'    => 422,
+					'gutendocs' => array(
+						'key'              => $key,
+						'baseHash'         => $expected_hash,
+						'currentHash'      => $check['currentHash'] ?? null,
+						'sourceGeneration' => $check['sourceGeneration'] ?? $stored_gen,
+						'exists'           => true,
+						'diagnostics'      => $check['diagnostics'] ?? array(),
+					),
+				)
+			);
+		}
+		if ( 'settling' === $check_status || 'timeout' === $check_status ) {
+			return new WP_Error(
+				'gutendocs_file_settling',
+				(string) ( $check['message'] ?? 'Markdown file is currently being updated on disk. Retry in a moment.' ),
+				array( 'status' => 503 )
+			);
+		}
+		$status_code = 'conflict' === $check_status ? 409 : 500;
+		return new WP_Error(
+			'conflict' === $check_status ? 'gutendocs_disk_conflict' : 'gutendocs_check_failed',
 			(string) ( $check['message'] ?? 'This document changed on disk since you opened it.' ),
 			array(
 				'status'    => $status_code,
 				'gutendocs' => array(
-					'key'         => $key,
-					'baseHash'    => $base_hash,
-					'currentHash' => $check['currentHash'] ?? null,
-					'exists'      => $check['exists'] ?? true,
+					'key'              => $key,
+					'baseHash'         => $expected_hash,
+					'currentHash'      => $check['currentHash'] ?? null,
+					'sourceGeneration' => $check['sourceGeneration'] ?? $stored_gen,
+					'projectionHash'   => $check['projectionHash'] ?? null,
+					'exists'           => $check['exists'] ?? true,
+					'retired'          => false,
 				),
 			)
 		);
@@ -316,12 +592,17 @@ function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Reque
 	if ( function_exists( 'gutendocs_begin_pending_rest_write' ) ) {
 		gutendocs_begin_pending_rest_write(
 			array(
-				'is_create'      => false,
-				'post_id'        => $post_id,
-				'post_type'      => $post_type,
-				'key'            => $key,
-				'base_hash'      => $base_hash,
-				'requested_slug' => $requested_slug,
+				'is_create'            => false,
+				'post_id'              => $post_id,
+				'post_type'            => $post_type,
+				'key'                  => $key,
+				'base_hash'            => $expected_hash,
+				'source_generation'    => $expected_gen,
+				'pre_write_revision'   => $stored_rev,
+				'pre_write_base_hash'  => $stored_hash,
+				'is_overwrite'         => $is_overwrite,
+				'explicit_parent_sent' => $request->has_param( 'parent' ),
+				'requested_slug'       => $requested_slug,
 			)
 		);
 	}
@@ -333,7 +614,8 @@ function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Reque
  * Restore the last confirmed SQLite projection under the import guard when Node rejects a post-save write.
  */
 function gutendocs_rollback_post( int $post_id ): bool {
-	$raw_snapshot = get_post_meta( $post_id, '_gutendocs_last_confirmed', true );
+	$raw_snapshot                   = get_post_meta( $post_id, '_gutendocs_last_confirmed', true );
+	$prev_importing                 = ! empty( $GLOBALS['gutendocs_importing'] );
 	$GLOBALS['gutendocs_importing'] = true;
 	kses_remove_filters();
 
@@ -378,8 +660,10 @@ function gutendocs_rollback_post( int $post_id ): bool {
 		}
 		return true;
 	} finally {
-		kses_init_filters();
-		$GLOBALS['gutendocs_importing'] = false;
+		if ( ! $prev_importing ) {
+			kses_init_filters();
+		}
+		$GLOBALS['gutendocs_importing'] = $prev_importing;
 	}
 }
 
@@ -391,13 +675,19 @@ function gutendocs_rollback_post( int $post_id ): bool {
  * @param bool    $update  Whether this is an update.
  */
 function gutendocs_on_save_post( int $post_id, WP_Post $post, bool $update ): void {
+	unset( $update );
 	if ( gutendocs_is_importing() ) {
 		return;
 	}
-	if ( wp_is_post_revision( $post_id ) || wp_is_post_autosave( $post_id ) ) {
+	if (
+		( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) ||
+		! empty( $GLOBALS['gutendocs_handling_autosave'] ) ||
+		wp_is_post_revision( $post_id ) ||
+		wp_is_post_autosave( $post_id )
+	) {
 		return;
 	}
-	if ( in_array( $post->post_status, array( 'auto-draft', 'inherit', 'trash' ), true ) ) {
+	if ( in_array( $post->post_status, array( 'auto-draft', 'inherit', 'trash', 'gutendocs_retired' ), true ) ) {
 		return;
 	}
 	if ( ! in_array( $post->post_type, gutendocs_managed_post_types(), true ) ) {
@@ -434,6 +724,25 @@ function gutendocs_on_pre_trash_or_delete( $check, WP_Post $post ) {
 		return $check;
 	}
 
+	// Reject deleting/trashing a post quarantined/retired by an external deletion or move
+	if ( 'gutendocs_retired' === $post->post_status ) {
+		gutendocs_record_sync_error(
+			new WP_Error(
+				'gutendocs_document_retired',
+				'File was already deleted or moved on disk.',
+				array(
+					'status'    => 409,
+					'gutendocs' => array(
+						'key'     => $key,
+						'retired' => true,
+						'exists'  => false,
+					),
+				)
+			)
+		);
+		return false;
+	}
+
 	// Dispatch deletion at most once per source file (e.g. trash followed by empty trash).
 	if ( get_post_meta( $post->ID, '_gutendocs_deleted', true ) ) {
 		return $check;
@@ -450,8 +759,11 @@ function gutendocs_on_pre_trash_or_delete( $check, WP_Post $post ) {
 		return false;
 	}
 
-	$base_hash = gutendocs_request_base_hash( $post->ID, null );
-	$reply     = gutendocs_ipc_request( 'delete', $key, $base_hash, array(), 15000 );
+	$base_hash  = gutendocs_request_base_hash( $post->ID, null );
+	$source_gen = gutendocs_extract_generation_header( 'x-gutendocs-source-generation', null )
+		?? (string) get_post_meta( $post->ID, '_gutendocs_source_generation', true );
+	$payload    = '' !== $source_gen ? array( 'sourceGeneration' => $source_gen ) : array();
+	$reply      = gutendocs_ipc_request( 'delete', $key, $base_hash, $payload, 15000 );
 
 	if ( 'ok' === ( $reply['status'] ?? '' ) ) {
 		update_post_meta( $post->ID, '_gutendocs_deleted', '1' );
@@ -460,15 +772,22 @@ function gutendocs_on_pre_trash_or_delete( $check, WP_Post $post ) {
 
 	$status      = (string) ( $reply['status'] ?? 'error' );
 	$http_status = 'conflict' === $status ? 409 : 500;
+	$is_retired  = ! empty( $reply['retired'] );
+	if ( $is_retired && function_exists( 'gutendocs_quarantine_post' ) ) {
+		gutendocs_quarantine_post( $post->ID, 'deleted' );
+	}
 	gutendocs_record_sync_error(
 		new WP_Error(
-			'conflict' === $status ? 'gutendocs_delete_conflict' : 'gutendocs_delete_failed',
+			$is_retired ? 'gutendocs_document_retired' : ( 'conflict' === $status ? 'gutendocs_delete_conflict' : 'gutendocs_delete_failed' ),
 			(string) ( $reply['message'] ?? 'Could not delete document on disk.' ),
 			array(
 				'status'    => $http_status,
 				'gutendocs' => array(
 					'key'                => $key,
 					'currentHash'        => $reply['currentHash'] ?? null,
+					'sourceGeneration'   => $reply['sourceGeneration'] ?? null,
+					'retired'            => $is_retired,
+					'exists'             => $reply['exists'] ?? ! $is_retired,
 					'affectedReferences' => $reply['affectedReferences'] ?? null,
 				),
 			)
@@ -608,7 +927,8 @@ function gutendocs_attach_staged_media_meta( string $file, int $attachment_id ):
 }
 
 /**
- * Rewrite attachment URLs (including REST `source_url`) for staged media to `/wp-content/gutendocs-media/...`.
+ * Rewrite attachment URLs (including REST `source_url`) for staged media to `/wp-content/gutendocs-media/...`,
+ * appending `?gd=<token>` when same-name image bytes were replaced on disk.
  */
 function gutendocs_filter_staged_attachment_url( string $url, int $attachment_id ): string {
 	$rel_path = (string) get_post_meta( $attachment_id, '_gutendocs_media_relpath', true );
@@ -621,52 +941,288 @@ function gutendocs_filter_staged_attachment_url( string $url, int $attachment_id
 	$encoded_rel = function_exists( 'gutendocs_encode_media_relpath' )
 		? gutendocs_encode_media_relpath( $trimmed )
 		: implode( '/', array_map( 'rawurlencode', explode( '/', $trimmed ) ) );
-	return home_url( $media_base . '/' . $encoded_rel );
+	$resolved    = home_url( $media_base . '/' . $encoded_rel );
+	$ver_token   = (string) get_post_meta( $attachment_id, '_gutendocs_media_digest_versioned', true );
+	if ( '' !== $ver_token ) {
+		$resolved .= '?gd=' . rawurlencode( $ver_token );
+	}
+	return $resolved;
+}
+
+/**
+ * Prepare complete REST `record`, optional refreshed `mediaRecord`, and Gutendocs snapshot
+ * fields for a refreshed managed post without recursing into `rest_dispatch_request`.
+ *
+ * @param int                       $post_id                  Managed post ID.
+ * @param string                    $key                      Document key.
+ * @param array<string, mixed>|null $projection               Optional projection returned from upsert.
+ * @param bool                      $thumbnail_digest_changed Whether featured attachment bytes changed.
+ * @return array<string, mixed>
+ */
+function gutendocs_prepare_refreshed_record_fields(
+	int $post_id,
+	string $key,
+	?array $projection = null,
+	bool $thumbnail_digest_changed = false
+): array {
+	// Always prepare mediaRecord when a thumbnail exists so other tabs also receive versioned URLs.
+	unset( $thumbnail_digest_changed );
+	$fresh_post = get_post( $post_id );
+	if ( ! $fresh_post instanceof WP_Post ) {
+		return array();
+	}
+
+	$record       = null;
+	$media_record = null;
+	$thumb_id     = (int) get_post_thumbnail_id( $post_id );
+
+	$GLOBALS['gutendocs_in_internal_prepare'] = true;
+	try {
+		$type_obj   = get_post_type_object( $fresh_post->post_type );
+		$controller = ( $type_obj && method_exists( $type_obj, 'get_rest_controller' ) && $type_obj->get_rest_controller() )
+			? $type_obj->get_rest_controller()
+			: new WP_REST_Posts_Controller( $fresh_post->post_type );
+		$rest_route = function_exists( 'rest_get_route_for_post' )
+			? rest_get_route_for_post( $fresh_post )
+			: ( ( function_exists( 'gutendocs_get_post_type_rest_route_base' ) ? gutendocs_get_post_type_rest_route_base( $fresh_post->post_type ) : '/wp/v2/' . $fresh_post->post_type ) . '/' . $post_id );
+		$prep_req   = new WP_REST_Request( 'GET', (string) $rest_route );
+		$prep_req->set_param( 'context', 'edit' );
+		$prep_resp = $controller->prepare_item_for_response( $fresh_post, $prep_req );
+		if ( $prep_resp instanceof WP_REST_Response ) {
+			$record = $prep_resp->get_data();
+		}
+
+		if ( $thumb_id > 0 ) {
+			$att_post = get_post( $thumb_id );
+			if ( $att_post instanceof WP_Post ) {
+				$att_controller = new WP_REST_Attachments_Controller( 'attachment' );
+				$att_req        = new WP_REST_Request( 'GET', '/wp/v2/media/' . $thumb_id );
+				$att_req->set_param( 'context', 'edit' );
+				$att_resp = $att_controller->prepare_item_for_response( $att_post, $att_req );
+				if ( $att_resp instanceof WP_REST_Response ) {
+					$media_record = $att_resp->get_data();
+				}
+			}
+		}
+	} finally {
+		$GLOBALS['gutendocs_in_internal_prepare'] = false;
+	}
+
+	$parts = function_exists( 'gutendocs_split_key' ) ? gutendocs_split_key( $key ) : array( 'folder' => '', 'stem' => '' );
+	$route = function_exists( 'gutendocs_compute_route_from_key' ) ? gutendocs_compute_route_from_key( $key ) : '';
+
+	$fields = array(
+		'folder'         => $parts['folder'],
+		'stem'           => $parts['stem'],
+		'route'          => $route,
+		'title'          => (string) $fresh_post->post_title,
+		'content'        => (string) $fresh_post->post_content,
+		'slug'           => (string) $fresh_post->post_name,
+		'status_post'    => (string) $fresh_post->post_status,
+		'menu_order'     => (int) $fresh_post->menu_order,
+		'parent'         => (int) $fresh_post->post_parent,
+		'featured_media' => $thumb_id,
+		'record'         => $record,
+		'mediaRecord'    => $media_record,
+	);
+
+	$snap = null;
+	if ( is_array( $projection ) && isset( $projection['snapshot'] ) ) {
+		$snap = $projection['snapshot'];
+	} elseif ( function_exists( 'gutendocs_get_confirmed_snapshot' ) ) {
+		$snap = gutendocs_get_confirmed_snapshot( $post_id );
+	}
+	if ( is_array( $snap ) && function_exists( 'gutendocs_encode_nested_map_for_json' ) ) {
+		$list_paths              = gutendocs_override_list_paths();
+		$fields['overrides']     = gutendocs_encode_nested_map_for_json( $snap['overrides'], $list_paths );
+		$fields['inherited']     = gutendocs_encode_nested_map_for_json( $snap['inherited'], $list_paths );
+		$fields['effective']     = gutendocs_encode_nested_map_for_json( $snap['effective'], $list_paths );
+		$fields['provenance']    = gutendocs_encode_flat_map_for_json( $snap['provenance'] );
+		$fields['featuredImage'] = $snap['featuredImage'];
+		$fields['aliases']       = isset( $snap['overrides']['aliases'] ) && is_array( $snap['overrides']['aliases'] )
+			? array_values( $snap['overrides']['aliases'] )
+			: array();
+	}
+
+	return $fields;
 }
 
 /**
  * REST handler: GET /gutendocs/v1/status/{id}
+ * When `includeRecord=1` is passed by a clean tab and disk has a newer valid projection,
+ * upserts the disposable SQLite projection and returns `record` + `mediaRecord` inline in
+ * one single PHP/WASM + IPC round-trip (zero writes to disk).
  */
 function gutendocs_rest_get_document_status( WP_REST_Request $request ): WP_REST_Response {
-	$post_id = (int) $request['id'];
-	$key     = (string) get_post_meta( $post_id, '_gutendocs_key', true );
-	$header  = $request->get_header( 'x-gutendocs-base-hash' );
-	$base    = is_string( $header ) && preg_match( '/^[a-f0-9]{64}$/i', trim( $header ) )
-		? strtolower( trim( $header ) )
-		: (string) get_post_meta( $post_id, '_gutendocs_base_hash', true );
+	$post_id        = (int) $request['id'];
+	$key            = (string) get_post_meta( $post_id, '_gutendocs_key', true );
+	$stored_gen     = (string) get_post_meta( $post_id, '_gutendocs_source_generation', true );
+	$include_record = '1' === (string) $request->get_param( 'includeRecord' ) || true === $request->get_param( 'includeRecord' );
+	$base           = gutendocs_extract_hex64_header( 'x-gutendocs-base-hash', $request )
+		?? (string) get_post_meta( $post_id, '_gutendocs_base_hash', true );
+	$req_gen        = gutendocs_extract_generation_header( 'x-gutendocs-source-generation', $request );
+	if ( null === $req_gen ) {
+		$param_gen = $request->get_param( 'sourceGeneration' );
+		if ( is_string( $param_gen ) && preg_match( '/\Ag[1-9][0-9]{0,15}\z/', trim( $param_gen ) ) ) {
+			$req_gen = trim( $param_gen );
+		}
+	}
+	$eff_gen        = null !== $req_gen && '' !== $req_gen ? $req_gen : $stored_gen;
+	$proj_hash      = gutendocs_extract_hex64_header( 'x-gutendocs-projection-hash', $request );
+	if ( null === $proj_hash ) {
+		$param_proj = $request->get_param( 'projectionHash' );
+		if ( is_string( $param_proj ) && preg_match( '/\A[a-f0-9]{64}\z/i', trim( $param_proj ) ) ) {
+			$proj_hash = strtolower( trim( $param_proj ) );
+		}
+	}
 
-	if ( '' === $key ) {
-		return new WP_REST_Response(
+	if ( function_exists( 'gutendocs_is_post_tombstoned' ) && gutendocs_is_post_tombstoned( $post_id ) ) {
+		$resp = new WP_REST_Response(
 			array(
-				'status'      => 'untracked',
-				'key'         => '',
-				'baseHash'    => null,
-				'currentHash' => null,
-				'writeLocked' => gutendocs_is_write_locked(),
+				'status'           => 'missing',
+				'reason'           => 'retired',
+				'exists'           => false,
+				'retired'          => true,
+				'key'              => $key,
+				'sourceGeneration' => null,
+				'baseHash'         => '' !== $base ? $base : null,
+				'currentHash'      => null,
+				'projectionHash'   => null,
+				'revision'         => (int) get_post_meta( $post_id, '_gutendocs_revision', true ),
+				'diagnostics'      => array(),
+				'message'          => 'File deleted or moved. Copy your edits to rescue them.',
+				'writeLocked'      => gutendocs_is_write_locked(),
 			),
 			200
 		);
+		$resp->header( 'Cache-Control', 'no-store' );
+		return $resp;
 	}
 
-	$reply = gutendocs_ipc_request( 'check', $key, '' !== $base ? $base : null, array( 'includeDocument' => false ), 8000 );
+	if ( '' === $key ) {
+		$resp = new WP_REST_Response(
+			array(
+				'status'           => 'untracked',
+				'reason'           => 'untracked',
+				'exists'           => false,
+				'retired'          => false,
+				'key'              => '',
+				'sourceGeneration' => null,
+				'baseHash'         => null,
+				'currentHash'      => null,
+				'projectionHash'   => null,
+				'revision'         => 0,
+				'diagnostics'      => array(),
+				'writeLocked'      => gutendocs_is_write_locked(),
+			),
+			200
+		);
+		$resp->header( 'Cache-Control', 'no-store' );
+		return $resp;
+	}
 
-	return new WP_REST_Response(
+	$reply = gutendocs_ipc_request(
+		'check',
+		$key,
+		'' !== $base ? $base : null,
 		array(
-			'status'      => $reply['status'] ?? 'error',
-			'key'         => $key,
-			'baseHash'    => '' !== $base ? $base : null,
-			'currentHash' => $reply['currentHash'] ?? null,
-			'exists'      => $reply['exists'] ?? true,
-			'message'     => $reply['message'] ?? null,
-			'writeLocked' => gutendocs_is_write_locked(),
+			'includeDocument'         => false,
+			'includeDocumentOnChange' => $include_record,
+			'includeAncestors'        => $include_record,
+			'sourceGeneration'        => '' !== $eff_gen ? $eff_gen : null,
+			'projectionHash'          => $proj_hash,
 		),
-		200
+		8000
 	);
+
+	$reply_status = (string) ( $reply['status'] ?? 'error' );
+	$is_retired   = ! empty( $reply['retired'] ) || 'missing' === $reply_status;
+	if ( $is_retired && function_exists( 'gutendocs_quarantine_post' ) ) {
+		gutendocs_quarantine_post( $post_id, (string) ( $reply['reason'] ?? 'deleted' ) );
+	}
+
+	$payload = array(
+		'status'           => $reply_status,
+		'reason'           => (string) ( $reply['reason'] ?? $reply_status ),
+		'key'              => $key,
+		'sourceGeneration' => $reply['sourceGeneration'] ?? null,
+		'baseHash'         => '' !== $base ? $base : null,
+		'currentHash'      => $reply['currentHash'] ?? null,
+		'projectionHash'   => $reply['projectionHash'] ?? null,
+		'revision'         => isset( $reply['revision'] ) ? (int) $reply['revision'] : 0,
+		'exists'           => $reply['exists'] ?? ! $is_retired,
+		'retired'          => $is_retired,
+		'diagnostics'      => isset( $reply['diagnostics'] ) && is_array( $reply['diagnostics'] ) ? $reply['diagnostics'] : array(),
+		'message'          => $reply['message'] ?? null,
+		'writeLocked'      => gutendocs_is_write_locked(),
+	);
+
+	// Single-round-trip clean refresh: upsert disposable SQLite projection and return full REST record inline!
+	if (
+		$include_record &&
+		'conflict' === $reply_status &&
+		! empty( $reply['document'] ) &&
+		is_array( $reply['document'] ) &&
+		function_exists( 'gutendocs_upsert_projected_document' )
+	) {
+		$post = get_post( $post_id );
+		if ( $post instanceof WP_Post ) {
+			$key_to_id_map = gutendocs_active_key_to_id_map( $post->post_type );
+			if ( ! empty( $reply['ancestors'] ) && is_array( $reply['ancestors'] ) ) {
+				foreach ( $reply['ancestors'] as $anc_doc ) {
+					if ( is_array( $anc_doc ) ) {
+						gutendocs_upsert_projected_document( $anc_doc, $key_to_id_map );
+					}
+				}
+			}
+			$upsert = gutendocs_upsert_projected_document(
+				$reply['document'],
+				$key_to_id_map,
+				array(
+					'target_post_id' => $post_id,
+					'force'          => false,
+				)
+			);
+			if ( ! empty( $upsert['ok'] ) && (int) ( $upsert['post_id'] ?? 0 ) === $post_id ) {
+				$projection  = is_array( $upsert['projection'] ?? null ) ? $upsert['projection'] : null;
+				$thumb_dirty = ! empty( $projection['thumbnail_digest_changed'] );
+				$refreshed   = gutendocs_prepare_refreshed_record_fields( $post_id, $key, $projection, $thumb_dirty );
+				if ( ! empty( $refreshed['record'] ) ) {
+					$payload['refreshed']      = true;
+					$payload['folder']         = $refreshed['folder'];
+					$payload['stem']           = $refreshed['stem'];
+					$payload['route']          = $refreshed['route'];
+					$payload['title']          = $refreshed['title'];
+					$payload['content']        = $refreshed['content'];
+					$payload['slug']           = $refreshed['slug'];
+					$payload['menu_order']     = $refreshed['menu_order'];
+					$payload['parent']         = $refreshed['parent'];
+					$payload['featured_media'] = $refreshed['featured_media'];
+					$payload['record']         = $refreshed['record'];
+					$payload['mediaRecord']    = $refreshed['mediaRecord'];
+					if ( isset( $refreshed['overrides'] ) ) {
+						$payload['overrides']     = $refreshed['overrides'];
+						$payload['inherited']     = $refreshed['inherited'];
+						$payload['effective']     = $refreshed['effective'];
+						$payload['provenance']    = $refreshed['provenance'];
+						$payload['featuredImage'] = $refreshed['featuredImage'];
+						$payload['aliases']       = $refreshed['aliases'];
+					}
+				}
+			}
+		}
+	}
+
+	$resp = new WP_REST_Response( $payload, 200 );
+	$resp->header( 'Cache-Control', 'no-store' );
+	return $resp;
 }
 
 /**
  * REST handler: POST /gutendocs/v1/reload/{id}
- * Reloads the latest document bytes from disk into SQLite under the import guard.
+ * Reloads the latest settled document from disk into SQLite via the shared guarded upsert
+ * and returns complete REST `record` (plus optional refreshed `mediaRecord`) so Gutenberg can
+ * apply the update via `receiveEntityRecords` while staying clean (`isEditedPostDirty() === false`).
  */
 function gutendocs_rest_reload_document( WP_REST_Request $request ) {
 	$post_id = (int) $request['id'];
@@ -680,85 +1236,119 @@ function gutendocs_rest_reload_document( WP_REST_Request $request ) {
 		return new WP_Error( 'gutendocs_untracked', 'Document is not mapped to a Markdown file.', array( 'status' => 400 ) );
 	}
 
-	$reply = gutendocs_ipc_request( 'check', $key, null, array( 'includeDocument' => true ), 10000 );
-	if ( empty( $reply['exists'] ) || empty( $reply['document'] ) || ! is_array( $reply['document'] ) ) {
+	if ( function_exists( 'gutendocs_is_post_tombstoned' ) && gutendocs_is_post_tombstoned( $post_id ) ) {
+		return new WP_Error(
+			'gutendocs_document_retired',
+			'File deleted or moved. Copy your edits to rescue them.',
+			array(
+				'status'    => 409,
+				'gutendocs' => array(
+					'key'     => $key,
+					'retired' => true,
+					'exists'  => false,
+				),
+			)
+		);
+	}
+
+	$req_gen    = gutendocs_extract_generation_header( 'x-gutendocs-source-generation', $request );
+	$stored_gen = (string) get_post_meta( $post_id, '_gutendocs_source_generation', true );
+	if ( null !== $req_gen && '' !== $stored_gen && $req_gen !== $stored_gen ) {
+		return new WP_Error(
+			'gutendocs_document_retired',
+			'This editor tab holds an outdated document generation.',
+			array(
+				'status'    => 409,
+				'gutendocs' => array(
+					'key'     => $key,
+					'retired' => true,
+					'exists'  => false,
+				),
+			)
+		);
+	}
+
+	$refresh = gutendocs_refresh_single_post_from_disk( $post_id, true );
+	$status  = (string) ( $refresh['status'] ?? 'error' );
+
+	if ( 'missing' === $status || ! empty( $refresh['retired'] ) ) {
+		return new WP_Error(
+			'gutendocs_document_retired',
+			(string) ( $refresh['message'] ?? 'File deleted or moved. Copy your edits to rescue them.' ),
+			array(
+				'status'    => 409,
+				'gutendocs' => array(
+					'key'     => $key,
+					'retired' => true,
+					'exists'  => false,
+				),
+			)
+		);
+	}
+
+	if ( 'invalid' === $status ) {
+		return new WP_Error(
+			'gutendocs_document_invalid',
+			(string) ( $refresh['message'] ?? 'Markdown file has validation errors on disk.' ),
+			array(
+				'status'    => 422,
+				'gutendocs' => array(
+					'key'         => $key,
+					'exists'      => true,
+					'diagnostics' => $refresh['diagnostics'] ?? array(),
+				),
+			)
+		);
+	}
+
+	if ( 'ok' !== $status ) {
 		return new WP_Error(
 			'gutendocs_reload_failed',
-			(string) ( $reply['message'] ?? 'Could not reload document from disk.' ),
-			array( 'status' => 409 )
+			(string) ( $refresh['message'] ?? 'Could not reload document from disk.' ),
+			array( 'status' => in_array( $status, array( 'settling', 'timeout' ), true ) ? 503 : 500 )
 		);
 	}
 
-	$doc          = $reply['document'];
-	$metadata     = isset( $doc['metadata'] ) && is_array( $doc['metadata'] ) ? $doc['metadata'] : array();
-	$post_title   = isset( $metadata['title'] ) ? (string) $metadata['title'] : $post->post_title;
-	$post_content = isset( $doc['postContent'] ) ? (string) $doc['postContent'] : '';
-	$post_status  = isset( $metadata['status'] ) && 'draft' === $metadata['status'] ? 'draft' : 'publish';
-	$menu_order   = isset( $metadata['order'] ) ? (int) $metadata['order'] : 0;
-	$current_hash = (string) ( $reply['currentHash'] ?? '' );
-
-	$GLOBALS['gutendocs_importing'] = true;
-	kses_remove_filters();
-	try {
-		$updated = wp_update_post(
-			wp_slash(
-				array(
-					'ID'           => $post_id,
-					'post_title'   => $post_title,
-					'post_content' => $post_content,
-					'post_status'  => $post_status,
-					'menu_order'   => $menu_order,
-				)
-			),
-			true
-		);
-		if ( is_wp_error( $updated ) ) {
-			return $updated;
-		}
-		update_post_meta( $post_id, '_gutendocs_base_hash', $current_hash );
-		update_post_meta( $post_id, '_gutendocs_metadata', wp_json_encode( $metadata ) );
-
-		$confirmed_post = array(
-			'key'          => $key,
-			'baseHash'     => $current_hash,
-			'post_title'   => $post_title,
-			'post_name'    => $post->post_name,
-			'post_content' => $post_content,
-			'post_status'  => $post_status,
-			'menu_order'   => $menu_order,
-			'post_parent'  => (int) $post->post_parent,
-			'metadata'     => $metadata,
-		);
-		$projection = null;
-		if ( function_exists( 'gutendocs_apply_document_metadata_projection' ) ) {
-			$projection = gutendocs_apply_document_metadata_projection( $post_id, $doc, $confirmed_post );
-		} else {
-			update_post_meta( $post_id, '_gutendocs_last_confirmed', wp_json_encode( $confirmed_post ) );
-		}
-	} finally {
-		kses_init_filters();
-		$GLOBALS['gutendocs_importing'] = false;
+	$fresh_post = get_post( $post_id );
+	if ( ! $fresh_post instanceof WP_Post ) {
+		return new WP_Error( 'gutendocs_not_found', 'Document not found after reload.', array( 'status' => 404 ) );
 	}
+
+	$projection  = is_array( $refresh['projection'] ?? null ) ? $refresh['projection'] : null;
+	$thumb_dirty = ! empty( $refresh['thumbnail_digest_changed'] );
+	$refreshed   = gutendocs_prepare_refreshed_record_fields( $post_id, $key, $projection, $thumb_dirty );
 
 	$response_data = array(
-		'ok'             => true,
-		'key'            => $key,
-		'baseHash'       => $current_hash,
-		'title'          => $post_title,
-		'content'        => $post_content,
-		'status'         => $post_status,
-		'menu_order'     => $menu_order,
-		'featured_media' => (int) get_post_thumbnail_id( $post_id ),
+		'ok'               => true,
+		'key'              => $key,
+		'folder'           => $refreshed['folder'],
+		'stem'             => $refreshed['stem'],
+		'route'            => $refreshed['route'],
+		'baseHash'         => (string) ( $refresh['baseHash'] ?? get_post_meta( $post_id, '_gutendocs_base_hash', true ) ),
+		'sourceGeneration' => (string) ( $refresh['sourceGeneration'] ?? get_post_meta( $post_id, '_gutendocs_source_generation', true ) ),
+		'projectionHash'   => (string) ( $refresh['projectionHash'] ?? get_post_meta( $post_id, '_gutendocs_projection_hash', true ) ),
+		'revision'         => (int) ( $refresh['revision'] ?? get_post_meta( $post_id, '_gutendocs_revision', true ) ),
+		'title'            => $refreshed['title'],
+		'content'          => $refreshed['content'],
+		'slug'             => $refreshed['slug'],
+		'status'           => $refreshed['status_post'],
+		'menu_order'       => $refreshed['menu_order'],
+		'parent'           => $refreshed['parent'],
+		'featured_media'   => $refreshed['featured_media'],
+		'record'           => $refreshed['record'],
+		'mediaRecord'      => $refreshed['mediaRecord'],
 	);
-	if ( is_array( $projection ) && isset( $projection['snapshot'] ) && function_exists( 'gutendocs_encode_nested_map_for_json' ) ) {
-		$snap                           = $projection['snapshot'];
-		$list_paths                     = gutendocs_override_list_paths();
-		$response_data['overrides']     = gutendocs_encode_nested_map_for_json( $snap['overrides'], $list_paths );
-		$response_data['inherited']     = gutendocs_encode_nested_map_for_json( $snap['inherited'], $list_paths );
-		$response_data['effective']     = gutendocs_encode_nested_map_for_json( $snap['effective'], $list_paths );
-		$response_data['provenance']    = gutendocs_encode_flat_map_for_json( $snap['provenance'] );
-		$response_data['featuredImage'] = $snap['featuredImage'];
+
+	if ( isset( $refreshed['overrides'] ) ) {
+		$response_data['overrides']     = $refreshed['overrides'];
+		$response_data['inherited']     = $refreshed['inherited'];
+		$response_data['effective']     = $refreshed['effective'];
+		$response_data['provenance']    = $refreshed['provenance'];
+		$response_data['featuredImage'] = $refreshed['featuredImage'];
+		$response_data['aliases']       = $refreshed['aliases'];
 	}
 
-	return new WP_REST_Response( $response_data, 200 );
+	$resp = new WP_REST_Response( $response_data, 200 );
+	$resp->header( 'Cache-Control', 'no-store' );
+	return $resp;
 }

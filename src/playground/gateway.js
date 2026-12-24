@@ -403,10 +403,31 @@ export async function startEditGateway({
 
     for (const [name, value] of Object.entries(req.headers)) {
       const lower = name.toLowerCase();
-      // Strip all client-supplied internal bridge headers (only allow validated editor base-hash header)
+      // Strip all client-supplied internal bridge headers (only allow strictly validated version/sync headers)
       if (lower.startsWith('x-gutendocs-')) {
-        if (lower === 'x-gutendocs-base-hash' && typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value.trim())) {
+        if (
+          (lower === 'x-gutendocs-base-hash' ||
+            lower === 'x-gutendocs-overwrite-hash' ||
+            lower === 'x-gutendocs-projection-hash') &&
+          typeof value === 'string' &&
+          /^[a-f0-9]{64}$/i.test(value.trim())
+        ) {
           forwardHeaders[lower] = value.trim().toLowerCase();
+        } else if (
+          (lower === 'x-gutendocs-source-generation' || lower === 'x-gutendocs-overwrite-generation') &&
+          typeof value === 'string' &&
+          /^g[1-9][0-9]{0,15}$/.test(value.trim())
+        ) {
+          forwardHeaders[lower] = value.trim();
+        } else if (
+          lower === 'x-gutendocs-key' &&
+          typeof value === 'string' &&
+          value.trim().length > 0 &&
+          value.trim().length <= 512 &&
+          /^[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9/_-]*$/.test(value.trim()) &&
+          !value.includes('..')
+        ) {
+          forwardHeaders[lower] = value.trim();
         }
         continue;
       }
@@ -608,6 +629,50 @@ export async function startEditGateway({
           'Cache-Control': 'no-store',
         });
         res.end(JSON.stringify({ error: 'Internal bridge route is not publicly accessible.' }));
+        return;
+      }
+
+      // 6b. Lightweight authenticated change-detection hint so idle browser polling never blocks
+      //     single-threaded PHP-WASM. Returns only { changed, status } (no document content or secrets);
+      //     every actual read/refresh/mutation still goes through WordPress with REST nonce & capability checks.
+      if (req.method === 'GET' && pathname === '/_gutendocs/poll') {
+        const key = (urlObj.searchParams.get('key') || '').trim();
+        const baseHash = (urlObj.searchParams.get('baseHash') || '').trim().toLowerCase();
+        const sourceGeneration = (urlObj.searchParams.get('sourceGeneration') || '').trim();
+        const projectionHash = (urlObj.searchParams.get('projectionHash') || '').trim().toLowerCase();
+
+        if (
+          !key ||
+          key.length > 512 ||
+          !/^[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9/_-]*$/.test(key) ||
+          key.includes('..')
+        ) {
+          res.writeHead(400, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          res.end(JSON.stringify({ error: 'Invalid document key.' }));
+          return;
+        }
+
+        const checkRes = await session.store.check({
+          key,
+          baseHash: /^[a-f0-9]{64}$/.test(baseHash) ? baseHash : null,
+          sourceGeneration: /^g[1-9][0-9]{0,15}$/.test(sourceGeneration) ? sourceGeneration : null,
+          projectionHash: /^[a-f0-9]{64}$/.test(projectionHash) ? projectionHash : null,
+          includeDocument: false,
+        });
+
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(
+          JSON.stringify({
+            changed: checkRes.status !== 'ok',
+            status: checkRes.status,
+          }),
+        );
         return;
       }
 

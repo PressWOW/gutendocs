@@ -14,10 +14,12 @@ import path from 'node:path';
 
 export const IPC_PROTOCOL_VERSION = 1;
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
-const ALLOWED_OPERATIONS = new Set(['ping', 'check', 'impact', 'save', 'delete', 'result', 'media']);
+const ALLOWED_OPERATIONS = new Set(['ping', 'check', 'reconcile', 'impact', 'save', 'delete', 'result', 'media']);
+const MUTATION_CACHE_OPS = new Set(['ping', 'impact', 'save', 'delete', 'media']);
 const MAX_JSON_BYTES = 4 * 1024 * 1024; // 4 MiB for text/doc requests
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024; // 20 MiB for base64 media staging
 const MAX_OUTCOME_CACHE = 2000;
+const MAX_READ_OUTCOME_CACHE = 16;
 
 function writeAtomicJson(targetPath, payload) {
   const dir = path.dirname(targetPath);
@@ -49,7 +51,8 @@ export class FileIpcServer {
     this.handler = handler;
     this.pollIntervalMs = pollIntervalMs;
 
-    this.outcomes = new Map(); // requestId -> reply object
+    this.outcomes = new Map(); // requestId -> reply object (mutations & lightweight ops)
+    this.readOutcomes = new Map(); // requestId -> bounded tiny cache for reconcile/document reads
     this.inFlight = new Set(); // active request filenames
     this.inFlightByRequestId = new Map(); // requestId -> Promise
     this.activePromises = new Set();
@@ -216,7 +219,7 @@ export class FileIpcServer {
       if (pending) {
         await pending.catch(() => undefined);
       }
-      const cached = this.outcomes.get(targetId);
+      const cached = this.outcomes.get(targetId) ?? this.readOutcomes.get(targetId);
       if (cached) {
         this._publishReply(replyId, {
           ...cached,
@@ -237,8 +240,9 @@ export class FileIpcServer {
     }
 
     // Replay cached outcome for duplicate requestId (idempotent retry)
-    if (this.outcomes.has(replyId)) {
-      this._publishReply(replyId, this.outcomes.get(replyId));
+    const existingOutcome = this.outcomes.get(replyId) ?? this.readOutcomes.get(replyId);
+    if (existingOutcome) {
+      this._publishReply(replyId, existingOutcome);
       return;
     }
 
@@ -246,8 +250,9 @@ export class FileIpcServer {
     const existingInFlight = this.inFlightByRequestId.get(replyId);
     if (existingInFlight) {
       await existingInFlight.catch(() => undefined);
-      if (this.outcomes.has(replyId)) {
-        this._publishReply(replyId, this.outcomes.get(replyId));
+      const completedOutcome = this.outcomes.get(replyId) ?? this.readOutcomes.get(replyId);
+      if (completedOutcome) {
+        this._publishReply(replyId, completedOutcome);
         return;
       }
     }
@@ -279,12 +284,22 @@ export class FileIpcServer {
         ...result,
       };
 
-      // Cache outcomes by requestId (bounded FIFO) so retries and result queries stay exact without unbounded memory growth
-      this.outcomes.set(replyId, reply);
-      while (this.outcomes.size > MAX_OUTCOME_CACHE) {
-        const oldestKey = this.outcomes.keys().next().value;
-        if (oldestKey === undefined) break;
-        this.outcomes.delete(oldestKey);
+      // Cache mutation outcomes in the 2,000-entry FIFO so retries & result reconciliation stay exact;
+      // route all read operations (check/reconcile) to the tiny bounded cache so polling never evicts mutations.
+      if (MUTATION_CACHE_OPS.has(envelope.operation)) {
+        this.outcomes.set(replyId, reply);
+        while (this.outcomes.size > MAX_OUTCOME_CACHE) {
+          const oldestKey = this.outcomes.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.outcomes.delete(oldestKey);
+        }
+      } else {
+        this.readOutcomes.set(replyId, reply);
+        while (this.readOutcomes.size > MAX_READ_OUTCOME_CACHE) {
+          const oldestKey = this.readOutcomes.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.readOutcomes.delete(oldestKey);
+        }
       }
     } finally {
       this.inFlightByRequestId.delete(replyId);

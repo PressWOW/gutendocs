@@ -191,6 +191,14 @@ test(
       assert.equal(editJson.gutendocs.inherited.seo.image, 'assets/guide-social.png');
       assert.equal(editJson.gutendocs.provenance['seo.image'], 'contentTypes');
       let currentHash = editJson.gutendocs.baseHash;
+      const guideGen = editJson.gutendocs.sourceGeneration;
+      const guideVersionHeaders = (hash) => ({
+        ...authHeaders,
+        'Content-Type': 'application/json',
+        'X-Gutendocs-Key': 'guides/install',
+        'X-Gutendocs-Source-Generation': guideGen,
+        'X-Gutendocs-Base-Hash': hash,
+      });
 
       // d) strict _gutendocs_overrides REST schema rejects invalid payloads with HTTP 400
       for (const badMeta of [
@@ -201,11 +209,7 @@ test(
       ]) {
         const res = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
           method: 'POST',
-          headers: {
-            ...authHeaders,
-            'Content-Type': 'application/json',
-            'X-Gutendocs-Base-Hash': currentHash,
-          },
+          headers: guideVersionHeaders(currentHash),
           body: JSON.stringify({ meta: { _gutendocs_overrides: badMeta } }),
         });
         assert.equal(res.status, 400, `Expected 400 for _gutendocs_overrides=${JSON.stringify(badMeta)}`);
@@ -237,11 +241,7 @@ test(
 
       const comboRes = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
         method: 'POST',
-        headers: {
-          ...authHeaders,
-          'Content-Type': 'application/json',
-          'X-Gutendocs-Base-Hash': currentHash,
-        },
+        headers: guideVersionHeaders(currentHash),
         body: JSON.stringify({
           title: 'Install Guide',
           content: '<!-- wp:paragraph -->\n<p>Updated atomically.</p>\n<!-- /wp:paragraph -->',
@@ -282,11 +282,7 @@ test(
       // f) Clearing featured_media: 0 removes featuredImage WITHOUT deleting hero.png on disk
       const clearRes = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
         method: 'POST',
-        headers: {
-          ...authHeaders,
-          'Content-Type': 'application/json',
-          'X-Gutendocs-Base-Hash': currentHash,
-        },
+        headers: guideVersionHeaders(currentHash),
         body: JSON.stringify({ featured_media: 0 }),
       });
       assert.equal(clearRes.status, 200);
@@ -297,11 +293,7 @@ test(
       // g) Individual override reset + full reset (opaque sibling kept vs empty seo pruned)
       const partialResetRes = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
         method: 'POST',
-        headers: {
-          ...authHeaders,
-          'Content-Type': 'application/json',
-          'X-Gutendocs-Base-Hash': currentHash,
-        },
+        headers: guideVersionHeaders(currentHash),
         body: JSON.stringify({
           meta: { _gutendocs_overrides: { seo: { description: 'Quick CLI setup.' } } },
         }),
@@ -315,11 +307,7 @@ test(
 
       const fullResetGuideRes = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
         method: 'POST',
-        headers: {
-          ...authHeaders,
-          'Content-Type': 'application/json',
-          'X-Gutendocs-Base-Hash': currentHash,
-        },
+        headers: guideVersionHeaders(currentHash),
         body: JSON.stringify({ meta: { _gutendocs_overrides: {} } }),
       });
       assert.equal(fullResetGuideRes.status, 200);
@@ -337,6 +325,8 @@ test(
         headers: {
           ...authHeaders,
           'Content-Type': 'application/json',
+          'X-Gutendocs-Key': seoOnlyBefore.gutendocs.key,
+          'X-Gutendocs-Source-Generation': seoOnlyBefore.gutendocs.sourceGeneration,
           'X-Gutendocs-Base-Hash': seoOnlyBefore.gutendocs.baseHash,
         },
         body: JSON.stringify({ meta: { _gutendocs_overrides: {} } }),
@@ -395,11 +385,7 @@ test(
 
       const conflictRes = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
         method: 'POST',
-        headers: {
-          ...authHeaders,
-          'Content-Type': 'application/json',
-          'X-Gutendocs-Base-Hash': currentHash,
-        },
+        headers: guideVersionHeaders(currentHash),
         body: JSON.stringify({ title: 'Stale Overwrite Attempt' }),
       });
       assert.equal(conflictRes.status, 409);
@@ -423,11 +409,7 @@ test(
       // j1) Failed write (Node 422 on invalid override image) rolls back title, overrides, and featured_media
       const fail422Res = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
         method: 'POST',
-        headers: {
-          ...authHeaders,
-          'Content-Type': 'application/json',
-          'X-Gutendocs-Base-Hash': currentHash,
-        },
+        headers: guideVersionHeaders(currentHash),
         body: JSON.stringify({
           title: 'Must Rollback 422',
           featured_media: 0,
@@ -451,11 +433,7 @@ test(
       // j2) Partial REST failure before rest_after_insert (invalid featured_media: 999999) rolls back SQLite cleanly
       const fail400Res = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
         method: 'POST',
-        headers: {
-          ...authHeaders,
-          'Content-Type': 'application/json',
-          'X-Gutendocs-Base-Hash': currentHash,
-        },
+        headers: guideVersionHeaders(currentHash),
         body: JSON.stringify({
           title: 'Must Rollback 400',
           featured_media: 999999,
@@ -484,11 +462,7 @@ test(
       ]) {
         const res = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
           method: 'POST',
-          headers: {
-            ...authHeaders,
-            'Content-Type': 'application/json',
-            'X-Gutendocs-Base-Hash': currentHash,
-          },
+          headers: guideVersionHeaders(currentHash),
           body: JSON.stringify({ meta: { _gutendocs_overrides: badMeta } }),
         });
         if (res.status !== 400) {
@@ -546,6 +520,8 @@ test(
           Origin: origin,
           'Content-Type': 'application/json',
           'X-WP-Nonce': nonce,
+          'X-Gutendocs-Key': 'pages/index',
+          'X-Gutendocs-Source-Generation': status.sourceGeneration,
           'X-Gutendocs-Base-Hash': status.currentHash,
         },
         body: JSON.stringify({

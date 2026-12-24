@@ -26,6 +26,13 @@ export {
 } from './ids.js';
 export { FileIpcServer, IPC_PROTOCOL_VERSION } from './ipc.js';
 export {
+  checkContainedRegularFile,
+  computeProjectionHash,
+  projectEditDocumentMedia,
+  readSettledFile,
+  stripEditorMediaProjection,
+} from './live-documents.js';
+export {
   discoverBlocks,
   discoverPlugins,
   discoverThemes,

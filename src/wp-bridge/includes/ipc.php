@@ -107,7 +107,7 @@ function gutendocs_ipc_request(
 				'message'   => 'Received malformed JSON in IPC reply.',
 			);
 		}
-		usleep( 15000 ); // 15 ms bounded poll
+		usleep( 5000 ); // 5 ms bounded poll
 	}
 
 	// Timeout is indeterminate: attempt one bounded outcome reconciliation via `result` operation.

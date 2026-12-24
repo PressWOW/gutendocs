@@ -56,18 +56,17 @@ Agents copy structure well. On a starter project, point yours at `docs/pages/ind
 
 ## Handing a page between a writer, an agent, and a developer
 
-Writers and agents edit the same Markdown files, so only one should work on a page at a time. `gutendocs edit` picks up new Markdown files on startup, not while it's running, and newly added `.md` files appear only after restarting `gutendocs edit`. This order avoids stale copies and missed files:
+Writers and agents edit the same Markdown files, so only one should work on a page at a time. Gutendocs is turn-based and does not merge simultaneous edits. You do not need to restart `gutendocs edit` after an agent finishes editing or adds a valid new file: opening a page loads the latest valid file, an open page with no unsaved edits refreshes on its own, and admin lists show a notice with a refresh link when new files are available. This order avoids conflicts:
 
 :::steps
 1. The writer runs `gutendocs edit` and edits the page in Gutenberg. The editor address carries a single-use launch token, so there's no login screen. Reopening a used link shows "Launch token has already been used"; the writer runs `gutendocs edit` again for a fresh link.
-2. The writer clicks Save. Gutendocs writes the change back to the Markdown file in place. Frontmatter and blocks the writer didn't touch stay unchanged.
-3. The writer stops `gutendocs edit` with `Ctrl+C`. Only then does the coding agent edit the file.
-4. The coding agent makes a targeted Markdown edit and stops.
-5. The developer reads each new or changed Markdown file, runs `gutendocs check` and then `gutendocs build`, and previews the result with `gutendocs preview` at the address printed in the terminal. For a draft build, the developer uses `gutendocs preview --host 127.0.0.1` to keep the preview on that machine only.
-6. The developer reopens `gutendocs edit` and confirms the updated page loads cleanly in Gutenberg before the next round of edits.
+2. The writer clicks Save and waits for the save to finish. Gutendocs writes the change back to the Markdown file in place. Frontmatter and blocks the writer didn't touch stay unchanged.
+3. The coding agent makes a targeted Markdown edit, finishes saving the file, and stops editing that file.
+4. The developer reads each new or changed Markdown file, runs `gutendocs check` and then `gutendocs build`, and previews the result with `gutendocs preview` at the address printed in the terminal. For a draft build, the developer uses `gutendocs preview --host 127.0.0.1` to keep the preview on that machine only.
+5. The writer opens the changed page in Gutenberg, or waits for an open clean page to show the updated file, before typing again. Restarting `gutendocs edit` is not required.
 :::
 
-If a file changes on disk while it's open in Gutenberg, the editor detects the change within about 3 seconds. It blocks a save from the stale editor copy with HTTP 409 instead of overwriting the file, and offers "Reload from disk" or "Overwrite disk with my edits". Choose "Reload from disk" to keep the version on disk, which is the normal case after an agent edit. Choose overwrite only when you mean to discard the change on disk.
+A clean page updates by itself, so a conflict warning appears only when the writer has unsaved edits in Gutenberg. Neither choice in that warning is a default: preserve any edits you want to keep separately before choosing. **Reload from disk** discards the writer's unsaved editor edits to load the file on disk; **Overwrite file on disk** discards the file change on disk to write the editor version (and stops if another external edit arrived first). If you need both versions, copy the unsaved edits first, choose **Reload from disk**, and reapply them. See [Authoring](../authoring/index.md#when-the-markdown-file-changes-on-disk) for invalid, moved, and deleted file behavior.
 
 ## Updating an existing skill without losing customizations
 
