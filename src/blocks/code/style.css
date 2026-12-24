@@ -113,7 +113,7 @@
   max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
-  background: transparent;
+  background: var(--wp--preset--color--surface, #f7f8fa);
   font-family: var(--gd-code-mono);
   font-size: 0.875rem;
   line-height: 1.6;

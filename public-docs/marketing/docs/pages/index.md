@@ -24,7 +24,7 @@ A developer or coding agent changes one line in the same file to `Create an empt
 
 The [Getting started tutorial](https://docs.gutendocs.com/getting-started/) gives the full steps for this change.
 
-![Diagram with three boxes: a writer in the Gutenberg editor on the left, the shared Markdown file in the middle, and a developer or AI agent in a text editor on the right. Both sides edit the same file.](workflow.svg)
+![Diagram with three stacked boxes: a writer in the Gutenberg editor at the top, the shared Markdown file in the middle, and a developer or AI agent in a text editor at the bottom. Both sides edit the same file.](workflow.svg)
 
 ## See it in use
 
@@ -34,4 +34,12 @@ See [what changed in Gutendocs](https://docs.gutendocs.com/changelog/).
 
 ## Source-available
 
-Gutendocs is source-available, not OSI-approved open source. Use is free for some teams and commercial for others, subject to the license terms. The [Licensing](licensing.md) page states who can use Gutendocs for free, who needs a commercial license, and when each release converts to Apache-2.0.
+Gutendocs is source-available, not OSI-approved open source.
+
+Production use is free if you are an individual using Gutendocs for personal or non-commercial projects, a registered non-profit organization, or a commercial organization that, together with its affiliates under common control, has less than EUR 1,000,000 in annual revenue and fewer than 10 employees.
+
+Free use does not include offering Gutendocs to third parties as a hosted or managed documentation service competing with EVERYWOW AG products or services. This exclusion applies in all cases.
+
+All other production use requires a commercial license. Each release converts to Apache-2.0 three years after its release date.
+
+The [Licensing](licensing.md) page has the full terms, including the separate GPL-2.0-or-later license for `src/wp-bridge/`.

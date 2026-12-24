@@ -18,7 +18,13 @@ import {
   startPlaygroundSession,
 } from '../playground/index.js';
 import { AssetPipeline, stripWordPressCoreNoise } from './assets.js';
-import { emitClientScript, resolveSearchResultUrl } from './client.js';
+import {
+  attachPlainCodeCopyScript,
+  emitClientScript,
+  emitCodeViewScript,
+  hasOptedInPlainCodeBlock,
+  resolveSearchResultUrl,
+} from './client.js';
 import {
   getResolvedMetadata,
   planDiscovery,
@@ -468,6 +474,23 @@ export async function runBuild({
       return clientScriptRelPath;
     }
 
+    const customCodeViewPath = bundledBlocksDir
+      ? path.join(bundledBlocksDir, 'code', 'view.js')
+      : null;
+    const codeViewScriptPath =
+      customCodeViewPath && existsSync(customCodeViewPath)
+        ? customCodeViewPath
+        : blockRegistry.blocks.get('gutendocs/code')?.files?.viewScript;
+    let codeViewScriptRelPath = null;
+    function ensureCodeViewScript() {
+      if (!codeViewScriptRelPath) {
+        const emitted = emitCodeViewScript(stagingDir, codeViewScriptPath);
+        codeViewScriptRelPath = emitted.relPath;
+        assetPipeline.registerEmittedAsset(codeViewScriptRelPath);
+      }
+      return codeViewScriptRelPath;
+    }
+
     const searchSlotMarkup = renderSearchSlotHtml();
     const allRenderedAnchors = new Map();
     const finalPages = [];
@@ -534,6 +557,12 @@ export async function runBuild({
           `\n<script defer src="${escapeAttr(scriptHref)}" data-gutendocs-root="${escapeAttr(rootRel)}"></script>\n`,
         );
       }
+
+      // Attach progressive plain core/code copy script once on plain-code-only pages
+      attachPlainCodeCopyScript(ast, {
+        outputRelPath,
+        ensureScript: ensureCodeViewScript,
+      });
 
       allRenderedAnchors.set(doc.key, collectRenderedAnchors(ast));
 
@@ -696,12 +725,15 @@ export {
   applySlotsAndPagefind,
   AssetPipeline,
   atomicSwapWithManifest,
+  attachPlainCodeCopyScript,
   BuildError,
   buildNavigation,
   buildPagefindIndex,
   createStagingDirectory,
   emitClientScript,
+  emitCodeViewScript,
   extractTocAndStampHeadings,
+  hasOptedInPlainCodeBlock,
   isGeneratedRedirectStub,
   planDiscovery,
   renderPrevNextHtml,

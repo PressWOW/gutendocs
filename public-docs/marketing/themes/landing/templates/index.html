@@ -1,0 +1,28 @@
+<!-- wp:template-part {"slug":"header","tagName":"header","className":"gd-landing-header"} /-->
+
+<!-- wp:group {"tagName":"main","anchor":"gd-main-content","className":"gd-landing-main","layout":{"type":"default"}} -->
+<main id="gd-main-content" class="wp-block-group gd-landing-main">
+<!-- wp:heading {"level":1,"className":"gd-landing-title"} -->
+<h1 class="wp-block-heading gd-landing-title">Gutendocs</h1>
+<!-- /wp:heading -->
+<!-- wp:query {"queryId":1,"query":{"perPage":20,"pages":0,"offset":0,"postType":"page","order":"asc","orderBy":"menu_order","inherit":true},"className":"gd-landing-query"} -->
+<div class="wp-block-query gd-landing-query">
+<!-- wp:post-template {"className":"gd-landing-list"} -->
+<!-- wp:group {"tagName":"article","className":"gd-landing-item","layout":{"type":"default"}} -->
+<article class="wp-block-group gd-landing-item">
+<!-- wp:post-title {"isLink":true,"level":2,"className":"gd-landing-item-title"} /-->
+<!-- wp:post-excerpt {"moreText":"","excerptLength":32,"className":"gd-landing-item-excerpt"} /-->
+</article>
+<!-- /wp:group -->
+<!-- /wp:post-template -->
+<!-- wp:query-no-results -->
+<!-- wp:paragraph {"className":"gd-landing-empty"} -->
+<p class="gd-landing-empty">No pages published yet.</p>
+<!-- /wp:paragraph -->
+<!-- /wp:query-no-results -->
+</div>
+<!-- /wp:query -->
+</main>
+<!-- /wp:group -->
+
+<!-- wp:template-part {"slug":"footer","tagName":"footer","className":"gd-landing-footer"} /-->

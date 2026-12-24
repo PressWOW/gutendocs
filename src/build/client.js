@@ -1,6 +1,21 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import {
+  appendHtmlFragment,
+  escapeAttr,
+  findElements,
+  getAttr,
+  getTextContent,
+  hasAttr,
+  hasClass,
+  relativeFileHref,
+} from './html-utils.js';
+
+const DEFAULT_CODE_VIEW_SCRIPT_PATH = path.resolve(
+  import.meta.dirname,
+  '../blocks/code/view.js',
+);
 
 /**
  * Pure helper (mirrors the browser client logic) resolving a Pagefind result URL
@@ -163,28 +178,277 @@ export function buildClientScriptSource() {
     return Boolean(dialog && (dialog.open || (typeof dialog.hasAttribute === 'function' && dialog.hasAttribute('open'))));
   }
 
-  // Mobile sidebar drawer toggle
+  // Mobile sidebar drawer progressive enhancement (< 60rem native <dialog>)
   var sidebarToggle = document.querySelector('[data-gutendocs-toggle="sidebar"]');
   var sidebarEl = document.getElementById('gd-sidebar');
-  if (sidebarToggle && sidebarEl) {
-    function setSidebarOpen(open) {
-      sidebarEl.setAttribute('data-open', open ? 'true' : 'false');
-      sidebarToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  var desktopMql =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 60rem)')
+      : null;
+  var sidebarDialog = null;
+  var sidebarCloseBtn = null;
+  var sidebarOriginalParent = null;
+  var sidebarWrapped = false;
+  var sidebarOpenedModally = false;
+  var sidebarRestoreOnClose = true;
+
+  function isDesktopViewport() {
+    return Boolean(desktopMql && desktopMql.matches);
+  }
+
+  function isSidebarEmpty() {
+    if (!sidebarEl) return true;
+    var slotEl =
+      typeof sidebarEl.querySelector === 'function'
+        ? sidebarEl.querySelector('[data-gutendocs="sidebar"]')
+        : null;
+    if (!slotEl) return false;
+    if (typeof slotEl.hasAttribute === 'function' && slotEl.hasAttribute('hidden')) {
+      return true;
     }
+    if (slotEl.children && slotEl.children.length > 0) return false;
+    return !String(slotEl.textContent || '').trim();
+  }
+
+  function isSidebarDialogOpen() {
+    return Boolean(
+      sidebarDialog &&
+        (sidebarDialog.open ||
+          (typeof sidebarDialog.hasAttribute === 'function' && sidebarDialog.hasAttribute('open'))),
+    );
+  }
+
+  function isSidebarDrawerOpen() {
+    if (sidebarDialog && sidebarWrapped && isSidebarDialogOpen()) {
+      return true;
+    }
+    return Boolean(sidebarEl && sidebarEl.getAttribute('data-open') === 'true');
+  }
+
+  function syncSidebarClosedState() {
+    if (sidebarEl) {
+      sidebarEl.setAttribute('data-open', 'false');
+    }
+    if (sidebarToggle) {
+      sidebarToggle.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function closeSidebarDrawer(options) {
+    var shouldRestore = !options || options.restoreFocus !== false;
+    if (!isSidebarDrawerOpen()) {
+      syncSidebarClosedState();
+      return;
+    }
+    var wasModal = sidebarOpenedModally;
+    sidebarOpenedModally = false;
+    syncSidebarClosedState();
+    if (sidebarDialog && wasModal && typeof sidebarDialog.close === 'function') {
+      sidebarRestoreOnClose = shouldRestore;
+      sidebarDialog.close();
+    } else {
+      if (sidebarDialog && typeof sidebarDialog.removeAttribute === 'function') {
+        sidebarDialog.removeAttribute('open');
+      }
+      if (
+        shouldRestore &&
+        !isDesktopViewport() &&
+        sidebarToggle &&
+        sidebarToggle.isConnected !== false &&
+        typeof sidebarToggle.focus === 'function'
+      ) {
+        sidebarToggle.focus();
+      }
+    }
+  }
+
+  if (sidebarToggle && sidebarEl) {
+    function wrapSidebar() {
+      if (sidebarWrapped || isSidebarEmpty()) return;
+      if (!sidebarDialog) {
+        sidebarDialog = document.createElement('dialog');
+        sidebarDialog.id = 'gd-sidebar-dialog';
+        sidebarDialog.setAttribute('id', 'gd-sidebar-dialog');
+        sidebarDialog.className = 'gd-sidebar-dialog';
+        sidebarDialog.setAttribute('class', 'gd-sidebar-dialog');
+        sidebarDialog.setAttribute('aria-label', 'Documentation navigation');
+
+        var headerRow = document.createElement('div');
+        headerRow.className = 'gd-sidebar-dialog-header';
+        headerRow.setAttribute('class', 'gd-sidebar-dialog-header');
+
+        var titleEl = document.createElement('span');
+        titleEl.className = 'gd-sidebar-dialog-title';
+        titleEl.setAttribute('class', 'gd-sidebar-dialog-title');
+        titleEl.textContent = 'Navigation';
+        headerRow.appendChild(titleEl);
+
+        sidebarCloseBtn = document.createElement('button');
+        sidebarCloseBtn.type = 'button';
+        sidebarCloseBtn.setAttribute('type', 'button');
+        sidebarCloseBtn.className = 'gd-sidebar-close';
+        sidebarCloseBtn.setAttribute('class', 'gd-sidebar-close');
+        sidebarCloseBtn.setAttribute('aria-label', 'Close navigation');
+        sidebarCloseBtn.textContent = 'Close';
+        headerRow.appendChild(sidebarCloseBtn);
+
+        sidebarDialog.appendChild(headerRow);
+
+        sidebarCloseBtn.addEventListener('click', function () {
+          closeSidebarDrawer({ restoreFocus: true });
+        });
+
+        sidebarDialog.addEventListener('close', function () {
+          if (isSidebarDialogOpen()) return;
+          var shouldRestore = sidebarRestoreOnClose;
+          sidebarRestoreOnClose = true;
+          sidebarOpenedModally = false;
+          syncSidebarClosedState();
+          if (
+            shouldRestore &&
+            !isDesktopViewport() &&
+            sidebarToggle &&
+            sidebarToggle.isConnected !== false &&
+            typeof sidebarToggle.focus === 'function'
+          ) {
+            sidebarToggle.focus();
+          }
+        });
+
+        sidebarDialog.addEventListener('cancel', function (event) {
+          event.preventDefault();
+          closeSidebarDrawer({ restoreFocus: true });
+        });
+
+        sidebarDialog.addEventListener('click', function (event) {
+          if (event.target !== sidebarDialog || typeof sidebarDialog.getBoundingClientRect !== 'function') {
+            return;
+          }
+          var rect = sidebarDialog.getBoundingClientRect();
+          var isOutside =
+            event.clientX < rect.left ||
+            event.clientX >= rect.right ||
+            event.clientY < rect.top ||
+            event.clientY >= rect.bottom;
+          if (isOutside) {
+            closeSidebarDrawer({ restoreFocus: true });
+          }
+        });
+      }
+
+      var parent = sidebarEl.parentNode;
+      if (parent && parent !== sidebarDialog) {
+        sidebarOriginalParent = parent;
+        if (typeof parent.insertBefore === 'function') {
+          parent.insertBefore(sidebarDialog, sidebarEl);
+        } else if (typeof parent.appendChild === 'function') {
+          parent.appendChild(sidebarDialog);
+        }
+      }
+      sidebarDialog.appendChild(sidebarEl);
+      sidebarWrapped = true;
+    }
+
+    function unwrapSidebar() {
+      if (!sidebarWrapped || !sidebarDialog) return;
+      var parent = sidebarDialog.parentNode;
+      if (parent && typeof parent.insertBefore === 'function') {
+        parent.insertBefore(sidebarEl, sidebarDialog);
+        if (typeof parent.removeChild === 'function') {
+          parent.removeChild(sidebarDialog);
+        }
+      } else if (sidebarOriginalParent && typeof sidebarOriginalParent.appendChild === 'function') {
+        sidebarOriginalParent.appendChild(sidebarEl);
+      }
+      sidebarWrapped = false;
+    }
+
+    function openSidebarDrawer() {
+      if (isDesktopViewport() || isSidebarEmpty() || isSidebarDrawerOpen()) return;
+      if (!sidebarWrapped) {
+        wrapSidebar();
+      }
+      sidebarEl.setAttribute('data-open', 'true');
+      sidebarToggle.setAttribute('aria-expanded', 'true');
+      sidebarRestoreOnClose = true;
+      if (sidebarDialog) {
+        if (typeof sidebarDialog.showModal === 'function') {
+          sidebarOpenedModally = true;
+          sidebarDialog.showModal();
+        } else {
+          sidebarOpenedModally = false;
+          sidebarDialog.setAttribute('open', '');
+        }
+      }
+      if (sidebarCloseBtn && typeof sidebarCloseBtn.focus === 'function') {
+        sidebarCloseBtn.focus();
+      }
+    }
+
+    function syncSidebarViewport() {
+      if (isDesktopViewport()) {
+        if (isSidebarDrawerOpen()) {
+          closeSidebarDrawer({ restoreFocus: false });
+        } else {
+          syncSidebarClosedState();
+        }
+        unwrapSidebar();
+      } else {
+        wrapSidebar();
+      }
+    }
+
     sidebarToggle.addEventListener('click', function () {
-      var isOpen = sidebarEl.getAttribute('data-open') === 'true';
-      setSidebarOpen(!isOpen);
+      if (isSidebarDrawerOpen()) {
+        closeSidebarDrawer({ restoreFocus: true });
+      } else {
+        openSidebarDrawer();
+      }
     });
+
+    sidebarEl.addEventListener('click', function (event) {
+      if (!isSidebarDrawerOpen()) return;
+      var target = event.target;
+      var link = null;
+      if (target && typeof target.closest === 'function') {
+        link = target.closest('a[href]');
+      } else {
+        var cursor = target;
+        while (cursor && cursor !== sidebarEl) {
+          if (
+            String(cursor.tagName || '').toUpperCase() === 'A' &&
+            (cursor.href || (typeof cursor.hasAttribute === 'function' && cursor.hasAttribute('href')))
+          ) {
+            link = cursor;
+            break;
+          }
+          cursor = cursor.parentNode;
+        }
+      }
+      if (link && isNodeInside(sidebarEl, link)) {
+        closeSidebarDrawer({ restoreFocus: false });
+      }
+    });
+
     document.addEventListener('keydown', function (event) {
       if (
         event.key === 'Escape' &&
-        sidebarEl.getAttribute('data-open') === 'true' &&
+        isSidebarDrawerOpen() &&
         !(dialog && isDialogOpen())
       ) {
-        setSidebarOpen(false);
-        sidebarToggle.focus();
+        event.preventDefault();
+        closeSidebarDrawer({ restoreFocus: true });
       }
     });
+
+    syncSidebarViewport();
+    if (desktopMql) {
+      if (typeof desktopMql.addEventListener === 'function') {
+        desktopMql.addEventListener('change', syncSidebarViewport);
+      } else if (typeof desktopMql.addListener === 'function') {
+        desktopMql.addListener(syncSidebarViewport);
+      }
+    }
   }
 
   // On-demand Pagefind search modal
@@ -287,11 +551,15 @@ export function buildClientScriptSource() {
 
   function openSearch() {
     if (isDialogOpen()) return;
+    if (isSidebarDrawerOpen()) {
+      closeSidebarDrawer({ restoreFocus: false });
+    }
     var active = document.activeElement;
     lastFocused =
       active &&
       active !== document.body &&
       active !== document.documentElement &&
+      !(sidebarDialog && isNodeInside(sidebarDialog, active)) &&
       typeof active.focus === 'function'
         ? active
         : trigger;
@@ -498,4 +766,105 @@ export function emitClientScript(stagingDir) {
   mkdirSync(path.dirname(absPath), { recursive: true });
   writeFileSync(absPath, buffer);
   return { relPath, size: buffer.length };
+}
+
+/**
+ * Detect whether a parsed HTML document contains at least one opted-in plain `core/code`
+ * block (`.gd-prose pre.wp-block-code` outside `[data-gd-code]`) with a direct non-empty `<code>` child.
+ *
+ * @param {any} document parse5 Document
+ * @returns {boolean}
+ */
+export function hasOptedInPlainCodeBlock(document) {
+  const candidates = findElements(
+    document,
+    (node) => node.tagName === 'pre' && hasClass(node, 'wp-block-code'),
+  );
+  for (const pre of candidates) {
+    let inProse = false;
+    let inEnhancedCode = false;
+    let cursor = pre.parentNode;
+    while (cursor) {
+      if (hasAttr(cursor, 'data-gd-code')) {
+        inEnhancedCode = true;
+        break;
+      }
+      if (hasClass(cursor, 'gd-prose')) {
+        inProse = true;
+      }
+      cursor = cursor.parentNode;
+    }
+    if (!inProse || inEnhancedCode) continue;
+
+    const directCode = (pre.childNodes ?? []).find((child) => child.tagName === 'code');
+    if (directCode && getTextContent(directCode).trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Emit the content-addressed `src/blocks/code/view.js` asset into staging `assets/`
+ * using the exact same `assets/view-<sha256[0..12]>.js` path as `AssetPipeline.collectStaticAsset()`.
+ *
+ * @param {string} stagingDir
+ * @param {string} [viewScriptPath]
+ * @returns {{ relPath: string, size: number }}
+ */
+export function emitCodeViewScript(stagingDir, viewScriptPath = DEFAULT_CODE_VIEW_SCRIPT_PATH) {
+  const buffer = readFileSync(viewScriptPath);
+  const hash = createHash('sha256').update(buffer).digest('hex').slice(0, 12);
+  const relPath = `assets/view-${hash}.js`;
+  const absPath = path.join(stagingDir, ...relPath.split('/'));
+  if (!existsSync(absPath)) {
+    mkdirSync(path.dirname(absPath), { recursive: true });
+    writeFileSync(absPath, buffer);
+  }
+  return { relPath, size: buffer.length };
+}
+
+/**
+ * Attach `src/blocks/code/view.js` once on pages that contain an opted-in plain `core/code`
+ * block and do not already load the code block view script.
+ *
+ * @param {any} document parse5 Document
+ * @param {{
+ *   outputRelPath: string,
+ *   ensureScript: () => string,
+ * }} options
+ * @returns {boolean} true if a `<script defer>` tag was appended
+ */
+export function attachPlainCodeCopyScript(document, { outputRelPath, ensureScript }) {
+  if (!hasOptedInPlainCodeBlock(document)) {
+    return false;
+  }
+
+  const existingScripts = findElements(document, (node) => node.tagName === 'script');
+  for (const scriptEl of existingScripts) {
+    if (getAttr(scriptEl, 'id') === 'gutendocs-code-view-script-js') {
+      return false;
+    }
+  }
+
+  const scriptRel = ensureScript();
+  const scriptHref = relativeFileHref(outputRelPath, scriptRel);
+  const scriptBase = path.posix.basename(scriptRel);
+
+  for (const scriptEl of existingScripts) {
+    const rawSrc = (getAttr(scriptEl, 'src') ?? '').split(/[?#]/)[0].trim();
+    if (!rawSrc) continue;
+    if (rawSrc === scriptHref || rawSrc === scriptBase || rawSrc.endsWith(`/${scriptBase}`)) {
+      return false;
+    }
+  }
+
+  const htmlEl = document.childNodes?.find((n) => n.tagName === 'html') ?? null;
+  const bodyEl = htmlEl?.childNodes?.find((n) => n.tagName === 'body') ?? null;
+  const targetContainer = bodyEl ?? htmlEl ?? document;
+  appendHtmlFragment(
+    targetContainer,
+    `\n<script defer src="${escapeAttr(scriptHref)}"></script>\n`,
+  );
+  return true;
 }

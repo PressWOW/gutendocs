@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import * as parse5 from 'parse5';
-import { findElements, getAttr, hasAttr } from '../../src/build/html-utils.js';
+import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
 import { runCli } from '../../src/cli/index.js';
 import { BUILD_MANIFEST_RELATIVE_PATH, verifyBuildManifest } from '../../src/deploy/index.js';
 import {
@@ -23,10 +23,11 @@ import {
   sha256File,
   SITES,
   startStaticServer,
+  textContent,
 } from './helpers.js';
 
 test(
-  'marketing: live gutendocs build verifies routes, single H1, nav/ToC/prev-next, SVG asset, Pagefind search, and bin/deploy smoke checks',
+  'marketing: live gutendocs build verifies landing theme, routes, single H1, SVG asset, Pagefind search, and bin/deploy smoke checks',
   { timeout: 180_000 },
   async () => {
     const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-marketing-e2e-'));
@@ -47,7 +48,7 @@ test(
 
       const distDir = path.join(marketingProject, 'dist');
       const { emittedFiles } = assertCleanBuiltHtmlAndLinks(distDir, 'marketing', {
-        requireSearchDialog: true,
+        requireSearchDialog: false,
       });
 
       // Expected routes
@@ -141,35 +142,85 @@ test(
       assert.ok(workflowImg, 'marketing home emits workflow-*.svg image');
       assert.equal(hasAttr(workflowImg, 'srcset'), false, 'SVG must not emit raster srcset');
 
-      // Sidebar, ToC, and prev/next navigation
-      const sidebar = findElements(homeAst, (n) => getAttr(n, 'data-gutendocs') === 'sidebar')[0];
-      assert.ok(sidebar && !hasAttr(sidebar, 'hidden'), 'marketing sidebar populated');
-      const sidebarHrefs = findElements(sidebar, (n) => n.tagName === 'a').map((a) => getAttr(a, 'href'));
-      assert.ok(sidebarHrefs.includes('./'), 'sidebar includes home link');
-      assert.ok(sidebarHrefs.includes('licensing/'), 'sidebar includes licensing link');
-      assert.ok(
-        findElements(sidebar, (n) => n.tagName === 'a' && getAttr(n, 'aria-current') === 'page').length === 1,
-        'active page marked in sidebar',
+      // Docs chrome is absent on both marketing pages (no sidebar, ToC, prev-next, search, toggle, or client script)
+      assert.equal(
+        emittedFiles.some((file) => /(?:^|\/)gutendocs-client-[^/]+\.js$/.test(file)),
+        false,
+        'marketing landing theme must not emit gutendocs-client-*.js',
       );
+      for (const [label, ast, expectedLicensingHref, expectedBrandHref] of [
+        ['marketing /', homeAst, 'licensing/', './'],
+        ['marketing /licensing/', licensingAst, './', '../'],
+      ]) {
+        for (const slot of ['sidebar', 'toc', 'prev-next', 'search']) {
+          assert.equal(
+            findElements(ast, (n) => getAttr(n, 'data-gutendocs') === slot).length,
+            0,
+            `${label}: docs slot [data-gutendocs="${slot}"] must be absent`,
+          );
+        }
+        assert.equal(
+          findElements(ast, (n) => getAttr(n, 'data-gutendocs-toggle') === 'sidebar').length,
+          0,
+          `${label}: docs sidebar toggle must be absent`,
+        );
+        assert.equal(
+          findElements(
+            ast,
+            (n) =>
+              n.tagName === 'script' &&
+              /(?:^|\/)gutendocs-client-[^/]+\.js$/.test(getAttr(n, 'src') || ''),
+          ).length,
+          0,
+          `${label}: gutendocs-client-*.js script tag must be absent`,
+        );
 
-      const toc = findElements(homeAst, (n) => getAttr(n, 'data-gutendocs') === 'toc')[0];
-      assert.ok(toc && !hasAttr(toc, 'hidden'), 'marketing home ToC populated');
-      assert.ok(findElements(toc, (n) => n.tagName === 'a').length >= 3, 'marketing ToC has heading links');
+        // Landing chrome: primary navigation, brand home link, skip link, and Pagefind body article
+        const primaryNav = findElements(
+          ast,
+          (n) => n.tagName === 'nav' && getAttr(n, 'aria-label') === 'Primary',
+        )[0];
+        assert.ok(primaryNav, `${label}: missing <nav aria-label="Primary">`);
+        const navLinks = findElements(primaryNav, (n) => n.tagName === 'a').map((a) => ({
+          text: textContent(a).trim(),
+          href: getAttr(a, 'href'),
+          isCta: hasClass(a, 'gd-landing-cta'),
+        }));
+        assert.deepEqual(navLinks, [
+          { text: 'Docs', href: 'https://docs.gutendocs.com/', isCta: false },
+          { text: 'Licensing', href: expectedLicensingHref, isCta: false },
+          { text: 'GitHub', href: 'https://github.com/PressWOW/gutendocs', isCta: false },
+          { text: 'Get started', href: 'https://docs.gutendocs.com/getting-started/', isCta: true },
+        ]);
 
-      const homePrevNext = findElements(homeAst, (n) => getAttr(n, 'data-gutendocs') === 'prev-next')[0];
-      assert.ok(
-        findElements(homePrevNext, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'next').some(
-          (a) => getAttr(a, 'href') === 'licensing/',
-        ),
-        'marketing home links next -> licensing/',
-      );
-      const licPrevNext = findElements(licensingAst, (n) => getAttr(n, 'data-gutendocs') === 'prev-next')[0];
-      assert.ok(
-        findElements(licPrevNext, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'prev').some(
-          (a) => getAttr(a, 'href') === '../',
-        ),
-        'marketing licensing links prev -> ../',
-      );
+        const brand = findElements(ast, (n) => hasClass(n, 'gd-landing-brand'))[0];
+        const brandLink = brand ? findElements(brand, (n) => n.tagName === 'a')[0] : null;
+        assert.ok(brandLink, `${label}: missing brand link`);
+        assert.equal(
+          getAttr(brandLink, 'href'),
+          expectedBrandHref,
+          `${label}: brand link must point to "${expectedBrandHref}"`,
+        );
+
+        const skipLinks = findElements(
+          ast,
+          (n) => n.tagName === 'a' && hasClass(n, 'skip-link'),
+        );
+        assert.ok(
+          skipLinks.some((a) => getAttr(a, 'href') === '#gd-main-content'),
+          `${label}: skip link must target #gd-main-content`,
+        );
+
+        const indexedArticles = findElements(
+          ast,
+          (n) => n.tagName === 'article' && hasAttr(n, 'data-pagefind-body'),
+        );
+        assert.equal(
+          indexedArticles.length,
+          1,
+          `${label}: expected <article data-pagefind-body> for Pagefind indexing`,
+        );
+      }
 
       // Real Pagefind search index & hits
       assert.equal(existsSync(path.join(distDir, 'pagefind', 'pagefind.js')), true);

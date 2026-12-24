@@ -12,6 +12,7 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Added
 
+- Readers can link directly to a section and copy complete commands from plain code blocks.
 - Install Gutendocs in one command from the public GitHub repository without keeping a source checkout. `gutendocs --version` prints the installed public commit, and you can upgrade, roll back to a recorded commit, or uninstall and reinstall without changing project files or a customized agent skill.
 - Write in the WordPress block editor or edit the same Markdown files directly. New projects include a [guide for coding agents](../agent-skill/index.md).
 - Use [callouts, tabs, code examples, steps, cards and version badges](../blocks/index.md) in a guide.
@@ -24,6 +25,7 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Fixed
 
+- On phones, wide tables scroll within the page and the navigation drawer has a Close button. Keyboard focus stays visible below the header.
 - Opening a page in Gutenberg loads the latest Markdown file without restarting `gutendocs edit`. Clean open pages refresh automatically after external file edits, unsaved edits trigger a reload-or-overwrite warning, and admin lists show a refresh notice for new files.
 - The editor recognizes the built-in documentation blocks and warns about conflicting edits during network sessions.
 - Custom block output appears on the built page.

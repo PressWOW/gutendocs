@@ -1,0 +1,595 @@
+/*
+Theme Name: Gutendocs Landing
+Theme URI: https://gutendocs.com
+Author: PressWOW
+Author URI: https://gutendocs.com
+Description: Minimal zero-PHP pure-block landing theme for gutendocs.com with clean editorial typography, prominent landing call to action, and zero documentation chrome.
+Requires at least: 6.6
+Tested up to: 6.9
+Requires PHP: 7.4
+Version: 0.1.0
+License: Business Source License 1.1
+License URI: https://github.com/PressWOW/gutendocs/blob/main/LICENSE
+Text Domain: gutendocs-landing
+Tags: full-site-editing, one-column, accessibility-ready
+*/
+
+/* Base & box model (colors and typography inherit from theme.json Global Styles) */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  --gd-offset: var(--wp--custom--header-height);
+  -webkit-text-size-adjust: 100%;
+  scroll-behavior: smooth;
+  scroll-padding-top: calc(var(--gd-offset) + 0.5rem);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.wp-site-blocks {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+
+/* Focus & native WordPress skip link */
+:where(a, button, summary, input, textarea, select, [tabindex]):focus-visible {
+  outline: var(--wp--custom--focus-ring);
+  outline-offset: var(--wp--custom--focus-offset);
+  border-radius: var(--wp--custom--radius--sm);
+}
+
+a.skip-link.screen-reader-text:focus,
+a.skip-link.screen-reader-text:focus-visible {
+  background-color: var(--wp--preset--color--accent);
+  color: var(--wp--preset--color--paper);
+  border-radius: var(--wp--custom--radius--md);
+  font-size: var(--wp--preset--font-size--sm);
+  font-weight: 600;
+  padding: 0.625rem 1rem;
+  top: 0.75rem;
+  left: 0.75rem;
+  box-shadow: 0 4px 16px rgba(18, 22, 31, 0.16);
+}
+
+/* Reset WordPress blockGap on outer shell landmarks */
+.gd-landing-header,
+.gd-landing-header-inner,
+.gd-landing-main,
+.gd-landing-article,
+.gd-landing-footer,
+.gd-landing-footer-inner {
+  margin-block-start: 0;
+}
+
+/* Header */
+.gd-landing-header {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  width: 100%;
+  background-color: var(--wp--preset--color--paper);
+  border-bottom: 1px solid var(--wp--preset--color--border);
+}
+
+.gd-landing-header-inner {
+  max-width: var(--wp--custom--shell-max-width);
+  min-height: var(--wp--custom--header-height);
+  margin-inline: auto;
+  padding: 0.625rem 1rem;
+  gap: 0.625rem 1.25rem;
+}
+
+:where(.gd-landing-brand) {
+  margin: 0;
+  line-height: 1.25;
+  flex-shrink: 0;
+}
+
+:where(.gd-landing-brand a) {
+  color: var(--wp--preset--color--ink);
+  text-decoration: none;
+}
+
+:where(.gd-landing-brand a:hover) {
+  color: var(--wp--preset--color--accent);
+}
+
+.gd-landing-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 1rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.gd-landing-nav a {
+  color: var(--wp--preset--color--muted);
+  font-size: var(--wp--preset--font-size--sm);
+  font-weight: 500;
+  line-height: 1.3;
+  text-decoration: none;
+  padding: 0.375rem 0.25rem;
+  border-radius: var(--wp--custom--radius--sm);
+  transition: color 120ms ease;
+}
+
+.gd-landing-nav a:hover {
+  color: var(--wp--preset--color--ink);
+}
+
+.gd-landing-cta,
+.gd-landing-nav a.gd-landing-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.25rem;
+  padding: 0.5rem 0.9375rem;
+  border: 1px solid var(--wp--preset--color--accent);
+  border-radius: var(--wp--custom--radius--md);
+  background-color: var(--wp--preset--color--accent);
+  color: var(--wp--preset--color--paper);
+  font-size: var(--wp--preset--font-size--sm);
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.gd-landing-cta:hover,
+.gd-landing-nav a.gd-landing-cta:hover {
+  background-color: var(--wp--preset--color--accent-strong);
+  border-color: var(--wp--preset--color--accent-strong);
+  color: var(--wp--preset--color--paper);
+}
+
+/* Main reading container */
+.gd-landing-main {
+  flex: 1 0 auto;
+  width: 100%;
+  max-width: var(--wp--custom--content-measure);
+  margin-inline: auto;
+  padding: 2.25rem 1rem 4rem;
+}
+
+.gd-landing-main[id],
+.gd-landing-prose :is(h1, h2, h3, h4, h5, h6)[id] {
+  scroll-margin-top: 0.5rem;
+}
+
+.gd-landing-article {
+  min-width: 0;
+  max-width: 100%;
+}
+
+:where(.gd-landing-title) {
+  margin: 0 0 1.25rem;
+  overflow-wrap: break-word;
+}
+
+/* Landing page hero opening */
+.gd-landing-home {
+  padding-top: clamp(2.5rem, 4vw + 1.25rem, 4.5rem);
+}
+
+.gd-landing-home .wp-block-post-title.gd-landing-title {
+  font-size: clamp(2rem, 1.45rem + 2.2vw, 2.875rem);
+  line-height: 1.12;
+  letter-spacing: -0.035em;
+  max-width: 20ch;
+  margin-bottom: 1.375rem;
+}
+
+.gd-landing-home .gd-landing-prose p:first-of-type {
+  font-size: clamp(1.0625rem, 1rem + 0.35vw, 1.25rem);
+  line-height: 1.62;
+  color: var(--wp--preset--color--muted);
+  margin-block: 0 1.5rem;
+}
+
+.gd-landing-home .gd-landing-prose blockquote p:first-of-type,
+.gd-landing-home .gd-landing-prose .wp-block-gutendocs-callout p:first-of-type {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  margin-block: 0 1.125rem;
+}
+
+.gd-landing-home .gd-landing-prose p:nth-of-type(2) {
+  margin-block: 0 3rem;
+}
+
+.gd-landing-home .gd-landing-prose p:nth-of-type(2) a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  background-color: var(--wp--preset--color--accent);
+  color: var(--wp--preset--color--paper);
+  padding: 0.6875rem 1.25rem;
+  border-radius: var(--wp--custom--radius--md);
+  text-decoration: none;
+  font-weight: 600;
+  line-height: 1.2;
+  transition: background-color 120ms ease;
+}
+
+.gd-landing-home .gd-landing-prose p:nth-of-type(2) a:hover {
+  background-color: var(--wp--preset--color--accent-strong);
+  color: var(--wp--preset--color--paper);
+}
+
+.gd-landing-home .gd-landing-prose blockquote p:nth-of-type(2),
+.gd-landing-home .gd-landing-prose .wp-block-gutendocs-callout p:nth-of-type(2) {
+  margin-block: 0 1.125rem;
+}
+
+.gd-landing-home .gd-landing-prose blockquote p:nth-of-type(2) a,
+.gd-landing-home .gd-landing-prose .wp-block-gutendocs-callout p:nth-of-type(2) a {
+  display: inline;
+  min-height: 0;
+  background-color: transparent;
+  color: var(--wp--preset--color--accent);
+  padding: 0;
+  border-radius: 0;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  font-weight: inherit;
+  line-height: inherit;
+}
+
+.gd-landing-home .gd-landing-prose blockquote p:nth-of-type(2) a:hover,
+.gd-landing-home .gd-landing-prose .wp-block-gutendocs-callout p:nth-of-type(2) a:hover {
+  background-color: transparent;
+  color: var(--wp--preset--color--accent-strong);
+}
+
+/* Zero-specificity prose fallbacks (Global Styles & block settings always win) */
+.gd-landing-prose {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+:where(.gd-landing-prose p) {
+  margin-block: 0 1.125rem;
+}
+
+:where(.gd-landing-prose h2) {
+  margin-block: 2.75rem 0.875rem;
+  padding-top: 1.75rem;
+  border-top: 1px solid var(--wp--preset--color--border);
+}
+
+:where(.gd-landing-prose h3) {
+  margin-block: 1.875rem 0.625rem;
+}
+
+:where(.gd-landing-prose h4) {
+  margin-block: 1.5rem 0.5rem;
+}
+
+:where(.gd-landing-prose a) {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+
+:where(.gd-landing-prose ul, .gd-landing-prose ol) {
+  margin-block: 0 1.25rem;
+  padding-left: 1.5rem;
+}
+
+:where(.gd-landing-prose li) {
+  margin-block: 0.375rem;
+}
+
+:where(.gd-landing-prose code) {
+  font-family: var(--wp--preset--font-family--mono);
+  font-size: 0.875em;
+  background-color: var(--wp--preset--color--surface-subtle);
+  color: var(--wp--preset--color--ink);
+  padding: 0.125em 0.375em;
+  border-radius: var(--wp--custom--radius--sm);
+  overflow-wrap: anywhere;
+}
+
+:where(.gd-landing-prose pre, .wp-block-code, .wp-block-preformatted) {
+  margin-block: 1.25rem 1.5rem;
+  padding: 1rem 1.25rem;
+  background-color: var(--wp--preset--color--surface);
+  border: 1px solid var(--wp--preset--color--border);
+  border-radius: var(--wp--custom--radius--md);
+  font-family: var(--wp--preset--font-family--mono);
+  font-size: var(--wp--preset--font-size--sm);
+  line-height: var(--wp--custom--line-height--code);
+}
+
+.gd-landing-prose pre,
+pre.wp-block-code,
+pre.wp-block-preformatted {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.gd-landing-prose pre code,
+pre.wp-block-code code,
+pre.wp-block-preformatted code {
+  display: block;
+  padding: 0;
+  background-color: transparent;
+  border-radius: 0;
+  font-size: inherit;
+  overflow-wrap: normal;
+  white-space: pre;
+}
+
+:where(.gd-landing-prose blockquote, .wp-block-quote) {
+  margin: 1.5rem 0;
+  padding: 0.25rem 0 0.25rem 1.125rem;
+  border-left: 3px solid var(--wp--preset--color--border-strong);
+  color: var(--wp--preset--color--muted);
+}
+
+:where(.gd-landing-prose blockquote p:last-child, .wp-block-quote p:last-child) {
+  margin-bottom: 0;
+}
+
+:where(.gd-landing-prose figure, .gd-landing-prose img, .gd-landing-prose svg) {
+  max-width: 100%;
+  height: auto;
+}
+
+:where(.gd-landing-prose figure) {
+  margin-inline: 0;
+}
+
+:where(.gd-landing-prose .wp-block-image) {
+  margin-block: 2rem;
+  margin-inline: 0;
+  text-align: center;
+}
+
+:where(.gd-landing-prose .wp-block-image img) {
+  display: block;
+  margin-inline: auto;
+  max-width: 100%;
+  height: auto;
+}
+
+:where(.gd-landing-prose figcaption) {
+  margin-top: 0.5rem;
+}
+
+/* Tables: horizontal scroll + crisp borders beating WP Core 0,1,1 specificity */
+.gd-landing-prose .wp-block-table {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin-block: 1.5rem;
+}
+
+:where(.gd-landing-prose table, .wp-block-table table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--wp--preset--font-size--sm);
+  font-variant-numeric: tabular-nums;
+}
+
+:where(.gd-landing-prose th, .gd-landing-prose td, .wp-block-table th, .wp-block-table td) {
+  padding: 0.625rem 0.875rem;
+  border-bottom: 1px solid var(--wp--preset--color--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+:where(.gd-landing-prose th, .wp-block-table th) {
+  background-color: var(--wp--preset--color--surface);
+  color: var(--wp--preset--color--ink);
+  font-weight: 600;
+}
+
+.gd-landing-prose .wp-block-table thead {
+  border-bottom: 2px solid var(--wp--preset--color--border);
+}
+
+.gd-landing-prose .wp-block-table th,
+.gd-landing-prose .wp-block-table td {
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--wp--preset--color--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.gd-landing-prose .wp-block-table th {
+  background-color: var(--wp--preset--color--surface);
+  color: var(--wp--preset--color--ink);
+  font-weight: 600;
+}
+
+.gd-landing-prose .wp-block-table code {
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+:where(.gd-landing-prose hr, .wp-block-separator) {
+  border: 0;
+  border-top: 1px solid var(--wp--preset--color--border);
+  margin-block: 2rem;
+}
+
+/* Index fallback & 404 */
+.gd-landing-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.gd-landing-item {
+  padding-block: 1.25rem;
+  border-bottom: 1px solid var(--wp--preset--color--border);
+}
+
+.gd-landing-item:first-child {
+  border-top: 1px solid var(--wp--preset--color--border);
+}
+
+.wp-block-post-title.gd-landing-item-title {
+  margin: 0 0 0.375rem;
+  font-size: var(--wp--preset--font-size--xl);
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.wp-block-post-title.gd-landing-item-title a {
+  color: var(--wp--preset--color--ink);
+  text-decoration: none;
+}
+
+.wp-block-post-title.gd-landing-item-title a:hover {
+  color: var(--wp--preset--color--accent);
+}
+
+.gd-landing-item-excerpt {
+  margin: 0;
+  color: var(--wp--preset--color--muted);
+  font-size: var(--wp--preset--font-size--sm);
+}
+
+.gd-landing-not-found {
+  padding-block: 2rem;
+}
+
+:where(.gd-landing-not-found h1) {
+  margin: 0 0 0.75rem;
+}
+
+.gd-landing-not-found p {
+  margin: 0 0 1.25rem;
+  color: var(--wp--preset--color--muted);
+}
+
+/* Footer */
+.gd-landing-footer {
+  width: 100%;
+  border-top: 1px solid var(--wp--preset--color--border);
+  background-color: var(--wp--preset--color--surface);
+}
+
+.gd-landing-footer-inner {
+  max-width: var(--wp--custom--shell-max-width);
+  margin-inline: auto;
+  padding: 1.75rem 1rem;
+  gap: 1rem 2rem;
+  color: var(--wp--preset--color--muted);
+  font-size: var(--wp--preset--font-size--sm);
+}
+
+.gd-landing-footer-note {
+  margin: 0;
+  max-width: 44ch;
+  line-height: 1.55;
+  color: var(--wp--preset--color--muted);
+}
+
+.gd-landing-footer-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+}
+
+.gd-landing-footer-nav a {
+  color: var(--wp--preset--color--muted);
+  text-decoration: none;
+  font-weight: 500;
+  transition: color 120ms ease;
+}
+
+.gd-landing-footer-nav a:hover {
+  color: var(--wp--preset--color--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+/* Responsive refinements */
+@media (max-width: 25rem) {
+  .gd-landing-header-inner {
+    gap: 0.5rem 0.75rem;
+  }
+
+  .gd-landing-nav {
+    gap: 0.375rem 0.75rem;
+  }
+
+  .gd-landing-nav a.gd-landing-cta {
+    padding: 0.4375rem 0.75rem;
+  }
+}
+
+@media (max-width: 48rem) {
+  .gd-landing-prose .wp-block-table table,
+  .gd-landing-prose .wp-block-table table.has-fixed-layout {
+    table-layout: auto;
+    width: max-content;
+    min-width: 100%;
+    max-width: none;
+  }
+
+  .gd-landing-prose .wp-block-table th,
+  .gd-landing-prose .wp-block-table td {
+    max-width: min(20rem, 72vw);
+    padding: 0.5rem 0.75rem;
+    white-space: normal;
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+}
+
+@media (max-height: 30rem) {
+  html {
+    --gd-offset: 0px;
+  }
+
+  .gd-landing-header {
+    position: static;
+  }
+}
+
+@media (min-width: 48rem) {
+  .gd-landing-header-inner,
+  .gd-landing-footer-inner {
+    padding-inline: 1.5rem;
+  }
+
+  .gd-landing-main {
+    padding-inline: 1.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

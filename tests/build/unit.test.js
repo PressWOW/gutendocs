@@ -23,11 +23,14 @@ import { DocumentStore, fallbackContentAdapter, sha256Hex } from '../../src/play
 import {
   AssetPipeline,
   atomicSwapWithManifest,
+  attachPlainCodeCopyScript,
   BuildError,
   buildNavigation,
   buildPagefindIndex,
   createStagingDirectory,
+  emitCodeViewScript,
   extractTocAndStampHeadings,
+  hasOptedInPlainCodeBlock,
   renderPrevNextHtml,
   renderSearchSlotHtml,
   renderSidebarHtml,
@@ -252,6 +255,100 @@ test('ToC preserves unique heading IDs, deduplicates collisions, and omits empty
   assert.deepEqual([...slotInfo.omitted].sort(), ['prev-next', 'toc']);
   const tocSlot = findElements(noHeadingsAst, (n) => getAttr(n, 'data-gutendocs') === 'toc')[0];
   assert.equal(hasAttr(tocSlot, 'hidden'), true);
+});
+
+test('extractTocAndStampHeadings appends opt-in heading anchors safely and skips non-opted-in themes', () => {
+  const html = renderThemeTemplate('page', {
+    siteTitle: 'Docs',
+    title: 'Anchor Test',
+    contentHtml: [
+      '<h2>Quick start</h2>',
+      '<h2 id="explicit-id">See <a href="/guide/">the guide</a> &amp; tips</h2>',
+      '<h3 id="already-anchored">Pre-anchored<a class="gd-heading-anchor" href="#already-anchored" aria-label="Link to Pre-anchored" data-pagefind-ignore=""><span aria-hidden="true">#</span></a></h3>',
+      '<a href="/linked-card/"><h4>Linked heading</h4></a>',
+    ].join('\n'),
+  });
+
+  const ast = parse5.parse(html);
+  const { entries } = extractTocAndStampHeadings(ast);
+
+  // Stable IDs and clean heading text (without trailing #) are preserved
+  assert.deepEqual(
+    entries.map((e) => ({ level: e.level, id: e.id })),
+    [
+      { level: 2, id: 'quick-start' },
+      { level: 2, id: 'explicit-id' },
+      { level: 3, id: 'already-anchored' },
+      { level: 4, id: 'linked-heading' },
+    ],
+  );
+  assert.equal(entries[0].text, 'Quick start');
+  assert.equal(entries[1].text, 'See the guide & tips');
+  assert.equal(entries[2].text, 'Pre-anchored', 'pre-anchored heading text must ignore .gd-heading-anchor subtrees');
+
+  // 1. Plain h2 receives trailing empty .gd-heading-anchor (# rendered via CSS ::after) with aria-label & data-pagefind-ignore
+  const quickStartHeading = findElements(ast, (n) => getAttr(n, 'id') === 'quick-start')[0];
+  const quickAnchors = findElements(
+    quickStartHeading,
+    (n) => n.tagName === 'a' && (getAttr(n, 'class') ?? '').includes('gd-heading-anchor'),
+  );
+  assert.equal(quickAnchors.length, 1);
+  assert.equal(getAttr(quickAnchors[0], 'href'), '#quick-start');
+  assert.equal(getAttr(quickAnchors[0], 'aria-label'), 'Link to Quick start');
+  assert.equal(hasAttr(quickAnchors[0], 'data-pagefind-ignore'), true);
+  assert.equal(
+    (quickAnchors[0].childNodes ?? []).length,
+    0,
+    'heading anchor must contain no text nodes so copy-paste and heading textContent stay clean',
+  );
+
+  // 2. Heading containing an existing inline <a> keeps that <a> unwrapped and appends anchor after it
+  const linkedContentHeading = findElements(ast, (n) => getAttr(n, 'id') === 'explicit-id')[0];
+  const linksInHeading = findElements(linkedContentHeading, (n) => n.tagName === 'a');
+  assert.equal(linksInHeading.length, 2, 'must keep original inline link and append separate anchor');
+  assert.equal(getAttr(linksInHeading[0], 'href'), '/guide/');
+  assert.equal(getAttr(linksInHeading[1], 'href'), '#explicit-id');
+  assert.equal(getAttr(linksInHeading[1], 'aria-label'), 'Link to See the guide & tips');
+  assert.equal(
+    findElements(linksInHeading[0], (n) => n.tagName === 'a' && n !== linksInHeading[0]).length,
+    0,
+    'must never nest anchors inside existing inline links',
+  );
+
+  // 3. Heading that already contains .gd-heading-anchor is not duplicated
+  const preAnchoredHeading = findElements(ast, (n) => getAttr(n, 'id') === 'already-anchored')[0];
+  assert.equal(
+    findElements(preAnchoredHeading, (n) => (getAttr(n, 'class') ?? '').includes('gd-heading-anchor')).length,
+    1,
+    'must not duplicate an existing .gd-heading-anchor',
+  );
+
+  // 4. Heading nested inside an <a> receives an id but zero .gd-heading-anchor
+  const insideLinkHeading = findElements(ast, (n) => getAttr(n, 'id') === 'linked-heading')[0];
+  assert.equal(
+    findElements(insideLinkHeading, (n) => (getAttr(n, 'class') ?? '').includes('gd-heading-anchor')).length,
+    0,
+    'must skip heading nested inside an <a>',
+  );
+
+  // 5. Custom theme without gd-heading-anchors gets IDs and ToC, but ZERO .gd-heading-anchor links
+  const customAst = parse5.parse(
+    renderCustomThemePage({
+      title: 'Custom Theme',
+      contentHtml: '<div class="gd-prose"><h2>Overview</h2><h3>Details</h3></div>',
+      includeSlots: ['toc'],
+    }),
+  );
+  const customToc = extractTocAndStampHeadings(customAst);
+  assert.deepEqual(
+    customToc.entries.map((e) => e.id),
+    ['overview', 'details'],
+  );
+  assert.equal(
+    findElements(customAst, (n) => (getAttr(n, 'class') ?? '').includes('gd-heading-anchor')).length,
+    0,
+    'custom themes without gd-heading-anchors must not be mutated with anchor links',
+  );
 });
 
 test('custom theme omitting outer <article> with nested card/callout/header/footer picks <main> for data-pagefind-body and preserves in-article landmarks', () => {
@@ -1146,8 +1243,38 @@ test('client search script runtime blocks DOM-XSS/javascript: URLs, supports key
           return ev;
         },
         appendChild(child) {
-          if (child && typeof child === 'object') child.parentNode = this;
+          if (child && typeof child === 'object') {
+            if (child.parentNode && Array.isArray(child.parentNode.children)) {
+              const oldIdx = child.parentNode.children.indexOf(child);
+              if (oldIdx !== -1) child.parentNode.children.splice(oldIdx, 1);
+            }
+            child.parentNode = this;
+          }
           this.children.push(child);
+          return child;
+        },
+        insertBefore(newChild, refChild) {
+          if (newChild && typeof newChild === 'object') {
+            if (newChild.parentNode && Array.isArray(newChild.parentNode.children)) {
+              const oldIdx = newChild.parentNode.children.indexOf(newChild);
+              if (oldIdx !== -1) newChild.parentNode.children.splice(oldIdx, 1);
+            }
+            newChild.parentNode = this;
+          }
+          const idx = refChild ? this.children.indexOf(refChild) : -1;
+          if (idx === -1) {
+            this.children.push(newChild);
+          } else {
+            this.children.splice(idx, 0, newChild);
+          }
+          return newChild;
+        },
+        removeChild(child) {
+          const idx = this.children.indexOf(child);
+          if (idx !== -1) {
+            this.children.splice(idx, 1);
+            if (child && typeof child === 'object') child.parentNode = null;
+          }
           return child;
         },
         contains(node) {
@@ -1409,18 +1536,25 @@ test('client search script runtime blocks DOM-XSS/javascript: URLs, supports key
   assert.equal(h.dialogEl.open, false);
   assert.equal(h.mockDoc.activeElement, h.triggerEl, 'Close button must restore focus to opener');
 
-  // 7. Escape closes only search modal when mobile sidebar is also open; next Escape closes sidebar
+  // 7. Cmd/Ctrl+K closes mobile sidebar drawer cleanly before opening search; Escape closes open sidebar directly
   h.sidebarToggleEl.dispatch('click');
   assert.equal(h.sidebarEl.getAttribute('data-open'), 'true');
+  assert.equal(h.sidebarToggleEl.getAttribute('aria-expanded'), 'true');
   h.prevFocusedBtn.focus();
   h.mockDoc.dispatch('keydown', { ctrlKey: true, key: 'k' });
+  assert.equal(h.sidebarEl.getAttribute('data-open'), 'false', 'Cmd/Ctrl+K must close mobile sidebar before opening search');
+  assert.equal(h.sidebarToggleEl.getAttribute('aria-expanded'), 'false');
   assert.equal(h.dialogEl.open, true);
   h.mockDoc.dispatch('keydown', { key: 'Escape' });
   assert.equal(h.dialogEl.open, false);
   assert.equal(h.mockDoc.activeElement, h.prevFocusedBtn);
-  assert.equal(h.sidebarEl.getAttribute('data-open'), 'true', 'Escape while search is open must leave sidebar open');
+
+  // Re-open sidebar drawer and dismiss via Escape -> focus returns to toggle
+  h.sidebarToggleEl.dispatch('click');
+  assert.equal(h.sidebarEl.getAttribute('data-open'), 'true');
   h.mockDoc.dispatch('keydown', { key: 'Escape' });
   assert.equal(h.sidebarEl.getAttribute('data-open'), 'false');
+  assert.equal(h.sidebarToggleEl.getAttribute('aria-expanded'), 'false');
   assert.equal(h.mockDoc.activeElement, h.sidebarToggleEl);
 
   // 8. If prior opener was detached while search was open, closing falls back to trigger
@@ -1440,6 +1574,331 @@ test('client search script runtime blocks DOM-XSS/javascript: URLs, supports key
   fb.closeBtnEl.dispatch('click');
   assert.equal(fb.dialogEl.hasAttribute('open'), false);
   assert.equal(fb.mockDoc.activeElement, fb.prevFocusedBtn);
+});
+
+test('client script progressively enhances mobile sidebar into dismissible <dialog> below 60rem, unwraps cleanly on desktop, and respects empty slots', () => {
+  function runSidebarHarness({
+    supportsShowModal = true,
+    initialDesktop = false,
+    emptySidebarSlot = false,
+    whitespaceOnlySidebarSlot = false,
+    includeSearch = false,
+  } = {}) {
+    function createEl(tag, attrs = {}) {
+      const listeners = new Map();
+      const el = {
+        tagName: tag.toUpperCase(),
+        attrs: { ...attrs },
+        children: [],
+        parentNode: null,
+        isConnected: true,
+        id: attrs.id || '',
+        className: attrs.class || '',
+        href: attrs.href || '',
+        open: false,
+        focusCount: 0,
+        _textContent: '',
+        get textContent() {
+          if (this._textContent) return this._textContent;
+          return this.children.map((c) => c.textContent || '').join('');
+        },
+        set textContent(v) {
+          this._textContent = String(v);
+          this.children = [];
+        },
+        getAttribute(k) {
+          return this.attrs[k] ?? null;
+        },
+        setAttribute(k, v) {
+          this.attrs[k] = String(v);
+          if (k === 'id') this.id = String(v);
+          if (k === 'class') this.className = String(v);
+        },
+        removeAttribute(k) {
+          delete this.attrs[k];
+        },
+        hasAttribute(k) {
+          return Object.prototype.hasOwnProperty.call(this.attrs, k);
+        },
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        dispatch(type, event = {}) {
+          let defaultPrevented = false;
+          const ev = {
+            target: this,
+            preventDefault() {
+              defaultPrevented = true;
+            },
+            get defaultPrevented() {
+              return defaultPrevented;
+            },
+            ...event,
+          };
+          for (const fn of listeners.get(type) ?? []) fn(ev);
+          return ev;
+        },
+        appendChild(child) {
+          if (child && typeof child === 'object') {
+            if (child.parentNode && Array.isArray(child.parentNode.children)) {
+              const oldIdx = child.parentNode.children.indexOf(child);
+              if (oldIdx !== -1) child.parentNode.children.splice(oldIdx, 1);
+            }
+            child.parentNode = this;
+          }
+          this.children.push(child);
+          return child;
+        },
+        insertBefore(newChild, refChild) {
+          if (newChild && typeof newChild === 'object') {
+            if (newChild.parentNode && Array.isArray(newChild.parentNode.children)) {
+              const oldIdx = newChild.parentNode.children.indexOf(newChild);
+              if (oldIdx !== -1) newChild.parentNode.children.splice(oldIdx, 1);
+            }
+            newChild.parentNode = this;
+          }
+          const idx = refChild ? this.children.indexOf(refChild) : -1;
+          if (idx === -1) {
+            this.children.push(newChild);
+          } else {
+            this.children.splice(idx, 0, newChild);
+          }
+          return newChild;
+        },
+        removeChild(child) {
+          const idx = this.children.indexOf(child);
+          if (idx !== -1) {
+            this.children.splice(idx, 1);
+            if (child && typeof child === 'object') child.parentNode = null;
+          }
+          return child;
+        },
+        contains(node) {
+          let cursor = node;
+          while (cursor) {
+            if (cursor === this) return true;
+            cursor = cursor.parentNode;
+          }
+          return false;
+        },
+        focus() {
+          this.focusCount += 1;
+          mockDoc.activeElement = this;
+        },
+        getBoundingClientRect() {
+          return { left: 0, right: 320, top: 0, bottom: 844 };
+        },
+        querySelector(sel) {
+          const queue = [...this.children];
+          while (queue.length > 0) {
+            const node = queue.shift();
+            if (!node || typeof node !== 'object') continue;
+            if (sel === '[data-gutendocs="sidebar"]' && node.getAttribute('data-gutendocs') === 'sidebar') return node;
+            if (sel === '.gd-sidebar-close' && String(node.className).split(/\s+/).includes('gd-sidebar-close')) return node;
+            if (Array.isArray(node.children)) queue.push(...node.children);
+          }
+          return null;
+        },
+      };
+      if (supportsShowModal && tag === 'dialog') {
+        el.showModal = function showModal() {
+          this.open = true;
+          this.setAttribute('open', '');
+        };
+        el.close = function close() {
+          this.open = false;
+          this.removeAttribute('open');
+          this.dispatch('close');
+        };
+      }
+      return el;
+    }
+
+    const slotWrapper = createEl('div', { class: 'gd-sidebar-slot' });
+    const sidebarEl = createEl('aside', { id: 'gd-sidebar', class: 'gd-sidebar' });
+    const sidebarNav = createEl('nav', {
+      class: 'gd-sidebar-nav',
+      'data-gutendocs': 'sidebar',
+      ...(emptySidebarSlot ? { hidden: '' } : {}),
+    });
+    const navLink = createEl('a', { href: '/guide/' });
+    if (whitespaceOnlySidebarSlot) {
+      sidebarNav.childNodes = [{ nodeName: '#text', textContent: '\n  \n' }];
+      sidebarNav._textContent = '\n  \n';
+    } else if (!emptySidebarSlot) {
+      navLink.textContent = 'Guide';
+      sidebarNav.appendChild(navLink);
+    }
+    sidebarEl.appendChild(sidebarNav);
+    slotWrapper.appendChild(sidebarEl);
+
+    const toggleBtn = createEl('button', {
+      type: 'button',
+      class: 'gd-sidebar-toggle',
+      'aria-controls': 'gd-sidebar',
+      'aria-expanded': 'false',
+      'data-gutendocs-toggle': 'sidebar',
+    });
+
+    const mqlListeners = [];
+    const mql = {
+      matches: initialDesktop,
+      media: '(min-width: 60rem)',
+      addEventListener(type, fn) {
+        if (type === 'change') mqlListeners.push(fn);
+      },
+      setMatches(next) {
+        this.matches = next;
+        for (const fn of mqlListeners) fn({ matches: next, media: this.media });
+      },
+    };
+
+    const docListeners = new Map();
+    const mockDoc = {
+      body: createEl('body'),
+      documentElement: createEl('html'),
+      currentScript: { getAttribute: (k) => (k === 'data-gutendocs-root' ? './' : null) },
+      activeElement: null,
+      querySelector(sel) {
+        if (sel === '[data-gutendocs-toggle="sidebar"]') return toggleBtn;
+        if (includeSearch && sel === '[data-gutendocs-search-trigger]') return createEl('button');
+        if (includeSearch && sel === '[data-gutendocs-search-modal]') return createEl('dialog');
+        return null;
+      },
+      getElementById(id) {
+        if (id === 'gd-sidebar') return sidebarEl;
+        return null;
+      },
+      createElement(tag) {
+        return createEl(tag);
+      },
+      createTextNode(text) {
+        return { nodeName: '#text', textContent: String(text) };
+      },
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      dispatch(type, event = {}) {
+        let defaultPrevented = false;
+        const ev = {
+          preventDefault() {
+            defaultPrevented = true;
+          },
+          get defaultPrevented() {
+            return defaultPrevented;
+          },
+          ...event,
+        };
+        for (const fn of docListeners.get(type) ?? []) fn(ev);
+        return ev;
+      },
+    };
+
+    const context = vm.createContext({
+      URL,
+      navigator: { platform: 'Linux' },
+      window: {
+        location: { href: 'https://example.com/' },
+        matchMedia(query) {
+          assert.equal(query, '(min-width: 60rem)');
+          return mql;
+        },
+      },
+      document: mockDoc,
+    });
+
+    vm.runInContext(buildClientScriptSource(), context);
+
+    return { slotWrapper, sidebarEl, sidebarNav, navLink, toggleBtn, mql, mockDoc };
+  }
+
+  // 1. Mobile (< 60rem) with NO search slot still wraps #gd-sidebar into native <dialog>
+  const m = runSidebarHarness({ supportsShowModal: true, initialDesktop: false, includeSearch: false });
+  const sidebarDialog = m.slotWrapper.children[0];
+  assert.equal(sidebarDialog.tagName, 'DIALOG');
+  assert.equal(sidebarDialog.id, 'gd-sidebar-dialog');
+  assert.equal(sidebarDialog.getAttribute('aria-label'), 'Documentation navigation');
+  assert.equal(m.sidebarEl.parentNode, sidebarDialog, '#gd-sidebar must be wrapped inside #gd-sidebar-dialog below 60rem');
+  const closeBtn = sidebarDialog.querySelector('.gd-sidebar-close');
+  assert.ok(closeBtn, 'visible .gd-sidebar-close button must be rendered inside dialog');
+  assert.equal(closeBtn.getAttribute('aria-label'), 'Close navigation');
+
+  // Open via toggle -> showModal(), aria-expanded="true", data-open="true", focuses Close button
+  m.toggleBtn.dispatch('click');
+  assert.equal(sidebarDialog.open, true);
+  assert.equal(m.toggleBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(m.sidebarEl.getAttribute('data-open'), 'true');
+  assert.equal(m.mockDoc.activeElement, closeBtn);
+
+  // Close via Close button -> restores focus to toggle
+  closeBtn.dispatch('click');
+  assert.equal(sidebarDialog.open, false);
+  assert.equal(m.toggleBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(m.sidebarEl.getAttribute('data-open'), 'false');
+  assert.equal(m.mockDoc.activeElement, m.toggleBtn);
+
+  // Re-open, inside click does NOT close, outside backdrop click closes & restores focus
+  m.toggleBtn.dispatch('click');
+  assert.equal(sidebarDialog.open, true);
+  sidebarDialog.dispatch('click', { target: sidebarDialog, clientX: 120, clientY: 200 });
+  assert.equal(sidebarDialog.open, true, 'click inside drawer rect must not dismiss');
+  sidebarDialog.dispatch('click', { target: sidebarDialog, clientX: 360, clientY: 200 });
+  assert.equal(sidebarDialog.open, false, 'backdrop click outside drawer rect must dismiss');
+  assert.equal(m.mockDoc.activeElement, m.toggleBtn);
+
+  // Re-open, cancel event (Escape) closes & restores focus
+  m.toggleBtn.dispatch('click');
+  sidebarDialog.dispatch('cancel');
+  assert.equal(sidebarDialog.open, false);
+  assert.equal(m.mockDoc.activeElement, m.toggleBtn);
+
+  // Re-open, clicking any <a href> inside #gd-sidebar closes drawer without hijacking focus back to toggle
+  m.toggleBtn.dispatch('click');
+  const toggleFocusBeforeLink = m.toggleBtn.focusCount;
+  m.sidebarEl.dispatch('click', { target: m.navLink });
+  assert.equal(sidebarDialog.open, false);
+  assert.equal(m.sidebarEl.getAttribute('data-open'), 'false');
+  assert.equal(m.toggleBtn.focusCount, toggleFocusBeforeLink, 'nav link click must not move focus back to hidden/header toggle');
+
+  // Re-open, resize to desktop (>= 60rem) -> closes & unwraps cleanly back into .gd-sidebar-slot without focusing toggle
+  m.toggleBtn.dispatch('click');
+  const toggleFocusBeforeResize = m.toggleBtn.focusCount;
+  m.mql.setMatches(true);
+  assert.equal(sidebarDialog.open, false);
+  assert.equal(m.sidebarEl.getAttribute('data-open'), 'false');
+  assert.equal(m.toggleBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(m.sidebarEl.parentNode, m.slotWrapper, '#gd-sidebar must unwrap cleanly back into .gd-sidebar-slot on desktop');
+  assert.equal(m.slotWrapper.children.length, 1);
+  assert.equal(m.toggleBtn.focusCount, toggleFocusBeforeResize, 'desktop resize must not focus hidden toggle');
+
+  // Resize back to mobile re-wraps cleanly
+  m.mql.setMatches(false);
+  assert.equal(m.sidebarEl.parentNode, sidebarDialog);
+
+  // 2. Fallback mode without showModal() opens via open attribute + data-open="true"
+  const fb = runSidebarHarness({ supportsShowModal: false, initialDesktop: false });
+  const fbDialog = fb.slotWrapper.children[0];
+  fb.toggleBtn.dispatch('click');
+  assert.equal(fbDialog.hasAttribute('open'), true);
+  assert.equal(fb.sidebarEl.getAttribute('data-open'), 'true');
+  assert.equal(fb.toggleBtn.getAttribute('aria-expanded'), 'true');
+  fbDialog.querySelector('.gd-sidebar-close').dispatch('click');
+  assert.equal(fbDialog.hasAttribute('open'), false);
+  assert.equal(fb.sidebarEl.getAttribute('data-open'), 'false');
+  assert.equal(fb.mockDoc.activeElement, fb.toggleBtn);
+
+  // 3. Empty/hidden or whitespace-only [data-gutendocs="sidebar"] preserves empty-slot suppression
+  const empty = runSidebarHarness({ supportsShowModal: true, initialDesktop: false, emptySidebarSlot: true });
+  assert.equal(empty.sidebarEl.parentNode, empty.slotWrapper, 'empty sidebar slot must not be wrapped in dialog');
+  empty.toggleBtn.dispatch('click');
+  assert.notEqual(empty.sidebarEl.getAttribute('data-open'), 'true');
+
+  const wsOnly = runSidebarHarness({ supportsShowModal: true, initialDesktop: false, whitespaceOnlySidebarSlot: true });
+  assert.equal(wsOnly.sidebarEl.parentNode, wsOnly.slotWrapper, 'whitespace-only sidebar slot must be treated as empty');
+  wsOnly.toggleBtn.dispatch('click');
+  assert.notEqual(wsOnly.sidebarEl.getAttribute('data-open'), 'true');
 });
 
 test('runBuild atomic swap rollback preserves prior dist/ intact when afterSwapHook throws', async () => {
@@ -1498,6 +1957,138 @@ test('runBuild atomic swap rollback preserves prior dist/ intact when afterSwapH
 
       assert.equal(readFileSync(path.join(distDir, 'index.html'), 'utf8'), priorHome);
       assert.equal(readFileSync(path.join(distDir, 'section', 'index.html'), 'utf8'), priorSection);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+test('plain core/code copy script emits once on plain-code-only pages, deduplicates on mixed pages, and omits on zero-code pages', async () => {
+  await withTempDir(async (dir) => {
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+
+    let emitCount = 0;
+    let cachedRel = null;
+    const ensureScript = () => {
+      if (!cachedRel) {
+        emitCount += 1;
+        cachedRel = emitCodeViewScript(stagingDir).relPath;
+      }
+      return cachedRel;
+    };
+
+    // 1. Page with ZERO code blocks emits zero JS
+    const noCodeAst = parse5.parse('<!doctype html><html><body><div class="gd-prose"><p>Plain text.</p></div></body></html>');
+    assert.equal(hasOptedInPlainCodeBlock(noCodeAst), false);
+    assert.equal(
+      attachPlainCodeCopyScript(noCodeAst, { outputRelPath: 'index.html', ensureScript }),
+      false,
+    );
+    assert.equal(emitCount, 0);
+
+    // 2. Custom theme without .gd-prose or empty code block emits zero JS
+    const customAst = parse5.parse('<!doctype html><html><body><div class="custom"><pre class="wp-block-code"><code>echo hi</code></pre></div><div class="gd-prose"><pre class="wp-block-code"><code>   </code></pre></div></body></html>');
+    assert.equal(hasOptedInPlainCodeBlock(customAst), false);
+    assert.equal(
+      attachPlainCodeCopyScript(customAst, { outputRelPath: 'custom/index.html', ensureScript }),
+      false,
+    );
+    assert.equal(emitCount, 0);
+
+    // 3. Plain-code-only nested page emits assets/view-<hash>.js once and appends relative <script defer>
+    const plainAst = parse5.parse(
+      '<!doctype html><html><body><div class="gd-prose"><pre class="wp-block-code"><code>kestrel verify --manifest /var/backups/daily.json</code></pre></div></body></html>',
+    );
+    assert.equal(hasOptedInPlainCodeBlock(plainAst), true);
+    assert.equal(
+      attachPlainCodeCopyScript(plainAst, { outputRelPath: 'runbooks/verify-backup/index.html', ensureScript }),
+      true,
+    );
+    assert.equal(emitCount, 1);
+    assert.match(cachedRel, /^assets\/view-[a-f0-9]{12}\.js$/);
+    assert.equal(existsSync(path.join(stagingDir, ...cachedRel.split('/'))), true);
+
+    const plainScripts = findElements(plainAst, (n) => n.tagName === 'script');
+    assert.equal(plainScripts.length, 1);
+    assert.equal(getAttr(plainScripts[0], 'src'), `../../${cachedRel}`);
+    assert.equal(hasAttr(plainScripts[0], 'defer'), true);
+
+    // Calling again on the same page deduplicates (never appends a second <script>)
+    assert.equal(
+      attachPlainCodeCopyScript(plainAst, { outputRelPath: 'runbooks/verify-backup/index.html', ensureScript }),
+      false,
+    );
+    assert.equal(findElements(plainAst, (n) => n.tagName === 'script').length, 1);
+
+    // 4. Mixed page (already loads code view.js via gutendocs/code) deduplicates cleanly
+    const mixedAst = parse5.parse(
+      `<!doctype html><html><body><div class="gd-prose"><div data-gd-code><pre><code>a</code></pre></div><pre class="wp-block-code"><code>b</code></pre></div><script src="../${cachedRel}"></script></body></html>`,
+    );
+    assert.equal(
+      attachPlainCodeCopyScript(mixedAst, { outputRelPath: 'mixed/index.html', ensureScript }),
+      false,
+    );
+    assert.equal(findElements(mixedAst, (n) => n.tagName === 'script').length, 1);
+  });
+
+  // End-to-end runBuild verification across zero-code, plain-code-only, and mixed pages
+  await withTempDir(async (dir) => {
+    mkdirSync(path.join(dir, 'docs', 'pages', 'plain'), { recursive: true });
+    mkdirSync(path.join(dir, 'docs', 'pages', 'mixed'), { recursive: true });
+    writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nNo code here.\n', 'utf8');
+    writeFileSync(path.join(dir, 'docs', 'pages', 'plain', 'index.md'), '---\ntitle: Plain\n---\n\n```sh\norbit status\n```\n', 'utf8');
+    writeFileSync(path.join(dir, 'docs', 'pages', 'mixed', 'index.md'), '---\ntitle: Mixed\n---\n\n```sh\norbit status\n```\n', 'utf8');
+
+    const cfg = validateConfig({ version: 1, title: 'Code View Dedup Test' }, { projectRoot: dir });
+    const viewJsBytes = readFileSync(path.resolve('src/blocks/code/view.js'));
+    const expectedHash = sha256(viewJsBytes).slice(0, 12);
+    const expectedAsset = `assets/view-${expectedHash}.js`;
+
+    const server = http.createServer((req, res) => {
+      const reqPath = (req.url || '/').split('?')[0];
+      if (reqPath === '/wp-content/plugins/gutendocs-blocks/code/view.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript' });
+        res.end(viewJsBytes);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      if (reqPath === '/plain/') {
+        res.end('<!doctype html><html><body><article class="gd-article"><div class="gd-prose"><pre class="wp-block-code"><code>orbit status</code></pre></div></article></body></html>');
+        return;
+      }
+      if (reqPath === '/mixed/') {
+        res.end(
+          `<!doctype html><html><body><article class="gd-article"><div class="gd-prose"><div data-gd-code><pre><code>a</code></pre></div><pre class="wp-block-code"><code>orbit status</code></pre></div></article><script src="http://127.0.0.1:${server.address().port}/wp-content/plugins/gutendocs-blocks/code/view.js"></script></body></html>`,
+        );
+        return;
+      }
+      res.end('<!doctype html><html><body><article class="gd-article"><div class="gd-prose"><p>No code here.</p></div></article></body></html>');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const mockSession = async () => ({
+      mode: 'build',
+      loginSecret: null,
+      playgroundOrigin: origin,
+      wordpressVersion: '6.9.1',
+      stop: async () => {},
+    });
+
+    try {
+      await runBuild({ config: cfg, startSession: mockSession, stdout: null });
+      const distDir = cfg.paths.output;
+
+      const homeHtml = readFileSync(path.join(distDir, 'index.html'), 'utf8');
+      const plainHtml = readFileSync(path.join(distDir, 'plain', 'index.html'), 'utf8');
+      const mixedHtml = readFileSync(path.join(distDir, 'mixed', 'index.html'), 'utf8');
+
+      assert.doesNotMatch(homeHtml, /assets\/view-[a-f0-9]+\.js/, 'zero-code page must emit zero code-view JS');
+      assert.equal((plainHtml.match(new RegExp(expectedAsset, 'g')) ?? []).length, 1, 'plain-code-only page must load code-view JS once');
+      assert.equal((mixedHtml.match(new RegExp(expectedAsset, 'g')) ?? []).length, 1, 'mixed page must deduplicate code-view JS to a single script tag');
+
+      const viewAssets = readdirSync(path.join(distDir, 'assets')).filter((f) => /^view-[a-f0-9]+\.js$/.test(f));
+      assert.deepEqual(viewAssets, [`view-${expectedHash}.js`], 'site assets/ must contain exactly one deduplicated view script');
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

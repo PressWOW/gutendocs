@@ -1,10 +1,10 @@
 import { resolveHeadingIds, slugifyHeading } from '../content/headings.js';
 import {
+  appendHtmlFragment,
   escapeAttr,
   escapeHtml,
   findElements,
   getAttr,
-  getTextContent,
   hasClass,
   setAttr,
   walkElements,
@@ -14,6 +14,35 @@ import { isNestedContentArticle } from './slots.js';
 export { slugifyHeading };
 
 const TOC_HEADING_TAGS = new Set(['h2', 'h3', 'h4']);
+
+function getHeadingTextContent(node) {
+  if (!node) return '';
+  if (node.nodeName === '#text') {
+    return node.value ?? '';
+  }
+  if (typeof node.tagName === 'string' && hasClass(node, 'gd-heading-anchor')) {
+    return '';
+  }
+  if (!Array.isArray(node.childNodes)) {
+    return '';
+  }
+  return node.childNodes.map((child) => getHeadingTextContent(child)).join('');
+}
+
+function isInsideLink(node) {
+  let cursor = node?.parentNode;
+  while (cursor) {
+    if (cursor.tagName === 'a') {
+      return true;
+    }
+    cursor = cursor.parentNode;
+  }
+  return false;
+}
+
+function hasHeadingAnchor(node) {
+  return findElements(node, (el) => el !== node && hasClass(el, 'gd-heading-anchor')).length > 0;
+}
 
 /**
  * Locate the primary article prose container for heading extraction.
@@ -70,7 +99,7 @@ export function extractTocAndStampHeadings(document) {
   const headingRecords = [];
   walkElements(contentRoot, (node) => {
     if (!TOC_HEADING_TAGS.has(node.tagName)) return;
-    const text = getTextContent(node).replace(/\s+/g, ' ').trim();
+    const text = getHeadingTextContent(node).replace(/\s+/g, ' ').trim();
     if (!text) return;
     headingRecords.push({
       node,
@@ -105,10 +134,19 @@ export function extractTocAndStampHeadings(document) {
   });
 
   const resolvedIds = resolveHeadingIds(headingRecords, usedIds);
+  const shouldAppendAnchors = hasClass(contentRoot, 'gd-heading-anchors');
 
   for (let i = 0; i < headingRecords.length; i += 1) {
-    headingRecords[i].resolvedId = resolvedIds[i];
-    setAttr(headingRecords[i].node, 'id', resolvedIds[i]);
+    const record = headingRecords[i];
+    record.resolvedId = resolvedIds[i];
+    setAttr(record.node, 'id', resolvedIds[i]);
+
+    if (shouldAppendAnchors && !hasHeadingAnchor(record.node) && !isInsideLink(record.node)) {
+      appendHtmlFragment(
+        record.node,
+        `<a class="gd-heading-anchor" href="#${escapeAttr(record.resolvedId)}" aria-label="Link to ${escapeAttr(record.text)}" data-pagefind-ignore=""></a>`,
+      );
+    }
   }
 
   const entries = headingRecords.map((record) => ({

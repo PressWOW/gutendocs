@@ -7,6 +7,7 @@ import test from 'node:test';
 import { planDiscovery } from '../../src/build/discovery.js';
 import { serializeDocument } from '../../src/content/index.js';
 import { resolveDeployTarget } from '../../src/deploy/index.js';
+import { discoverThemes } from '../../src/playground/plugins.js';
 import {
   assertCleanBuiltHtmlAndLinks,
   createNodeShim,
@@ -19,6 +20,7 @@ import {
   extractXmlTagValues,
   hasRepoBinScripts,
   listFiles,
+  listFilesRecursive,
   loadSite,
   readPngDimensions,
   relativeTargets,
@@ -48,6 +50,7 @@ for (const site of SITES) {
     );
     readPngDimensions(defaultSocialImageAbs);
     if (site.name === 'marketing') {
+      assert.equal(config.theme, 'landing');
       assert.equal(config.defaults?.feed, false);
     }
     if (site.name === 'docs') {
@@ -284,6 +287,18 @@ test('marketing: links to docs site and public source repository', () => {
   assert.match(home, /\(licensing\.md\)/);
   assert.match(home, /source-available/);
   assert.match(home, /not OSI-approved open source/);
+  assert.ok(
+    home.includes('affiliates under common control'),
+    'marketing home must state affiliates under common control threshold rule',
+  );
+  assert.ok(home.includes('EUR 1,000,000'), 'marketing home must state EUR 1,000,000 revenue threshold');
+  assert.ok(home.includes('10 employees'), 'marketing home must state 10 employees threshold');
+  assert.match(
+    home,
+    /hosted or managed documentation service competing with EVERYWOW AG/i,
+    'marketing home must state competing hosted/managed service exclusion',
+  );
+  assert.ok(home.includes('Apache-2.0'), 'marketing home must state Apache-2.0 conversion');
   assert.doesNotMatch(home, /plugin_demo/i, 'marketing home must not reference fictional plugin_demo shortcode');
   assert.doesNotMatch(home, /\bgit clone\b/i, 'marketing home must not duplicate git clone install steps');
   assert.doesNotMatch(home, /\bgutendocs init\b/i, 'marketing home must not duplicate gutendocs init steps');
@@ -613,6 +628,249 @@ test('licensing pages on marketing and docs stay reconciled with LICENSE and com
       assert.ok(content.includes(phrase), `${file}: missing required licensing phrase "${phrase}"`);
     }
   }
+});
+
+test('marketing: site-local zero-PHP landing theme is valid, synced, accessible, and free of docs chrome', () => {
+  const marketing = SITES[0];
+  const { config } = loadSite(marketing);
+  assert.equal(config.theme, 'landing');
+
+  const themeDir = path.join(marketing.root, 'themes', 'landing');
+  const discovered = discoverThemes({
+    projectThemesDir: config.paths.themes,
+    bundledThemeDir: path.join(repoRoot, 'src', 'theme'),
+    selectedTheme: config.theme,
+  });
+  assert.equal(discovered.activeTheme.slug, 'landing');
+  assert.equal(discovered.activeTheme.dirPath, themeDir);
+  assert.equal(discovered.activeTheme.isBundledFallback, false);
+
+  const allFiles = listFilesRecursive(themeDir);
+  assert.ok(allFiles.length > 0, 'landing theme must contain theme files');
+  for (const rel of allFiles) {
+    assert.equal(
+      rel.toLowerCase().endsWith('.php'),
+      false,
+      `PHP file forbidden in marketing landing theme: ${rel}`,
+    );
+  }
+
+  const requiredParts = ['header.html', 'footer.html'];
+  const requiredTemplates = ['index.html', 'front-page.html', 'page.html', '404.html'];
+  for (const part of requiredParts) {
+    assert.ok(allFiles.includes(`parts/${part}`), `missing landing part parts/${part}`);
+  }
+  for (const template of requiredTemplates) {
+    assert.ok(allFiles.includes(`templates/${template}`), `missing landing template templates/${template}`);
+  }
+
+  const styleCss = readFileSync(path.join(themeDir, 'style.css'), 'utf8');
+  const headerMatch = styleCss.match(/^\/\*([\s\S]*?)\*\//);
+  assert.ok(headerMatch, 'landing style.css must begin with WordPress theme header comment');
+  const headers = {};
+  for (const line of headerMatch[1].split('\n')) {
+    const pair = line.match(/^\s*([A-Za-z ]+):\s*(.+?)\s*$/);
+    if (pair) headers[pair[1].trim()] = pair[2].trim();
+  }
+  assert.equal(headers.License, 'Business Source License 1.1');
+  assert.ok(Number.parseFloat(headers['Requires at least']) >= 6.6);
+  assert.doesNotMatch(styleCss, /@import\s+url\(/i);
+  assert.doesNotMatch(styleCss, /https?:\/\/fonts\./i);
+  assert.match(styleCss, /:focus-visible\b/);
+  assert.match(styleCss, /a\.skip-link\.screen-reader-text:focus,\s*a\.skip-link\.screen-reader-text:focus-visible/);
+  assert.match(styleCss, /--gd-offset:\s*var\(--wp--custom--header-height\)/);
+  assert.match(styleCss, /scroll-padding-top:\s*calc\(var\(--gd-offset\)\s*\+\s*0\.5rem\)/);
+  assert.match(styleCss, /@media\s*\(max-height:\s*30rem\)[\s\S]*?--gd-offset:\s*0px/);
+  assert.match(styleCss, /\.gd-landing-prose\s+\.wp-block-table\s+thead\s*\{[^}]*border-bottom:\s*2px solid var\(--wp--preset--color--border\)/);
+  assert.match(styleCss, /\.has-fixed-layout\s*\{[^}]*table-layout:\s*auto/);
+  assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+p:nth-of-type\(2\)\s+a\s*\{/);
+  assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+blockquote\s+p:nth-of-type\(2\)\s+a/);
+  assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+\.wp-block-gutendocs-callout\s+p:nth-of-type\(2\)\s+a/);
+  const bodyRule = styleCss.match(/\nbody\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.doesNotMatch(bodyRule, /background-color|font-family|font-size|\bcolor:/);
+
+  const themeJsonRaw = readFileSync(path.join(themeDir, 'theme.json'), 'utf8');
+  const themeJson = JSON.parse(themeJsonRaw);
+  assert.equal(themeJson.version, 3);
+  assert.match(themeJson.$schema, /^https:\/\/schemas\.wp\.org\/wp\/6\.\d+\/theme\.json$/);
+  assert.deepEqual(
+    (themeJson.templateParts ?? []).map((p) => `${p.name}.html`).sort(),
+    [...requiredParts].sort(),
+  );
+
+  const compactStyleCss = styleCss.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim();
+  assert.equal(
+    themeJson.styles?.css,
+    compactStyleCss,
+    'landing theme.json styles.css must stay exact-synced with style.css',
+  );
+  assert.equal(
+    themeJson.styles.css.includes('>'),
+    false,
+    'landing theme.json styles.css must not contain > child combinators for WP_Theme_JSON safety',
+  );
+
+  const toKebab = (str) =>
+    String(str)
+      .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
+      .replace(/[^a-zA-Z0-9-]+/g, '-')
+      .toLowerCase();
+  const definedVars = new Set();
+  for (const entry of themeJson.settings?.color?.palette ?? []) {
+    definedVars.add(`--wp--preset--color--${toKebab(entry.slug)}`);
+  }
+  for (const entry of themeJson.settings?.typography?.fontFamilies ?? []) {
+    definedVars.add(`--wp--preset--font-family--${toKebab(entry.slug)}`);
+  }
+  for (const entry of themeJson.settings?.typography?.fontSizes ?? []) {
+    definedVars.add(`--wp--preset--font-size--${toKebab(entry.slug)}`);
+  }
+  for (const entry of themeJson.settings?.spacing?.spacingSizes ?? []) {
+    definedVars.add(`--wp--preset--spacing--${toKebab(entry.slug)}`);
+  }
+  const walkCustom = (obj, prefix) => {
+    for (const [key, value] of Object.entries(obj ?? {})) {
+      const next = [...prefix, toKebab(key)];
+      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        walkCustom(value, next);
+      } else {
+        definedVars.add(`--wp--custom--${next.join('--')}`);
+      }
+    }
+  };
+  walkCustom(themeJson.settings?.custom, []);
+
+  const referencedVars = new Set([
+    ...(themeJsonRaw.match(/--wp--(?:preset|custom)--[a-z0-9-]+/g) ?? []),
+    ...(styleCss.replace(/\/\*[\s\S]*?\*\//g, '').match(/--wp--(?:preset|custom)--[a-z0-9-]+/g) ?? []),
+  ]);
+  for (const cssVar of referencedVars) {
+    assert.ok(definedVars.has(cssVar), `landing theme CSS variable ${cssVar} is not defined in theme.json`);
+  }
+
+  const relativeLuminance = (hex) => {
+    const n = Number.parseInt(hex.slice(1), 16);
+    const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrastRatio = (a, b) => {
+    const la = relativeLuminance(a);
+    const lb = relativeLuminance(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const paletteBySlug = Object.fromEntries(
+    (themeJson.settings?.color?.palette ?? []).map((entry) => [entry.slug, entry.color]),
+  );
+  for (const [fg, bg] of [
+    ['ink', 'paper'],
+    ['ink', 'surface'],
+    ['muted', 'paper'],
+    ['muted', 'surface'],
+    ['accent', 'paper'],
+    ['accent', 'surface'],
+    ['paper', 'accent'],
+  ]) {
+    assert.ok(
+      contrastRatio(paletteBySlug[fg], paletteBySlug[bg]) >= 4.5,
+      `landing theme contrast ${fg} on ${bg} must be >= 4.5:1`,
+    );
+  }
+  assert.ok(
+    contrastRatio(paletteBySlug['border-strong'], paletteBySlug.paper) >= 3,
+    'landing theme border-strong on paper must be >= 3:1',
+  );
+
+  const validPartSlugs = new Set(['header', 'footer']);
+  const bloatBlocks = new Set([
+    'core/comments',
+    'core/post-comments-form',
+    'core/post-author',
+    'core/post-author-biography',
+    'core/social-links',
+    'core/loginout',
+  ]);
+  const tokenRe = /<!--\s*(\/)?wp:([a-z0-9-]+(?:\/[a-z0-9-]+)?)(?:\s+(\{[\s\S]*?\}))?\s*(\/)?-->/g;
+  const groupOpenRe = /<!--\s*wp:group(?:\s+(\{[\s\S]*?\}))?\s*-->\s*(<[^>]+>)/g;
+
+  const checkBlockFile = (relPath) => {
+    const html = readFileSync(path.join(themeDir, relPath), 'utf8');
+    const stack = [];
+    const blocks = [];
+    for (const match of html.matchAll(tokenRe)) {
+      const [, isClosing, name, rawJson, isSelfClosing] = match;
+      assert.ok(!(isClosing && isSelfClosing), `${relPath}: invalid block delimiter ${match[0]}`);
+      let attrs = null;
+      if (rawJson) {
+        assert.doesNotThrow(() => {
+          attrs = JSON.parse(rawJson);
+        }, `${relPath}: invalid JSON in block ${name}`);
+      }
+      if (isClosing) {
+        assert.equal(stack.pop(), name, `${relPath}: mismatched closing block <!-- /wp:${name} -->`);
+      } else {
+        blocks.push({ name, attrs, selfClosing: Boolean(isSelfClosing) });
+        if (!isSelfClosing) stack.push(name);
+      }
+    }
+    assert.deepEqual(stack, [], `${relPath}: unclosed blocks: ${stack.join(', ')}`);
+    assert.ok(blocks.length > 0, `${relPath}: expected at least one block`);
+
+    for (const block of blocks) {
+      assert.equal(bloatBlocks.has(block.name), false, `${relPath}: bloat block ${block.name} forbidden`);
+      if (block.name === 'template-part') {
+        assert.ok(validPartSlugs.has(block.attrs?.slug), `${relPath}: unknown part slug ${block.attrs?.slug}`);
+      }
+    }
+    for (const match of html.matchAll(groupOpenRe)) {
+      assert.doesNotMatch(
+        match[2],
+        /\bdata-[a-z0-9-]+/i,
+        `${relPath}: core/group wrapper must not contain data-* attributes`,
+      );
+    }
+    assert.doesNotMatch(html, /\bdata-gutendocs(?:-toggle)?=/i, `${relPath}: must omit all docs chrome slots`);
+    return { html, blocks };
+  };
+
+  for (const part of requiredParts) checkBlockFile(`parts/${part}`);
+  for (const template of requiredTemplates) checkBlockFile(`templates/${template}`);
+
+  const header = checkBlockFile('parts/header.html');
+  const headerInner = header.blocks.find(
+    (b) => b.name === 'group' && b.attrs?.className === 'gd-landing-header-inner',
+  );
+  assert.equal(headerInner?.attrs?.layout?.type, 'flex');
+  assert.ok(header.html.includes('aria-label="Primary"'));
+  assert.ok(header.html.includes('href="https://docs.gutendocs.com/"'));
+  assert.ok(header.html.includes('href="/licensing/"'));
+  assert.ok(header.html.includes('href="https://github.com/PressWOW/gutendocs"'));
+  assert.ok(header.html.includes('class="gd-landing-cta" href="https://docs.gutendocs.com/getting-started/"'));
+
+  const footer = checkBlockFile('parts/footer.html');
+  const footerInner = footer.blocks.find(
+    (b) => b.name === 'group' && b.attrs?.className === 'gd-landing-footer-inner',
+  );
+  assert.equal(footerInner?.attrs?.layout?.type, 'flex');
+  assert.ok(
+    footer.html.includes(
+      'Gutendocs is source-available under Business Source License 1.1. Each release converts to Apache-2.0 three years after release.',
+    ),
+  );
+  assert.ok(footer.html.includes('aria-label="Footer"'));
+  assert.ok(footer.html.includes('href="https://docs.gutendocs.com/changelog/"'));
+
+  const frontPage = checkBlockFile('templates/front-page.html');
+  assert.ok(frontPage.html.includes('id="gd-main-content"'));
+  assert.ok(frontPage.html.includes('gd-landing-home'));
+  assert.ok(frontPage.html.includes('gd-landing-article'));
+
+  const pageTemplate = checkBlockFile('templates/page.html');
+  assert.ok(pageTemplate.html.includes('id="gd-main-content"'));
+  assert.ok(pageTemplate.html.includes('gd-landing-article'));
 });
 
 test('public-docs SVG diagrams include role="img", <title>, and <desc>', () => {

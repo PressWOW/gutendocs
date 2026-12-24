@@ -220,6 +220,20 @@ test('style.css defines valid WordPress headers, zero-specificity prose fallback
 
   // Accessibility, focus, unclipped modal input focus, overflow protection, empty-slot collapse, responsive rules
   assert.match(css, /:focus-visible\b/);
+  assert.match(css, /html\s*\{[^}]*--gd-offset:\s*var\(--wp--custom--header-height\)/);
+  assert.match(css, /html\s*\{[^}]*scroll-padding-top:\s*calc\(var\(--gd-offset\)\s*\+\s*0\.5rem\)/);
+  assert.match(
+    css,
+    /\.gd-main\[id\],\s*\.gd-prose :is\(h1, h2, h3, h4, h5, h6\)\[id\](?:,\s*\.gd-toc\[id\])?\s*\{[^}]*scroll-margin-top:\s*0\.5rem/,
+  );
+  assert.match(
+    css,
+    /@media\s*\(max-height:\s*30rem\)\s*\{[\s\S]*?--gd-offset:\s*0px[\s\S]*?\.gd-site-header\s*\{[^}]*position:\s*static/,
+  );
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*48rem\)\s*\{[\s\S]*?\.gd-prose \.wp-block-table table\.has-fixed-layout\s*\{[^}]*table-layout:\s*auto[^}]*width:\s*max-content[^}]*min-width:\s*100%[\s\S]*?\.gd-prose \.wp-block-table th,\s*\.gd-prose \.wp-block-table td\s*\{[^}]*max-width:\s*min\(20rem,\s*72vw\)/,
+  );
   assert.match(
     css,
     /a\.skip-link\.screen-reader-text:focus,\s*a\.skip-link\.screen-reader-text:focus-visible/,
@@ -229,15 +243,42 @@ test('style.css defines valid WordPress headers, zero-specificity prose fallback
   assert.match(css, /\.gd-search-controls\s*\{[^}]*display:\s*flex/);
   assert.match(css, /\.gd-search-close\s*\{[^}]*min-height:\s*2\.75rem/);
   assert.match(css, /\.gd-search-close:focus-visible[\s\S]*?outline:\s*var\(--wp--custom--focus-ring\)/);
+  assert.match(css, /\.gd-search-results\s*\{[^}]*padding:\s*0\.5rem 0\.5rem 1rem/);
+  assert.doesNotMatch(css, /\.gd-search-dialog,\s*\.gd-search-modal\s*\{[^}]*0 0 0 2px/);
   assert.match(css, /\.gd-search-result-title\s*\{[^}]*color:\s*var\(--wp--preset--color--ink\)/);
   assert.match(css, /\.gd-search-result-excerpt\s*\{[^}]*color:\s*var\(--wp--preset--color--muted\)/);
-  assert.match(css, /\.gd-search-result-excerpt mark\s*\{[^}]*background-color:\s*var\(--wp--preset--color--accent\)/);
+  assert.match(
+    css,
+    /\.gd-search-result-excerpt mark\s*\{[^}]*background-color:\s*var\(--wp--preset--color--accent-soft\)[^}]*color:\s*var\(--wp--preset--color--accent-strong\)/,
+  );
   assert.match(css, /\.gd-search-status\s*\{[^}]*color:\s*var\(--wp--preset--color--muted\)/);
+  assert.match(css, /\.gd-search-trigger\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(css, /\.gd-search-trigger\s*\{[^}]*flex-shrink:\s*0/);
   assert.match(css, /@media\s*\(max-width:\s*25rem\)/);
+  assert.match(css, /\.gd-toc-jump\s*\{/);
+  assert.match(css, /\.gd-layout:has\(\[data-gutendocs="toc"\]:is\(:empty, \[hidden\]\)\) \.gd-toc-jump/);
+  assert.match(css, /\.gd-prose \.wp-block-table thead\s*\{[^}]*border-bottom:\s*2px solid var\(--wp--preset--color--border\)/);
+  assert.match(css, /\.gd-prose \.gd-heading-anchor\s*\{[^}]*color:\s*var\(--wp--preset--color--border-strong\)[^}]*user-select:\s*none/);
+  assert.match(css, /\.gd-prose \.gd-heading-anchor::after\s*\{[^}]*content:\s*"#"/);
+  assert.match(css, /@media\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)[\s\S]*?\.gd-prose \.gd-heading-anchor[\s\S]*?min-width:\s*1\.75rem[\s\S]*?min-height:\s*1\.75rem/);
+  assert.match(css, /\.gd-sidebar-dialog\s*\{/);
+  assert.match(css, /\.gd-sidebar-dialog::backdrop\s*\{/);
+  assert.match(css, /\.gd-sidebar-close\s*\{[^}]*min-height:\s*2\.75rem/);
+  assert.match(css, /\.gd-sidebar-close:focus-visible[\s\S]*?outline:\s*var\(--wp--custom--focus-ring\)/);
+  assert.match(css, /\.gd-plain-code\s*\{[^}]*display:\s*flex/);
+  assert.match(css, /\.gd-plain-code pre\.wp-block-code\s*\{[^}]*flex:\s*1 1 auto[^}]*min-width:\s*0/);
+  assert.match(css, /\.gd-plain-code__actions\s*\{[^}]*flex:\s*none/);
+  assert.doesNotMatch(css, /\.gd-plain-code__actions\s*\{[^}]*position:\s*absolute/);
+  assert.match(css, /\.gd-plain-code__copy\s*\{[^}]*min-height:\s*2\.25rem/);
+  assert.match(css, /\.gd-plain-code__copy:focus-visible[\s\S]*?outline:\s*var\(--wp--custom--focus-ring\)/);
+  assert.match(css, /\.gd-sr-only\s*\{[^}]*position:\s*absolute/);
 
   // Interactive control boundaries must use high-contrast --wp--preset--color--border-strong
   for (const selector of [
     '\\.gd-sidebar-toggle',
+    '\\.gd-sidebar-close',
+    '\\.gd-toc-jump a',
+    '\\.gd-plain-code__copy',
     '\\.gd-search-trigger',
     '\\.gd-search-trigger kbd',
     '\\.gd-search-controls',
@@ -282,7 +323,9 @@ test('style.css defines valid WordPress headers, zero-specificity prose fallback
   );
   assert.match(css, /:where\(\.gd-prose\s+p\)/);
   assert.match(css, /@media\s*\(min-width:\s*60rem\)/);
+  assert.match(css, /@media\s*\(min-width:\s*60rem\)[\s\S]*?\.gd-sidebar-slot\s*\{[^}]*align-self:\s*stretch/);
   assert.match(css, /@media\s*\(min-width:\s*72rem\)/);
+  assert.match(css, /@media\s*\(min-width:\s*72rem\)[\s\S]*?margin-inline:\s*0 auto/);
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 
   // Respect Site Editor Global Styles on body (do not hardcode body font/color/background overrides in style.css)
@@ -391,6 +434,12 @@ test('theme.json uses v3 schema, WordPress kebab-safe CSS variables, matching te
       `${rel} must not reference undefined Twenty Twenty-Four CSS custom properties`,
     );
   }
+  const codeBlockCss = blockCssEntries.find((item) => item.rel === 'src/blocks/code/style.css');
+  assert.match(
+    codeBlockCss.raw,
+    /\.gd-code__pre\s*\{[^}]*background:\s*var\(--wp--preset--color--surface,\s*#f7f8fa\)/,
+    'src/blocks/code/style.css .gd-code__pre must use subtle surface background',
+  );
 
   // WCAG 2.1 AA contrast checks for interactive control borders (>= 3:1) and text/status tokens (>= 4.5:1)
   const paletteBySlug = Object.fromEntries(palette.map((entry) => [entry.slug, entry.color]));
@@ -564,6 +613,31 @@ test('rendered documentation templates provide semantic landmarks, single skip l
         `${templateName}: expected exactly one [data-gutendocs="${slot}"] slot`,
       );
     }
+
+    // Opt-in heading anchors on post-content, #gd-toc landmark target, and pre-article ToC jump link
+    const postContent = findElements(
+      doc,
+      (n) => (getAttr(n, 'class') ?? '').includes('wp-block-post-content'),
+    )[0];
+    assert.ok(postContent, `${templateName}: wp-block-post-content rendered`);
+    assert.match(
+      getAttr(postContent, 'class') ?? '',
+      /\bgd-heading-anchors\b/,
+      `${templateName}: starter post-content must opt into gd-heading-anchors`,
+    );
+
+    const tocAside = findElements(doc, (n) => n.tagName === 'aside' && getAttr(n, 'id') === 'gd-toc')[0];
+    assert.ok(tocAside, `${templateName}: <aside id="gd-toc"> rendered`);
+    assert.equal(getAttr(tocAside, 'tabindex'), '-1', `${templateName}: #gd-toc must carry tabindex="-1"`);
+
+    const tocJump = findElements(
+      doc,
+      (n) => n.tagName === 'p' && (getAttr(n, 'class') ?? '').includes('gd-toc-jump'),
+    )[0];
+    assert.ok(tocJump, `${templateName}: pre-article .gd-toc-jump rendered`);
+    assert.equal(hasAttr(tocJump, 'data-pagefind-ignore'), true, `${templateName}: .gd-toc-jump must carry data-pagefind-ignore`);
+    const tocJumpLink = findElements(tocJump, (n) => n.tagName === 'a')[0];
+    assert.equal(getAttr(tocJumpLink, 'href'), '#gd-toc', `${templateName}: .gd-toc-jump link targets #gd-toc`);
 
     // Populated search slot provides visible accessible close control, autofocus input, and named results region
     const searchDialog = findElements(doc, (n) => n.tagName === 'dialog' && getAttr(n, 'id') === 'gd-search-dialog')[0];
