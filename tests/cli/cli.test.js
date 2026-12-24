@@ -415,3 +415,68 @@ test('gutendocs deploy integrates directly with merged GD-10 src/deploy/index.js
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('gutendocs deploy without --skip-build invokes the default build callback before deploying', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-cli-deploy-default-build-'));
+  const projectDir = path.join(dir, 'project');
+  const destDir = path.join(dir, 'published-out');
+  try {
+    const outDir = path.join(projectDir, 'build', 'site');
+    const pagesDir = path.join(projectDir, 'content', 'manual', 'pages');
+    mkdirSync(outDir, { recursive: true });
+    mkdirSync(pagesDir, { recursive: true });
+    writeFileSync(path.join(outDir, 'index.html'), '<h1>Prebuilt</h1>\n', 'utf8');
+    // Broken internal link causes runBuild to fail during validateContentGraph before Playground boots
+    writeFileSync(
+      path.join(pagesDir, 'index.md'),
+      '---\ntitle: Home\n---\n\nSee [Broken](./does-not-exist.md).\n',
+      'utf8',
+    );
+
+    const { createBuildManifest } = await import('../../src/deploy/index.js');
+    await createBuildManifest({
+      projectRoot: projectDir,
+      outputDir: outDir,
+      wordpressVersion: '6.9.1',
+      preview: false,
+    });
+
+    writeFileSync(
+      path.join(projectDir, 'gutendocs.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          title: 'Default Build Deploy',
+          paths: { docs: 'content/manual', output: 'build/site' },
+          deploy: {
+            default: { plugin: 'folder', options: { path: '../published-out' } },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const outNoSkip = createBufferStream();
+    const errNoSkip = createBufferStream();
+    const codeNoSkip = await runCli(['deploy'], { cwd: projectDir, stdout: outNoSkip, stderr: errNoSkip });
+    assert.equal(codeNoSkip, 1, 'default deploy must run build and fail when build validation fails');
+    assert.match(errNoSkip.toString(), /Error \[validate\]/);
+    assert.match(errNoSkip.toString(), /Checking project and content/);
+    assert.match(errNoSkip.toString(), /does-not-exist\.md/);
+    assert.equal(existsSync(destDir), false, 'failed default build must block deploy');
+
+    const outSkip = createBufferStream();
+    const errSkip = createBufferStream();
+    const codeSkip = await runCli(['deploy', '--skip-build'], {
+      cwd: projectDir,
+      stdout: outSkip,
+      stderr: errSkip,
+    });
+    assert.equal(codeSkip, 0, errSkip.toString());
+    assert.equal(readFileSync(path.join(destDir, 'index.html'), 'utf8'), '<h1>Prebuilt</h1>\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,1124 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { loadRunRecord, resolveRunStoreDir } from './run-store.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const RUNNER_PATH = path.join(REPO_ROOT, 'tests', 'runner', 'run-tests.js');
+
+const hasInternalBinScripts = ['bin/check', 'bin/sync-public', '.githooks/pre-push'].every((rel) =>
+  existsSync(path.join(REPO_ROOT, rel)),
+);
+
+const activeTestTempDirs = new Set();
+
+process.on('exit', () => {
+  for (const dir of [...activeTestTempDirs]) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup errors on exit.
+    }
+  }
+});
+
+function withTempDir(prefix, fn) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  activeTestTempDirs.add(dir);
+  return Promise.resolve()
+    .then(() => fn(dir))
+    .finally(() => {
+      activeTestTempDirs.delete(dir);
+      rmSync(dir, { recursive: true, force: true });
+    });
+}
+
+function writeFile(root, rel, content) {
+  const abs = path.join(root, rel);
+  mkdirSync(path.dirname(abs), { recursive: true });
+  writeFileSync(abs, content, 'utf8');
+}
+
+function git(cwd, args) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.invalid',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function readLogLines(filePath) {
+  if (!existsSync(filePath)) return [];
+  return readFileSync(filePath, 'utf8')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function runRunner(args, { cwd = REPO_ROOT, env = {} } = {}) {
+  return spawnSync(process.execPath, [RUNNER_PATH, ...args], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  });
+}
+
+function parseCommandArgs(cmdLine) {
+  const parts = cmdLine.trim().split(/\s+/);
+  assert.equal(parts[0], 'node');
+  assert.equal(parts[1], 'tests/runner/run-tests.js');
+  return parts.slice(2);
+}
+
+test('continues after failures and hangs, cleans up child PIDs, retries exact repeated/nested/suite cases, and retains original record', async () => {
+  await withTempDir('gutendocs-continue-retry-', async (dir) => {
+    const storeDir = path.join(dir, 'run-store');
+    const runnerTmp = path.join(dir, 'runner-tmp');
+    mkdirSync(runnerTmp, { recursive: true });
+    const env = { GUTENDOCS_RUN_STORE_DIR: storeDir, TMPDIR: runnerTmp, TMP: runnerTmp, TEMP: runnerTmp };
+    const sideEffectLog = path.join(dir, 'effects.log');
+    const fixFlag = path.join(dir, 'fixed');
+    const hangPidFile = path.join(dir, 'hang.pid');
+    const fileCMarker = path.join(dir, 'file-c.ran');
+    const fileDMarker = path.join(dir, 'file-d.ran');
+    const timingPath = path.join(dir, 'timing.json');
+
+    writeFile(dir, 'package.json', JSON.stringify({ type: 'module' }));
+    writeFile(
+      dir,
+      'tests/a-mixed.test.js',
+      `
+import assert from 'node:assert/strict';
+import { appendFileSync, existsSync } from 'node:fs';
+import test, { describe, before, beforeEach } from 'node:test';
+
+const log = (name) => appendFileSync(${JSON.stringify(sideEffectLog)}, name + '\\n');
+const isFixed = () => existsSync(${JSON.stringify(fixFlag)});
+
+test('before-sibling', () => {
+  log('before-sibling');
+  assert.equal(1, 1);
+});
+
+describe('suite-x', () => {
+  before(() => log('suite-x:before'));
+  beforeEach(() => log('suite-x:beforeEach'));
+  test('ok-in-suite', () => {
+    log('ok-in-suite');
+  });
+  test('fail-in-suite', () => {
+    log('fail-in-suite');
+    if (!isFixed()) throw new Error('suite-failure');
+  });
+});
+
+test('repeated case', () => {
+  log('repeated-1');
+});
+
+test('repeated case', () => {
+  log('repeated-2');
+  if (!isFixed()) throw new Error('repeated-second-failure');
+});
+
+test('after-sibling', () => {
+  log('after-sibling');
+});
+
+test('parent-with-subtests', async (t) => {
+  await t.test('sub-pass', () => {
+    log('sub-pass');
+  });
+  await t.test('sub-fail', () => {
+    log('sub-fail');
+    if (!isFixed()) throw new Error('subtest-failure');
+  });
+});
+`,
+    );
+
+    writeFile(
+      dir,
+      'tests/b-hang.test.js',
+      `
+import { spawn } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+import test from 'node:test';
+
+test('hang-with-child', async () => {
+  if (existsSync(${JSON.stringify(fixFlag)})) return;
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore',
+  });
+  writeFileSync(${JSON.stringify(hangPidFile)}, String(child.pid));
+  await new Promise(() => {});
+});
+`,
+    );
+
+    writeFile(
+      dir,
+      'tests/c-pass.test.js',
+      `
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+test('c-ok', () => writeFileSync(${JSON.stringify(fileCMarker)}, 'ran'));
+`,
+    );
+
+    writeFile(
+      dir,
+      'tests/build/e2e.test.js',
+      `
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+test('d-ok', () => writeFileSync(${JSON.stringify(fileDMarker)}, 'ran'));
+`,
+    );
+
+    let hangPid = null;
+    const prevStoreDir = process.env.GUTENDOCS_RUN_STORE_DIR;
+    process.env.GUTENDOCS_RUN_STORE_DIR = storeDir;
+    try {
+      const initial = runRunner(
+        ['--full', '--repo-root', dir, '--concurrency=2', '--hang-timeout-ms=500', '--hard-timeout-ms=4000', '--timing-json', timingPath],
+        { env },
+      );
+      assert.notEqual(initial.status, 0, 'run with failures and hang must exit non-zero');
+      assert.equal(existsSync(fileCMarker), true, 'Tier 1 File C must finish despite File A failure and File B hang');
+      assert.equal(existsSync(fileDMarker), true, 'Tier 2 File D must finish despite Tier 1 failures');
+      assert.deepEqual(readdirSync(runnerTmp), [], 'worker temp dirs must be cleaned up after failure and hang');
+
+      // Spawned child inside hung test must be dead
+      assert.equal(existsSync(hangPidFile), true, 'hang test should have spawned child');
+      hangPid = Number.parseInt(readFileSync(hangPidFile, 'utf8').trim(), 10);
+      assert.equal(isPidAlive(hangPid), false, `hung test child PID ${hangPid} must be killed`);
+
+      const timing = JSON.parse(readFileSync(timingPath, 'utf8'));
+      const runId = timing.runId;
+      assert.ok(runId);
+
+      // Copyable retry commands printed in stdout
+      assert.match(initial.stdout, new RegExp(`node tests/runner/run-tests\\.js --retry-failed ${runId}`));
+
+      const { record: origRecord, path: origPath } = loadRunRecord(dir, runId);
+      const origRaw = readFileSync(origPath, 'utf8');
+
+      // Wait: check immediate failure reporting happened on stderr
+      assert.match(initial.stderr, /\[FAILED\].*repeated case \(#2\)/);
+      assert.match(initial.stderr, /\[HUNG\].*hang-with-child/);
+
+      const failSuite = origRecord.failures.find((f) => f.namePath?.join('>') === 'suite-x>fail-in-suite');
+      const failRepeat2 = origRecord.failures.find(
+        (f) => f.namePath?.join('>') === 'repeated case' && f.occurrenceOrdinal === 2,
+      );
+      const failSub = origRecord.failures.find(
+        (f) => f.namePath?.join('>') === 'parent-with-subtests>sub-fail',
+      );
+      const failHang = origRecord.failures.find((f) => f.file === 'tests/b-hang.test.js' && f.status === 'hung');
+
+      assert.ok(failSuite, 'expected suite-x > fail-in-suite failure');
+      assert.ok(failRepeat2, 'expected repeated case (#2) failure');
+      assert.ok(failSub, 'expected parent-with-subtests > sub-fail failure');
+      assert.ok(failHang, 'expected hang-with-child hung record');
+      assert.equal(origRecord.failures.length, 4, `expected 4 leaf/hung failures, got ${JSON.stringify(origRecord.failures)}`);
+
+      // Now "fix" the failing/hanging cases and test exact single-case retries
+      writeFileSync(fixFlag, '1', 'utf8');
+
+      // 1) Retry occurrence #2 of repeated case using printed copyable command
+      const repeatCmdMatch = initial.stdout.match(
+        new RegExp(`retry: (node tests/runner/run-tests\\.js --retry-run ${runId} --case ${failRepeat2.caseId})`),
+      );
+      assert.ok(repeatCmdMatch, 'expected copyable command for repeated case #2');
+      rmSync(sideEffectLog, { force: true });
+      const repeatRetry = runRunner([...parseCommandArgs(repeatCmdMatch[1]), '--repo-root', dir], { env });
+      assert.equal(repeatRetry.status, 0, repeatRetry.stderr + repeatRetry.stdout);
+      assert.deepEqual(readLogLines(sideEffectLog), ['repeated-2']);
+
+      // 2) Retry fail-in-suite inside describe('suite-x') -> runs setup hooks + target only
+      rmSync(sideEffectLog, { force: true });
+      const suiteRetry = runRunner(
+        ['--retry-run', runId, '--case', failSuite.caseId, '--repo-root', dir],
+        { env },
+      );
+      assert.equal(suiteRetry.status, 0, suiteRetry.stderr + suiteRetry.stdout);
+      assert.deepEqual(readLogLines(sideEffectLog), [
+        'suite-x:before',
+        'suite-x:beforeEach',
+        'fail-in-suite',
+      ]);
+
+      // 3) Retry nested t.test subtest -> skips passing sibling sub-pass
+      rmSync(sideEffectLog, { force: true });
+      const subRetry = runRunner(
+        ['--retry-run', runId, '--case', failSub.caseId, '--repo-root', dir],
+        { env },
+      );
+      assert.equal(subRetry.status, 0, subRetry.stderr + subRetry.stdout);
+      assert.deepEqual(readLogLines(sideEffectLog), ['sub-fail']);
+
+      // 4) Retry all failures -> leaves passing files C & D and passing siblings untouched
+      rmSync(sideEffectLog, { force: true });
+      rmSync(fileCMarker, { force: true });
+      rmSync(fileDMarker, { force: true });
+      const retryTiming = path.join(dir, 'retry-all-timing.json');
+      const allRetry = runRunner(
+        ['--retry-failed', runId, '--repo-root', dir, '--timing-json', retryTiming],
+        { env },
+      );
+      assert.equal(allRetry.status, 0, allRetry.stderr + allRetry.stdout);
+      assert.equal(existsSync(fileCMarker), false, 'passing File C must not re-run');
+      assert.equal(existsSync(fileDMarker), false, 'passing File D must not re-run');
+      const retryEffects = readLogLines(sideEffectLog);
+      assert.ok(retryEffects.includes('fail-in-suite'));
+      assert.ok(retryEffects.includes('repeated-2'));
+      assert.ok(retryEffects.includes('sub-fail'));
+      assert.ok(!retryEffects.includes('before-sibling'));
+      assert.ok(!retryEffects.includes('ok-in-suite'));
+      assert.ok(!retryEffects.includes('repeated-1'));
+      assert.ok(!retryEffects.includes('after-sibling'));
+      assert.ok(!retryEffects.includes('sub-pass'));
+
+      // Original record must remain byte-for-byte intact; new retry record links via retryOf
+      assert.equal(readFileSync(origPath, 'utf8'), origRaw);
+      const retryMeta = JSON.parse(readFileSync(retryTiming, 'utf8'));
+      assert.notEqual(retryMeta.runId, runId);
+      assert.equal(loadRunRecord(dir, retryMeta.runId).record.retryOf, runId);
+    } finally {
+      if (prevStoreDir === undefined) {
+        delete process.env.GUTENDOCS_RUN_STORE_DIR;
+      } else {
+        process.env.GUTENDOCS_RUN_STORE_DIR = prevStoreDir;
+      }
+      if (hangPid && isPidAlive(hangPid)) {
+        try {
+          process.kill(hangPid, 'SIGKILL');
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  });
+});
+
+test('distinguishes slow-but-progressing test from noisy infinite loop hitting hard timeout', async () => {
+  await withTempDir('gutendocs-timeout-kind-', async (dir) => {
+    const runnerTmp = path.join(dir, 'runner-tmp');
+    mkdirSync(runnerTmp, { recursive: true });
+    const env = { GUTENDOCS_RUN_STORE_DIR: path.join(dir, 'runs'), TMPDIR: runnerTmp, TMP: runnerTmp, TEMP: runnerTmp };
+    const noisyPidFile = path.join(dir, 'noisy.pid');
+    const timingPath = path.join(dir, 'timing.json');
+
+    writeFile(dir, 'package.json', JSON.stringify({ type: 'module' }));
+    writeFile(
+      dir,
+      'tests/slow-ok.test.js',
+      `
+import test from 'node:test';
+test('slow-progressing', async () => {
+  console.log('x'.repeat(200 * 1024));
+  for (let i = 0; i < 3; i += 1) {
+    console.log('progress ' + i);
+    await new Promise((r) => setTimeout(r, 150));
+  }
+});
+`,
+    );
+    writeFile(
+      dir,
+      'tests/noisy-loop.test.js',
+      `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+test('noisy-infinite', async () => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  writeFileSync(${JSON.stringify(noisyPidFile)}, String(child.pid));
+  const timer = setInterval(() => console.log('tick'), 80);
+  try {
+    await new Promise(() => {});
+  } finally {
+    clearInterval(timer);
+  }
+});
+`,
+    );
+
+    let noisyPid = null;
+    try {
+      const res = runRunner(
+        ['--full', '--repo-root', dir, '--concurrency=2', '--hang-timeout-ms=450', '--hard-timeout-ms=1600', '--timing-json', timingPath],
+        { env },
+      );
+      assert.notEqual(res.status, 0);
+      const timing = JSON.parse(readFileSync(timingPath, 'utf8'));
+      const slowResult = timing.tier1.results.find((r) => r.file === 'tests/slow-ok.test.js');
+      const noisyResult = timing.tier1.results.find((r) => r.file === 'tests/noisy-loop.test.js');
+      assert.equal(slowResult.passed, true, 'slow progressing test must not be falsely killed as a hang');
+      assert.equal(noisyResult.terminateReason, 'TIMEOUT', 'noisy infinite loop must hit hard timeout');
+      noisyPid = Number.parseInt(readFileSync(noisyPidFile, 'utf8').trim(), 10);
+      assert.equal(isPidAlive(noisyPid), false, 'noisy loop descendant PID must be killed');
+      assert.deepEqual(readdirSync(runnerTmp), [], 'worker temp dirs must be cleaned up after hard timeout');
+      const savedSize = statSync(path.join(dir, 'runs', `${timing.runId}.json`)).size;
+      assert.ok(savedSize < 8192, `persisted run record must stay compact (got ${savedSize} bytes)`);
+    } finally {
+      if (noisyPid && isPidAlive(noisyPid)) {
+        try {
+          process.kill(noisyPid, 'SIGKILL');
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  });
+});
+
+test('worker crash before case identification records smallest safe recovery scope (file only)', async () => {
+  await withTempDir('gutendocs-crash-scope-', async (dir) => {
+    const env = { GUTENDOCS_RUN_STORE_DIR: path.join(dir, 'runs') };
+    const fixFlag = path.join(dir, 'fixed');
+    const okMarker = path.join(dir, 'ok.ran');
+    const timingPath = path.join(dir, 'timing.json');
+
+    writeFile(dir, 'package.json', JSON.stringify({ type: 'module' }));
+    writeFile(
+      dir,
+      'tests/crash.test.js',
+      `
+import { existsSync } from 'node:fs';
+import test from 'node:test';
+if (!existsSync(${JSON.stringify(fixFlag)})) {
+  throw new Error('top-level-import-boom');
+}
+test('now-ok', () => {});
+`,
+    );
+    writeFile(
+      dir,
+      'tests/ok.test.js',
+      `
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+test('ok', () => writeFileSync(${JSON.stringify(okMarker)}, 'ran'));
+`,
+    );
+
+    const initial = runRunner(['--full', '--repo-root', dir, '--concurrency=1', '--timing-json', timingPath], { env });
+    assert.notEqual(initial.status, 0);
+    assert.equal(existsSync(okMarker), true, 'independent file must still run after crash');
+    assert.match(initial.stdout, /smallest safe recovery scope: tests\/crash\.test\.js/);
+
+    const timing = JSON.parse(readFileSync(timingPath, 'utf8'));
+    assert.equal(timing.failures.length, 1);
+    assert.equal(timing.failures[0].scope, 'file');
+    assert.equal(timing.failures[0].recoveryScope, 'tests/crash.test.js');
+
+    // Retrying the file-scope failure runs only tests/crash.test.js
+    writeFileSync(fixFlag, '1', 'utf8');
+    rmSync(okMarker, { force: true });
+    const retry = runRunner(
+      ['--retry-run', timing.runId, '--case', timing.failures[0].caseId, '--repo-root', dir],
+      { env },
+    );
+    assert.equal(retry.status, 0, retry.stderr + retry.stdout);
+    assert.equal(existsSync(okMarker), false, 'retry must not broaden to unrelated files');
+  });
+});
+
+test('run stores stay isolated per worktree and stale/missing selections fail loudly without broadening', async () => {
+  await withTempDir('gutendocs-wt-store-', async (parent) => {
+    const wt1 = path.join(parent, 'wt1');
+    const wt2 = path.join(parent, 'wt2');
+    mkdirSync(wt1, { recursive: true });
+    git(wt1, ['init', '-b', 'main']);
+    writeFile(wt1, 'package.json', JSON.stringify({ type: 'module' }));
+    writeFile(wt1, 'tests/baseline.test.js', `import test from 'node:test'; test('target-a', () => { throw new Error('boom'); });\n`);
+    writeFile(wt1, 'tests/other.test.js', `import test from 'node:test'; test('other-ok', () => {});\n`);
+    git(wt1, ['add', '.']);
+    git(wt1, ['commit', '-m', 'init']);
+    git(wt1, ['worktree', 'add', '-b', 'branch-2', wt2]);
+
+    assert.notEqual(resolveRunStoreDir(wt1), resolveRunStoreDir(wt2));
+
+    const timingPath = path.join(parent, 'wt1-timing.json');
+    const res1 = runRunner(['--full', '--repo-root', wt1, '--concurrency=1', '--timing-json', timingPath]);
+    assert.notEqual(res1.status, 0);
+    const { runId, failures } = JSON.parse(readFileSync(timingPath, 'utf8'));
+    assert.equal(failures.length, 1);
+
+    // Run ID from wt1 must NOT exist in wt2
+    const crossWt = runRunner(['--retry-failed', runId, '--repo-root', wt2]);
+    assert.notEqual(crossWt.status, 0);
+    assert.match(crossWt.stderr, /not found for this worktree/);
+
+    // Missing run ID & unknown case ID fail clearly
+    const missingRun = runRunner(['--retry-failed', 'no-such-run-id', '--repo-root', wt1]);
+    assert.notEqual(missingRun.status, 0);
+    assert.match(missingRun.stderr, /not found/);
+
+    const missingCase = runRunner(['--retry-run', runId, '--case', 'f999', '--repo-root', wt1]);
+    assert.notEqual(missingCase.status, 0);
+    assert.match(missingCase.stderr, /Stale or missing retry target/);
+
+    // Renamed test case -> fails loudly as stale, never runs unrelated sibling and never passes with 0 tests
+    const siblingMarker = path.join(parent, 'sibling.ran');
+    writeFile(
+      wt1,
+      'tests/baseline.test.js',
+      `import { writeFileSync } from 'node:fs'; import test from 'node:test'; test('renamed-target', () => { writeFileSync(${JSON.stringify(siblingMarker)}, 'ran'); });\n`,
+    );
+    const staleCase = runRunner(['--retry-run', runId, '--case', failures[0].caseId, '--repo-root', wt1]);
+    assert.notEqual(staleCase.status, 0);
+    assert.match(staleCase.stderr, /Stale or missing retry target/);
+    assert.equal(existsSync(siblingMarker), false, 'stale retry must not broaden to execute renamed/other test');
+
+    // Deleted test file -> fails loudly
+    rmSync(path.join(wt1, 'tests/baseline.test.js'));
+    const deletedFile = runRunner(['--retry-run', runId, '--case', failures[0].caseId, '--repo-root', wt1]);
+    assert.notEqual(deletedFile.status, 0);
+    assert.match(deletedFile.stderr, /no longer exists/);
+  });
+});
+
+test('deliberate SIGINT cancellation kills active child process group and reports unrun work', async () => {
+  await withTempDir('gutendocs-sigint-', async (dir) => {
+    const runnerTmp = path.join(dir, 'runner-tmp');
+    mkdirSync(runnerTmp, { recursive: true });
+    const env = {
+      ...process.env,
+      GUTENDOCS_RUN_STORE_DIR: path.join(dir, 'runs'),
+      TMPDIR: runnerTmp,
+      TMP: runnerTmp,
+      TEMP: runnerTmp,
+    };
+    const pidFile = path.join(dir, 'active.pid');
+    const secondMarker = path.join(dir, 'second.ran');
+    const timingPath = path.join(dir, 'timing.json');
+
+    writeFile(dir, 'package.json', JSON.stringify({ type: 'module' }));
+    writeFile(
+      dir,
+      'tests/a-wait.test.js',
+      `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+test('wait-forever', async () => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+  await new Promise(() => {});
+});
+`,
+    );
+    writeFile(
+      dir,
+      'tests/b-pending.test.js',
+      `
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+test('pending', () => writeFileSync(${JSON.stringify(secondMarker)}, 'ran'));
+`,
+    );
+
+    const proc = spawn(
+      process.execPath,
+      [RUNNER_PATH, '--full', '--repo-root', dir, '--concurrency=1', '--timing-json', timingPath],
+      { env, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stdout = '';
+    let stderr = '';
+    proc.stdout.on('data', (c) => {
+      stdout += String(c);
+    });
+    proc.stderr.on('data', (c) => {
+      stderr += String(c);
+    });
+
+    let childPid = null;
+    try {
+      const waitDeadline = Date.now() + 5000;
+      while (!existsSync(pidFile) && Date.now() < waitDeadline) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.equal(existsSync(pidFile), true, 'test child PID file must appear before SIGINT');
+      childPid = Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10);
+
+      proc.kill('SIGINT');
+      const exitCode = await new Promise((resolve) => proc.on('close', resolve));
+      assert.equal(exitCode, 130, `expected exit 130 on SIGINT, got ${exitCode}\n${stdout}\n${stderr}`);
+      assert.equal(isPidAlive(childPid), false, `cancelled child PID ${childPid} must be killed`);
+      assert.equal(existsSync(secondMarker), false, 'pending file must not start after SIGINT');
+      const timing = JSON.parse(readFileSync(timingPath, 'utf8'));
+      assert.deepEqual(timing.cancelledFiles, ['tests/a-wait.test.js']);
+      assert.deepEqual(timing.unrunFiles, ['tests/b-pending.test.js']);
+      assert.deepEqual(readdirSync(runnerTmp), [], 'worker temp dirs must be cleaned up after SIGINT cancellation');
+    } finally {
+      if (proc.exitCode === null) {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // Ignore
+        }
+      }
+      if (childPid && isPidAlive(childPid)) {
+        try {
+          process.kill(childPid, 'SIGKILL');
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  });
+});
+
+test('bin/check --retry-run and --retry-failed never stamp .git/check-passed and block pre-push', { skip: !hasInternalBinScripts }, async () => {
+  await withTempDir('gutendocs-bin-check-retry-', async (dir) => {
+    git(dir, ['init', '-b', 'main']);
+    writeFile(dir, 'LICENSE', 'Business Source License 1.1\n');
+    writeFile(dir, 'AGENTS.md', '# Agents\n');
+    symlinkSync('AGENTS.md', path.join(dir, 'CLAUDE.md'));
+    writeFile(dir, 'paseo.json', '{}\n');
+    writeFile(dir, '.paseo/engineers.json', '{}\n');
+    writeFile(dir, 'src/wp-bridge/LICENSE', 'GNU GENERAL PUBLIC LICENSE\n');
+    writeFile(
+      dir,
+      'package.json',
+      JSON.stringify({ name: 'tmp', type: 'module', scripts: { test: 'node tests/runner/run-tests.js --full' } }, null, 2),
+    );
+    writeFile(dir, 'tests/baseline.test.js', `import test from 'node:test'; test('flaky', () => { throw new Error('fail-once'); });\n`);
+
+    for (const rel of [
+      'bin/check',
+      'bin/sync-public',
+      '.githooks/pre-push',
+      'tests/runner/select-tests.js',
+      'tests/runner/run-tests.js',
+      'tests/runner/run-store.js',
+      'tests/runner/case-reporter.mjs',
+      'tests/runner/case-filter.mjs',
+    ]) {
+      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      copyFileSync(path.join(REPO_ROOT, rel), path.join(dir, rel));
+    }
+    chmodSync(path.join(dir, 'bin/check'), 0o755);
+    chmodSync(path.join(dir, 'bin/sync-public'), 0o755);
+    chmodSync(path.join(dir, '.githooks/pre-push'), 0o755);
+
+    git(dir, ['add', '.']);
+    git(dir, ['commit', '-m', 'init failing']);
+
+    const timingPath = path.join(dir, '.git', 'fail-timing.json');
+    const failProc = spawnSync('bash', ['bin/check', '--select', '--files', 'tests/baseline.test.js', '--timing-json', timingPath], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+    assert.notEqual(failProc.status, 0);
+    const { runId, failures } = JSON.parse(readFileSync(timingPath, 'utf8'));
+    assert.match(failProc.stdout, new RegExp(`\\./bin/check --retry-run ${runId} --case ${failures[0].caseId}`));
+    assert.match(failProc.stdout, new RegExp(`\\./bin/check --retry-failed ${runId}`));
+
+    // Fix test, commit, seed valid stamp, then run focused retries: both must clear the stamp!
+    writeFile(dir, 'tests/baseline.test.js', `import test from 'node:test'; test('flaky', () => {});\n`);
+    git(dir, ['add', 'tests/baseline.test.js']);
+    git(dir, ['commit', '-m', 'fix flaky']);
+    const head2 = git(dir, ['rev-parse', 'HEAD']).trim();
+    const stampPath = path.join(dir, '.git', 'check-passed');
+
+    const runPrePush = () =>
+      spawnSync('bash', ['.githooks/pre-push'], {
+        cwd: dir,
+        input: `refs/heads/main ${head2} refs/heads/main 0000000000000000000000000000000000000000\n`,
+        encoding: 'utf8',
+      });
+
+    writeFileSync(stampPath, `${head2}\n`, 'utf8');
+    const badCaseTypo = spawnSync('bash', ['bin/check', '--case', failures[0].caseId], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+    assert.equal(badCaseTypo.status, 2, '--case without --retry-run must exit 2');
+    assert.equal(readFileSync(stampPath, 'utf8').trim(), head2, '--case typo must not erase valid stamp');
+
+    writeFileSync(stampPath, `${head2}\n`, 'utf8');
+    const retryCase = spawnSync('bash', ['bin/check', '--retry-run', runId, '--case', failures[0].caseId], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+    assert.equal(retryCase.status, 0, retryCase.stderr + retryCase.stdout);
+    assert.equal(existsSync(stampPath), false, '--retry-run must clear .git/check-passed');
+    assert.notEqual(runPrePush().status, 0);
+
+    writeFileSync(stampPath, `${head2}\n`, 'utf8');
+    const retryAll = spawnSync('bash', ['bin/check', '--retry-failed', runId], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+    assert.equal(retryAll.status, 0, retryAll.stderr + retryAll.stdout);
+    assert.equal(existsSync(stampPath), false, '--retry-failed must clear .git/check-passed');
+    assert.notEqual(runPrePush().status, 0);
+
+    // --only shares the exact same non-stamping path and conflict guards
+    writeFileSync(stampPath, `${head2}\n`, 'utf8');
+    const onlyBad = spawnSync('bash', ['bin/check', '--only', 'tests/baseline.test.js::flaky', '--case', 'f1'], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+    assert.equal(onlyBad.status, 2);
+    assert.equal(readFileSync(stampPath, 'utf8').trim(), head2, 'conflicting --only/--case must not erase stamp');
+
+    const onlyOk = spawnSync('bash', ['bin/check', '--only', 'tests/baseline.test.js::flaky'], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+    assert.equal(onlyOk.status, 0, onlyOk.stderr + onlyOk.stdout);
+    assert.equal(existsSync(stampPath), false, '--only must clear .git/check-passed');
+    assert.notEqual(runPrePush().status, 0);
+  });
+});
+
+test('remaps multi-occurrence repeated retries, retries describe before() hook failures, isolates concurrent subtests, and rejects stale-record retries', async () => {
+  await withTempDir('gutendocs-qa-regressions-', async (dir) => {
+    const storeDir = path.join(dir, 'runs');
+    const env = { GUTENDOCS_RUN_STORE_DIR: storeDir };
+    const logFile = path.join(dir, 'events.log');
+    const fix2 = path.join(dir, 'fix2');
+    const fix3 = path.join(dir, 'fix3');
+    const fixHook = path.join(dir, 'fixHook');
+
+    writeFile(dir, 'package.json', JSON.stringify({ type: 'module' }));
+    writeFile(
+      dir,
+      'tests/dup-multi.test.js',
+      `
+import { appendFileSync, existsSync } from 'node:fs';
+import test from 'node:test';
+const log = (s) => appendFileSync(${JSON.stringify(logFile)}, s + '\\n');
+test('dup', () => { log('dup-1'); });
+test('dup', () => { log('dup-2'); if (!existsSync(${JSON.stringify(fix2)})) throw new Error('dup2-fail'); });
+test('dup', () => { log('dup-3'); if (!existsSync(${JSON.stringify(fix3)})) throw new Error('dup3-fail'); });
+`,
+    );
+    writeFile(
+      dir,
+      'tests/hook-fail.test.js',
+      `
+import { appendFileSync, existsSync } from 'node:fs';
+import test, { describe, before } from 'node:test';
+const log = (s) => appendFileSync(${JSON.stringify(logFile)}, s + '\\n');
+describe('bad-suite', () => {
+  before(() => {
+    log('bad-suite:before');
+    if (!existsSync(${JSON.stringify(fixHook)})) throw new Error('before-boom');
+  });
+  test('c1', () => { log('bad-suite:c1'); });
+  test('c2', () => { log('bad-suite:c2'); });
+});
+test('other-ok', () => { log('other-ok'); });
+`,
+    );
+    writeFile(
+      dir,
+      'tests/conc-sub.test.js',
+      `
+import { appendFileSync } from 'node:fs';
+import test from 'node:test';
+const log = (s) => appendFileSync(${JSON.stringify(logFile)}, s + '\\n');
+test('conc', async (t) => {
+  await Promise.all([
+    t.test('sub-target', () => { log('sub-target'); throw new Error('sub-boom'); }),
+    t.test('sub-sibling', () => { log('sub-sibling'); }),
+  ]);
+});
+`,
+    );
+
+    const t1 = path.join(dir, 't1.json');
+    const r1 = runRunner(['--full', '--repo-root', dir, '--concurrency=1', '--timing-json', t1], { env });
+    assert.notEqual(r1.status, 0);
+    const run1 = JSON.parse(readFileSync(t1, 'utf8'));
+
+    const dupFails = run1.failures.filter((f) => f.file === 'tests/dup-multi.test.js');
+    assert.deepEqual(dupFails.map((f) => f.occurrenceOrdinal), [2, 3]);
+
+    const hookFails = run1.failures.filter((f) => f.file === 'tests/hook-fail.test.js');
+    assert.equal(hookFails.length, 1, `expected only hook failure, got ${JSON.stringify(hookFails)}`);
+    assert.deepEqual(hookFails[0].namePath, ['bad-suite']);
+    assert.match(hookFails[0].errorMessage, /before-boom/);
+
+    // Fix #2 only -> --retry-failed runs #2 (pass) and #3 (fail) -> Run 2 must record #3!
+    writeFileSync(fix2, '1', 'utf8');
+    const t2 = path.join(dir, 't2.json');
+    const r2 = runRunner(['--retry-failed', run1.runId, '--repo-root', dir, '--timing-json', t2], { env });
+    assert.notEqual(r2.status, 0);
+    const run2 = JSON.parse(readFileSync(t2, 'utf8'));
+    const run2Dup = run2.failures.filter((f) => f.file === 'tests/dup-multi.test.js');
+    assert.equal(run2Dup.length, 1);
+    assert.equal(run2Dup[0].occurrenceOrdinal, 3, 'multi-occurrence retry must preserve ordinal #3');
+
+    // Fix #3 -> retry Run 2's dup failure runs ONLY dup-3 (not dup-2 or dup-1)
+    writeFileSync(fix3, '1', 'utf8');
+    rmSync(logFile, { force: true });
+    const r3 = runRunner(['--retry-run', run2.runId, '--case', run2Dup[0].caseId, '--repo-root', dir], { env });
+    assert.equal(r3.status, 0, r3.stderr + r3.stdout);
+    assert.deepEqual(readLogLines(logFile), ['dup-3']);
+
+    // Fix before() hook -> retry hook failure runs bad-suite (before, c1, c2) and skips other-ok
+    writeFileSync(fixHook, '1', 'utf8');
+    rmSync(logFile, { force: true });
+    const rHook = runRunner(['--retry-run', run1.runId, '--case', hookFails[0].caseId, '--repo-root', dir], { env });
+    assert.equal(rHook.status, 0, rHook.stderr + rHook.stdout);
+    assert.deepEqual(readLogLines(logFile), ['bad-suite:before', 'bad-suite:c1', 'bad-suite:c2']);
+
+    // Concurrent Promise.all subtest retry runs ONLY sub-target, never sub-sibling
+    const subFail = run1.failures.find((f) => f.file === 'tests/conc-sub.test.js');
+    assert.ok(subFail);
+    rmSync(logFile, { force: true });
+    runRunner(['--retry-run', run1.runId, '--case', subFail.caseId, '--repo-root', dir], { env });
+    assert.deepEqual(readLogLines(logFile), ['sub-target']);
+
+    // Stale-record retry rejection in buildRetryPlan
+    writeFile(
+      dir,
+      'tests/dup-multi.test.js',
+      `import test from 'node:test'; test('renamed', () => {});\n`,
+    );
+    const tStale = path.join(dir, 't-stale.json');
+    const rStale = runRunner(['--retry-run', run2.runId, '--case', run2Dup[0].caseId, '--repo-root', dir, '--timing-json', tStale], { env });
+    assert.notEqual(rStale.status, 0);
+    const staleRun = JSON.parse(readFileSync(tStale, 'utf8'));
+    assert.equal(staleRun.failures[0].scope, 'stale');
+
+    const retryStaleCase = runRunner(['--retry-run', staleRun.runId, '--case', staleRun.failures[0].caseId, '--repo-root', dir], { env });
+    assert.notEqual(retryStaleCase.status, 0);
+    assert.match(retryStaleCase.stderr, /stale-target error and cannot be retried/);
+
+    const retryStaleAll = runRunner(['--retry-failed', staleRun.runId, '--repo-root', dir], { env });
+    assert.notEqual(retryStaleAll.status, 0);
+    assert.match(retryStaleAll.stderr, /only stale-target errors were recorded/);
+  });
+});
+
+test('streams live milestones to reset hang watchdog, reports last milestone on hang, and survives line-number shifts on retry', async () => {
+  await withTempDir('gutendocs-milestones-', async (dir) => {
+    const storeDir = path.join(dir, 'runs');
+    const runnerTmp = path.join(dir, 'runner-tmp');
+    mkdirSync(runnerTmp, { recursive: true });
+    const env = {
+      GUTENDOCS_RUN_STORE_DIR: storeDir,
+      TMPDIR: runnerTmp,
+      TMP: runnerTmp,
+      TEMP: runnerTmp,
+    };
+    const stuckPidFile = path.join(dir, 'stuck.pid');
+    const siblingMarker = path.join(dir, 'sibling.ran');
+    const timingPath = path.join(dir, 'timing.json');
+
+    writeFile(dir, 'package.json', JSON.stringify({ type: 'module' }));
+    // (a) Single long test emitting completed milestones faster than hangTimeoutMs (total > hangTimeoutMs)
+    writeFile(
+      dir,
+      'tests/a-live-milestones.test.js',
+      `
+import test from 'node:test';
+test('live-milestones', async () => {
+  for (let i = 1; i <= 3; i += 1) {
+    console.log('[GD-29 stage] step ' + i + ' complete');
+    await new Promise((r) => setTimeout(r, 200));
+  }
+});
+`,
+    );
+    // (b) Stuck stage emitting a tagged milestone followed by an untagged line
+    writeFile(
+      dir,
+      'tests/b-stuck-tagged.test.js',
+      `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+test('stuck-after-milestone', async () => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  writeFileSync(${JSON.stringify(stuckPidFile)}, String(child.pid));
+  console.log('[editor-browser stage] opened editor');
+  console.log('waiting for render...');
+  await new Promise(() => {});
+});
+`,
+    );
+    // (b-fallback) Stuck test with only untagged output
+    writeFile(
+      dir,
+      'tests/c-stuck-plain.test.js',
+      `
+import test from 'node:test';
+test('stuck-plain', async () => {
+  console.log('plain progress checkpoint');
+  await new Promise(() => {});
+});
+`,
+    );
+    // (c) Failing test whose line number will shift when instrumentation is added
+    writeFile(
+      dir,
+      'tests/d-shift.test.js',
+      `
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+test('untouched-sibling', () => { writeFileSync(${JSON.stringify(siblingMarker)}, 'ran'); });
+test('instrumented-case', () => { throw new Error('initial-fail'); });
+`,
+    );
+
+    let stuckPid = null;
+    try {
+      const res = runRunner(
+        ['--full', '--repo-root', dir, '--concurrency=2', '--hang-timeout-ms=420', '--hard-timeout-ms=3000', '--timing-json', timingPath],
+        { env },
+      );
+      assert.notEqual(res.status, 0);
+      const timing = JSON.parse(readFileSync(timingPath, 'utf8'));
+
+      // (a) Slow test with live milestones passed even though duration > 420ms hang timeout
+      const liveRes = timing.tier1.results.find((r) => r.file === 'tests/a-live-milestones.test.js');
+      assert.equal(liveRes.passed, true, 'live milestone console.log must reset hang watchdog');
+      assert.ok(liveRes.durationMs >= 500, `expected duration >= 500ms, got ${liveRes.durationMs}ms`);
+
+      // (b) Tagged milestone preferred over trailing untagged line; child PID killed cleanly
+      stuckPid = Number.parseInt(readFileSync(stuckPidFile, 'utf8').trim(), 10);
+      assert.equal(isPidAlive(stuckPid), false, `stuck child PID ${stuckPid} must be killed`);
+      const taggedFail = timing.failures.find((f) => f.file === 'tests/b-stuck-tagged.test.js');
+      assert.equal(taggedFail.status, 'hung');
+      assert.equal(taggedFail.lastMilestone, '[editor-browser stage] opened editor');
+      assert.match(res.stderr, /\(last milestone: \[editor-browser stage\] opened editor\)/);
+      assert.match(res.stdout, /\(last milestone: \[editor-browser stage\] opened editor\)/);
+
+      // (b-fallback) Untagged line used when no tagged milestone exists
+      const plainFail = timing.failures.find((f) => f.file === 'tests/c-stuck-plain.test.js');
+      assert.equal(plainFail.status, 'hung');
+      assert.equal(plainFail.lastMilestone, 'plain progress checkpoint');
+
+      // (c) Adding instrumentation lines shifts line numbers; retry still resolves via (file, namePath, occurrenceOrdinal)
+      const shiftFail = timing.failures.find((f) => f.file === 'tests/d-shift.test.js');
+      assert.ok(shiftFail);
+      rmSync(siblingMarker, { force: true });
+      writeFile(
+        dir,
+        'tests/d-shift.test.js',
+        `
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+// instrumentation line 1
+// instrumentation line 2
+// instrumentation line 3
+// instrumentation line 4
+// instrumentation line 5
+// instrumentation line 6
+test('untouched-sibling', () => { writeFileSync(${JSON.stringify(siblingMarker)}, 'ran'); });
+test('instrumented-case', () => {
+  console.log('[milestone] added instrumentation');
+});
+`,
+      );
+      const retryShifted = runRunner(
+        ['--retry-run', timing.runId, '--case', shiftFail.caseId, '--repo-root', dir],
+        { env },
+      );
+      assert.equal(retryShifted.status, 0, retryShifted.stderr + retryShifted.stdout);
+      assert.equal(existsSync(siblingMarker), false, 'shifted retry must skip untouched sibling');
+
+      // Renaming the test still fails loudly as stale (no bypassing stale protection)
+      writeFile(
+        dir,
+        'tests/d-shift.test.js',
+        `
+import { writeFileSync } from 'node:fs';
+import test from 'node:test';
+test('untouched-sibling', () => { writeFileSync(${JSON.stringify(siblingMarker)}, 'ran'); });
+test('instrumented-case-renamed', () => {});
+`,
+      );
+      const retryRenamed = runRunner(
+        ['--retry-run', timing.runId, '--case', shiftFail.caseId, '--repo-root', dir],
+        { env },
+      );
+      assert.notEqual(retryRenamed.status, 0);
+      assert.match(retryRenamed.stderr, /Stale or missing retry target/);
+      assert.equal(existsSync(siblingMarker), false, 'stale renamed retry must not run sibling');
+      assert.deepEqual(readdirSync(runnerTmp), [], 'worker temp dirs must be cleaned up');
+    } finally {
+      if (stuckPid && isPidAlive(stuckPid)) {
+        try {
+          process.kill(stuckPid, 'SIGKILL');
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  });
+});
+
+test('flags slow individual cases without failing them, separates shared setup/case/retry timings, supports --only, and rejects split obsolete run IDs', async () => {
+  await withTempDir('gutendocs-shared-suite-', async (dir) => {
+    const storeDir = path.join(dir, 'runs');
+    const env = { GUTENDOCS_RUN_STORE_DIR: storeDir };
+    const logFile = path.join(dir, 'suite.log');
+    const fix2 = path.join(dir, 'fix2');
+    const timingPath = path.join(dir, 'run1.json');
+
+    writeFile(dir, 'package.json', JSON.stringify({ type: 'module' }));
+    writeFile(
+      dir,
+      'tests/shared.test.js',
+      `
+import { appendFileSync, existsSync } from 'node:fs';
+import test, { describe, before, after } from 'node:test';
+const log = (s) => appendFileSync(${JSON.stringify(logFile)}, s + '\\n');
+describe('shared-suite', () => {
+  before(async () => {
+    log('before');
+    await new Promise((r) => setTimeout(r, 140));
+  });
+  after(async () => {
+    log('after');
+    await new Promise((r) => setTimeout(r, 60));
+  });
+  test('t1-slow-pass', async () => {
+    log('t1-slow-pass');
+    await new Promise((r) => setTimeout(r, 220));
+  });
+  test('t2-fail', () => {
+    log('t2-fail');
+    if (!existsSync(${JSON.stringify(fix2)})) throw new Error('t2-boom');
+  });
+  test('t3-timeout', { timeout: 220 }, async () => {
+    log('t3-timeout');
+    await new Promise(() => {});
+  });
+  test('t4-pass', async () => {
+    log('t4-pass');
+    await new Promise((r) => setTimeout(r, 30));
+  });
+});
+`,
+    );
+
+    // 1) Full run: t2 fails and t3 times out, yet t4 still runs and passes;
+    //    t1-slow-pass is flagged over --slow-case-ms=180 WITHOUT failing!
+    const r1 = runRunner(
+      ['--full', '--repo-root', dir, '--concurrency=1', '--slow-case-ms=180', '--timing-json', timingPath],
+      { env },
+    );
+    assert.notEqual(r1.status, 0);
+    const run1 = JSON.parse(readFileSync(timingPath, 'utf8'));
+    assert.deepEqual(readLogLines(logFile), [
+      'before',
+      't1-slow-pass',
+      't2-fail',
+      't3-timeout',
+      't4-pass',
+      'after',
+    ]);
+    const t2Fail = run1.failures.find((f) => f.namePath?.join('>') === 'shared-suite>t2-fail');
+    const t3Fail = run1.failures.find((f) => f.namePath?.join('>') === 'shared-suite>t3-timeout');
+    assert.ok(t2Fail && t2Fail.status === 'failed');
+    assert.ok(t3Fail && t3Fail.status === 'timeout');
+    assert.match(r1.stdout, new RegExp(`retry: node tests/runner/run-tests\\.js --retry-run ${run1.runId} --case ${t2Fail.caseId}`));
+    assert.match(r1.stdout, new RegExp(`retry: node tests/runner/run-tests\\.js --retry-run ${run1.runId} --case ${t3Fail.caseId}`));
+
+    const slowT1 = run1.slowCases.find((c) => c.namePath?.join('>') === 'shared-suite>t1-slow-pass');
+    assert.ok(slowT1, `expected t1-slow-pass in slowCases, got ${JSON.stringify(run1.slowCases)}`);
+    assert.equal(slowT1.status, 'passed', 'slow-case signal must never fail a passing case');
+    assert.match(r1.stdout, /review signal only; never fails or kills a passing case/);
+    assert.ok(run1.timingBreakdown.suiteHookMs >= 160, `expected suiteHookMs >= 160, got ${run1.timingBreakdown.suiteHookMs}`);
+    assert.ok(run1.timingBreakdown.sharedSetupTeardownMs >= 160);
+    assert.ok(run1.timingBreakdown.caseDurationMs >= 400);
+
+    // 2) Retry ONLY t2-fail via --retry-run -> runs before + t2-fail + after only, printing separated timings
+    writeFileSync(fix2, '1', 'utf8');
+    rmSync(logFile, { force: true });
+    const r2 = runRunner(['--retry-run', run1.runId, '--case', t2Fail.caseId, '--repo-root', dir], { env });
+    assert.equal(r2.status, 0, r2.stderr + r2.stdout);
+    assert.deepEqual(readLogLines(logFile), ['before', 't2-fail', 'after']);
+    assert.match(r2.stdout, /Focused timing: shared setup\/teardown=.*suite hooks:.*individual cases=.*total retry elapsed=/);
+
+    // 3) Direct single-case run via --only -> runs before + t4-pass + after only, skipping all siblings
+    rmSync(logFile, { force: true });
+    const rOnly = runRunner(
+      ['--only', 'tests/shared.test.js::shared-suite > t4-pass', '--repo-root', dir],
+      { env },
+    );
+    assert.equal(rOnly.status, 0, rOnly.stderr + rOnly.stdout);
+    assert.deepEqual(readLogLines(logFile), ['before', 't4-pass', 'after']);
+    assert.match(rOnly.stdout, /Focused timing: shared setup\/teardown=.*individual cases=.*total focused elapsed=/);
+
+    // Missing --only target fails loudly with zero sibling execution
+    rmSync(logFile, { force: true });
+    const rOnlyMissing = runRunner(
+      ['--only', 'tests/shared.test.js::shared-suite > does-not-exist', '--repo-root', dir],
+      { env },
+    );
+    assert.notEqual(rOnlyMissing.status, 0);
+    assert.match(rOnlyMissing.stderr, /Stale or missing retry target/);
+    assert.deepEqual(readLogLines(logFile), []);
+
+    // 4) Obsolete saved run ID after splitting a monolith fails safely as stale without executing split scenarios
+    writeFile(dir, 'tests/monolith.test.js', `import test from 'node:test'; test('old-monolith', () => { throw new Error('mono-fail'); });\n`);
+    const monoTiming = path.join(dir, 'mono.json');
+    const rMono = runRunner(['--full', '--repo-root', dir, '--concurrency=1', '--timing-json', monoTiming], { env });
+    assert.notEqual(rMono.status, 0);
+    const monoRun = JSON.parse(readFileSync(monoTiming, 'utf8'));
+    const monoFail = monoRun.failures.find((f) => f.file === 'tests/monolith.test.js');
+    assert.ok(monoFail);
+
+    const splitRan = path.join(dir, 'split.ran');
+    writeFile(
+      dir,
+      'tests/monolith.test.js',
+      `
+import { writeFileSync } from 'node:fs';
+import test, { describe } from 'node:test';
+describe('new-split', () => {
+  test('part-1', () => writeFileSync(${JSON.stringify(splitRan)}, 'ran'));
+  test('part-2', () => writeFileSync(${JSON.stringify(splitRan)}, 'ran'));
+});
+`,
+    );
+    const rObsCase = runRunner(['--retry-run', monoRun.runId, '--case', monoFail.caseId, '--repo-root', dir], { env });
+    assert.notEqual(rObsCase.status, 0);
+    assert.match(rObsCase.stderr, /Stale or missing retry target/);
+    assert.equal(existsSync(splitRan), false, 'obsolete monolith retry must not execute split scenarios');
+  });
+});

@@ -16,7 +16,9 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test"
+    "test": "node tests/runner/run-tests.js --full",
+    "test:fast": "node tests/runner/run-tests.js --fast",
+    "test:select": "node tests/runner/run-tests.js --select"
   },
   "dependencies": {
     "@wp-playground/cli": "3.1.71",

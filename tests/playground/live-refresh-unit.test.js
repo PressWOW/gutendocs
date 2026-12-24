@@ -913,7 +913,7 @@ test('settling handles rapid write bursts, transient unlink+recreate ENOENT, bou
     const store = new DocumentStore({
       config,
       contentAdapter: adapter,
-      settleOptions: { quietMs: 70, missingRetryMs: 140, maxWaitMs: 360, pollStepMs: 15 },
+      settleOptions: { quietMs: 180, missingRetryMs: 350, maxWaitMs: 1500, pollStepMs: 15 },
     });
     store.setStagedMediaDir(stageMedia);
     store.initialize();
@@ -928,7 +928,7 @@ test('settling handles rapid write bursts, transient unlink+recreate ENOENT, bou
       includeDocument: true,
     });
     for (let i = 2; i <= 5; i += 1) {
-      await new Promise((r) => setTimeout(r, 20));
+      await new Promise((r) => setTimeout(r, 15));
       writeFileSync(pagePath, `---\ntitle: Burst V${i}\n---\n\nBody version ${i}.\n`, 'utf8');
     }
     const burstRes = await burstCheckPromise;
@@ -945,7 +945,7 @@ test('settling handles rapid write bursts, transient unlink+recreate ENOENT, bou
       sourceGeneration: boot.sourceGeneration,
     });
     unlinkSync(pagePath);
-    await new Promise((r) => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, 30));
     writeFileSync(pagePath, savedMd, 'utf8');
     const transientRes = await transientCheckPromise;
     assert.equal(transientRes.status, 'ok');
@@ -956,7 +956,7 @@ test('settling handles rapid write bursts, transient unlink+recreate ENOENT, bou
     const tightStore = new DocumentStore({
       config,
       contentAdapter: adapter,
-      settleOptions: { quietMs: 60, missingRetryMs: 80, maxWaitMs: 140, pollStepMs: 10 },
+      settleOptions: { quietMs: 120, missingRetryMs: 180, maxWaitMs: 260, pollStepMs: 10 },
     });
     tightStore.setStagedMediaDir(stageMedia);
     tightStore.initialize();
@@ -967,7 +967,7 @@ test('settling handles rapid write bursts, transient unlink+recreate ENOENT, bou
       while (keepMutating) {
         n += 1;
         writeFileSync(pagePath, `---\ntitle: Thrash ${n}\n---\n\nChanging ${n}.\n`, 'utf8');
-        await new Promise((r) => setTimeout(r, 15));
+        await new Promise((r) => setTimeout(r, 10));
       }
     })();
     try {

@@ -246,149 +246,144 @@ test(
       assert.equal(existsSync(path.join(deployDest, 'index.html')), true);
       assert.equal(existsSync(path.join(deployDest, 'guide', 'install', 'index.html')), true);
       assert.equal(existsSync(path.join(deployDest, 'pagefind', 'pagefind.js')), true);
-
-      // Verify default build-before-deploy (`gutendocs deploy` without `--skip-build`) also works seamlessly
-      const autoDeployOut = createBufferStream();
-      const autoDeployErr = createBufferStream();
-      const autoDeployCode = await runCli(['deploy'], {
-        cwd: projectDir,
-        stdout: autoDeployOut,
-        stderr: autoDeployErr,
-      });
-      assert.equal(autoDeployCode, 0, autoDeployErr.toString());
-      assert.match(autoDeployOut.toString(), /Built 2 pages/);
-      assert.match(autoDeployOut.toString(), /Deployed target "default" \(folder\)/);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
   },
 );
 
+async function createRichBuildProject(workDir) {
+  const projectDir = path.join(workDir, 'project');
+  mkdirSync(path.join(projectDir, 'docs', 'pages', 'section'), { recursive: true });
+  mkdirSync(path.join(projectDir, 'docs', 'posts'), { recursive: true });
+  mkdirSync(path.join(projectDir, 'docs', 'guides'), { recursive: true });
+
+  writeFileSync(
+    path.join(projectDir, 'gutendocs.json'),
+    JSON.stringify(
+      {
+        version: 1,
+        title: 'Rich Build Docs',
+        postTypes: {
+          guides: { type: 'guide', label: 'Guides', hierarchical: true },
+        },
+        deploy: {
+          default: { plugin: 'folder', options: { path: '../out-deploy' } },
+        },
+      },
+      null,
+      2,
+    ),
+  );
+
+  // Create large raster (1800x1000), small raster (300x200), SVG, and animated GIF under docs/
+  const largePngPath = path.join(projectDir, 'docs', 'pages', 'hero.png');
+  const smallPngPath = path.join(projectDir, 'docs', 'pages', 'thumb.png');
+  const svgPath = path.join(projectDir, 'docs', 'pages', 'icon.svg');
+  const gifPath = path.join(projectDir, 'docs', 'pages', 'anim.gif');
+
+  await sharp({
+    create: { width: 1800, height: 1000, channels: 3, background: { r: 25, g: 90, b: 180 } },
+  })
+    .png()
+    .toFile(largePngPath);
+
+  await sharp({
+    create: { width: 300, height: 200, channels: 3, background: { r: 180, g: 60, b: 40 } },
+  })
+    .png()
+    .toFile(smallPngPath);
+
+  writeFileSync(
+    svgPath,
+    '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><circle cx="24" cy="24" r="20"/></svg>',
+  );
+  writeFileSync(gifPath, createAnimatedGifBuffer());
+
+  const origHashes = {
+    large: sha256File(largePngPath),
+    small: sha256File(smallPngPath),
+    svg: sha256File(svgPath),
+    gif: sha256File(gifPath),
+  };
+
+  writeFileSync(
+    path.join(projectDir, 'docs', 'pages', 'index.md'),
+    [
+      '---',
+      'title: Overview',
+      'order: 1',
+      '---',
+      '',
+      'Unique home phrase: aurora-photon-9000.',
+      '',
+      ':::note[Requirements]',
+      'Callout searchable token: nebula-callout-77.',
+      ':::',
+      '',
+      '::::tabs',
+      ':::tab {"label":"npm","key":"pkg"}',
+      '```ts title="setup.ts"',
+      'export const ready = true;',
+      '```',
+      ':::',
+      ':::tab {"label":"pnpm","key":"pkg"}',
+      'Run `pnpm install`.',
+      ':::',
+      '::::',
+      '',
+      '::::cards',
+      ':::card {"title":"Child Card","href":"section/child.md"}',
+      'Jump to the promoted child page.',
+      ':::',
+      '::::',
+      '',
+      '![Hero](hero.png)',
+      '',
+      '![Thumb](thumb.png)',
+      '',
+      '![Icon](icon.svg)',
+      '',
+      '![Animation](anim.gif)',
+      '',
+      '[External Link](https://example.org/handbook)',
+      '',
+      '[Promoted Child](section/child.md)',
+    ].join('\n'),
+  );
+
+  // Hidden draft parent + published child explicitly referencing that draft parent
+  writeFileSync(
+    path.join(projectDir, 'docs', 'pages', 'section', 'index.md'),
+    '---\ntitle: Draft Section Parent\nstatus: draft\norder: 2\n---\n\nSecret draft parent content.\n',
+  );
+  writeFileSync(
+    path.join(projectDir, 'docs', 'pages', 'section', 'child.md'),
+    '---\ntitle: Published Child\nparent: section/index\norder: 3\n---\n\n## Setup\n\nChild content.\n\n## Setup\n\nDuplicate heading.\n',
+  );
+  writeFileSync(
+    path.join(projectDir, 'docs', 'posts', 'changelog.md'),
+    '---\ntitle: Changelog\n---\n\nInitial launch notes.\n',
+  );
+  writeFileSync(
+    path.join(projectDir, 'docs', 'guides', 'quickstart.md'),
+    '---\ntitle: Quickstart\n---\n\nStep one guide.\n',
+  );
+
+  return { projectDir, origHashes, largePngPath, smallPngPath, svgPath, gifPath };
+}
+
 test(
-  'rich end-to-end build: drafts + --include-drafts preview manifest, responsive Sharp images + untouched docs/, custom theme omitting slots, broken links, and rollback',
-  { timeout: 240_000 },
+  'rich end-to-end build: excludes drafts, promotes child, generates responsive Sharp images, keeps docs/ untouched, and indexes GD-9 blocks',
+  { timeout: 120_000 },
   async () => {
     const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-e2e-rich-'));
-    const projectDir = path.join(workDir, 'project');
 
     try {
-      mkdirSync(path.join(projectDir, 'docs', 'pages', 'section'), { recursive: true });
-      mkdirSync(path.join(projectDir, 'docs', 'posts'), { recursive: true });
-      mkdirSync(path.join(projectDir, 'docs', 'guides'), { recursive: true });
+      const { projectDir, origHashes, largePngPath, smallPngPath, svgPath, gifPath } =
+        await createRichBuildProject(workDir);
 
-      writeFileSync(
-        path.join(projectDir, 'gutendocs.json'),
-        JSON.stringify(
-          {
-            version: 1,
-            title: 'Rich Build Docs',
-            postTypes: {
-              guides: { type: 'guide', label: 'Guides', hierarchical: true },
-            },
-            deploy: {
-              default: { plugin: 'folder', options: { path: '../out-deploy' } },
-            },
-          },
-          null,
-          2,
-        ),
-      );
-
-      // Create large raster (1800x1000), small raster (300x200), SVG, and animated GIF under docs/
-      const largePngPath = path.join(projectDir, 'docs', 'pages', 'hero.png');
-      const smallPngPath = path.join(projectDir, 'docs', 'pages', 'thumb.png');
-      const svgPath = path.join(projectDir, 'docs', 'pages', 'icon.svg');
-      const gifPath = path.join(projectDir, 'docs', 'pages', 'anim.gif');
-
-      await sharp({
-        create: { width: 1800, height: 1000, channels: 3, background: { r: 25, g: 90, b: 180 } },
-      })
-        .png()
-        .toFile(largePngPath);
-
-      await sharp({
-        create: { width: 300, height: 200, channels: 3, background: { r: 180, g: 60, b: 40 } },
-      })
-        .png()
-        .toFile(smallPngPath);
-
-      writeFileSync(
-        svgPath,
-        '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><circle cx="24" cy="24" r="20"/></svg>',
-      );
-      writeFileSync(gifPath, createAnimatedGifBuffer());
-
-      const origHashes = {
-        large: sha256File(largePngPath),
-        small: sha256File(smallPngPath),
-        svg: sha256File(svgPath),
-        gif: sha256File(gifPath),
-      };
-
-      writeFileSync(
-        path.join(projectDir, 'docs', 'pages', 'index.md'),
-        [
-          '---',
-          'title: Overview',
-          'order: 1',
-          '---',
-          '',
-          'Unique home phrase: aurora-photon-9000.',
-          '',
-          ':::note[Requirements]',
-          'Callout searchable token: nebula-callout-77.',
-          ':::',
-          '',
-          '::::tabs',
-          ':::tab {"label":"npm","key":"pkg"}',
-          '```ts title="setup.ts"',
-          'export const ready = true;',
-          '```',
-          ':::',
-          ':::tab {"label":"pnpm","key":"pkg"}',
-          'Run `pnpm install`.',
-          ':::',
-          '::::',
-          '',
-          '::::cards',
-          ':::card {"title":"Child Card","href":"section/child.md"}',
-          'Jump to the promoted child page.',
-          ':::',
-          '::::',
-          '',
-          '![Hero](hero.png)',
-          '',
-          '![Thumb](thumb.png)',
-          '',
-          '![Icon](icon.svg)',
-          '',
-          '![Animation](anim.gif)',
-          '',
-          '[External Link](https://example.org/handbook)',
-          '',
-          '[Promoted Child](section/child.md)',
-        ].join('\n'),
-      );
-
-      // Hidden draft parent + published child explicitly referencing that draft parent
-      writeFileSync(
-        path.join(projectDir, 'docs', 'pages', 'section', 'index.md'),
-        '---\ntitle: Draft Section Parent\nstatus: draft\norder: 2\n---\n\nSecret draft parent content.\n',
-      );
-      writeFileSync(
-        path.join(projectDir, 'docs', 'pages', 'section', 'child.md'),
-        '---\ntitle: Published Child\nparent: section/index\norder: 3\n---\n\n## Setup\n\nChild content.\n\n## Setup\n\nDuplicate heading.\n',
-      );
-      writeFileSync(
-        path.join(projectDir, 'docs', 'posts', 'changelog.md'),
-        '---\ntitle: Changelog\n---\n\nInitial launch notes.\n',
-      );
-      writeFileSync(
-        path.join(projectDir, 'docs', 'guides', 'quickstart.md'),
-        '---\ntitle: Quickstart\n---\n\nStep one guide.\n',
-      );
-
-      // 1. Standard build (excludes draft parent, promotes published child, generates responsive images)
+      // Standard build (excludes draft parent, promotes published child, generates responsive images)
       const config = loadConfig(projectDir);
       const summary = await runBuild({ config, includeDrafts: false, stdout: createBufferStream() });
       assert.equal(summary.renderedPages, 4);
@@ -460,8 +455,23 @@ test(
       assert.match(childHtml, /id="setup"/);
       assert.match(childHtml, /id="setup-2"/);
       assert.doesNotMatch(childHtml, /Draft Section Parent/);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
 
-      // 2. Preview build (`--include-drafts`) includes the draft and flags preview: true (blocking GD-10 deploy --skip-build!)
+test(
+  'preview build (--include-drafts) renders draft pages, flags preview manifest, and blocks deploy --skip-build',
+  { timeout: 120_000 },
+  async () => {
+    const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-e2e-preview-'));
+
+    try {
+      const { projectDir } = await createRichBuildProject(workDir);
+      const config = loadConfig(projectDir);
+      const distDir = config.paths.output;
+
       const previewSummary = await runBuild({ config, includeDrafts: true, stdout: createBufferStream() });
       assert.equal(previewSummary.renderedPages, 5);
       assert.equal(previewSummary.preview, true);
@@ -472,43 +482,20 @@ test(
         () => deploy({ projectRoot: projectDir, config, paths: config.paths, target: 'default', skipBuild: true }),
         (err) => err.code === 'PREVIEW_BUILD_REJECTED',
       );
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
 
-      // 3. Failed rebuild rollback preserves the existing dist/ intact
-      const snapshotBeforeFailure = readFileSync(path.join(distDir, 'index.html'), 'utf8');
-      await assert.rejects(
-        () =>
-          runBuild({
-            config,
-            includeDrafts: false,
-            stdout: createBufferStream(),
-            afterSwapHook: () => {
-              throw new Error('Injected swap crash');
-            },
-          }),
-        /Injected swap crash/,
-      );
-      assert.equal(readFileSync(path.join(distDir, 'index.html'), 'utf8'), snapshotBeforeFailure);
-      assert.equal(existsSync(path.join(distDir, 'section', 'index.html')), true, 'rolled-back preview output stays intact');
+test(
+  'custom bare-theme omitting slots and custom paths.{docs,output} indexes main + callouts and preserves previous output on broken card link',
+  { timeout: 120_000 },
+  async () => {
+    const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-e2e-bare-'));
 
-      // 4. Broken internal link (including inside a gutendocs/card block) fails with source file + target and leaves previous dist/ intact
-      writeFileSync(
-        path.join(projectDir, 'docs', 'posts', 'changelog.md'),
-        '---\ntitle: Changelog\n---\n\n::::cards\n:::card {"title":"Broken Card","href":"../pages/does-not-exist.md"}\nOops.\n:::\n::::\n',
-      );
-      await assert.rejects(
-        () => runBuild({ config, includeDrafts: false, stdout: createBufferStream() }),
-        (err) =>
-          err instanceof BuildError &&
-          err.path === 'posts/changelog.md' &&
-          /does-not-exist\.md/.test(err.message),
-      );
-      assert.equal(readFileSync(path.join(distDir, 'index.html'), 'utf8'), snapshotBeforeFailure);
-
-      // 5. Custom block theme omitting all data-gutendocs slots & outer <article> (with cards/callouts inside!) + custom paths.{docs,output}
-      writeFileSync(
-        path.join(projectDir, 'docs', 'posts', 'changelog.md'),
-        '---\ntitle: Changelog\n---\n\nFixed link.\n',
-      );
+    try {
+      const { projectDir } = await createRichBuildProject(workDir);
       mkdirSync(path.join(projectDir, 'content', 'manual'), { recursive: true });
       cpSync(path.join(projectDir, 'docs'), path.join(projectDir, 'content', 'manual'), { recursive: true });
       mkdirSync(path.join(projectDir, 'themes', 'bare-theme', 'templates'), { recursive: true });
@@ -566,6 +553,23 @@ test(
       assert.equal(bareHomeHit.items.length, 1);
       const bareCalloutHit = await queryBuiltPagefind(bareOutDir, 'nebula-callout-77', { mountPrefix: '/' });
       assert.equal(bareCalloutHit.items.length, 1);
+
+      // Broken internal link (including inside a gutendocs/card block) fails before Playground boot
+      // with source file + target and leaves previous build/site/ intact
+      // (atomic-swap rollback on afterSwapHook error is covered in tests/build/unit.test.js with mockSession)
+      const snapshotBeforeFailure = readFileSync(path.join(bareOutDir, 'index.html'), 'utf8');
+      writeFileSync(
+        path.join(projectDir, 'content', 'manual', 'posts', 'changelog.md'),
+        '---\ntitle: Changelog\n---\n\n::::cards\n:::card {"title":"Broken Card","href":"../pages/does-not-exist.md"}\nOops.\n:::\n::::\n',
+      );
+      await assert.rejects(
+        () => runBuild({ config: customCfg, includeDrafts: false, stdout: createBufferStream() }),
+        (err) =>
+          err instanceof BuildError &&
+          err.path === 'posts/changelog.md' &&
+          /does-not-exist\.md/.test(err.message),
+      );
+      assert.equal(readFileSync(path.join(bareOutDir, 'index.html'), 'utf8'), snapshotBeforeFailure);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }

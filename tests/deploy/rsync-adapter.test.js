@@ -233,19 +233,35 @@ test('rsync adapter surfaces host verification errors, missing binary errors, an
   });
   const stateBefore = await fs.readFile(getDeployStatePath(projectRoot, 'live'), 'utf8');
 
-  // Upload step (call 1) succeeds and updates files; delete step (call 2) pauses -> abort fires mid-deploy!
+  // Upload step (call 1) succeeds and updates files; delete step (call 2) writes signalFile and pauses -> abort fires deterministically once call 2 starts
   const midAbortLog = path.join(root, 'mid-abort-ssh.log');
+  const signalFile = path.join(root, 'call-2-started.marker');
   const midAbortSsh = await createFakeSshWrapper({
     binDir: path.join(root, 'bin-slow'),
     fakeHomeDir: goodHome,
     logFile: midAbortLog,
-    delayMs: 5000,
+    delayMs: 10_000,
     delayOnCall: 2,
+    signalFile,
   });
   await writeFixtureBuild(projectRoot, { 'index.html': '<h1>v2-updated</h1>', 'second.html': '<h2>2</h2>' });
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 350);
-  t.after(() => clearTimeout(timer));
+  let pollingActive = true;
+  const pollForCall2 = (async () => {
+    const deadline = Date.now() + 10_000;
+    while (pollingActive && Date.now() < deadline) {
+      try {
+        await fs.access(signalFile);
+        controller.abort();
+        return;
+      } catch {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    }
+  })();
+  t.after(() => {
+    pollingActive = false;
+  });
 
   let abortErr;
   try {
@@ -260,6 +276,9 @@ test('rsync adapter surfaces host verification errors, missing binary errors, an
     assert.fail('Expected mid-deploy rsync abort to throw');
   } catch (err) {
     abortErr = err;
+  } finally {
+    pollingActive = false;
+    await pollForCall2;
   }
 
   assert.ok(abortErr instanceof DeployError);

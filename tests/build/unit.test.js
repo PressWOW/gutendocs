@@ -1441,3 +1441,65 @@ test('client search script runtime blocks DOM-XSS/javascript: URLs, supports key
   assert.equal(fb.dialogEl.hasAttribute('open'), false);
   assert.equal(fb.mockDoc.activeElement, fb.prevFocusedBtn);
 });
+
+test('runBuild atomic swap rollback preserves prior dist/ intact when afterSwapHook throws', async () => {
+  await withTempDir(async (dir) => {
+    mkdirSync(path.join(dir, 'docs', 'pages', 'section'), { recursive: true });
+    writeFileSync(
+      path.join(dir, 'docs', 'pages', 'index.md'),
+      '---\ntitle: Home\n---\n\nPublished home.\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'docs', 'pages', 'section', 'index.md'),
+      '---\ntitle: Draft Section\nstatus: draft\n---\n\nDraft preview section.\n',
+      'utf8',
+    );
+
+    const cfg = validateConfig({ version: 1, title: 'Swap Rollback Test' }, { projectRoot: dir });
+    const server = http.createServer((req, res) => {
+      const reqPath = (req.url || '/').split('?')[0];
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      if (reqPath === '/section/') {
+        res.end('<!doctype html><html><body><article><h1>Draft Section</h1><p>Draft preview section.</p></article></body></html>');
+        return;
+      }
+      res.end('<!doctype html><html><body><article><h1>Home</h1><p>Published home.</p></article></body></html>');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const mockSession = async () => ({
+      mode: 'build',
+      loginSecret: null,
+      playgroundOrigin: origin,
+      wordpressVersion: '6.9.1',
+      stop: async () => {},
+    });
+
+    try {
+      await runBuild({ config: cfg, includeDrafts: true, startSession: mockSession, stdout: null });
+      const distDir = cfg.paths.output;
+      const priorHome = readFileSync(path.join(distDir, 'index.html'), 'utf8');
+      const priorSection = readFileSync(path.join(distDir, 'section', 'index.html'), 'utf8');
+
+      await assert.rejects(
+        () =>
+          runBuild({
+            config: cfg,
+            includeDrafts: false,
+            startSession: mockSession,
+            stdout: null,
+            afterSwapHook: () => {
+              throw new Error('Injected swap crash');
+            },
+          }),
+        /Injected swap crash/,
+      );
+
+      assert.equal(readFileSync(path.join(distDir, 'index.html'), 'utf8'), priorHome);
+      assert.equal(readFileSync(path.join(distDir, 'section', 'index.html'), 'utf8'), priorSection);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});

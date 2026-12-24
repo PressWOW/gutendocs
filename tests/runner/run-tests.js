@@ -1,0 +1,2053 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  closeSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  buildRetryPlan,
+  formatRetryCaseCommand,
+  formatRetryFailedCommand,
+  generateRunId,
+  saveRunRecord,
+  validateRunId,
+} from './run-store.js';
+import {
+  classifyTests,
+  discoverTests,
+  formatSelectionSummary,
+  normalizeRepoPath,
+  resolveSelection,
+} from './select-tests.js';
+
+const MODULE_PATH = fileURLToPath(import.meta.url);
+const RUNNER_DIR = path.dirname(MODULE_PATH);
+const DEFAULT_REPO_ROOT = path.resolve(RUNNER_DIR, '..', '..');
+const CASE_REPORTER_URL = pathToFileURL(path.join(RUNNER_DIR, 'case-reporter.mjs')).href;
+const CASE_FILTER_URL = pathToFileURL(path.join(RUNNER_DIR, 'case-filter.mjs')).href;
+
+const DEFAULT_TIER1_HANG_TIMEOUT_MS = 90_000;
+const DEFAULT_TIER2_HANG_TIMEOUT_MS = 180_000;
+const DEFAULT_TIER1_HARD_TIMEOUT_MS = 180_000;
+const DEFAULT_TIER2_HARD_TIMEOUT_MS = 600_000;
+const DEFAULT_SLOW_CASE_MS = 60_000;
+const KILL_GRACE_MS = 600;
+const WATCHDOG_INTERVAL_MS = 80;
+
+const activeTempDirs = new Set();
+
+function registerTempDir(dirPath) {
+  activeTempDirs.add(dirPath);
+  return dirPath;
+}
+
+function cleanupTempDir(dirPath) {
+  if (!dirPath) return;
+  activeTempDirs.delete(dirPath);
+  try {
+    rmSync(dirPath, { recursive: true, force: true });
+  } catch {
+    // Ignore temp cleanup errors.
+  }
+}
+
+process.on('exit', () => {
+  for (const dirPath of [...activeTempDirs]) {
+    cleanupTempDir(dirPath);
+  }
+});
+
+const USAGE = `Usage: node tests/runner/run-tests.js [options] [-- <node --test args>]
+
+Modes (mutually exclusive; default: --full):
+  --full                        Run all Tier 1 and Tier 2 tests
+  --select                      Run tests selected for changed files (falls back to --full)
+  --explain                     Print selection summary without running tests
+  --fast                        Run Tier 1 tests only (never stamps .git/check-passed)
+  --retry-run <run-id>          Retry specific failed case(s) from a previous run (requires --case)
+  --retry-failed <run-id>       Retry all failed/timed-out cases from a previous run
+  --only <file>::<case>         Run one named case directly (repeatable; never stamps push)
+
+Options:
+  --case <case-id>              Failure case ID from --retry-run (repeatable)
+  --base <ref>                  Primary git diff base or range (A..B or A...B)
+  --extra-base <ref>            Additional git diff base/range for merge union (repeatable)
+  --files <list>                Explicit comma-separated changed paths (repeatable)
+  --test-concurrency=<n>        Tier 1/2 concurrency (default: GUTENDOCS_TEST_CONCURRENCY or 2)
+  --concurrency <n>             Alias for --test-concurrency
+  --fail-fast                   Stop starting later tiers/files after the first failure
+  --hang-timeout-ms <ms>        Inactivity timeout per file (env: GUTENDOCS_TEST_HANG_TIMEOUT_MS)
+  --hard-timeout-ms <ms>        Hard wall-clock cap per file (env: GUTENDOCS_TEST_HARD_TIMEOUT_MS)
+  --slow-case-ms <ms>           Review threshold per individual case (env: GUTENDOCS_SLOW_CASE_MS, default: 60000; never fails/kills)
+  --timing-json <path>          Write structured JSON timing report
+  --repo-root <dir>             Override repository root (default: repo containing runner)
+  -h, --help                    Show help
+`;
+
+const MAX_CAPTURE_CHARS = 2 * 1024 * 1024;
+
+const RESOURCE_ERROR_PATTERNS = Object.freeze([
+  Object.freeze({ code: 'EMFILE', re: /\bEMFILE\b|too many open files|inotify.*(?:limit|instances|exhausted)/i }),
+  Object.freeze({ code: 'ENFILE', re: /\bENFILE\b|file table overflow/i }),
+  Object.freeze({ code: 'ENOSPC', re: /\bENOSPC\b|no space left on device|System limit for number of file watchers reached/i }),
+  Object.freeze({ code: 'ENOMEM', re: /\bENOMEM\b|cannot allocate memory|JavaScript heap out of memory/i }),
+  Object.freeze({ code: 'EAGAIN', re: /\bEAGAIN\b|resource temporarily unavailable|pthread_create failed/i }),
+  Object.freeze({ code: 'SIGKILL', re: /\bSIGKILL\b|killed by signal SIGKILL|OOM-?kill/i }),
+  Object.freeze({
+    code: 'BROWSER_SPAWN',
+    re: /Failed to launch the browser process|DevToolsActivePort file doesn't exist|Chrome DevTools.*(?:spawn|launch|failed|error)|browserType\.launch[^\n]*(?:launch|crash|sandbox|DevTools|OOM|timeout|Target page, context or browser has been closed)/is,
+  }),
+]);
+
+/**
+ * Append output while keeping a rolling tail window so late resource errors are never truncated.
+ */
+export function appendCaptureTail(existing, chunk, maxChars = MAX_CAPTURE_CHARS) {
+  const combined = `${existing}${chunk}`;
+  if (combined.length <= maxChars) return combined;
+  return combined.slice(combined.length - maxChars);
+}
+
+/**
+ * Line-buffer prefixed stream output so partial chunks never inject `[label]` mid-line.
+ */
+export function createPrefixedWriter(dest, prefixLabel) {
+  let pending = '';
+  const prefix = prefixLabel ? `[${prefixLabel}] ` : '';
+  return {
+    write(chunk) {
+      if (!prefixLabel) {
+        dest.write(chunk);
+        return;
+      }
+      pending += chunk;
+      const lines = pending.split('\n');
+      pending = lines.pop() ?? '';
+      if (lines.length > 0) {
+        dest.write(`${lines.map((line) => `${prefix}${line}`).join('\n')}\n`);
+      }
+    },
+    flush() {
+      if (prefixLabel && pending.length > 0) {
+        dest.write(`${prefix}${pending}\n`);
+        pending = '';
+      }
+    },
+  };
+}
+
+function parsePositiveInt(raw, flagName) {
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) {
+    throw new Error(`${flagName} must be a positive integer (got '${raw}')`);
+  }
+  return Number.parseInt(raw, 10);
+}
+
+function splitFilesArg(raw) {
+  const parts = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) {
+    throw new Error('--files requires at least one non-empty path');
+  }
+  return parts;
+}
+
+function hasTestIsolationFlag(args) {
+  return args.some((a) => a === '--test-isolation' || a.startsWith('--test-isolation='));
+}
+
+function formatCaseLabel(namePath, occurrenceOrdinal) {
+  const pathText = Array.isArray(namePath) && namePath.length > 0 ? namePath.join(' > ') : '<unknown>';
+  return occurrenceOrdinal && occurrenceOrdinal > 1 ? `${pathText} (#${occurrenceOrdinal})` : pathText;
+}
+
+function formatMs(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '0ms';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(2)}s`;
+}
+
+/**
+ * Parse a direct single-case `--only <file>::<casePath>[#<ordinal>]` specification.
+ * Suite segments are separated by `>`.
+ */
+export function parseOnlySpec(raw) {
+  if (typeof raw !== 'string') {
+    throw new Error(`Invalid --only spec: expected string (got '${String(raw)}')`);
+  }
+  const sepIdx = raw.indexOf('::');
+  if (sepIdx <= 0) {
+    throw new Error(`Invalid --only spec '${raw}': expected '<file>::<casePath>'`);
+  }
+  const filePart = raw.slice(0, sepIdx);
+  let casePart = raw.slice(sepIdx + 2).trim();
+  const file = normalizeRepoPath(filePart);
+  if (!file) {
+    throw new Error(`Invalid --only spec '${raw}': invalid repository-relative file path '${filePart}'`);
+  }
+  if (!casePart) {
+    throw new Error(`Invalid --only spec '${raw}': missing case name after '::'`);
+  }
+  let occurrenceOrdinal = 1;
+  const ordMatch = /^(.*?)#([1-9][0-9]*)$/.exec(casePart);
+  if (ordMatch && ordMatch[1].trim().length > 0) {
+    casePart = ordMatch[1].trim();
+    occurrenceOrdinal = Number.parseInt(ordMatch[2], 10);
+  }
+  const namePath = casePart
+    .split('>')
+    .map((seg) => seg.trim())
+    .filter(Boolean);
+  if (namePath.length === 0) {
+    throw new Error(`Invalid --only spec '${raw}': empty case name path`);
+  }
+  return { file, namePath, occurrenceOrdinal };
+}
+
+/**
+ * Parse CLI arguments for `tests/runner/run-tests.js`.
+ */
+export function parseRunnerArgs(argv = [], env = process.env) {
+  let mode = null;
+  let explain = false;
+  let base = null;
+  const extraBases = [];
+  let explicitFiles = null;
+  let concurrency = null;
+  let failFast = false;
+  let hangTimeoutMs = null;
+  let hardTimeoutMs = null;
+  let slowCaseMs = null;
+  let retryRun = null;
+  let retryFailed = null;
+  const caseIds = [];
+  const onlySpecs = [];
+  let timingJson = null;
+  let repoRoot = DEFAULT_REPO_ROOT;
+  let help = false;
+  const passthroughArgs = [];
+
+  const setMode = (next) => {
+    if (next === 'explain') {
+      explain = true;
+      return;
+    }
+    if (mode !== null && mode !== next) {
+      throw new Error(`Conflicting mode flags: --${mode} and --${next}`);
+    }
+    mode = next;
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--') {
+      passthroughArgs.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+      continue;
+    }
+    if (arg === '--full') {
+      setMode('full');
+      continue;
+    }
+    if (arg === '--select') {
+      setMode('select');
+      continue;
+    }
+    if (arg === '--fast') {
+      setMode('fast');
+      continue;
+    }
+    if (arg === '--explain') {
+      setMode('explain');
+      continue;
+    }
+    if (arg === '--fail-fast') {
+      failFast = true;
+      continue;
+    }
+    if (arg === '--retry-run') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --retry-run');
+      retryRun = validateRunId(argv[++i]);
+      setMode('retry-run');
+      continue;
+    }
+    if (arg.startsWith('--retry-run=')) {
+      const val = arg.slice('--retry-run='.length);
+      if (!val) throw new Error('Missing value for --retry-run');
+      retryRun = validateRunId(val);
+      setMode('retry-run');
+      continue;
+    }
+    if (arg === '--retry-failed') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --retry-failed');
+      retryFailed = validateRunId(argv[++i]);
+      setMode('retry-failed');
+      continue;
+    }
+    if (arg.startsWith('--retry-failed=')) {
+      const val = arg.slice('--retry-failed='.length);
+      if (!val) throw new Error('Missing value for --retry-failed');
+      retryFailed = validateRunId(val);
+      setMode('retry-failed');
+      continue;
+    }
+    if (arg === '--case') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --case');
+      const val = argv[++i].trim();
+      if (!val) throw new Error('--case requires a non-empty case ID');
+      caseIds.push(val);
+      continue;
+    }
+    if (arg.startsWith('--case=')) {
+      const val = arg.slice('--case='.length).trim();
+      if (!val) throw new Error('--case requires a non-empty case ID');
+      caseIds.push(val);
+      continue;
+    }
+    if (arg === '--hang-timeout-ms') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --hang-timeout-ms');
+      hangTimeoutMs = parsePositiveInt(argv[++i], '--hang-timeout-ms');
+      continue;
+    }
+    if (arg.startsWith('--hang-timeout-ms=')) {
+      hangTimeoutMs = parsePositiveInt(arg.slice('--hang-timeout-ms='.length), '--hang-timeout-ms');
+      continue;
+    }
+    if (arg === '--only') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --only');
+      onlySpecs.push(parseOnlySpec(argv[++i]));
+      setMode('only');
+      continue;
+    }
+    if (arg.startsWith('--only=')) {
+      const val = arg.slice('--only='.length);
+      if (!val) throw new Error('Missing value for --only');
+      onlySpecs.push(parseOnlySpec(val));
+      setMode('only');
+      continue;
+    }
+    if (arg === '--slow-case-ms') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --slow-case-ms');
+      slowCaseMs = parsePositiveInt(argv[++i], '--slow-case-ms');
+      continue;
+    }
+    if (arg.startsWith('--slow-case-ms=')) {
+      slowCaseMs = parsePositiveInt(arg.slice('--slow-case-ms='.length), '--slow-case-ms');
+      continue;
+    }
+    if (arg === '--hard-timeout-ms') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --hard-timeout-ms');
+      hardTimeoutMs = parsePositiveInt(argv[++i], '--hard-timeout-ms');
+      continue;
+    }
+    if (arg.startsWith('--hard-timeout-ms=')) {
+      hardTimeoutMs = parsePositiveInt(arg.slice('--hard-timeout-ms='.length), '--hard-timeout-ms');
+      continue;
+    }
+    if (arg === '--base') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --base');
+      base = argv[++i];
+      continue;
+    }
+    if (arg.startsWith('--base=')) {
+      base = arg.slice('--base='.length);
+      if (!base) throw new Error('Missing value for --base');
+      continue;
+    }
+    if (arg === '--extra-base') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --extra-base');
+      extraBases.push(argv[++i]);
+      continue;
+    }
+    if (arg.startsWith('--extra-base=')) {
+      const val = arg.slice('--extra-base='.length);
+      if (!val) throw new Error('Missing value for --extra-base');
+      extraBases.push(val);
+      continue;
+    }
+    if (arg === '--files') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --files');
+      explicitFiles = [...(explicitFiles ?? []), ...splitFilesArg(argv[++i])];
+      continue;
+    }
+    if (arg.startsWith('--files=')) {
+      explicitFiles = [...(explicitFiles ?? []), ...splitFilesArg(arg.slice('--files='.length))];
+      continue;
+    }
+    if (arg === '--test-concurrency' || arg === '--concurrency') {
+      if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`);
+      concurrency = parsePositiveInt(argv[++i], arg);
+      continue;
+    }
+    if (arg.startsWith('--test-concurrency=')) {
+      concurrency = parsePositiveInt(arg.slice('--test-concurrency='.length), '--test-concurrency');
+      continue;
+    }
+    if (arg.startsWith('--concurrency=')) {
+      concurrency = parsePositiveInt(arg.slice('--concurrency='.length), '--concurrency');
+      continue;
+    }
+    if (arg === '--timing-json') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --timing-json');
+      timingJson = argv[++i];
+      continue;
+    }
+    if (arg.startsWith('--timing-json=')) {
+      timingJson = arg.slice('--timing-json='.length);
+      if (!timingJson) throw new Error('Missing value for --timing-json');
+      continue;
+    }
+    if (arg === '--repo-root') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --repo-root');
+      repoRoot = path.resolve(argv[++i]);
+      continue;
+    }
+    if (arg.startsWith('--repo-root=')) {
+      const val = arg.slice('--repo-root='.length);
+      if (!val) throw new Error('Missing value for --repo-root');
+      repoRoot = path.resolve(val);
+      continue;
+    }
+    if (arg.startsWith('--test-')) {
+      passthroughArgs.push(arg);
+      continue;
+    }
+    throw new Error(`Unknown option: ${arg}`);
+  }
+
+  if (explain && (retryRun || retryFailed || onlySpecs.length > 0)) {
+    throw new Error('--explain cannot be combined with --retry-run, --retry-failed, or --only');
+  }
+  if (caseIds.length > 0 && !retryRun) {
+    throw new Error('--case can only be used together with --retry-run <run-id>');
+  }
+  if (retryRun && caseIds.length === 0 && !help) {
+    throw new Error('--retry-run requires at least one --case <case-id> (or use --retry-failed <run-id>)');
+  }
+
+  if (concurrency === null) {
+    const envVal = env?.GUTENDOCS_TEST_CONCURRENCY;
+    concurrency = envVal ? parsePositiveInt(envVal, 'GUTENDOCS_TEST_CONCURRENCY') : 2;
+  }
+  if (hangTimeoutMs === null && env?.GUTENDOCS_TEST_HANG_TIMEOUT_MS) {
+    hangTimeoutMs = parsePositiveInt(env.GUTENDOCS_TEST_HANG_TIMEOUT_MS, 'GUTENDOCS_TEST_HANG_TIMEOUT_MS');
+  }
+  if (hardTimeoutMs === null && env?.GUTENDOCS_TEST_HARD_TIMEOUT_MS) {
+    hardTimeoutMs = parsePositiveInt(env.GUTENDOCS_TEST_HARD_TIMEOUT_MS, 'GUTENDOCS_TEST_HARD_TIMEOUT_MS');
+  }
+  if (slowCaseMs === null) {
+    const envVal = env?.GUTENDOCS_SLOW_CASE_MS;
+    slowCaseMs = envVal ? parsePositiveInt(envVal, 'GUTENDOCS_SLOW_CASE_MS') : DEFAULT_SLOW_CASE_MS;
+  }
+
+  const effectiveMode = mode ?? (explain ? 'select' : 'full');
+
+  return {
+    mode: effectiveMode,
+    explain,
+    base,
+    extraBases,
+    explicitFiles,
+    concurrency,
+    failFast,
+    hangTimeoutMs,
+    hardTimeoutMs,
+    slowCaseMs,
+    retryRun,
+    retryFailed,
+    caseIds,
+    onlySpecs,
+    timingJson,
+    repoRoot,
+    help,
+    passthroughArgs,
+  };
+}
+
+/**
+ * Detect shared-host OS/browser resource exhaustion errors in test output.
+ * Always informational: callers MUST still fail closed with a non-zero exit code.
+ */
+export function detectResourceErrors(text) {
+  if (!text || typeof text !== 'string') return [];
+  const hits = [];
+  for (const entry of RESOURCE_ERROR_PATTERNS) {
+    const match = text.match(entry.re);
+    if (match) {
+      hits.push({
+        code: entry.code,
+        sample: match[0].replace(/\s+/g, ' ').slice(0, 160),
+      });
+    }
+  }
+  return hits;
+}
+
+/**
+ * Collect best-effort Linux inotify/load/memory/fd telemetry without ever throwing.
+ */
+export function collectHostTelemetry(deps = {}) {
+  const readFile = deps.readFileSync ?? readFileSync;
+  const readDir = deps.readdirSync ?? readdirSync;
+  const readLink = deps.readlinkSync ?? readlinkSync;
+  const loadavgFn = deps.loadavg ?? os.loadavg;
+  const freememFn = deps.freemem ?? os.freemem;
+  const totalmemFn = deps.totalmem ?? os.totalmem;
+  const platform = deps.platform ?? process.platform;
+
+  const readTrim = (filePath) => {
+    try {
+      return String(readFile(filePath, 'utf8')).trim();
+    } catch {
+      return null;
+    }
+  };
+
+  const telemetry = {
+    platform,
+    loadavg: (() => {
+      try {
+        return loadavgFn().map((n) => Number(n.toFixed(2)));
+      } catch {
+        return null;
+      }
+    })(),
+    memoryMb: (() => {
+      try {
+        return {
+          free: Math.round(freememFn() / (1024 * 1024)),
+          total: Math.round(totalmemFn() / (1024 * 1024)),
+        };
+      } catch {
+        return null;
+      }
+    })(),
+    inotify: null,
+    maxOpenFiles: null,
+  };
+
+  if (platform === 'linux') {
+    const maxUserInstances = readTrim('/proc/sys/fs/inotify/max_user_instances');
+    const maxUserWatches = readTrim('/proc/sys/fs/inotify/max_user_watches');
+    const maxQueuedEvents = readTrim('/proc/sys/fs/inotify/max_queued_events');
+
+    let activeUserInotifyFds = 0;
+    let scannedPids = 0;
+    try {
+      const entries = readDir('/proc');
+      for (const entry of entries) {
+        if (!/^[0-9]+$/.test(entry)) continue;
+        scannedPids += 1;
+        let fds;
+        try {
+          fds = readDir(`/proc/${entry}/fd`);
+        } catch {
+          continue;
+        }
+        for (const fd of fds) {
+          try {
+            const target = readLink(`/proc/${entry}/fd/${fd}`);
+            if (target === 'anon_inode:inotify') activeUserInotifyFds += 1;
+          } catch {
+            // Process exited or permission denied
+          }
+        }
+      }
+    } catch {
+      activeUserInotifyFds = null;
+    }
+
+    telemetry.inotify = {
+      maxUserInstances: maxUserInstances !== null ? Number.parseInt(maxUserInstances, 10) : null,
+      maxUserWatches: maxUserWatches !== null ? Number.parseInt(maxUserWatches, 10) : null,
+      maxQueuedEvents: maxQueuedEvents !== null ? Number.parseInt(maxQueuedEvents, 10) : null,
+      activeUserInotifyFds,
+      scannedPids,
+    };
+
+    const limits = readTrim('/proc/self/limits');
+    if (limits) {
+      const line = limits.split('\n').find((l) => l.startsWith('Max open files'));
+      if (line) telemetry.maxOpenFiles = line.replace(/\s+/g, ' ').trim();
+    }
+  }
+
+  return telemetry;
+}
+
+function formatTelemetryReport(hits, telemetry) {
+  const lines = [
+    '==> Host resource error detected (test run still fails closed):',
+    `    Matched: ${hits.map((h) => `${h.code} ("${h.sample}")`).join(', ')}`,
+  ];
+  if (telemetry.loadavg) {
+    lines.push(`    Load average: ${telemetry.loadavg.join(', ')}`);
+  }
+  if (telemetry.memoryMb) {
+    lines.push(`    Memory (MB): free=${telemetry.memoryMb.free} / total=${telemetry.memoryMb.total}`);
+  }
+  if (telemetry.maxOpenFiles) {
+    lines.push(`    Limits: ${telemetry.maxOpenFiles}`);
+  }
+  if (telemetry.inotify) {
+    const i = telemetry.inotify;
+    lines.push(
+      `    inotify: max_user_instances=${i.maxUserInstances ?? 'n/a'}, max_user_watches=${i.maxUserWatches ?? 'n/a'}, max_queued_events=${i.maxQueuedEvents ?? 'n/a'}, readable_inotify_fds=${i.activeUserInotifyFds ?? 'n/a'} (scanned ${i.scannedPids} pids)`,
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function isGroupAlive(pid) {
+  try {
+    process.kill(process.platform === 'win32' ? pid : -pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function sendGroupSignal(pid, signal) {
+  try {
+    process.kill(process.platform === 'win32' ? pid : -pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stop a test worker's entire POSIX process group (SIGTERM -> short grace -> SIGKILL)
+ * so spawned child processes (wp-playground-cli, chromium, shell subprocesses) are
+ * guaranteed dead before freeing the worker slot.
+ */
+export async function killProcessGroup(pid, graceMs = KILL_GRACE_MS) {
+  if (!pid || !Number.isInteger(pid) || pid <= 0) return;
+  if (!isGroupAlive(pid)) return;
+  sendGroupSignal(pid, 'SIGTERM');
+  const deadline = Date.now() + Math.max(0, graceMs);
+  while (Date.now() < deadline) {
+    if (!isGroupAlive(pid)) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  if (isGroupAlive(pid)) {
+    sendGroupSignal(pid, 'SIGKILL');
+    const killDeadline = Date.now() + 400;
+    while (Date.now() < killDeadline && isGroupAlive(pid)) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+}
+
+function isFileLevelEventName(name, absFile, relFile) {
+  if (!name) return false;
+  if (name === absFile || name === relFile) return true;
+  const norm = name.replaceAll('\\', '/');
+  return norm === relFile || norm === absFile.replaceAll('\\', '/');
+}
+
+function createEventTracker({ file, absFile, retryTargets = null, onImmediateFailure }) {
+  const activeStack = [];
+  const seenCounts = new Map();
+  const leafFailures = [];
+  const executedCases = [];
+  const executedSuites = [];
+  let topLevelErrorMessage = null;
+  let sawActivity = false;
+
+  const mapRetryOrdinal = (namePath, fallbackOrdinal) => {
+    if (!Array.isArray(retryTargets) || retryTargets.length === 0) return fallbackOrdinal;
+    const matches = retryTargets
+      .filter(
+        (t) =>
+          Number.isInteger(t.occurrenceOrdinal) &&
+          Array.isArray(t.namePath) &&
+          t.namePath.length === namePath.length &&
+          t.namePath.every((seg, i) => seg === namePath[i]),
+      )
+      .sort((a, b) => a.occurrenceOrdinal - b.occurrenceOrdinal);
+    if (matches.length > 0) {
+      return matches[fallbackOrdinal - 1]?.occurrenceOrdinal ?? fallbackOrdinal;
+    }
+    return fallbackOrdinal;
+  };
+
+  const findAtNesting = (nesting) => {
+    for (let i = activeStack.length - 1; i >= 0; i -= 1) {
+      if (activeStack[i].nesting === nesting) return i;
+    }
+    return -1;
+  };
+
+  const deepestActiveCase = () => {
+    for (let i = activeStack.length - 1; i >= 0; i -= 1) {
+      if (!activeStack[i].completed) return activeStack[i];
+    }
+    return activeStack.length > 0 ? activeStack[activeStack.length - 1] : null;
+  };
+
+  function handleEvent(ev) {
+    if (!ev || typeof ev !== 'object') return;
+    sawActivity = true;
+    const type = ev.type;
+    if (type === 'activity') return;
+
+    const nesting = Number.isInteger(ev.nesting) ? ev.nesting : 0;
+
+    if (type === 'test:dequeue') {
+      if (nesting === 0 && isFileLevelEventName(ev.name, absFile, file)) {
+        return;
+      }
+      while (activeStack.length > nesting) {
+        activeStack.pop();
+      }
+      const name = typeof ev.name === 'string' ? ev.name : '<anonymous>';
+      const namePath = [...activeStack.map((e) => e.name), name];
+      const occKey = JSON.stringify(namePath);
+      const occurrenceOrdinal = (seenCounts.get(occKey) ?? 0) + 1;
+      seenCounts.set(occKey, occurrenceOrdinal);
+      activeStack.push({
+        name,
+        nesting,
+        namePath,
+        occurrenceOrdinal,
+        line: ev.line ?? null,
+        column: ev.column ?? null,
+        durationMs: null,
+        childCaseMs: 0,
+        completed: false,
+        hasFailedChild: false,
+        hasChildCase: false,
+      });
+      return;
+    }
+
+    if (type === 'test:complete') {
+      const idx = findAtNesting(nesting);
+      if (idx !== -1) {
+        activeStack[idx].completed = true;
+        if (typeof ev.durationMs === 'number') {
+          activeStack[idx].durationMs = ev.durationMs;
+        }
+      }
+      return;
+    }
+
+    if (type === 'test:pass') {
+      const idx = findAtNesting(nesting);
+      const entry = idx !== -1 ? activeStack.splice(idx, 1)[0] : null;
+      if (ev.skip || ev.todo) return;
+      if (nesting === 0 && isFileLevelEventName(ev.name, absFile, file)) return;
+
+      const dur = typeof ev.durationMs === 'number' ? ev.durationMs : entry?.durationMs ?? 0;
+      const rawNamePath =
+        entry?.namePath ??
+        (nesting > 0
+          ? [...activeStack.slice(0, nesting).map((e) => e.name), ev.name ?? '<unknown>']
+          : ev.name
+            ? [ev.name]
+            : ['<unknown>']);
+
+      if (ev.detailsType === 'suite') {
+        executedSuites.push({
+          namePath: rawNamePath,
+          nesting,
+          durationMs: dur,
+          childCaseMs: entry?.childCaseMs ?? 0,
+        });
+        return;
+      }
+
+      if (!entry?.hasChildCase) {
+        for (const ancestor of activeStack) {
+          ancestor.hasChildCase = true;
+          ancestor.childCaseMs += dur;
+        }
+        executedCases.push({
+          file,
+          namePath: rawNamePath,
+          occurrenceOrdinal: mapRetryOrdinal(rawNamePath, entry?.occurrenceOrdinal ?? 1),
+          status: 'passed',
+          durationMs: Math.round(dur),
+        });
+      }
+      return;
+    }
+
+    if (type === 'test:fail') {
+      const idx = findAtNesting(nesting);
+      const entry = idx !== -1 ? activeStack.splice(idx, 1)[0] : null;
+
+      if (ev.skip || ev.todo) return;
+      if (ev.failureType === 'cancelledByParent') return;
+
+      if (nesting === 0 && isFileLevelEventName(ev.name, absFile, file)) {
+        topLevelErrorMessage = ev.errorMessage ?? topLevelErrorMessage;
+        return;
+      }
+
+      const dur = typeof ev.durationMs === 'number' ? ev.durationMs : entry?.durationMs ?? 0;
+      const rawNamePath =
+        entry?.namePath ??
+        (nesting > 0
+          ? [...activeStack.slice(0, nesting).map((e) => e.name), ev.name ?? '<unknown>']
+          : ev.name
+            ? [ev.name]
+            : ['<unknown>']);
+
+      if (ev.detailsType === 'suite') {
+        executedSuites.push({
+          namePath: rawNamePath,
+          nesting,
+          durationMs: dur,
+          childCaseMs: entry?.childCaseMs ?? 0,
+        });
+      }
+
+      for (const ancestor of activeStack) {
+        ancestor.hasFailedChild = true;
+      }
+
+      const isParentRollup =
+        ev.failureType !== 'hookFailed' &&
+        (Boolean(entry?.hasFailedChild) ||
+          ev.failureType === 'subtestFailed' ||
+          ev.failureType === 'subtestsFailed');
+      if (isParentRollup) return;
+
+      if (ev.detailsType !== 'suite' && !entry?.hasChildCase) {
+        for (const ancestor of activeStack) {
+          ancestor.hasChildCase = true;
+          ancestor.childCaseMs += dur;
+        }
+      }
+
+      const occ = mapRetryOrdinal(rawNamePath, entry?.occurrenceOrdinal ?? 1);
+      const failStatus = ev.failureType === 'testTimeoutFailure' ? 'timeout' : 'failed';
+      const failure = {
+        scope: 'case',
+        status: failStatus,
+        file,
+        namePath: rawNamePath,
+        occurrenceOrdinal: occ,
+        line: ev.line ?? entry?.line ?? null,
+        column: ev.column ?? entry?.column ?? null,
+        durationMs: typeof ev.durationMs === 'number' ? ev.durationMs : entry?.durationMs ?? null,
+        errorMessage: ev.errorMessage ?? 'Test failed',
+        recoveryScope: file,
+      };
+      if (ev.detailsType !== 'suite') {
+        executedCases.push({
+          file,
+          namePath: rawNamePath,
+          occurrenceOrdinal: occ,
+          status: failStatus,
+          durationMs: Math.round(dur),
+        });
+      }
+      leafFailures.push(failure);
+      if (onImmediateFailure) onImmediateFailure(failure);
+    }
+  }
+
+  return {
+    handleEvent,
+    deepestActiveCase,
+    getLeafFailures: () => leafFailures,
+    getExecutedCases: () => executedCases,
+    getExecutedSuites: () => executedSuites,
+    getTopLevelErrorMessage: () => topLevelErrorMessage,
+    hadActivity: () => sawActivity,
+    resetActivity: () => {
+      const had = sawActivity;
+      sawActivity = false;
+      return had;
+    },
+    mapRetryOrdinal,
+  };
+}
+
+function createNdjsonTailReader(filePath) {
+  let byteOffset = 0;
+  let remainder = '';
+
+  return {
+    readNewLines() {
+      let size;
+      try {
+        size = statSync(filePath).size;
+      } catch {
+        return [];
+      }
+      if (size <= byteOffset) return [];
+      const toRead = size - byteOffset;
+      const buf = Buffer.allocUnsafe(toRead);
+      let fd;
+      let bytesRead = 0;
+      try {
+        fd = openSync(filePath, 'r');
+        bytesRead = readSync(fd, buf, 0, toRead, byteOffset);
+      } catch {
+        return [];
+      } finally {
+        if (fd !== undefined) {
+          try {
+            closeSync(fd);
+          } catch {
+            // Ignore
+          }
+        }
+      }
+      if (bytesRead <= 0) return [];
+      byteOffset += bytesRead;
+      const text = remainder + buf.toString('utf8', 0, bytesRead);
+      const lines = text.split('\n');
+      remainder = lines.pop() ?? '';
+      return lines.filter(Boolean);
+    },
+  };
+}
+
+function emitImmediateFailure(stderr, failure) {
+  if (failure.scope === 'case') {
+    const dur = failure.durationMs !== null ? ` (${formatMs(failure.durationMs)})` : '';
+    const loc = failure.line ? `:${failure.line}` : '';
+    const tag = failure.status.toUpperCase();
+    stderr.write(
+      `    [${tag}] ${failure.file}${loc} > ${formatCaseLabel(failure.namePath, failure.occurrenceOrdinal)}${dur}: ${failure.errorMessage}\n`,
+    );
+  } else {
+    const tag = failure.status.toUpperCase();
+    stderr.write(
+      `    [${tag}] ${failure.file} (recovery scope: ${failure.recoveryScope}): ${failure.errorMessage}\n`,
+    );
+  }
+}
+
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*m/g;
+const SPEC_CHROME_RE = /^(?:[✔✖▶ℹ⊘⚠◌−]\s|Promise resolution is still pending|test at )/;
+const TAGGED_MILESTONE_RE = /^\[(?:milestone|stage|[^\]]+\b(?:stage|milestone))\]/i;
+const MAX_MILESTONE_CHARS = 200;
+
+function createMilestoneTracker() {
+  const pending = { stdout: '', stderr: '' };
+  let lastTaggedMilestone = null;
+  let lastOutputLine = null;
+
+  const consumeLine = (rawLine) => {
+    const line = rawLine.replace(ANSI_ESCAPE_RE, '').trim();
+    if (!line || SPEC_CHROME_RE.test(line)) return;
+    if (TAGGED_MILESTONE_RE.test(line)) {
+      lastTaggedMilestone = line;
+    } else {
+      lastOutputLine = line;
+    }
+  };
+
+  return {
+    write(streamName, chunk) {
+      const text = pending[streamName] + chunk;
+      const lines = text.split('\n');
+      pending[streamName] = lines.pop() ?? '';
+      for (const line of lines) {
+        consumeLine(line);
+      }
+    },
+    flush() {
+      for (const streamName of ['stdout', 'stderr']) {
+        if (pending[streamName].length > 0) {
+          consumeLine(pending[streamName]);
+          pending[streamName] = '';
+        }
+      }
+    },
+    getLastMilestone() {
+      const chosen = lastTaggedMilestone ?? lastOutputLine;
+      if (!chosen) return null;
+      return chosen.length > MAX_MILESTONE_CHARS
+        ? `${chosen.slice(0, MAX_MILESTONE_CHARS)}...`
+        : chosen;
+    },
+  };
+}
+
+function spawnTrackedTestFile({
+  repoRoot,
+  task,
+  passthroughArgs = [],
+  stdout,
+  stderr,
+  hangTimeoutMs,
+  hardTimeoutMs,
+  cancelState,
+}) {
+  const file = task.file;
+  const absFile = path.resolve(repoRoot, file);
+  const prefixLabel = path.basename(file);
+  const workerTmp = registerTempDir(mkdtempSync(path.join(os.tmpdir(), 'gdw-')));
+  const workerChildTmp = path.join(workerTmp, 't');
+  const eventFile = path.join(workerTmp, 'events.ndjson');
+  const matchReportFile = path.join(workerTmp, 'matches.json');
+  const isCaseRetry = task.scope === 'case' && Array.isArray(task.targets) && task.targets.length > 0;
+
+  try {
+    mkdirSync(workerChildTmp, { recursive: true });
+  } catch (err) {
+    cleanupTempDir(workerTmp);
+    return Promise.resolve({
+      exitCode: 1,
+      signal: null,
+      durationMs: 0,
+      output: `${err?.message || String(err)}\n`,
+      terminateReason: null,
+      failures: [{
+        scope: 'file',
+        status: 'crashed',
+        file,
+        namePath: null,
+        occurrenceOrdinal: null,
+        line: null,
+        column: null,
+        durationMs: 0,
+        errorMessage: `Failed to create worker temp dir: ${err?.message || String(err)}`,
+        recoveryScope: file,
+      }],
+      staleTargets: [],
+    });
+  }
+
+  const nodeArgs = [];
+  if (isCaseRetry) {
+    nodeArgs.push('--import', CASE_FILTER_URL);
+  }
+  nodeArgs.push('--test');
+  if (!hasTestIsolationFlag(passthroughArgs)) {
+    nodeArgs.push('--test-isolation=none');
+  }
+  nodeArgs.push(
+    '--test-reporter=spec',
+    '--test-reporter-destination=stdout',
+    `--test-reporter=${CASE_REPORTER_URL}`,
+    '--test-reporter-destination=stdout',
+    ...passthroughArgs,
+    file,
+  );
+
+  const childEnv = {
+    ...process.env,
+    GUTENDOCS_EVENT_FILE: eventFile,
+    TMPDIR: workerChildTmp,
+    TMP: workerChildTmp,
+    TEMP: workerChildTmp,
+  };
+  delete childEnv.NODE_TEST_CONTEXT;
+  if (isCaseRetry) {
+    childEnv.GUTENDOCS_RETRY_FILTER = JSON.stringify({
+      targets: task.targets.map((t) => ({
+        caseId: t.caseId,
+        namePath: t.namePath,
+        occurrenceOrdinal: t.occurrenceOrdinal,
+      })),
+      matchReportFile,
+    });
+  } else {
+    delete childEnv.GUTENDOCS_RETRY_FILTER;
+  }
+
+  return new Promise((resolve) => {
+    const startMs = Date.now();
+    const startPerf = performance.now();
+    let lastActivityAt = startMs;
+    let captured = '';
+    let terminateReason = null;
+    let terminatingPromise = null;
+    let settled = false;
+
+    const stdoutWriter = createPrefixedWriter(stdout, prefixLabel);
+    const stderrWriter = createPrefixedWriter(stderr, prefixLabel);
+    const milestoneTracker = createMilestoneTracker();
+    const tailReader = createNdjsonTailReader(eventFile);
+    const tracker = createEventTracker({
+      file,
+      absFile,
+      retryTargets: isCaseRetry ? task.targets : null,
+      onImmediateFailure: (failure) => emitImmediateFailure(stderr, failure),
+    });
+
+    const drainEvents = () => {
+      const lines = tailReader.readNewLines();
+      if (lines.length === 0) return;
+      lastActivityAt = Date.now();
+      for (const line of lines) {
+        let ev;
+        try {
+          ev = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        tracker.handleEvent(ev);
+      }
+      if (tracker.hadActivity()) {
+        tracker.resetActivity();
+        lastActivityAt = Date.now();
+      }
+    };
+
+    let child;
+    try {
+      child = spawn(process.execPath, nodeArgs, {
+        cwd: repoRoot,
+        env: childEnv,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      const msg = `${err?.message || String(err)}\n`;
+      cleanupTempDir(workerTmp);
+      resolve({
+        exitCode: 1,
+        signal: null,
+        durationMs: Math.round(performance.now() - startPerf),
+        output: msg,
+        terminateReason: null,
+        failures: [{
+          scope: 'file',
+          status: 'crashed',
+          file,
+          namePath: null,
+          occurrenceOrdinal: null,
+          line: null,
+          column: null,
+          durationMs: Math.round(performance.now() - startPerf),
+          errorMessage: msg.trim(),
+          recoveryScope: file,
+        }],
+        staleTargets: [],
+      });
+      return;
+    }
+
+    const triggerKill = (reason) => {
+      if (terminateReason === null) {
+        milestoneTracker.flush();
+        terminateReason = reason;
+      }
+      if (!terminatingPromise && child.pid) {
+        terminatingPromise = killProcessGroup(child.pid, KILL_GRACE_MS);
+      }
+      return terminatingPromise;
+    };
+
+    const activeEntry = {
+      file,
+      get pid() {
+        return child.pid;
+      },
+      cancel: () => triggerKill('CANCELLED'),
+    };
+    if (cancelState) cancelState.active.add(activeEntry);
+
+    const watchdog = setInterval(() => {
+      drainEvents();
+      if (terminateReason !== null) return;
+      const now = Date.now();
+      if (cancelState?.cancelled) {
+        triggerKill('CANCELLED');
+        return;
+      }
+      if (hardTimeoutMs && now - startMs >= hardTimeoutMs) {
+        triggerKill('TIMEOUT');
+        return;
+      }
+      if (hangTimeoutMs && now - lastActivityAt >= hangTimeoutMs) {
+        triggerKill('HANG');
+      }
+    }, WATCHDOG_INTERVAL_MS);
+    if (typeof watchdog.unref === 'function') watchdog.unref();
+
+    const handleChunk = (streamName, writer, chunk) => {
+      const text = chunk.toString('utf8');
+      lastActivityAt = Date.now();
+      captured = appendCaptureTail(captured, text);
+      if (terminateReason === null) {
+        milestoneTracker.write(streamName, text);
+      }
+      writer.write(text);
+    };
+
+    child.stdout.on('data', (chunk) => handleChunk('stdout', stdoutWriter, chunk));
+    child.stderr.on('data', (chunk) => handleChunk('stderr', stderrWriter, chunk));
+
+    const finish = async (code, signal, spawnErr = null) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(watchdog);
+      if (cancelState) cancelState.active.delete(activeEntry);
+
+      if (spawnErr) {
+        const msg = `${spawnErr?.message || String(spawnErr)}\n`;
+        captured = appendCaptureTail(captured, msg);
+        stderrWriter.write(msg);
+      }
+      if (terminatingPromise) {
+        await terminatingPromise;
+      }
+      drainEvents();
+      milestoneTracker.flush();
+      stdoutWriter.flush();
+      stderrWriter.flush();
+
+      const durationMs = Math.round(performance.now() - startPerf);
+      let exitCode = code ?? (signal ? 1 : 0);
+      const failures = [...tracker.getLeafFailures()];
+      const executedCases = [...tracker.getExecutedCases()];
+      const executedSuites = tracker.getExecutedSuites();
+      const staleTargets = [];
+
+      if (terminateReason === 'HANG' || terminateReason === 'TIMEOUT') {
+        exitCode = 1;
+        const activeCase = tracker.deepestActiveCase();
+        const status = terminateReason === 'HANG' ? 'hung' : 'timeout';
+        const lastMilestone = milestoneTracker.getLastMilestone();
+        const milestoneSuffix = lastMilestone ? ` (last milestone: ${lastMilestone})` : '';
+        const reasonMsg =
+          (terminateReason === 'HANG'
+            ? `No stdout/stderr/event activity for ${hangTimeoutMs}ms (process group killed)`
+            : `Exceeded hard wall-clock cap of ${hardTimeoutMs}ms (process group killed)`) +
+          milestoneSuffix;
+        const rec = activeCase
+          ? {
+              scope: 'case',
+              status,
+              file,
+              namePath: activeCase.namePath,
+              occurrenceOrdinal: tracker.mapRetryOrdinal(
+                activeCase.namePath,
+                activeCase.occurrenceOrdinal,
+              ),
+              line: activeCase.line ?? null,
+              column: activeCase.column ?? null,
+              durationMs,
+              lastMilestone,
+              errorMessage: reasonMsg,
+              recoveryScope: file,
+            }
+          : {
+              scope: 'file',
+              status,
+              file,
+              namePath: null,
+              occurrenceOrdinal: null,
+              line: null,
+              column: null,
+              durationMs,
+              lastMilestone,
+              errorMessage: reasonMsg,
+              recoveryScope: file,
+            };
+        if (activeCase) {
+          executedCases.push({
+            file,
+            namePath: rec.namePath,
+            occurrenceOrdinal: rec.occurrenceOrdinal,
+            status,
+            durationMs,
+          });
+        }
+        failures.push(rec);
+        emitImmediateFailure(stderr, rec);
+      } else if (terminateReason === 'CANCELLED') {
+        exitCode = exitCode || 130;
+      } else {
+        // Check retry match completeness before treating exit 0 as pass.
+        if (isCaseRetry) {
+          let matchedIds = [];
+          try {
+            if (existsSync(matchReportFile)) {
+              const parsed = JSON.parse(readFileSync(matchReportFile, 'utf8'));
+              if (Array.isArray(parsed?.matchedCaseIds)) {
+                matchedIds = parsed.matchedCaseIds;
+              }
+            }
+          } catch {
+            matchedIds = [];
+          }
+          const matchedSet = new Set(matchedIds);
+          for (const target of task.targets) {
+            if (!matchedSet.has(target.caseId)) {
+              const stale = {
+                scope: 'stale',
+                status: 'stale',
+                file,
+                originalCaseId: target.caseId,
+                namePath: target.namePath ?? null,
+                occurrenceOrdinal: target.occurrenceOrdinal ?? null,
+                line: target.line ?? null,
+                column: target.column ?? null,
+                durationMs,
+                errorMessage: `Stale or missing retry target: case '${target.caseId}' (${formatCaseLabel(target.namePath, target.occurrenceOrdinal)}) did not match any test in ${file}`,
+                recoveryScope: file,
+              };
+              staleTargets.push(stale);
+              failures.push(stale);
+              emitImmediateFailure(stderr, stale);
+              exitCode = exitCode || 1;
+            }
+          }
+        }
+
+        // Crash / non-zero exit with no identified leaf failure -> record smallest safe scope (this file).
+        if (exitCode !== 0 && failures.length === 0) {
+          const activeCase = tracker.deepestActiveCase();
+          const topMsg = tracker.getTopLevelErrorMessage();
+          const crashDetail =
+            signal === 'SIGKILL'
+              ? 'Worker killed by SIGKILL (possible Linux OOM killer)'
+              : topMsg || (signal ? `Worker exited on signal ${signal}` : `Worker exited with code ${exitCode} before a test case failed`);
+          const rec = activeCase && signal === 'SIGKILL'
+            ? {
+                scope: 'case',
+                status: 'crashed',
+                file,
+                namePath: activeCase.namePath,
+                occurrenceOrdinal: tracker.mapRetryOrdinal(
+                  activeCase.namePath,
+                  activeCase.occurrenceOrdinal,
+                ),
+                line: activeCase.line ?? null,
+                column: activeCase.column ?? null,
+                durationMs,
+                errorMessage: crashDetail,
+                recoveryScope: file,
+              }
+            : {
+                scope: 'file',
+                status: 'crashed',
+                file,
+                namePath: null,
+                occurrenceOrdinal: null,
+                line: null,
+                column: null,
+                durationMs,
+                errorMessage: crashDetail,
+                recoveryScope: file,
+              };
+          failures.push(rec);
+          emitImmediateFailure(stderr, rec);
+        }
+      }
+
+      cleanupTempDir(workerTmp);
+
+      const caseDurationMs = Math.round(
+        executedCases.reduce((sum, c) => sum + (c.durationMs ?? 0), 0),
+      );
+      const sharedSetupTeardownMs = Math.max(0, durationMs - caseDurationMs);
+      const suiteHookMs = Math.round(
+        executedSuites
+          .filter((s) => s.nesting === 0)
+          .reduce((sum, s) => sum + Math.max(0, (s.durationMs ?? 0) - s.childCaseMs), 0),
+      );
+
+      resolve({
+        exitCode,
+        signal: signal ?? null,
+        durationMs,
+        caseDurationMs,
+        sharedSetupTeardownMs,
+        suiteHookMs,
+        cases: executedCases,
+        output: captured,
+        terminateReason,
+        failures,
+        staleTargets,
+      });
+    };
+
+    child.on('error', (err) => {
+      finish(1, null, err);
+    });
+    child.on('close', (code, signal) => {
+      finish(code, signal, null);
+    });
+  });
+}
+
+/**
+ * Run a list of per-file tasks through an async worker pool preserving exact input order
+ * (Tier 1 sorted, Tier 2 LPT order). Supports cancellation, hang/hard timeouts, and live reporting.
+ */
+export async function runFilePool({
+  repoRoot,
+  tasks,
+  tierLabel,
+  concurrency,
+  passthroughArgs = [],
+  stdout = process.stdout,
+  stderr = process.stderr,
+  hangTimeoutMs,
+  hardTimeoutMs,
+  failFast = false,
+  cancelState = null,
+  runOne = null,
+}) {
+  const start = performance.now();
+  const results = [];
+  const unrunFiles = [];
+  const cancelledFiles = [];
+  let nextIdx = 0;
+  let stopDispatching = false;
+
+  const workerCount = Math.min(Math.max(1, concurrency), tasks.length);
+  const worker = async () => {
+    while (true) {
+      if (stopDispatching || cancelState?.cancelled) break;
+      const idx = nextIdx++;
+      if (idx >= tasks.length) break;
+      const task = tasks[idx];
+      const file = task.file;
+      const retryNote =
+        task.scope === 'case' && task.targets?.length
+          ? ` [retry ${task.targets.map((t) => t.caseId).join(',')}]`
+          : '';
+      stdout.write(`    [${tierLabel} ${idx + 1}/${tasks.length}] start ${file}${retryNote}\n`);
+
+      const res = runOne
+        ? await runOne(repoRoot, [...passthroughArgs, file], {
+            stdout,
+            stderr,
+            prefixLabel: path.basename(file),
+            task,
+          })
+        : await spawnTrackedTestFile({
+            repoRoot,
+            task,
+            passthroughArgs,
+            stdout,
+            stderr,
+            hangTimeoutMs,
+            hardTimeoutMs,
+            cancelState,
+          });
+
+      const failures = Array.isArray(res.failures) ? res.failures : [];
+      const record = {
+        file,
+        order: idx + 1,
+        durationMs: res.durationMs,
+        caseDurationMs: res.caseDurationMs ?? 0,
+        sharedSetupTeardownMs: res.sharedSetupTeardownMs ?? Math.max(0, (res.durationMs ?? 0) - (res.caseDurationMs ?? 0)),
+        suiteHookMs: res.suiteHookMs ?? 0,
+        cases: Array.isArray(res.cases) ? res.cases : [],
+        exitCode: res.exitCode,
+        signal: res.signal ?? null,
+        terminateReason: res.terminateReason ?? null,
+        passed: res.exitCode === 0 && res.terminateReason !== 'CANCELLED' && failures.length === 0,
+        failures,
+        output: res.output ?? '',
+      };
+      results.push(record);
+
+      if (res.terminateReason === 'CANCELLED') {
+        cancelledFiles.push(file);
+        stdout.write(
+          `    [${tierLabel} ${idx + 1}/${tasks.length}] CANCELLED ${file} (${formatMs(record.durationMs)})\n`,
+        );
+      } else {
+        const statusLabel = record.passed
+          ? 'PASS'
+          : record.terminateReason === 'HANG'
+            ? `HANG (killed after ${hangTimeoutMs}ms)`
+            : record.terminateReason === 'TIMEOUT'
+              ? `TIMEOUT (killed after ${hardTimeoutMs}ms)`
+              : `FAIL (${record.signal ? `exit ${record.exitCode}, signal ${record.signal}` : `exit ${record.exitCode}`})`;
+        stdout.write(
+          `    [${tierLabel} ${idx + 1}/${tasks.length}] ${statusLabel} ${file} (${formatMs(record.durationMs)})\n`,
+        );
+        if (!record.passed && failFast) {
+          stopDispatching = true;
+        }
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  results.sort((a, b) => a.order - b.order);
+
+  for (let i = nextIdx; i < tasks.length; i += 1) {
+    unrunFiles.push(tasks[i].file);
+  }
+
+  return {
+    durationMs: Math.round(performance.now() - start),
+    results,
+    failed: results.filter((r) => !r.passed && r.terminateReason !== 'CANCELLED'),
+    failures: results.flatMap((r) => r.failures),
+    cancelledFiles,
+    unrunFiles,
+    combinedOutput: results.map((r) => r.output).join('\n'),
+  };
+}
+
+/**
+ * Compatibility wrapper preserving the Tier 2 LPT pool API.
+ */
+export async function runTier2LptPool({
+  repoRoot,
+  files,
+  concurrency,
+  passthroughArgs = [],
+  stdout = process.stdout,
+  stderr = process.stderr,
+  hangTimeoutMs = DEFAULT_TIER2_HANG_TIMEOUT_MS,
+  hardTimeoutMs = DEFAULT_TIER2_HARD_TIMEOUT_MS,
+  runOne = null,
+}) {
+  return runFilePool({
+    repoRoot,
+    tasks: files.map((file) => ({ file, scope: 'full', targets: [] })),
+    tierLabel: 'tier2',
+    concurrency,
+    passthroughArgs,
+    stdout,
+    stderr,
+    hangTimeoutMs,
+    hardTimeoutMs,
+    runOne,
+  });
+}
+
+function writeTimingReport(timingPath, report) {
+  const absPath = path.resolve(timingPath);
+  mkdirSync(path.dirname(absPath), { recursive: true });
+  writeFileSync(absPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+}
+
+function printEndSummary({
+  stdout,
+  repoRoot,
+  runId,
+  retryOf,
+  isFocused,
+  status,
+  failures,
+  slowCases,
+  slowCaseMs,
+  timingBreakdown,
+  allCases,
+  cancelledFiles,
+  unrunFiles,
+  timing,
+}) {
+  const lines = [];
+  const retryTag = retryOf ? `, retryOf=${retryOf}` : '';
+  lines.push(
+    `==> Test summary (runId=${runId}${retryTag}, status=${status}): total=${formatMs(timing.totalDurationMs)}, tier1=${formatMs(timing.tier1.durationMs)}, tier2=${formatMs(timing.tier2.durationMs)}, exit=${timing.exitCode}`,
+  );
+
+  if (isFocused) {
+    const hookPart = timingBreakdown.suiteHookMs > 0 ? ` (suite hooks: ${formatMs(timingBreakdown.suiteHookMs)})` : '';
+    lines.push(
+      `==> Focused timing: shared setup/teardown=${formatMs(timingBreakdown.sharedSetupTeardownMs)}${hookPart}, individual cases=${formatMs(timingBreakdown.caseDurationMs)}, total ${retryOf ? 'retry' : 'focused'} elapsed=${formatMs(timingBreakdown.totalDurationMs)}`,
+    );
+    for (const c of allCases) {
+      lines.push(
+        `    case [${c.status}] ${c.file} > ${formatCaseLabel(c.namePath, c.occurrenceOrdinal)} (${formatMs(c.durationMs)})`,
+      );
+    }
+  } else if (allCases.length > 0 || timingBreakdown.sharedSetupTeardownMs > 0) {
+    const hookPart = timingBreakdown.suiteHookMs > 0 ? ` (suite hooks: ${formatMs(timingBreakdown.suiteHookMs)})` : '';
+    lines.push(
+      `==> Timing breakdown: total=${formatMs(timingBreakdown.totalDurationMs)}, individual cases=${formatMs(timingBreakdown.caseDurationMs)}, shared setup/teardown=${formatMs(timingBreakdown.sharedSetupTeardownMs)}${hookPart}`,
+    );
+  }
+
+  if (slowCases.length > 0) {
+    lines.push(
+      `==> Slow individual cases over ${formatMs(slowCaseMs)} review threshold (review signal only; never fails or kills a passing case):`,
+    );
+    for (const sc of slowCases) {
+      lines.push(
+        `    ${sc.file} > ${formatCaseLabel(sc.namePath, sc.occurrenceOrdinal)} (${formatMs(sc.durationMs)}, ${sc.status})`,
+      );
+    }
+  }
+
+  if (failures.length > 0) {
+    lines.push(`==> Failures and timeouts (${failures.length}):`);
+    for (const f of failures) {
+      const dur = typeof f.durationMs === 'number' ? ` (${formatMs(f.durationMs)})` : '';
+      if (f.scope === 'case') {
+        const loc = f.line ? `:${f.line}` : '';
+        lines.push(
+          `    ${f.caseId} [${f.status}] ${f.file}${loc} > ${formatCaseLabel(f.namePath, f.occurrenceOrdinal)}${dur}: ${f.errorMessage}`,
+        );
+        lines.push(`       retry: ${formatRetryCaseCommand(repoRoot, runId, f.caseId)}`);
+      } else if (f.scope === 'stale') {
+        lines.push(`    ${f.caseId} [stale] ${f.file}${dur}: ${f.errorMessage}`);
+      } else {
+        lines.push(
+          `    ${f.caseId} [${f.status}] ${f.file}${dur}: ${f.errorMessage} (smallest safe recovery scope: ${f.recoveryScope})`,
+        );
+        lines.push(`       retry: ${formatRetryCaseCommand(repoRoot, runId, f.caseId)}`);
+      }
+    }
+    const retryable = failures.filter((f) => f.scope !== 'stale');
+    if (retryable.length > 0) {
+      lines.push(`    retry all failures: ${formatRetryFailedCommand(repoRoot, runId)}`);
+    }
+  }
+
+  if (cancelledFiles.length > 0) {
+    lines.push(`==> Cancelled active files (${cancelledFiles.length}): ${cancelledFiles.join(', ')}`);
+  }
+  if (unrunFiles.length > 0) {
+    lines.push(`==> Unrun pending files (${unrunFiles.length}): ${unrunFiles.join(', ')}`);
+  }
+
+  stdout.write(`${lines.join('\n')}\n`);
+}
+
+export async function runTestsCli(
+  argv = process.argv.slice(2),
+  { stdout = process.stdout, stderr = process.stderr, env = process.env } = {},
+) {
+  let opts;
+  try {
+    opts = parseRunnerArgs(argv, env);
+  } catch (err) {
+    stderr.write(`run-tests: ${err?.message || String(err)}\n`);
+    return 2;
+  }
+
+  if (opts.help) {
+    stdout.write(USAGE);
+    return 0;
+  }
+
+  const totalStart = performance.now();
+  const runId = generateRunId();
+  const isRetry = opts.mode === 'retry-run' || opts.mode === 'retry-failed';
+  const isOnly = opts.mode === 'only';
+  const isFocused = isRetry || isOnly;
+  let retryOf = null;
+  let tier1Tasks = [];
+  let tier2Tasks = [];
+  let selectionMeta = {
+    mode: opts.mode,
+    requestedMode: opts.mode,
+    base: opts.base,
+    extraBases: opts.extraBases,
+    fallback: false,
+    fallbackReason: null,
+    escalated: false,
+    changedCount: 0,
+  };
+
+  if (isOnly) {
+    const classified = classifyTests(discoverTests(opts.repoRoot));
+    const byFile = new Map();
+    const targets = [];
+    for (let i = 0; i < opts.onlySpecs.length; i += 1) {
+      const spec = opts.onlySpecs[i];
+      if (!existsSync(path.join(opts.repoRoot, spec.file))) {
+        stderr.write(
+          `run-tests: Stale or missing retry target: file '${spec.file}' no longer exists\n`,
+        );
+        return 1;
+      }
+      const entry = {
+        caseId: `only${i + 1}`,
+        scope: 'case',
+        file: spec.file,
+        namePath: spec.namePath,
+        occurrenceOrdinal: spec.occurrenceOrdinal,
+      };
+      targets.push(entry);
+      if (!byFile.has(spec.file)) byFile.set(spec.file, []);
+      byFile.get(spec.file).push(entry);
+    }
+    for (const [file, entries] of byFile.entries()) {
+      const task = { file, scope: 'case', targets: entries };
+      if (classified.tier2Set.has(file)) tier2Tasks.push(task);
+      else tier1Tasks.push(task);
+    }
+    stdout.write(
+      `==> Focused run (--only, runId=${runId}, targets=${targets.length}, tier1=${tier1Tasks.length} file(s), tier2=${tier2Tasks.length} file(s))\n`,
+    );
+    for (const entry of targets) {
+      stdout.write(
+        `    target ${entry.caseId}: ${entry.file} > ${formatCaseLabel(entry.namePath, entry.occurrenceOrdinal)}\n`,
+      );
+    }
+  } else if (isRetry) {
+    const sourceRunId = opts.retryFailed ?? opts.retryRun;
+    let plan;
+    try {
+      plan = buildRetryPlan({
+        repoRoot: opts.repoRoot,
+        runId: sourceRunId,
+        caseIds: opts.mode === 'retry-run' ? opts.caseIds : null,
+        retryFailed: opts.mode === 'retry-failed',
+      });
+    } catch (err) {
+      stderr.write(`run-tests: ${err?.message || String(err)}\n`);
+      return 1;
+    }
+    retryOf = plan.runId;
+    tier1Tasks = plan.tier1Tasks;
+    tier2Tasks = plan.tier2Tasks;
+    stdout.write(
+      `==> Focused retry (runId=${runId}, retryOf=${retryOf}, targets=${plan.chosen.length}, tier1=${tier1Tasks.length} file(s), tier2=${tier2Tasks.length} file(s))\n`,
+    );
+    for (const entry of plan.chosen) {
+      if (entry.scope === 'case') {
+        stdout.write(
+          `    target ${entry.caseId}: ${entry.file} > ${formatCaseLabel(entry.namePath, entry.occurrenceOrdinal)}\n`,
+        );
+      } else {
+        stdout.write(
+          `    target ${entry.caseId}: ${entry.file} (file-scope recovery; case could not be isolated before worker exit)\n`,
+        );
+      }
+    }
+  } else {
+    const selection = resolveSelection({
+      repoRoot: opts.repoRoot,
+      mode: opts.mode,
+      base: opts.base,
+      extraBases: opts.extraBases,
+      explicitFiles: opts.explicitFiles,
+    });
+    stdout.write(`${formatSelectionSummary(selection)}\n`);
+    selectionMeta = {
+      mode: selection.mode,
+      requestedMode: selection.requestedMode,
+      base: selection.base,
+      extraBases: selection.extraBases,
+      fallback: selection.fallback,
+      fallbackReason: selection.fallbackReason,
+      escalated: selection.escalated,
+      changedCount: selection.changedFiles.length,
+    };
+    tier1Tasks = selection.tier1.map((file) => ({ file, scope: 'full', targets: [] }));
+    tier2Tasks = selection.tier2.map((file) => ({ file, scope: 'full', targets: [] }));
+  }
+
+  const timing = {
+    runId,
+    retryOf,
+    mode: selectionMeta.mode,
+    requestedMode: selectionMeta.requestedMode,
+    explain: opts.explain,
+    concurrency: opts.concurrency,
+    base: selectionMeta.base,
+    extraBases: selectionMeta.extraBases,
+    fallback: selectionMeta.fallback,
+    fallbackReason: selectionMeta.fallbackReason,
+    escalated: selectionMeta.escalated,
+    changedCount: selectionMeta.changedCount,
+    tier1: {
+      files: tier1Tasks.map((t) => t.file),
+      durationMs: 0,
+      exitCode: 0,
+      signal: null,
+      results: [],
+      skipped: false,
+    },
+    tier2: {
+      files: tier2Tasks.map((t) => t.file),
+      durationMs: 0,
+      results: [],
+      skipped: false,
+    },
+    failures: [],
+    slowCaseThresholdMs: opts.slowCaseMs,
+    slowCases: [],
+    timingBreakdown: {
+      totalDurationMs: 0,
+      caseDurationMs: 0,
+      sharedSetupTeardownMs: 0,
+      suiteHookMs: 0,
+    },
+    cancelledFiles: [],
+    unrunFiles: [],
+    totalDurationMs: 0,
+    resourceErrors: [],
+    exitCode: 0,
+  };
+
+  if (opts.explain) {
+    timing.tier1.skipped = true;
+    timing.tier2.skipped = true;
+    timing.totalDurationMs = Math.round(performance.now() - totalStart);
+    if (opts.timingJson) writeTimingReport(opts.timingJson, timing);
+    return 0;
+  }
+
+  const cancelState = {
+    cancelled: false,
+    signal: null,
+    active: new Set(),
+  };
+
+  const onCancelSignal = (sig) => {
+    if (cancelState.cancelled) return;
+    cancelState.cancelled = true;
+    cancelState.signal = sig;
+    stderr.write(`\n==> Received ${sig}; cancelling active test workers and cleaning up child process groups...\n`);
+    for (const active of cancelState.active) {
+      active.cancel();
+    }
+  };
+  process.on('SIGINT', onCancelSignal);
+  process.on('SIGTERM', onCancelSignal);
+
+  const tier1Hang = opts.hangTimeoutMs ?? DEFAULT_TIER1_HANG_TIMEOUT_MS;
+  const tier1Hard = opts.hardTimeoutMs ?? DEFAULT_TIER1_HARD_TIMEOUT_MS;
+  const tier2Hang = opts.hangTimeoutMs ?? DEFAULT_TIER2_HANG_TIMEOUT_MS;
+  const tier2Hard = opts.hardTimeoutMs ?? DEFAULT_TIER2_HARD_TIMEOUT_MS;
+
+  let combinedOutput = '';
+  const allFailures = [];
+  const cancelledFiles = [];
+  const unrunFiles = [];
+  let exitCode = 0;
+
+  try {
+    // Phase 1: Tier 1 per-file worker pool (continues on failure by default).
+    if (tier1Tasks.length > 0 && !cancelState.cancelled) {
+      stdout.write(
+        `==> Running Tier 1 (${tier1Tasks.length} file(s), concurrency=${opts.concurrency}, hang=${tier1Hang}ms, hard=${tier1Hard}ms)\n`,
+      );
+      const t1Res = await runFilePool({
+        repoRoot: opts.repoRoot,
+        tasks: tier1Tasks,
+        tierLabel: 'tier1',
+        concurrency: opts.concurrency,
+        passthroughArgs: opts.passthroughArgs,
+        stdout,
+        stderr,
+        hangTimeoutMs: tier1Hang,
+        hardTimeoutMs: tier1Hard,
+        failFast: opts.failFast,
+        cancelState,
+      });
+      timing.tier1.durationMs = t1Res.durationMs;
+      timing.tier1.results = t1Res.results.map(({ output, ...rest }) => rest);
+      const firstFailedT1 = t1Res.failed[0] ?? null;
+      timing.tier1.exitCode = firstFailedT1 ? (firstFailedT1.exitCode || 1) : 0;
+      timing.tier1.signal = firstFailedT1?.signal ?? null;
+      combinedOutput += t1Res.combinedOutput;
+      allFailures.push(...t1Res.failures);
+      cancelledFiles.push(...t1Res.cancelledFiles);
+      unrunFiles.push(...t1Res.unrunFiles);
+      stdout.write(
+        `==> Tier 1 finished in ${formatMs(t1Res.durationMs)} (${t1Res.failed.length} failed)\n`,
+      );
+      if (t1Res.failed.length > 0) {
+        exitCode = firstFailedT1.exitCode || 1;
+      }
+    } else {
+      timing.tier1.skipped = true;
+      if (cancelState.cancelled) {
+        unrunFiles.push(...tier1Tasks.map((t) => t.file));
+      }
+    }
+
+    // Phase 2: Tier 2 per-file LPT worker pool.
+    // Runs even after Tier 1 failures unless cancelled or explicit --fail-fast was requested.
+    const skipTier2ForFailFast = opts.failFast && exitCode !== 0;
+    if (tier2Tasks.length > 0 && !cancelState.cancelled && !skipTier2ForFailFast) {
+      stdout.write(
+        `==> Running Tier 2 in LPT order (${tier2Tasks.length} file(s), concurrency=${opts.concurrency}, hang=${tier2Hang}ms, hard=${tier2Hard}ms)\n`,
+      );
+      const t2Res = await runFilePool({
+        repoRoot: opts.repoRoot,
+        tasks: tier2Tasks,
+        tierLabel: 'tier2',
+        concurrency: opts.concurrency,
+        passthroughArgs: opts.passthroughArgs,
+        stdout,
+        stderr,
+        hangTimeoutMs: tier2Hang,
+        hardTimeoutMs: tier2Hard,
+        failFast: opts.failFast,
+        cancelState,
+      });
+      timing.tier2.durationMs = t2Res.durationMs;
+      timing.tier2.results = t2Res.results.map(({ output, ...rest }) => rest);
+      combinedOutput += `\n${t2Res.combinedOutput}`;
+      allFailures.push(...t2Res.failures);
+      cancelledFiles.push(...t2Res.cancelledFiles);
+      unrunFiles.push(...t2Res.unrunFiles);
+      stdout.write(
+        `==> Tier 2 finished in ${formatMs(t2Res.durationMs)} (${t2Res.failed.length} failed)\n`,
+      );
+      if (t2Res.failed.length > 0 && exitCode === 0) {
+        exitCode = t2Res.failed[0].exitCode || 1;
+      }
+    } else {
+      timing.tier2.skipped = true;
+      if (skipTier2ForFailFast && tier2Tasks.length > 0) {
+        unrunFiles.push(...tier2Tasks.map((t) => t.file));
+        stdout.write(
+          `==> Skipping Tier 2 (${tier2Tasks.length} heavy file(s)) due to explicit --fail-fast\n`,
+        );
+      } else if (cancelState.cancelled && tier2Tasks.length > 0) {
+        unrunFiles.push(...tier2Tasks.map((t) => t.file));
+      }
+    }
+  } finally {
+    process.off('SIGINT', onCancelSignal);
+    process.off('SIGTERM', onCancelSignal);
+  }
+
+  if (cancelState.cancelled) {
+    exitCode = cancelState.signal === 'SIGTERM' ? 143 : 130;
+  } else if (allFailures.length > 0 && exitCode === 0) {
+    exitCode = 1;
+  }
+
+  const numberedFailures = allFailures.map((f, idx) => ({
+    caseId: `f${idx + 1}`,
+    ...f,
+  }));
+
+  const allFileResults = [...timing.tier1.results, ...timing.tier2.results];
+  const allCases = allFileResults.flatMap((r) => (Array.isArray(r.cases) ? r.cases : []));
+  const slowCases = allCases
+    .filter((c) => typeof c.durationMs === 'number' && c.durationMs > opts.slowCaseMs)
+    .sort((a, b) => b.durationMs - a.durationMs);
+  const caseDurationMs = Math.round(
+    allFileResults.reduce((sum, r) => sum + (r.caseDurationMs ?? 0), 0),
+  );
+  const sharedSetupTeardownMs = Math.round(
+    allFileResults.reduce((sum, r) => sum + (r.sharedSetupTeardownMs ?? 0), 0),
+  );
+  const suiteHookMs = Math.round(
+    allFileResults.reduce((sum, r) => sum + (r.suiteHookMs ?? 0), 0),
+  );
+  const totalDurationMs = Math.round(performance.now() - totalStart);
+  const timingBreakdown = {
+    totalDurationMs,
+    caseDurationMs,
+    sharedSetupTeardownMs,
+    suiteHookMs,
+  };
+
+  timing.failures = numberedFailures;
+  timing.slowCases = slowCases;
+  timing.timingBreakdown = timingBreakdown;
+  timing.cancelledFiles = cancelledFiles;
+  timing.unrunFiles = unrunFiles;
+  timing.totalDurationMs = totalDurationMs;
+  timing.exitCode = exitCode;
+
+  if (exitCode !== 0) {
+    const resourceHits = detectResourceErrors(combinedOutput);
+    const sigkillSeen =
+      timing.tier1.results.some((r) => !r.passed && r.signal === 'SIGKILL') ||
+      timing.tier2.results.some((r) => !r.passed && r.signal === 'SIGKILL');
+    if (sigkillSeen && !resourceHits.some((h) => h.code === 'SIGKILL')) {
+      resourceHits.push({
+        code: 'SIGKILL',
+        sample: 'child process killed by SIGKILL (possible Linux OOM killer)',
+      });
+    }
+    if (resourceHits.length > 0) {
+      timing.resourceErrors = resourceHits;
+      const telemetry = collectHostTelemetry();
+      stderr.write(formatTelemetryReport(resourceHits, telemetry));
+    }
+  }
+
+  const status = cancelState.cancelled ? 'CANCELLED' : exitCode === 0 ? 'PASS' : 'FAIL';
+  try {
+    saveRunRecord(opts.repoRoot, {
+      version: 1,
+      runId,
+      retryOf,
+      createdAt: new Date().toISOString(),
+      mode: selectionMeta.mode,
+      status: status.toLowerCase(),
+      exitCode,
+      base: selectionMeta.base,
+      extraBases: selectionMeta.extraBases,
+      tier1Files: tier1Tasks.map((t) => t.file),
+      tier2Files: tier2Tasks.map((t) => t.file),
+      totalDurationMs: timing.totalDurationMs,
+      tier1DurationMs: timing.tier1.durationMs,
+      tier2DurationMs: timing.tier2.durationMs,
+      timingBreakdown,
+      slowCaseThresholdMs: opts.slowCaseMs,
+      slowCases,
+      failures: numberedFailures,
+      cancelledFiles,
+      unrunFiles,
+    });
+  } catch (err) {
+    stderr.write(`run-tests: warning: could not persist run record '${runId}': ${err?.message || String(err)}\n`);
+  }
+
+  printEndSummary({
+    stdout,
+    repoRoot: opts.repoRoot,
+    runId,
+    retryOf,
+    isFocused,
+    status,
+    failures: numberedFailures,
+    slowCases,
+    slowCaseMs: opts.slowCaseMs,
+    timingBreakdown,
+    allCases,
+    cancelledFiles,
+    unrunFiles,
+    timing,
+  });
+
+  if (opts.timingJson) {
+    writeTimingReport(opts.timingJson, timing);
+  }
+
+  return exitCode;
+}
+
+function resolveRealPathSafe(filePath) {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
+const isMain =
+  Boolean(process.argv[1]) &&
+  resolveRealPathSafe(process.argv[1]) === resolveRealPathSafe(MODULE_PATH);
+
+if (isMain) {
+  const exitCode = await runTestsCli(process.argv.slice(2));
+  if (exitCode !== 0) {
+    process.exitCode = exitCode;
+  }
+}

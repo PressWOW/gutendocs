@@ -141,6 +141,8 @@ export function hashKnownHostEntry(hostEntry) {
  * @param {string} params.logFile
  * @param {boolean} [params.failHostKey=false]
  * @param {number} [params.delayMs=0]
+ * @param {number} [params.delayOnCall=0]
+ * @param {string | null} [params.signalFile=null]
  * @returns {Promise<string>} Path to executable script
  */
 export async function createFakeSshWrapper({
@@ -150,6 +152,7 @@ export async function createFakeSshWrapper({
   failHostKey = false,
   delayMs = 0,
   delayOnCall = 0,
+  signalFile = null,
 }) {
   await fs.mkdir(binDir, { recursive: true });
   await fs.mkdir(fakeHomeDir, { recursive: true });
@@ -170,6 +173,7 @@ if (${JSON.stringify(failHostKey)}) {
 
 const delayMs = ${Number(delayMs)};
 const delayOnCall = ${Number(delayOnCall)};
+const signalFile = ${JSON.stringify(signalFile)};
 const callCount = fs.readFileSync(${JSON.stringify(logFile)}, 'utf8').trim().split('\\n').length;
 const shouldDelay = delayMs > 0 && (delayOnCall === 0 || callCount === delayOnCall);
 
@@ -201,6 +205,9 @@ const run = () => {
 };
 
 if (shouldDelay) {
+  if (signalFile) {
+    fs.writeFileSync(signalFile, String(callCount), 'utf8');
+  }
   setTimeout(run, delayMs);
 } else {
   run();

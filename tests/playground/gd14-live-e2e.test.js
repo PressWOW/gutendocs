@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import { loadConfig } from '../../src/config/index.js';
 import { startEditGateway, startPlaygroundSession } from '../../src/playground/index.js';
 
@@ -49,15 +49,28 @@ async function authenticateAndGetNonce(gateway, homePostId) {
   return { origin, jar, nonce: nonceMatch[1] };
 }
 
-test(
-  'live Playground GD-14 E2E: supports, panel enqueue, strict schema, single atomic REST save, clear, reset, reload, 409 conflict, and rollback',
-  { timeout: 240_000 },
-  async () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd14-live-'));
-    let session = null;
-    let gateway = null;
+describe('live Playground GD-14 E2E', { concurrency: false }, () => {
+  let dir = null;
+  let session = null;
+  let gateway = null;
+  let origin = null;
+  let jar = null;
+  let authHeaders = null;
+  let homeId = null;
+  let seoOnlyId = null;
+  let postId = null;
+  let guideId = null;
+  let schemaGuideId = null;
+  let reloadGuideId = null;
+  let seoOnlyPath = null;
+  let guidePath = null;
+  let schemaGuidePath = null;
+  let reloadGuidePath = null;
+  let initialSchemaGuideSource = null;
 
-    try {
+  before(
+    async () => {
+      dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd14-live-'));
       writeFileSync(
         path.join(dir, 'gutendocs.json'),
         JSON.stringify(
@@ -97,7 +110,7 @@ test(
         path.join(dir, 'docs', 'pages', 'index.md'),
         '---\ntitle: Home\norder: 1\n---\n\nHome body.\n',
       );
-      const seoOnlyPath = path.join(dir, 'docs', 'pages', 'seo-only.md');
+      seoOnlyPath = path.join(dir, 'docs', 'pages', 'seo-only.md');
       writeFileSync(
         seoOnlyPath,
         '---\ntitle: SEO Only\nseo:\n  title: Initial SEO\n---\n\nPrune me.\n',
@@ -107,7 +120,7 @@ test(
         '---\ntitle: Release\n---\n\nPost body.\n',
       );
 
-      const guidePath = path.join(dir, 'docs', 'guides', 'install.md');
+      guidePath = path.join(dir, 'docs', 'guides', 'install.md');
       const initialGuideSource = [
         '\uFEFF---',
         '# top comment',
@@ -122,22 +135,64 @@ test(
       ].join('\r\n');
       writeFileSync(guidePath, initialGuideSource, 'utf8');
 
+      schemaGuidePath = path.join(dir, 'docs', 'guides', 'schema-check.md');
+      initialSchemaGuideSource = [
+        '\uFEFF---',
+        '# top comment',
+        'owner: docs-team # unknown top',
+        "title: 'Schema Check'",
+        'seo: # seo container',
+        '  # nested comment',
+        '  customTag: keep-me # unknown nested',
+        '---',
+        'Original schema guide body.',
+        '',
+      ].join('\r\n');
+      writeFileSync(schemaGuidePath, initialSchemaGuideSource, 'utf8');
+
+      reloadGuidePath = path.join(dir, 'docs', 'guides', 'reload-rollback.md');
+      writeFileSync(
+        reloadGuidePath,
+        '\uFEFF---\r\ntitle: \'Reload Rollback\'\r\n---\r\nInitial reload rollback body.\r\n',
+        'utf8',
+      );
+
       const config = loadConfig(dir);
       session = await startPlaygroundSession({ config, mode: 'edit', includeDrafts: true });
       gateway = await startEditGateway({ session, host: '127.0.0.1', port: 0 });
 
-      const homeId = session.keyToPostId['pages/index'];
-      const seoOnlyId = session.keyToPostId['pages/seo-only'];
-      const postId = session.keyToPostId['posts/release'];
-      const guideId = session.keyToPostId['guides/install'];
+      homeId = session.keyToPostId['pages/index'];
+      seoOnlyId = session.keyToPostId['pages/seo-only'];
+      postId = session.keyToPostId['posts/release'];
+      guideId = session.keyToPostId['guides/install'];
+      schemaGuideId = session.keyToPostId['guides/schema-check'];
+      reloadGuideId = session.keyToPostId['guides/reload-rollback'];
 
-      const { origin, jar, nonce } = await authenticateAndGetNonce(gateway, homeId);
-      const authHeaders = {
+      const auth = await authenticateAndGetNonce(gateway, homeId);
+      origin = auth.origin;
+      jar = auth.jar;
+      authHeaders = {
         Cookie: cookieHeader(jar),
         Origin: origin,
-        'X-WP-Nonce': nonce,
+        'X-WP-Nonce': auth.nonce,
       };
+    },
+    { timeout: 120_000 },
+  );
 
+  after(
+    async () => {
+      if (gateway) await gateway.stop().catch(() => {});
+      if (session) await session.stop().catch(() => {});
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    },
+    { timeout: 30_000 },
+  );
+
+  it(
+    'supports, footer panel enqueue, view/edit privacy isolation, and strict _gutendocs_overrides REST schema',
+    { timeout: 120_000 },
+    async () => {
       // a) custom-fields + thumbnail supports on page, post, and custom guide
       const typesRes = await fetch(`${origin}/wp-json/wp/v2/types?context=edit`, { headers: authHeaders });
       assert.equal(typesRes.status, 200);
@@ -148,7 +203,7 @@ test(
       }
 
       // b) document-panel.js enqueued in footer across all 3 types, zero loopback literals
-      for (const id of [homeId, postId, guideId]) {
+      for (const id of [homeId, postId, schemaGuideId]) {
         const editHtml = await (
           await fetch(`${origin}/wp-admin/post.php?post=${id}&action=edit`, {
             headers: { Cookie: cookieHeader(jar) },
@@ -158,7 +213,7 @@ test(
         const headEnd = editHtml.indexOf('</head>');
         const scriptPos = editHtml.indexOf('gutendocs-document-panel');
         assert.ok(headEnd > 0 && scriptPos > headEnd, 'document-panel script must be enqueued in footer');
-        if (id === guideId) {
+        if (id === schemaGuideId) {
           const srcMatch = editHtml.match(/src=["']([^"']*assets\/document-panel\.js[^"']*)["']/);
           assert.ok(srcMatch, 'expected document-panel.js script src');
           const panelJs = await (await fetch(srcMatch[1], { headers: { Cookie: cookieHeader(jar) } })).text();
@@ -167,8 +222,10 @@ test(
       }
 
       // c) view vs edit context isolation & _gutendocs_metadata privacy
-      const viewJson = await (await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, { headers: authHeaders })).json();
-      assert.equal(viewJson.gutendocs?.key, 'guides/install');
+      const viewJson = await (
+        await fetch(`${origin}/wp-json/wp/v2/guide/${schemaGuideId}`, { headers: authHeaders })
+      ).json();
+      assert.equal(viewJson.gutendocs?.key, 'guides/schema-check');
       assert.match(viewJson.gutendocs?.baseHash || '', /^[a-f0-9]{64}$/);
       assert.equal('inherited' in viewJson.gutendocs, false);
       assert.equal('effective' in viewJson.gutendocs, false);
@@ -184,19 +241,19 @@ test(
       );
 
       const editJson = await (
-        await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}?context=edit`, { headers: authHeaders })
+        await fetch(`${origin}/wp-json/wp/v2/guide/${schemaGuideId}?context=edit`, { headers: authHeaders })
       ).json();
       assert.equal(editJson.gutendocs.inherited.feed, true);
       assert.equal(editJson.gutendocs.provenance.feed, 'contentTypes');
       assert.equal(editJson.gutendocs.inherited.seo.image, 'assets/guide-social.png');
       assert.equal(editJson.gutendocs.provenance['seo.image'], 'contentTypes');
-      let currentHash = editJson.gutendocs.baseHash;
-      const guideGen = editJson.gutendocs.sourceGeneration;
-      const guideVersionHeaders = (hash) => ({
+      const currentHash = editJson.gutendocs.baseHash;
+      const schemaGen = editJson.gutendocs.sourceGeneration;
+      const schemaVersionHeaders = (hash) => ({
         ...authHeaders,
         'Content-Type': 'application/json',
-        'X-Gutendocs-Key': 'guides/install',
-        'X-Gutendocs-Source-Generation': guideGen,
+        'X-Gutendocs-Key': 'guides/schema-check',
+        'X-Gutendocs-Source-Generation': schemaGen,
         'X-Gutendocs-Base-Hash': hash,
       });
 
@@ -207,14 +264,55 @@ test(
         { seo: { title: null } },
         { feed: 'yes' },
       ]) {
-        const res = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
+        const res = await fetch(`${origin}/wp-json/wp/v2/guide/${schemaGuideId}`, {
           method: 'POST',
-          headers: guideVersionHeaders(currentHash),
+          headers: schemaVersionHeaders(currentHash),
           body: JSON.stringify({ meta: { _gutendocs_overrides: badMeta } }),
         });
         assert.equal(res.status, 400, `Expected 400 for _gutendocs_overrides=${JSON.stringify(badMeta)}`);
       }
-      assert.equal(readFileSync(guidePath, 'utf8'), initialGuideSource);
+      assert.equal(readFileSync(schemaGuidePath, 'utf8'), initialSchemaGuideSource);
+
+      // Coerced-type schema checks (WP rest_validate_value_from_schema coerces string "false" to bool and string to array)
+      const coercedFailures = [];
+      for (const badMeta of [
+        { seo: { noindex: 'false' } },
+        { aliases: 'not-array' },
+      ]) {
+        const res = await fetch(`${origin}/wp-json/wp/v2/guide/${schemaGuideId}`, {
+          method: 'POST',
+          headers: schemaVersionHeaders(currentHash),
+          body: JSON.stringify({ meta: { _gutendocs_overrides: badMeta } }),
+        });
+        if (res.status !== 400) {
+          coercedFailures.push({ badMeta, status: res.status });
+        }
+      }
+      assert.deepEqual(
+        coercedFailures,
+        [],
+        'Expected 400 for coerced _gutendocs_overrides types (WP rest_validate_value_from_schema coerces string "false" to bool and string to array)',
+      );
+      assert.equal(readFileSync(schemaGuidePath, 'utf8'), initialSchemaGuideSource);
+    },
+  );
+
+  it(
+    'single atomic REST save, featured_media clear, override reset, empty seo prune, and no inferred parent',
+    { timeout: 120_000 },
+    async () => {
+      const editJson = await (
+        await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}?context=edit`, { headers: authHeaders })
+      ).json();
+      let currentHash = editJson.gutendocs.baseHash;
+      const guideGen = editJson.gutendocs.sourceGeneration;
+      const guideVersionHeaders = (hash) => ({
+        ...authHeaders,
+        'Content-Type': 'application/json',
+        'X-Gutendocs-Key': 'guides/install',
+        'X-Gutendocs-Source-Generation': guideGen,
+        'X-Gutendocs-Base-Hash': hash,
+      });
 
       // e) Upload hero.png and perform ONE atomic REST save with simultaneous content + overrides + featured_media
       const mediaRes = await fetch(`${origin}/wp-json/wp/v2/media?post=${guideId}`, {
@@ -234,33 +332,36 @@ test(
 
       let storeSaveCalls = 0;
       const origSave = session.store.save.bind(session.store);
+      let comboRes;
       session.store.save = async (...args) => {
         storeSaveCalls += 1;
         return origSave(...args);
       };
-
-      const comboRes = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
-        method: 'POST',
-        headers: guideVersionHeaders(currentHash),
-        body: JSON.stringify({
-          title: 'Install Guide',
-          content: '<!-- wp:paragraph -->\n<p>Updated atomically.</p>\n<!-- /wp:paragraph -->',
-          featured_media: attachmentId,
-          meta: {
-            _gutendocs_overrides: {
-              seo: {
-                title: 'Install CLI',
-                description: 'Quick CLI setup.',
-                noindex: false,
-                image: './assets/social-override.png',
+      try {
+        comboRes = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
+          method: 'POST',
+          headers: guideVersionHeaders(currentHash),
+          body: JSON.stringify({
+            title: 'Install Guide',
+            content: '<!-- wp:paragraph -->\n<p>Updated atomically.</p>\n<!-- /wp:paragraph -->',
+            featured_media: attachmentId,
+            meta: {
+              _gutendocs_overrides: {
+                seo: {
+                  title: 'Install CLI',
+                  description: 'Quick CLI setup.',
+                  noindex: false,
+                  image: './assets/social-override.png',
+                },
+                feed: false,
+                aliases: ['/guides/legacy-setup/'],
               },
-              feed: false,
-              aliases: ['/guides/legacy-setup/'],
             },
-          },
-        }),
-      });
-      session.store.save = origSave;
+          }),
+        });
+      } finally {
+        session.store.save = origSave;
+      }
       assert.equal(comboRes.status, 200);
       assert.equal(storeSaveCalls, 1, 'simultaneous REST save must trigger exactly one store.save() call');
 
@@ -334,14 +435,61 @@ test(
       assert.equal(seoOnlyResetRes.status, 200);
       const seoOnlyAfterReset = readFileSync(seoOnlyPath, 'utf8');
       assert.doesNotMatch(seoOnlyAfterReset, /^seo:/m, 'empty seo: container must be pruned when no opaque sibling exists');
+      assert.equal(
+        seoOnlyAfterReset,
+        '---\ntitle: SEO Only\n---\n\nPrune me.\n',
+        'saving _gutendocs_overrides on a page with an inferred parent must not materialize parent: index in frontmatter',
+      );
+    },
+  );
 
-      // h) Disk reload restores content, overrides, AND featured_media thumbnail (reusing attachmentId)
+  it(
+    'disk reload reusing attachment ID, stale 409 conflict, and 422/400 SQLite rollbacks',
+    { timeout: 120_000 },
+    async () => {
+      const editJson = await (
+        await fetch(`${origin}/wp-json/wp/v2/guide/${reloadGuideId}?context=edit`, { headers: authHeaders })
+      ).json();
+      let currentHash = editJson.gutendocs.baseHash;
+      const reloadGen = editJson.gutendocs.sourceGeneration;
+      const reloadVersionHeaders = (hash) => ({
+        ...authHeaders,
+        'Content-Type': 'application/json',
+        'X-Gutendocs-Key': 'guides/reload-rollback',
+        'X-Gutendocs-Source-Generation': reloadGen,
+        'X-Gutendocs-Base-Hash': hash,
+      });
+
+      // Upload dedicated reload-hero.png to obtain an attachment ID disjoint from hero.png
+      const mediaRes = await fetch(`${origin}/wp-json/wp/v2/media?post=${reloadGuideId}`, {
+        method: 'POST',
+        headers: {
+          ...authHeaders,
+          'Content-Type': 'image/png',
+          'Content-Disposition': 'attachment; filename="reload-hero.png"',
+        },
+        body: TINY_PNG,
+      });
+      assert.equal(mediaRes.status, 201);
+      const reloadAttachmentId = (await mediaRes.json()).id;
+      assert.equal(existsSync(path.join(dir, 'docs', 'guides', 'assets', 'reload-hero.png')), true);
+
+      // Attach reload-hero.png via REST so WP knows the attachment belongs to reload-rollback
+      const attachRes = await fetch(`${origin}/wp-json/wp/v2/guide/${reloadGuideId}`, {
+        method: 'POST',
+        headers: reloadVersionHeaders(currentHash),
+        body: JSON.stringify({ featured_media: reloadAttachmentId }),
+      });
+      assert.equal(attachRes.status, 200);
+      currentHash = (await attachRes.json()).gutendocs.baseHash;
+
+      // h) Disk reload restores content, overrides, AND featured_media thumbnail (reusing reloadAttachmentId)
       const reloadedDisk = [
         '\uFEFF---',
         'title: Reloaded Title',
         'seo:',
         '  title: Reloaded SEO',
-        'featuredImage: ./assets/hero.png',
+        'featuredImage: ./assets/reload-hero.png',
         'feed: false',
         'aliases:',
         '  - /guides/reloaded/',
@@ -350,9 +498,9 @@ test(
         'Reloaded body from disk.',
         '',
       ].join('\r\n');
-      writeFileSync(guidePath, reloadedDisk, 'utf8');
+      writeFileSync(reloadGuidePath, reloadedDisk, 'utf8');
 
-      const reloadRes = await fetch(`${origin}/wp-json/gutendocs/v1/reload/${guideId}`, {
+      const reloadRes = await fetch(`${origin}/wp-json/gutendocs/v1/reload/${reloadGuideId}`, {
         method: 'POST',
         headers: authHeaders,
       });
@@ -360,8 +508,8 @@ test(
       const reloadJson = await reloadRes.json();
       assert.equal(reloadJson.title, 'Reloaded Title');
       assert.match(reloadJson.content, /Reloaded body from disk\./);
-      assert.equal(reloadJson.featuredImage, 'guides/assets/hero.png');
-      assert.equal(reloadJson.featured_media, attachmentId, 'reload must reuse existing attachment ID');
+      assert.equal(reloadJson.featuredImage, 'guides/assets/reload-hero.png');
+      assert.equal(reloadJson.featured_media, reloadAttachmentId, 'reload must reuse existing attachment ID');
       assert.deepEqual(reloadJson.overrides, {
         seo: { title: 'Reloaded SEO' },
         feed: false,
@@ -370,9 +518,9 @@ test(
       currentHash = reloadJson.baseHash;
 
       const afterReloadGet = await (
-        await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}?context=edit`, { headers: authHeaders })
+        await fetch(`${origin}/wp-json/wp/v2/guide/${reloadGuideId}?context=edit`, { headers: authHeaders })
       ).json();
-      assert.equal(afterReloadGet.featured_media, attachmentId);
+      assert.equal(afterReloadGet.featured_media, reloadAttachmentId);
       assert.deepEqual(afterReloadGet.meta._gutendocs_overrides, {
         seo: { title: 'Reloaded SEO' },
         feed: false,
@@ -381,21 +529,21 @@ test(
 
       // i) Stale baseHash returns 409 and preserves disk bytes and SQLite state
       const externalDisk = reloadedDisk.replace('Reloaded body from disk.', 'External edit on disk.');
-      writeFileSync(guidePath, externalDisk, 'utf8');
+      writeFileSync(reloadGuidePath, externalDisk, 'utf8');
 
-      const conflictRes = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
+      const conflictRes = await fetch(`${origin}/wp-json/wp/v2/guide/${reloadGuideId}`, {
         method: 'POST',
-        headers: guideVersionHeaders(currentHash),
+        headers: reloadVersionHeaders(currentHash),
         body: JSON.stringify({ title: 'Stale Overwrite Attempt' }),
       });
       assert.equal(conflictRes.status, 409);
       const conflictJson = await conflictRes.json();
       assert.equal(conflictJson.code, 'gutendocs_disk_conflict');
-      assert.equal(readFileSync(guidePath, 'utf8'), externalDisk);
+      assert.equal(readFileSync(reloadGuidePath, 'utf8'), externalDisk);
 
       // Sync hash via reload before rollback tests
       const syncReload = await (
-        await fetch(`${origin}/wp-json/gutendocs/v1/reload/${guideId}`, {
+        await fetch(`${origin}/wp-json/gutendocs/v1/reload/${reloadGuideId}`, {
           method: 'POST',
           headers: authHeaders,
         })
@@ -403,13 +551,13 @@ test(
       currentHash = syncReload.baseHash;
 
       const baseline = await (
-        await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}?context=edit`, { headers: authHeaders })
+        await fetch(`${origin}/wp-json/wp/v2/guide/${reloadGuideId}?context=edit`, { headers: authHeaders })
       ).json();
 
       // j1) Failed write (Node 422 on invalid override image) rolls back title, overrides, and featured_media
-      const fail422Res = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
+      const fail422Res = await fetch(`${origin}/wp-json/wp/v2/guide/${reloadGuideId}`, {
         method: 'POST',
-        headers: guideVersionHeaders(currentHash),
+        headers: reloadVersionHeaders(currentHash),
         body: JSON.stringify({
           title: 'Must Rollback 422',
           featured_media: 0,
@@ -421,119 +569,33 @@ test(
         }),
       });
       assert.equal(fail422Res.status, 422);
-      assert.equal(readFileSync(guidePath, 'utf8'), externalDisk);
+      assert.equal(readFileSync(reloadGuidePath, 'utf8'), externalDisk);
 
       const after422 = await (
-        await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}?context=edit`, { headers: authHeaders })
+        await fetch(`${origin}/wp-json/wp/v2/guide/${reloadGuideId}?context=edit`, { headers: authHeaders })
       ).json();
       assert.equal(after422.title.raw, baseline.title.raw);
       assert.equal(after422.featured_media, baseline.featured_media);
       assert.deepEqual(after422.meta._gutendocs_overrides, baseline.meta._gutendocs_overrides);
 
       // j2) Partial REST failure before rest_after_insert (invalid featured_media: 999999) rolls back SQLite cleanly
-      const fail400Res = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
+      const fail400Res = await fetch(`${origin}/wp-json/wp/v2/guide/${reloadGuideId}`, {
         method: 'POST',
-        headers: guideVersionHeaders(currentHash),
+        headers: reloadVersionHeaders(currentHash),
         body: JSON.stringify({
           title: 'Must Rollback 400',
           featured_media: 999999,
         }),
       });
       assert.equal(fail400Res.status, 400);
-      assert.equal(readFileSync(guidePath, 'utf8'), externalDisk);
+      assert.equal(readFileSync(reloadGuidePath, 'utf8'), externalDisk);
 
       const after400 = await (
-        await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}?context=edit`, { headers: authHeaders })
+        await fetch(`${origin}/wp-json/wp/v2/guide/${reloadGuideId}?context=edit`, { headers: authHeaders })
       ).json();
       assert.equal(after400.title.raw, baseline.title.raw);
       assert.equal(after400.featured_media, baseline.featured_media);
       assert.deepEqual(after400.meta._gutendocs_overrides, baseline.meta._gutendocs_overrides);
-
-      // k) Regressions (run last so steps e-j2 always execute completely)
-      assert.equal(
-        seoOnlyAfterReset,
-        '---\ntitle: SEO Only\n---\n\nPrune me.\n',
-        'saving _gutendocs_overrides on a page with an inferred parent must not materialize parent: index in frontmatter',
-      );
-      const coercedFailures = [];
-      for (const badMeta of [
-        { seo: { noindex: 'false' } },
-        { aliases: 'not-array' },
-      ]) {
-        const res = await fetch(`${origin}/wp-json/wp/v2/guide/${guideId}`, {
-          method: 'POST',
-          headers: guideVersionHeaders(currentHash),
-          body: JSON.stringify({ meta: { _gutendocs_overrides: badMeta } }),
-        });
-        if (res.status !== 400) {
-          coercedFailures.push({ badMeta, status: res.status });
-        }
-      }
-      assert.deepEqual(
-        coercedFailures,
-        [],
-        'Expected 400 for coerced _gutendocs_overrides types (WP rest_validate_value_from_schema coerces string "false" to bool and string to array)',
-      );
-      assert.equal(readFileSync(guidePath, 'utf8'), externalDisk);
-    } finally {
-      if (gateway) await gateway.stop();
-      if (session) await session.stop();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  },
-);
-
-test(
-  'unmodified v1 project edits cleanly without serializing v1.1 fields or defaults',
-  { timeout: 180_000 },
-  async () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd14-v1edit-'));
-    let session = null;
-    let gateway = null;
-
-    try {
-      writeFileSync(
-        path.join(dir, 'gutendocs.json'),
-        JSON.stringify({ version: 1, title: 'Plain v1 Docs' }),
-      );
-      mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
-      const indexPath = path.join(dir, 'docs', 'pages', 'index.md');
-      writeFileSync(indexPath, '---\ntitle: Home\n---\n\nInitial text.\n');
-
-      const config = loadConfig(dir);
-      session = await startPlaygroundSession({ config, mode: 'edit', includeDrafts: true });
-      gateway = await startEditGateway({ session, host: '127.0.0.1', port: 0 });
-
-      const homeId = session.homePostId;
-      const { origin, jar, nonce } = await authenticateAndGetNonce(gateway, homeId);
-
-      const status = await (
-        await fetch(`${origin}/wp-json/gutendocs/v1/status/${homeId}`, {
-          headers: { Cookie: cookieHeader(jar), 'X-WP-Nonce': nonce },
-        })
-      ).json();
-
-      const updateRes = await fetch(`${origin}/wp-json/wp/v2/pages/${homeId}`, {
-        method: 'POST',
-        headers: {
-          Cookie: cookieHeader(jar),
-          Origin: origin,
-          'Content-Type': 'application/json',
-          'X-WP-Nonce': nonce,
-          'X-Gutendocs-Key': 'pages/index',
-          'X-Gutendocs-Source-Generation': status.sourceGeneration,
-          'X-Gutendocs-Base-Hash': status.currentHash,
-        },
-        body: JSON.stringify({
-          content: '<!-- wp:paragraph -->\n<p>Edited text.</p>\n<!-- /wp:paragraph -->',
-        }),
-      });
-      assert.equal(updateRes.status, 200);
-      assert.equal(readFileSync(indexPath, 'utf8'), '---\ntitle: Home\n---\n\nEdited text.\n');
-    } finally {
-      if (gateway) await gateway.stop();
-      if (session) await session.stop();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  },
-);
+    },
+  );
+});

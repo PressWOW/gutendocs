@@ -32,5 +32,5 @@ test('package.json matches the Wave 1 baseline metadata', () => {
   for (const entry of ['src/', 'skills/', 'LICENSE', 'README.md']) {
     assert.ok(pkg.files.includes(entry), `files must include ${entry}`);
   }
-  assert.equal(pkg.scripts?.test, 'node --test');
+  assert.equal(pkg.scripts?.test, 'node tests/runner/run-tests.js --full');
 });

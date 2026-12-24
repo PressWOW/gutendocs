@@ -179,8 +179,8 @@ function writeNewcomerFixture(dir) {
 }
 
 test(
-  'GD-16 E2E acceptance: same fixture through check (fail -> fix -> pass), live edit round-trip, build, preview, and draft preview',
-  { timeout: 240_000 },
+  'GD-16 E2E acceptance: same fixture through check (fail -> fix -> pass), live edit round-trip, build, and preview',
+  { timeout: 180_000 },
   async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd16-e2e-'));
     try {
@@ -380,8 +380,26 @@ test(
       } finally {
         await previewSession.stop();
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
-      // 6. `gutendocs build --include-drafts` -> `gutendocs preview --host 127.0.0.1 --no-open`
+test(
+  'GD-16 E2E acceptance: build --include-drafts and loopback preview serve draft pages with warning',
+  { timeout: 120_000 },
+  async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd16-draft-e2e-'));
+    try {
+      writeNewcomerFixture(dir);
+      const indexPath = path.join(dir, 'docs', 'pages', 'index.md');
+      writeFileSync(
+        indexPath,
+        readFileSync(indexPath, 'utf8').replace('missing-guide.md', 'guide.md'),
+        'utf8',
+      );
+
       const draftBuildOut = createBufferStream();
       const draftBuildErr = createBufferStream();
       const draftBuildCode = await runCli(['build', '--include-drafts'], {

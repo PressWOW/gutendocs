@@ -75,6 +75,11 @@ test('PHP IPC client reconciles a timed-out / lost reply via the result operatio
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-php-ipc-timeout-'));
   const sessionId = 'php-ipc-timeout-session';
   let saveRuns = 0;
+  let releaseSave;
+  const saveGate = new Promise((resolve) => {
+    releaseSave = resolve;
+  });
+  let safetyTimer = null;
 
   const server = new FileIpcServer({
     ipcDir: dir,
@@ -83,13 +88,27 @@ test('PHP IPC client reconciles a timed-out / lost reply via the result operatio
     handler: async (env) => {
       if (env.operation === 'save') {
         saveRuns += 1;
-        // Delay longer than PHP's 300ms initial wait so PHP times out and reconciles via `result`
-        await new Promise((r) => setTimeout(r, 450));
+        // Start fallback timer only once save executes so slow PHP CLI startup cannot release the gate early
+        safetyTimer = setTimeout(() => releaseSave(), 2500);
+        safetyTimer.unref?.();
+        // Hold save completion deterministically until PHP sends its `result` reconciliation request
+        await saveGate;
         return { status: 'ok', currentHash: 'a'.repeat(64), key: env.key };
       }
       return { status: 'invalid', currentHash: null, message: 'unexpected' };
     },
   });
+  const origProcessRequestFile = server._processRequestFile.bind(server);
+  server._processRequestFile = async (filename) => {
+    if (filename !== 'req_slow_save_001.json') {
+      if (safetyTimer) {
+        clearTimeout(safetyTimer);
+        safetyTimer = null;
+      }
+      releaseSave();
+    }
+    return origProcessRequestFile(filename);
+  };
   server.start();
 
   try {
@@ -110,6 +129,8 @@ test('PHP IPC client reconciles a timed-out / lost reply via the result operatio
     assert.equal(parsed.currentHash, 'a'.repeat(64));
     assert.equal(saveRuns, 1, 'reconciliation must return cached outcome without re-running mutation');
   } finally {
+    if (safetyTimer) clearTimeout(safetyTimer);
+    releaseSave();
     await server.stop();
     rmSync(dir, { recursive: true, force: true });
   }
