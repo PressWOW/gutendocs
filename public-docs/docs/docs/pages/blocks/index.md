@@ -87,16 +87,16 @@ gutendocs deploy docs-server --dry-run
 ```
 ````
 
-Always check a remote target with `--dry-run` before deploying. [Getting started](../getting-started/index.md) shows the commands for both a dry run and a live deploy.
+Always check a remote target with `--dry-run` before deploying. [CLI reference](../getting-started/cli-reference.md#publish-a-site) shows the commands for a dry run and for publishing.
 
 ## Steps
 
-Wrap an ordered list in `steps` when readers must follow actions in order. It keeps its numbering and list semantics for screen readers:
+Use an ordered list in `steps` when readers must follow actions in order. The built page keeps the numbering and list structure for screen readers:
 
 :::steps
 1. Create the project with `gutendocs init mysite`.
 2. Write your first page in `docs/pages/index.md`.
-3. Preview it with `gutendocs edit`.
+3. Edit it with `gutendocs edit`.
 4. Publish it with `gutendocs build` and a deploy target you’ve checked with `--dry-run`.
 :::
 
@@ -113,7 +113,7 @@ A `cards` block holds `card` children. Each card needs a `title` and takes an op
 
 ::::cards
 :::card {"title":"Getting started","href":"../getting-started/index.md"}
-Install, create, edit, build, and deploy, all on one page.
+Install, create a project, and make your first edit.
 :::
 :::card {"title":"Configuration","href":"../configuration/index.md"}
 Every field in `gutendocs.json`, with defaults and limits.
@@ -129,14 +129,14 @@ Your own blocks, themes, plugins, and deploy adapters.
 ````md title="cards.md"
 ::::cards
 :::card {"title":"Getting started","href":"../getting-started/index.md"}
-Install, create, edit, build, deploy.
+Install, create a project, and make your first edit.
 :::
 ::::
 ````
 
 ## Version badges
 
-The `since` block marks the version that introduced a feature. It works as a standalone block:
+The `since` block marks the version that introduced a feature. Use it as a standalone block:
 
 :::since {"version":"1.0"}
 :::

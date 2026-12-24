@@ -1,0 +1,29 @@
+---
+title: Changelog
+order: 65
+seo:
+  description: Changes to editing, checking, previewing and publishing sites with Gutendocs.
+feed: false
+---
+
+## Unreleased
+
+These changes are available from the [source repository](https://github.com/PressWOW/gutendocs). See [Getting started](../getting-started/index.md) for installation instructions.
+
+### Added
+
+- Write in the WordPress block editor or edit the same Markdown files directly. New projects include a [guide for coding agents](../agent-skill/index.md).
+- Use [callouts, tabs, code examples, steps, cards and version badges](../blocks/index.md) in a guide.
+- Run `gutendocs check` to catch broken links and missing assets before a build. Run `gutendocs preview` after building to test navigation and search in a browser.
+- Keep old links working when a page moves by adding its former address to `aliases`. Gutendocs reports links that still point to the old address.
+- Set search titles, descriptions and featured images in the editor. Configure social previews, sitemaps and RSS feeds for your site.
+- Publish searchable static HTML to a local folder or transfer it to your host with rsync or SFTP.
+- `gutendocs edit`, `gutendocs build`, and `gutendocs deploy` show live terminal progress (suppressible with `-q` / `--quiet`), and every subcommand accepts `--help` / `-h`.
+- After the first run, `gutendocs edit` and `gutendocs build` reuse a clean WordPress installation from the local cache, and each run starts with fresh isolated state and reads your current Markdown files. Set `GUTENDOCS_DISABLE_WP_BASELINE=1` to skip the cached copy.
+
+### Fixed
+
+- Opening a page in Gutenberg loads the latest Markdown file without restarting `gutendocs edit`. Clean open pages refresh automatically after external file edits, unsaved edits trigger a reload-or-overwrite warning, and admin lists show a refresh notice for new files.
+- The editor recognizes the built-in documentation blocks and warns about conflicting edits during network sessions.
+- Custom block output appears on the built page.
+- Search results exclude matches from code copy buttons and redirect pages. You can close search and return to your place with the keyboard.

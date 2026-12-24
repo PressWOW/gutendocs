@@ -5,11 +5,20 @@ seo:
   description: Write pages as Markdown files with frontmatter, edit them in Gutenberg, and set SEO, Featured Image, and feed fields.
 ---
 
-Pages are Markdown files with YAML frontmatter. A writer can edit a page visually with `gutendocs edit` in Gutenberg. A developer or coding agent can edit the same file in a text editor. Take turns on a page rather than editing it in two places at the same time. Gutendocs is turn-based and does not merge simultaneous edits. Saving in Gutenberg updates the Markdown file, and sections that were not changed keep their exact text.
+Pages are Markdown files with YAML frontmatter. A writer can edit a page visually with `gutendocs edit` in Gutenberg. A developer or coding agent can edit the same file in a text editor. Gutendocs does not merge simultaneous edits, so save in Gutenberg before editing the same file in another tool. Saving in Gutenberg updates the Markdown file, and sections that were not changed keep their exact text.
+
+## Make a Markdown edit and check it
+
+1. Save any unsaved edits in Gutenberg first. If you want to run CLI commands in the same terminal as `gutendocs edit`, stop the editor with `Ctrl+C` or open a second terminal in the project folder.
+2. Open a Markdown file in a text editor, for example `docs/pages/index.md`. Change a line of text and save the file.
+3. Run `gutendocs check`, then `gutendocs build`, then `gutendocs preview`. Open your page in the preview and check your change.
+4. Stop the preview with `Ctrl+C` when you are done.
+
+You do not need to restart `gutendocs edit` to see a saved Markdown edit in Gutenberg. See [When the Markdown file changes on disk](#when-the-markdown-file-changes-on-disk) below.
 
 ## Folder structure
 
-The folder under `docs/` sets the content type. `pages` never appears in the URL, while other types keep their folder, so a post stays under `/posts/`. A file named `index.md` owns its folder’s URL. File and folder names use lowercase slug segments: letters, digits, and interior hyphens. The names `assets` and a top-level `pagefind` folder are reserved, along with generated output paths (`sitemap.xml`, `robots.txt`, `feed.xml`, and `<folder>/feed.xml`).
+The folder under `docs/` sets the content type. `pages` never appears in the URL, while other types keep their folder, so a post stays under `/posts/`. A file named `index.md` is the page for its folder URL. File and folder names use lowercase slug segments: letters, digits, and interior hyphens. The names `assets` and a top-level `pagefind` folder are reserved, along with generated output paths (`sitemap.xml`, `robots.txt`, `feed.xml`, and `<folder>/feed.xml`).
 
 A page file and a folder with the same name cannot both own the same URL:
 
@@ -27,11 +36,20 @@ my-docs/
       launch.md         -> /posts/launch/
 ```
 
-Don’t create both `guide.md` and `guide/index.md`. Both claim `/guide/`. Use `guide.md` for a single page, or `guide/index.md` when the section needs child pages such as `guide/install.md`.
+Don’t create both `guide.md` and `guide/index.md`. Both files use the URL `/guide/`. Use `guide.md` for a single page, or `guide/index.md` when the section needs child pages such as `guide/install.md`.
 
 ## Frontmatter
 
 Every file starts with YAML frontmatter. `title` is the only required field. The rest set position, status, and redirect aliases, or override the SEO and feed values the entry inherits from `gutendocs.json`.
+
+For a top-level page under `docs/pages/`, use `parent: null`:
+
+```md title="docs/pages/getting-started.md"
+---
+title: Getting started
+parent: null
+---
+```
 
 | Field | Required | Meaning |
 | --- | --- | --- |
@@ -62,14 +80,14 @@ feed: false
 
 ## Requirements
 
-You need Node.js 24 or newer.
+Write the requirements for this page here.
 ```
 
 All SEO and feed fields are optional. Leave a field out to inherit the value from `contentTypes` for the folder, from `defaults`, or from the built-in fallback, in that order. Set a field to override only that field. `false` counts as a value, so `feed: false` on an entry in a feed-enabled section keeps that entry out, and `seo.noindex: false` indexes an entry in a section that defaults to `noindex`. [Configuration](../configuration/index.md) lists each fallback.
 
 Gutendocs saves only the values you set on the entry. Inherited values never appear in the file. If you hand-edit YAML, Gutendocs keeps the parts you did not touch as they are: comments, unknown keys, quoting, and LF or CRLF line endings stay in place, and a change touches only the field range it needs to.
 
-Site-wide settings have no frontmatter form. `siteUrl`, `defaults`, `contentTypes`, `sitemap`, and `robots` live in `gutendocs.json` only.
+Site-wide settings have no frontmatter form. `siteUrl`, `defaults`, `contentTypes`, `sitemap`, and `robots` are in `gutendocs.json` only.
 
 The theme renders frontmatter `title` as the page’s `<h1>`, so start section headings in the Markdown body at `##`.
 
@@ -85,7 +103,7 @@ Inside the panel:
 - Aliases lists the old routes saved under `aliases` for this entry. Add, edit, or remove a route there and save to update the frontmatter. Choosing **Keep old URL as alias** during a move adds the old route to this list, so the sidebar and the file stay in sync.
 - The feed control has three states: Inherit, On, and Off. Inherit follows `contentTypes` and `defaults`. On and Off set `feed` on this entry.
 - Each field you override has a Reset action. Reset removes that override from the frontmatter, so the inherited value applies again. It writes no replacement value into the file.
-- Set a field, save, and the file gains only that field. Clear it with Reset, save, and the field leaves the file.
+- Set a field, save, and the file gains only that field. Clear it with Reset, save, and the field is removed from the file.
 
 Use the Featured Image control that WordPress itself provides. It is enabled for `page`, `post`, and every custom post type you register. Pick an image and Gutendocs stores a portable path relative to the entry file in `featuredImage`, for example `./assets/install.jpg`. It never stores a database attachment ID or a temporary editor address, so the file stays valid when the repository moves to another machine.
 
@@ -136,15 +154,15 @@ A synced pattern (`core/block`) with a `ref` and a navigation block (`core/navig
 Link between pages with relative `.md` paths, exactly as the files sit on disk:
 
 ```md title="links.md"
-See [Configuration](../configuration/index.md) and the [home page](../index.md).
+See [Install](install.md) and [Configuration](../configuration/index.md).
 ```
 
-Put images beside the page that uses them and reference them by relative path. During the build, static raster images (PNG, JPG and JPEG, WebP, AVIF, GIF, and TIFF) are resized to 480, 960, and 1,440 pixels wide, skipping any width larger than the original. Resized images keep the source format, except static GIF and TIFF, which convert to PNG. Animated GIF, animated WebP, APNG, and SVG files pass through unchanged. The full-size original is always copied, and files under `docs/` are never modified by the build. [Images and assets](images.md) covers uploads, external URLs, and build errors in detail.
+Put images beside the page that uses them and reference them by relative path. [Images and assets](images.md) describes image file locations, uploads, the copies the build writes, and build errors.
 
 ![Diagram with three boxes: page.md and photo.jpg stored side by side, gutendocs build generating 480, 960, and 1440 pixel widths, and an img tag with srcset including the original.](assets-flow.svg)
 
 :::tip[Alt text isn’t optional]
-Write alt text that says what the image shows, as in the diagram above. The editor and the build preserve it for screen readers, and a page without a description reads as unfinished.
+Write alt text that says what the image shows, as in the diagram above. The editor and the build keep the alt text in the page for screen readers.
 :::
 
 ## Moving or renaming a page
@@ -185,6 +203,6 @@ The impact report flags this link separately as not fixed by a URL alias. It poi
 
 ### Checking section anchors before a build
 
-`gutendocs check` verifies section anchors such as `#heading-id` without starting WordPress. It checks headings written in Markdown, in static HTML, in built-in blocks, and in local blocks whose `gutendocs.json` defines `render.text` for `h2` through `h4`. Duplicate headings use the numbered forms, such as `-2` and `-3`. See [Your first build](../getting-started/first-build.md) for a worked example and CI exit codes.
+`gutendocs check` verifies section anchors such as `#heading-id` without starting WordPress. It checks headings written in Markdown, in static HTML, in built-in blocks, and in local blocks whose `gutendocs.json` defines `render.text` for `h2` through `h4`. Duplicate headings use the numbered forms, such as `-2` and `-3`. See [CLI reference](../getting-started/cli-reference.md#troubleshooting) for a worked broken-link example and CI exit codes.
 
 Headings that exist only at runtime cannot be proven before rendering. This covers headings generated by dynamic WordPress or PHP blocks, by shortcodes, and by theme templates. For a page with dynamic blocks, `gutendocs check` reports a link to an unknown anchor as an unverified warning. It cannot detect an anchor that only a shortcode or a theme template would create. `gutendocs build` verifies these anchors against the rendered HTML.

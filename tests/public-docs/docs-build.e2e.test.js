@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import * as parse5 from 'parse5';
+import sharp from 'sharp';
 import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
 import { runCli } from '../../src/cli/index.js';
 import { BUILD_MANIFEST_RELATIVE_PATH, verifyBuildManifest } from '../../src/deploy/index.js';
@@ -16,6 +17,9 @@ import {
   createSmokePeerStubServer,
   DISCOVERY_LEAK_RE,
   execFileAsync,
+  EXPECTED_DOCS_FEED_URLS,
+  EXPECTED_DOCS_PAGES,
+  EXPECTED_DOCS_SITEMAP_URLS,
   extractRssPermalinkGuids,
   extractXmlTagValues,
   hasRepoBinScripts,
@@ -41,13 +45,15 @@ test(
       cpSync(SITES[1].root, docsProject, { recursive: true });
       const origPngPath = path.join(docsProject, 'docs', 'pages', 'authoring', 'editor-session.png');
       const origPngHash = sha256File(origPngPath);
+      const origJpgPath = path.join(docsProject, 'docs', 'pages', 'authoring', 'tree.jpg');
+      const origJpgHash = sha256File(origJpgPath);
 
       const stdout = createBufferStream();
       const stderr = createBufferStream();
       const exitCode = await runCli(['build'], { cwd: docsProject, stdout, stderr });
       assert.equal(exitCode, 0, stderr.toString());
       const stdoutText = stdout.toString();
-      assert.match(stdoutText, /Built 10 pages, \d+ assets?, indexed 10 pages -> dist\//);
+      assert.match(stdoutText, /Built 12 pages, \d+ assets?, indexed 12 pages -> dist\//);
       assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
       const distDir = path.join(docsProject, 'dist');
@@ -56,19 +62,7 @@ test(
       });
 
       // Expected routes (root + nested)
-      const expectedPages = [
-        'index.html',
-        'getting-started/index.html',
-        'getting-started/first-build/index.html',
-        'configuration/index.html',
-        'authoring/index.html',
-        'authoring/images/index.html',
-        'blocks/index.html',
-        'extending/index.html',
-        'agent-skill/index.html',
-        'licensing/index.html',
-      ];
-      for (const relPage of expectedPages) {
+      for (const relPage of EXPECTED_DOCS_PAGES) {
         assert.equal(
           existsSync(path.join(distDir, ...relPage.split('/'))),
           true,
@@ -76,28 +70,12 @@ test(
         );
       }
 
-      // GD-14 discovery files: sitemap.xml (10 URLs), robots.txt, feed.xml & pages/feed.xml (9 guides, no /licensing/)
-      const expectedDocsSitemapUrls = [
-        'https://docs.gutendocs.com/',
-        'https://docs.gutendocs.com/agent-skill/',
-        'https://docs.gutendocs.com/authoring/',
-        'https://docs.gutendocs.com/authoring/images/',
-        'https://docs.gutendocs.com/blocks/',
-        'https://docs.gutendocs.com/configuration/',
-        'https://docs.gutendocs.com/extending/',
-        'https://docs.gutendocs.com/getting-started/',
-        'https://docs.gutendocs.com/getting-started/first-build/',
-        'https://docs.gutendocs.com/licensing/',
-      ];
-      const expectedDocsFeedUrls = expectedDocsSitemapUrls.filter(
-        (url) => url !== 'https://docs.gutendocs.com/licensing/',
-      );
-
+      // GD-14 discovery files: sitemap.xml (12 URLs), robots.txt, feed.xml & pages/feed.xml (10 guides, no /licensing/ or /changelog/)
       const sitemapPath = path.join(distDir, 'sitemap.xml');
       assert.equal(existsSync(sitemapPath), true, 'docs dist/sitemap.xml must exist');
       const sitemapXml = readFileSync(sitemapPath, 'utf8');
       assert.doesNotMatch(sitemapXml, DISCOVERY_LEAK_RE, 'docs sitemap.xml must not leak local/WP URLs');
-      assert.deepEqual(extractXmlTagValues(sitemapXml, 'loc'), expectedDocsSitemapUrls);
+      assert.deepEqual(extractXmlTagValues(sitemapXml, 'loc'), EXPECTED_DOCS_SITEMAP_URLS);
 
       const robotsPath = path.join(distDir, 'robots.txt');
       assert.equal(existsSync(robotsPath), true, 'docs dist/robots.txt must exist');
@@ -125,14 +103,19 @@ test(
           `docs ${feedRel} must exclude /licensing/`,
         );
         assert.equal(
-          (feedXml.match(/<item>/g) || []).length,
-          9,
-          `docs ${feedRel} must contain exactly 9 guide items`,
+          feedXml.includes('https://docs.gutendocs.com/changelog/'),
+          false,
+          `docs ${feedRel} must exclude /changelog/`,
         );
-        assert.deepEqual(extractRssPermalinkGuids(feedXml), expectedDocsFeedUrls);
+        assert.equal(
+          (feedXml.match(/<item>/g) || []).length,
+          EXPECTED_DOCS_FEED_URLS.length,
+          `docs ${feedRel} must contain exactly ${EXPECTED_DOCS_FEED_URLS.length} guide items`,
+        );
+        assert.deepEqual(extractRssPermalinkGuids(feedXml), EXPECTED_DOCS_FEED_URLS);
       }
 
-      // GD-14 <head> SEO, canonical, social card PNG, and RSS discovery links across all 10 pages
+      // GD-14 <head> SEO, canonical, social card PNG, and RSS discovery links across all 12 pages
       const docsMetaByOutput = new Map(
         resolveSitePageMetadata(SITES[1]).pages.map((p) => [p.outputRelPath, p]),
       );
@@ -141,7 +124,7 @@ test(
         'https://docs.gutendocs.com/pages/feed.xml',
       ];
       const emittedDescriptions = new Set();
-      for (const relPage of expectedPages) {
+      for (const relPage of EXPECTED_DOCS_PAGES) {
         const pageMeta = docsMetaByOutput.get(relPage);
         assert.ok(pageMeta, `docs metadata missing for ${relPage}`);
         const pageAst = parse5.parse(
@@ -162,8 +145,8 @@ test(
       }
       assert.equal(
         emittedDescriptions.size,
-        expectedPages.length,
-        'docs: all 10 built pages must emit distinct meta descriptions',
+        EXPECTED_DOCS_PAGES.length,
+        `docs: all ${EXPECTED_DOCS_PAGES.length} built pages must emit distinct meta descriptions`,
       );
 
       // Manifest valid & outside dist/
@@ -172,39 +155,102 @@ test(
       assert.equal(verified.preview, false);
       assert.equal(verified.files.length, emittedFiles.length);
 
-      // Original raster image in docs/ completely untouched
+      // Original raster images in docs/ completely untouched
       assert.equal(sha256File(origPngPath), origPngHash, 'docs/ original editor-session.png untouched');
+      assert.equal(sha256File(origJpgPath), origJpgHash, 'docs/ original tree.jpg untouched');
 
-      // Responsive image variants (480, 960, 1440 + 1600 original) + SVGs emitted
+      // Responsive image variants on authoring/images/ (tree.jpg: 480, 960, 1248) + downloadable link + SVGs
       const imagesRel = 'authoring/images/index.html';
       const imagesAst = parse5.parse(
         readFileSync(path.join(distDir, ...imagesRel.split('/')), 'utf8'),
       );
-      const editorImg = findElements(imagesAst, (n) => n.tagName === 'img').find((img) =>
-        /editor-session-[a-f0-9]+\.png$/.test(getAttr(img, 'src') || ''),
+      const imageEls = findElements(imagesAst, (n) => n.tagName === 'img');
+      assert.equal(
+        imageEls.some((img) => /editor-session-[a-f0-9]+\.png$/.test(getAttr(img, 'src') || '')),
+        false,
+        'authoring/images/ must render tree.jpg instead of editor-session.png',
       );
-      assert.ok(editorImg, 'authoring/images/ emits editor-session.png <img>');
-      const srcset = getAttr(editorImg, 'srcset') || '';
+      const treeImg = imageEls.find((img) =>
+        /tree-[a-f0-9]+\.jpg$/.test(getAttr(img, 'src') || ''),
+      );
+      assert.ok(treeImg, 'authoring/images/ emits tree.jpg <img>');
+      const srcset = getAttr(treeImg, 'srcset') || '';
       const srcsetEntries = srcset
         .split(',')
         .map((part) => part.trim().split(/\s+/))
         .filter((parts) => parts.length === 2);
       const descriptorWidths = srcsetEntries.map(([, desc]) => desc);
-      for (const widthDesc of ['480w', '960w', '1440w', '1600w']) {
+      for (const widthDesc of ['480w', '960w', '1248w']) {
         assert.ok(
           descriptorWidths.includes(widthDesc),
-          `editor-session.png srcset missing ${widthDesc}: "${srcset}"`,
+          `tree.jpg srcset missing ${widthDesc}: "${srcset}"`,
         );
       }
       for (const [urlPart, desc] of srcsetEntries) {
         const expectedWidth = Number(desc.replace(/w$/, ''));
         const resolved = resolveBuiltTarget(distDir, imagesRel, urlPart);
         assert.ok(resolved && existsSync(resolved.absPath), `missing srcset file ${urlPart}`);
+        const meta = await sharp(resolved.absPath).metadata();
         assert.equal(
-          readPngDimensions(resolved.absPath).width,
+          meta.width,
           expectedWidth,
           `variant ${urlPart} width must match ${desc}`,
         );
+      }
+      const downloadTreeLink = findElements(imagesAst, (n) => n.tagName === 'a').find(
+        (a) => textContent(a).trim() === 'Download tree.jpg',
+      );
+      assert.ok(downloadTreeLink, 'authoring/images/ must include "Download tree.jpg" link');
+      const downloadHref = getAttr(downloadTreeLink, 'href') || '';
+      assert.match(downloadHref, /tree-[a-f0-9]+\.jpg$/, 'Download tree.jpg link must target hashed tree.jpg');
+      const downloadResolved = resolveBuiltTarget(distDir, imagesRel, downloadHref);
+      assert.ok(
+        downloadResolved && existsSync(downloadResolved.absPath),
+        `missing downloadable tree.jpg target ${downloadHref}`,
+      );
+
+      // Real getting-started PNG screenshots emitted with 480w, 960w, 1440w srcset variants
+      for (const { pageRel, fileRe, label } of [
+        {
+          pageRel: 'getting-started/index.html',
+          fileRe: /editor-note-before-you-begin-[a-f0-9]+\.png$/,
+          label: 'editor-note-before-you-begin.png',
+        },
+        {
+          pageRel: 'getting-started/first-build/index.html',
+          fileRe: /preview-before-you-begin-[a-f0-9]+\.png$/,
+          label: 'preview-before-you-begin.png',
+        },
+      ]) {
+        const ast = parse5.parse(
+          readFileSync(path.join(distDir, ...pageRel.split('/')), 'utf8'),
+        );
+        const screenshotImg = findElements(ast, (n) => n.tagName === 'img').find((img) =>
+          fileRe.test(getAttr(img, 'src') || ''),
+        );
+        assert.ok(screenshotImg, `${pageRel} emits ${label} <img>`);
+        const shotSrcset = getAttr(screenshotImg, 'srcset') || '';
+        const shotEntries = shotSrcset
+          .split(',')
+          .map((part) => part.trim().split(/\s+/))
+          .filter((parts) => parts.length === 2);
+        const shotWidths = shotEntries.map(([, desc]) => desc);
+        for (const widthDesc of ['480w', '960w', '1440w']) {
+          assert.ok(
+            shotWidths.includes(widthDesc),
+            `${label} srcset missing ${widthDesc}: "${shotSrcset}"`,
+          );
+        }
+        for (const [urlPart, desc] of shotEntries) {
+          const expectedWidth = Number(desc.replace(/w$/, ''));
+          const resolved = resolveBuiltTarget(distDir, pageRel, urlPart);
+          assert.ok(resolved && existsSync(resolved.absPath), `missing srcset file ${urlPart}`);
+          assert.equal(
+            readPngDimensions(resolved.absPath).width,
+            expectedWidth,
+            `variant ${urlPart} width must match ${desc}`,
+          );
+        }
       }
 
       // SVGs emitted without raster srcset
@@ -230,7 +276,9 @@ test(
       assert.ok(sidebar && !hasAttr(sidebar, 'hidden'), 'docs sidebar populated');
       const sidebarHrefs = findElements(sidebar, (n) => n.tagName === 'a').map((a) => getAttr(a, 'href'));
       assert.ok(sidebarHrefs.includes('../getting-started/first-build/'), 'sidebar includes nested child route');
+      assert.ok(sidebarHrefs.includes('../getting-started/cli-reference/'), 'sidebar includes CLI reference route');
       assert.ok(sidebarHrefs.includes('../authoring/images/'), 'sidebar includes nested images route');
+      assert.ok(sidebarHrefs.includes('../changelog/'), 'sidebar includes changelog route');
       assert.ok(
         findElements(sidebar, (n) => n.tagName === 'a' && getAttr(n, 'aria-current') === 'page').some(
           (a) => getAttr(a, 'href') === './',
@@ -378,12 +426,12 @@ test(
         (sum, l) => sum + (Number(l?.page_count) || 0),
         0,
       );
-      assert.equal(indexedPages, 10, 'docs Pagefind index has 10 pages');
+      assert.equal(indexedPages, EXPECTED_DOCS_PAGES.length, `docs Pagefind index has ${EXPECTED_DOCS_PAGES.length} pages`);
 
       const search = await queryBuiltPagefind(distDir, [
         'deploy-plugins',
         'Ctrl+K',
-        'resized variants',
+        'resized copies',
         'first-build',
         'Copy',
         'scripts/release.sh',
@@ -397,8 +445,8 @@ test(
         'Pagefind search for "Ctrl+K" returns /blocks/',
       );
       assert.ok(
-        search['resized variants'].some((item) => item.url.includes('/authoring/images/')),
-        'Pagefind search for "resized variants" returns /authoring/images/',
+        search['resized copies'].some((item) => item.url.includes('/authoring/images/')),
+        'Pagefind search for "resized copies" returns /authoring/images/',
       );
       assert.ok(
         search['first-build'].some((item) => item.url.includes('/getting-started/first-build/')),
@@ -417,9 +465,13 @@ test(
         'Pagefind search for "Copy" returns /extending/ prose match',
       );
       assert.equal(
-        search.Copy.some((item) => item.url === '/' || item.url === '/index.html' || item.url.includes('/licensing/')),
+        search.Copy.some(
+          (item) =>
+            item.url.includes('/getting-started/first-build/') ||
+            item.url.includes('/licensing/'),
+        ),
         false,
-        'Pagefind search for "Copy" must not match pages without prose copy (/ or /licensing/)',
+        'Pagefind search for "Copy" must not match pages without prose copy (/getting-started/first-build/ or /licensing/)',
       );
       for (const item of search.Copy) {
         assert.doesNotMatch(

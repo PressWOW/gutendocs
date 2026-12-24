@@ -27,7 +27,7 @@ One file configures a project: `gutendocs.json` in the project root. `gutendocs 
 | `version` | number | Config format version. Must be `1`. |
 | `title` | string | Site title. Must be non-blank. |
 
-The config format stays at `version: 1` for these settings. Existing projects without any of the fields below build and edit as before.
+The config format is `version: 1` for these settings. Existing projects without any of the fields below build and edit as before.
 
 ## Optional fields
 
@@ -81,7 +81,7 @@ Folder keys must use lowercase ASCII letters, digits, and hyphens (`[a-z0-9-]`),
 
 `deploy` maps target names to adapters. Each target needs a `plugin` slug and an `options` object, and the adapter validates those options before any build or upload starts. A target can also set `redirects` beside `plugin` and `options`. Target names must use lowercase ASCII letters, digits, and hyphens (`[a-z0-9-]`), with no leading, trailing, or consecutive hyphens. Running `gutendocs deploy` with no target name uses the target named `default`.
 
-`redirects` takes `"auto"` (the default), `"html"`, `"htaccess"`, or `"_redirects"`. The `folder`, `rsync`, and `sftp` adapters work with any static host, so under `"auto"` they default to `"html"` and ship the HTML redirect stubs that `gutendocs build` writes for each alias. Set `"htaccess"` for exact Apache 301 rules, or `"_redirects"` for exact source, destination, and `301` lines; both respect the `siteUrl` subpath. Native rules are staged in a temporary copy made for that target at deploy time, so `paths.output` and its build manifest stay unchanged and can be reused for other targets. Gutendocs never overwrites an unmanaged `.htaccess` or `_redirects` file. Removing native rules or switching away from them needs explicit managed cleanup with `--delete`; without it, deploy stops and gives instructions.
+`redirects` takes `"auto"` (the default), `"html"`, `"htaccess"`, or `"_redirects"`. The `folder`, `rsync`, and `sftp` adapters work with any static host, so under `"auto"` they default to `"html"` and include the HTML redirect stubs that `gutendocs build` writes for each alias. Set `"htaccess"` for exact Apache 301 rules, or `"_redirects"` for exact source, destination, and `301` lines; both respect the `siteUrl` subpath. Native rules are staged in a temporary copy made for that target at deploy time, so `paths.output` and its build manifest stay unchanged and can be reused for other targets. Gutendocs never overwrites an unmanaged `.htaccess` or `_redirects` file. Removing native rules or switching away from them needs explicit managed cleanup with `--delete`; without it, deploy stops and gives instructions.
 
 All three built-in adapters accept an optional `exclude` option: an array of POSIX globs matched against files in the build output. Exclude patterns that would drop active redirect stubs, their destinations, or generated native rules are rejected.
 
@@ -155,7 +155,7 @@ In this example `guides` is a folder registered under `postTypes`. `contentTypes
 | Subpath | A path prefix is allowed, as in `https://example.org/manual/`. Page URLs are appended to that prefix once. |
 | Rejected | Credentials, query strings, fragments, and loopback hosts such as `localhost`. |
 
-Set `siteUrl` before you rely on canonical URLs, social card images, `sitemap.xml`, or RSS. Without it the build still writes portable HTML, and it prints one note that explains which outputs were skipped. Gutendocs never substitutes the editor address or `localhost` for a missing `siteUrl`.
+Set `siteUrl` before you rely on canonical URLs, social card images, `sitemap.xml`, or RSS. Without it the build still writes portable HTML, and it prints one note that explains which outputs were skipped. Gutendocs does not use the editor address or `localhost` when `siteUrl` is missing.
 
 ### defaults and contentTypes
 
@@ -199,13 +199,13 @@ Write each rule as one line and leave out any `Sitemap:` line. When the build wr
 
 ## What the build writes in the head and beside your pages
 
-`gutendocs build` adds this output after rendering, so the bundled theme stays free of PHP and you add no SEO plugin.
+`gutendocs build` adds this output after rendering. The bundled theme has no PHP, and no SEO plugin is required.
 
-Every page gets one `<title>`, an optional `<meta name="description">` when a description resolves, and a robots policy of `index,follow` or `noindex,follow`. Open Graph and Twitter tags carry the same title and description. With `siteUrl`, pages also get an absolute canonical link and `og:url`. Posts use `og:type` `article`; other entries use `website`.
+Every page gets one `<title>`, an optional `<meta name="description">` when a description resolves, and a robots policy of `index,follow` or `noindex,follow`. Open Graph and Twitter tags contain the same title and description. With `siteUrl`, pages also get an absolute canonical link and `og:url`. Posts use `og:type` `article`; other entries use `website`.
 
 ### Social card image
 
-The build picks the first image that is set, in this order:
+The build uses the first image that is set, in this order:
 
 1. Entry `seo.image`
 2. Entry `featuredImage`
@@ -225,7 +225,7 @@ With `siteUrl` set, the build writes:
 | `feed.xml` | At least one entry has an effective `feed` value of `true` |
 | `<folder>/feed.xml` | The same, per content folder with such entries, for example `posts/feed.xml` |
 
-Feeds are RSS 2.0. Each item links to the entry with its absolute address, which is also the item GUID, and items appear in route order. Gutendocs invents no dates, so a feed has no publication date for an entry that does not supply one.
+Feeds are RSS 2.0. Each item links to the entry with its absolute address, which is also the item GUID, and items appear in route order. A feed has no publication date for an entry that does not supply one.
 
 Only published entries with `noindex: false` and a canonical route enter `sitemap.xml` and the feeds. Drafts stay out even in a `gutendocs build --include-drafts` preview.
 

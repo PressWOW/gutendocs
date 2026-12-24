@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 120" role="img" aria-labelledby="t d">
   <title id="t">A writer and a developer edit the same Markdown file</title>
-  <desc id="d">Three boxes connected by two-way arrows: a writer in the Gutenberg editor on the left, the shared Markdown file in the middle, and a developer or AI agent in a text editor on the right. Each person edits the same file, one at a time.</desc>
+  <desc id="d">Three boxes connected by two-way arrows: a writer in the Gutenberg editor on the left, the shared Markdown file in the middle, and a developer or AI agent in a text editor on the right. Both sides edit the same file.</desc>
   <rect width="720" height="120" fill="#ffffff"/>
   <style>
     .box { fill: #ffffff; stroke: #1d2327; stroke-width: 2; }
@@ -14,7 +14,7 @@
   <path class="arrow" d="M224 52 H286 M276 42 L288 52 L276 62 M288 68 H226 M236 58 L224 68 L236 78"/>
   <rect class="box" x="292" y="25" width="200" height="70" rx="8"/>
   <text class="label" x="392" y="55" text-anchor="middle">Same Markdown file</text>
-  <text class="sub" x="392" y="78" text-anchor="middle">docs/pages/install.md</text>
+  <text class="sub" x="392" y="78" text-anchor="middle">docs/pages/index.md</text>
   <path class="arrow" d="M496 52 H558 M548 42 L560 52 L548 62 M560 68 H498 M508 58 L496 68 L508 78"/>
   <rect class="box" x="564" y="25" width="136" height="70" rx="8"/>
   <text class="label" x="632" y="55" text-anchor="middle">Text editor</text>

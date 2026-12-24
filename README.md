@@ -2,15 +2,16 @@
 
 Gutendocs is a source-available static documentation generator built on Markdown, WordPress, and Gutenberg.
 
-Writers use the WordPress block editor. Developers and AI agents edit Markdown. With Gutendocs, both edit the same files. Saving in Gutenberg updates the Markdown file on disk, and people and agents take turns editing it, one at a time. You publish the result as a searchable static site anywhere, without maintaining a WordPress server.
+Writers edit pages visually in Gutenberg, the WordPress block editor. Developers and coding agents edit the same Markdown files directly. When you save a page in Gutenberg, Gutendocs updates its Markdown file. Saving does not publish the page to your website. You publish the result as a searchable static site anywhere, without maintaining a WordPress server.
 
 - Website: [gutendocs.com](https://gutendocs.com)
 - Documentation: [docs.gutendocs.com](https://docs.gutendocs.com)
+- [Changelog](https://docs.gutendocs.com/changelog/)
 - Source: [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs)
 
 ## Install
 
-Gutendocs isn’t published on npm yet, so install it from the public GitHub repository. You need Node.js 24 or later and Git.
+Gutendocs is not published on npm. Install it from the public GitHub repository. You need Git, npm, and Node.js. `package.json` declares Node.js `>=24`. Gutendocs was tested on Node.js 26.15 with npm 12.2.
 
 ```sh
 git clone https://github.com/PressWOW/gutendocs.git
@@ -45,7 +46,7 @@ Edit the starter page in Gutenberg:
 gutendocs edit
 ```
 
-The command opens the editor in your browser and signs you in automatically. Save to update the Markdown file.
+The command opens the editor in your browser and signs you in automatically. Save to update the Markdown file. Stop the editor with `Ctrl+C` in the terminal before the next command, or open a second terminal in the project folder.
 
 Check the project before you build:
 
@@ -53,7 +54,7 @@ Check the project before you build:
 gutendocs check
 ```
 
-`gutendocs check` reports errors in the config, frontmatter, and links without starting WordPress, so it is quick to run after each edit.
+`gutendocs check` reports errors in the config, frontmatter, and links. It does not start WordPress.
 
 Build the site:
 
@@ -61,7 +62,7 @@ Build the site:
 gutendocs build
 ```
 
-The first build fetches the current WordPress release, so it may run for a while without printing output until it finishes. Output goes to `dist/`.
+Gutendocs downloads WordPress if it is not cached yet. `gutendocs edit` may already have downloaded and cached it. Output goes to `dist/`.
 
 Preview the build over HTTP. Opening `dist/index.html` as a file breaks page links and search, so serve the folder instead:
 
@@ -69,7 +70,7 @@ Preview the build over HTTP. Opening `dist/index.html` as a file breaks page lin
 gutendocs preview
 ```
 
-Open the local URL printed in your terminal in your browser. The preview binds `0.0.0.0` by default and also prints a network URL. When you preview a draft build made with `gutendocs build --include-drafts`, keep it on your own machine with `gutendocs preview --host 127.0.0.1`.
+Open the local URL printed in your terminal in your browser. Stop the preview with `Ctrl+C` when you are done.
 
 To publish, add a deploy target in `gutendocs.json`. Start with a local folder target or a dry run before you upload to a server. The [documentation](https://docs.gutendocs.com) covers configuration and deployment in full.
 
@@ -79,16 +80,10 @@ To publish, add a deploy target in `gutendocs.json`. Start with a local folder t
 | --- | --- |
 | `gutendocs init [directory]` | Creates a project. With no argument, it uses the current folder. |
 | `gutendocs edit` | Opens the local Gutenberg editor for the project. |
-| `gutendocs edit --host 0.0.0.0 --port 8080 --no-open` | Binds the editor to a host and port without opening a browser. |
-| `gutendocs check` | Validates config, frontmatter, links, heading anchors, assets, aliases, and round-trip integrity without WordPress, writes, or network access. |
-| `gutendocs build` | Writes the static site to `dist/`. Draft pages are left out. |
-| `gutendocs build --include-drafts` | Builds draft pages as well. Use it for previews, not for production. |
-| `gutendocs preview` | Serves built static output locally without WordPress; binds `0.0.0.0` by default. |
-| `gutendocs preview --host 127.0.0.1 --port 8080 --no-open` | Binds preview locally without advertising a network URL or opening a browser. Recommended when previewing `--include-drafts` builds. |
+| `gutendocs check` | Checks config, frontmatter, links, heading anchors, and assets. It does not start WordPress. |
+| `gutendocs build` | Writes the static site to `dist/`. Draft pages are left out of a normal build. |
+| `gutendocs preview` | Shows the built static output in a browser. |
 | `gutendocs deploy [target]` | Builds and publishes to the named target (or `default` if omitted). |
-| `gutendocs deploy <target> --dry-run` | Shows what would change without uploading anything. Run this before a real deploy. |
-| `gutendocs deploy <target> --skip-build` | Publishes the existing `dist/` output without building again. |
-| `gutendocs deploy <target> --delete` | Also removes previously deployed files that are no longer in the build. |
 
 ## Repository layout
 

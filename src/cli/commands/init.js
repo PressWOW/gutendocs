@@ -56,7 +56,7 @@ function buildStarterHomeMarkdown(title) {
 title: ${JSON.stringify(title)}
 ---
 
-Welcome to ${title}. Edit this page visually with \`gutendocs edit\` or update Markdown directly in Git.
+Welcome to ${title}. Edit this page visually with \`gutendocs edit\` or edit the Markdown file directly.
 
 :::note[Next steps]
 Run \`gutendocs edit\` to open Gutenberg, or \`gutendocs build\` to generate static output in \`dist/\`.

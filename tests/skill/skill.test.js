@@ -263,6 +263,39 @@ test('skill guardrails preserve unrelated files, stop at dry-run, clarify siblin
   assert.doesNotMatch(skill, /"host":\s*"hetzner"/i, 'skill must not contain project-specific hetzner host placeholders');
 });
 
+test('skill grounds product claims, keeps missing-fact drafts unlinked, and distinguishes check validation from factual accuracy', () => {
+  assert.match(
+    skill,
+    /ground every documented product claim in evidence[\s\S]*?omit unsupported flags/i,
+    'skill must require grounding product claims in evidence and omitting unsupported flags',
+  );
+  assert.match(
+    skill,
+    /essential product facts are missing,\s*ask the user before adding or editing public content[\s\S]*?leave existing published content untouched/i,
+    'skill must ask before adding public content when essential facts are missing',
+  );
+  assert.match(
+    skill,
+    /explicitly asks for a draft[\s\S]*?`status: draft`[\s\S]*?unlinked from published pages/i,
+    'skill must keep explicitly requested drafts at status: draft and unlinked from published pages',
+  );
+  assert.match(
+    skill,
+    /never write editorial questions, TODOs, placeholder notes/i,
+    'skill must forbid editorial questions, TODOs, and placeholders in publishable pages',
+  );
+  assert.match(
+    skill,
+    /gutendocs check[\s\S]*?does not verify that documented product claims, commands, flags, or outputs are factually true/i,
+    'skill workflow must distinguish gutendocs check validation from factual accuracy',
+  );
+  assert.match(
+    skill,
+    /do not treat a passing `gutendocs check` as proof that page content is factually accurate/i,
+    'skill pitfalls must distinguish gutendocs check validation from factual accuracy',
+  );
+});
+
 test('every config example in the skill validates with loadConfig/validateConfig', () => {
   const jsonBlocks = fences.filter((fence) => fence.info === 'json');
   assert.ok(jsonBlocks.length >= 2, 'skill must show a minimal and a full gutendocs.json example');

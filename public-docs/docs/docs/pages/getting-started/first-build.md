@@ -3,89 +3,36 @@ title: Your first build
 order: 10
 parent: getting-started/index
 seo:
-  description: Add a second page, run gutendocs check, build the site with gutendocs build, and preview the result with gutendocs preview.
+  description: Run gutendocs check and gutendocs build, preview the result with gutendocs preview, and verify the first edit.
 ---
 
-Before starting, finish [Getting started](index.md) so you have a project with a home page. Here you add a second page, check it, build the site, and open the result locally.
+Before you start, finish the first edit in [Getting started](index.md) and stop `gutendocs edit` with `Ctrl+C`. Or open a second terminal in the project folder.
 
-## Add a page
+Check the project, build the site, and open the built page. Publishing is a separate step in [CLI reference](cli-reference.md#publish-a-site).
 
-Create `docs/pages/guide.md` next to `index.md`:
-
-```md title="docs/pages/guide.md"
----
-title: Guide
-order: 10
----
-
-## Overview
-
-Back to the [home page](index.md).
-```
-
-Every page needs YAML frontmatter with at least a `title`. The `order` field controls where the page sits among its siblings in the sidebar. Link to other pages with relative `.md` links, the same paths you see in your file tree. Gutendocs rewrites them to the final URLs and fails the build if a target does not exist, so you can't publish a broken link.
-
-## Check before you build
-
-Run `gutendocs check` before you build:
+## Check the project
 
 ```sh title="check.sh"
 gutendocs check
 ```
 
-The check reads `gutendocs.json` and the frontmatter in your pages. It also checks internal links and heading anchors, local images and assets, aliases, round-trip integrity, and local block configs. It does not start WordPress, write files, or use the network, and it usually finishes in under a second.
-
-Suppose the link back to the home page in `guide.md` points to a file that does not exist:
-
-```md title="docs/pages/guide.md"
----
-title: Guide
-order: 10
----
-
-## Overview
-
-This page links back to the start of the site.
-
-Back to the [home page](missing.md).
-```
-
-The check reports the file, line, and column that need attention:
-
-```text title="check-error.txt"
-docs/pages/guide.md:10:25: error [broken-link] target="missing.md" Broken internal link "missing.md": destination document does not exist. Fix: Update the link to an existing document route or relative Markdown file.
-Checked 2 documents. 1 error, 0 warnings.
-```
-
-The home page is `index.md` in the same folder, so change the link to `[home page](index.md)`. Run the check again:
-
-```text title="check-clean.txt"
-Checked 2 documents. 0 errors, 0 warnings.
-```
-
-A clean check returns exit code `0`. Warnings also return `0`, and errors return `1`, so you can run `gutendocs check` in CI and stop the job before a broken page reaches a build.
-
-## Build and preview
-
-Build the site:
+## Build the site
 
 ```sh title="build.sh"
 gutendocs build
 ```
 
-The first build fetches the current WordPress release, so it may run for a while with no output before it prints a line like `Built N pages, M assets, indexed N pages -> dist/`.
+The terminal shows live progress as WordPress starts, renders pages, and indexes search, and ends with `Built ... -> dist/` and `Next: gutendocs preview`.
 
-Open `dist/`. Each page becomes a folder with an `index.html`, so `guide.md` is served at `/guide/`. The home page `docs/pages/index.md` is served at `/`. Images get resized copies with a `srcset`, and the search index is written to the same folder.
+A normal build does not include pages or posts with `status: draft`. To build drafts on your machine, see [CLI reference](cli-reference.md#build-drafts).
 
-Each page’s `<head>` includes a title and social card tags. A description appears only if you set one for the page or in `gutendocs.json`. When you publish, set `siteUrl` in `gutendocs.json` to add canonical URLs and, by default, a link to `sitemap.xml` in `robots.txt`. To include the Guide page in RSS feeds, also add `feed: true` to its frontmatter. See [Configuration](../configuration/index.md).
-
-Preview the build:
+## Preview the build
 
 ```sh title="preview.sh"
 gutendocs preview
 ```
 
-`gutendocs preview` serves the files in `dist/` directly, or the folder set in `paths.output` if you changed it in `gutendocs.json`. It does not start WordPress. It prints a local URL and opens it in your browser:
+Gutendocs prints the address and opens the built site in your browser:
 
 ```text title="preview-output.txt"
 Gutendocs preview ready (serving dist/)
@@ -93,37 +40,44 @@ Local:   http://127.0.0.1:<port>/
 Network: http://<host>:<port>/
 ```
 
-The default host is `0.0.0.0`, so the preview also prints a `Network:` URL. Other devices on your local network or Tailscale tailnet can open that URL while the preview runs. Use `--port N` to pick a port, `--host HOST` to bind a different address, and `--no-open` if you do not want a browser window to open. Stop the preview with `Ctrl+C`.
+Do not open `dist/index.html` as a file. Page links and search need the preview server.
 
-Open the `/guide/` page, follow the link back to the home page, and try the search. The preview also serves the built redirect stubs as they were generated, so an old URL kept in `aliases` still lands on its new page. A missing path returns a real HTTP `404` response, with your built `404.html` when you have one. It does not fall back to the home page.
+Open your changed page in the preview and check your change.
 
-## When you need to rebuild
+In a starter project created with `gutendocs init my-docs`, open the home page. The note title is `Before you begin` and the note text is `Create a project folder.`
 
-`gutendocs preview` serves the static files that are already in `dist/`. It does not watch `docs/` and it does not rebuild the site for you.
+Stop the preview with `Ctrl+C` before you run `gutendocs edit` or another command.
 
-If `dist/` does not exist, or it has no built files yet, the preview stops with an error that tells you to run `gutendocs build` first.
+## Optional follow-up: make a second edit in a text editor or with a coding agent
 
-After you edit a Markdown file, an image, or `gutendocs.json`, the preview keeps showing the previous build. Run `gutendocs build` again and refresh your browser to see the change.
+This follow-up is optional. Do it in a starter project after the first preview, or skip it.
 
-## Keep drafts private
+1. Open `docs/pages/index.md` in a text editor and change `Create a project folder.` to `Create an empty project folder.` Save the file. Or give a coding agent this prompt:
 
-Set `status: draft` in a page's frontmatter to keep it out of a normal build. `gutendocs build --include-drafts` builds drafts too. That is useful when you want to read a draft locally, and it needs care before you share a preview.
+   ```text title="agent-prompt.txt"
+   In docs/pages/index.md, change only 'Create a project folder.' to 'Create an empty project folder.' Keep the note title and the rest of the page unchanged.
+   ```
 
-Because the preview binds `0.0.0.0` by default, anyone who can reach the `Network:` URL can read every page in the build, including drafts. When the build used `--include-drafts`, the preview reads `.gutendocs/build-manifest.json`, prints this warning, and adds `includes drafts` to its ready line:
+2. Check the note in `docs/pages/index.md`:
 
-```text title="preview-draft-warning.txt"
-Warning: Previewing a draft build (--include-drafts). Draft pages are included and must not be deployed.
-Gutendocs preview ready (serving dist/, includes drafts)
-```
+   ```md title="docs/pages/index.md (note after the second edit)"
+   :::note[Before you begin]
+   Create an empty project folder.
+   :::
+   ```
 
-To read a draft build on your own machine only, bind the preview to loopback:
+   The note title is still `Before you begin`, and the rest of the page has its previous text.
 
-```sh title="preview-private.sh"
-gutendocs preview --host 127.0.0.1
-```
+3. Run `gutendocs check`, `gutendocs build`, and `gutendocs preview`. Open the home page and check that the note text is `Create an empty project folder.`
 
-With `--host 127.0.0.1`, the preview prints only the `Local:` URL and does not advertise a `Network:` URL. Before you share a preview URL or deploy the site, run a clean `gutendocs build` without `--include-drafts` and check that the draft warning is gone.
+   ![Built My Docs home page in the browser preview. The note shows the title Before you begin and the text Create an empty project folder.](preview-before-you-begin.png)
 
-## What to commit
+4. Stop the preview with `Ctrl+C`. If `gutendocs edit` is still running in another terminal and the home page has no unsaved edits, it refreshes automatically to show `Before you begin` and `Create an empty project folder.` Otherwise run `gutendocs edit` and open the home page to check both changes in Gutenberg.
 
-Commit `gutendocs.json` and everything under `docs/`. Leave `dist/` and `.gutendocs/` out of Git, since `init` already added both to `.gitignore`. Your repository then holds the full source of the site, and anyone can rebuild it from scratch with `gutendocs build`.
+Gutendocs does not merge simultaneous edits. Save in Gutenberg before editing the same file in another tool. If a file changes on disk while you have unsaved edits in Gutenberg, the editor shows a warning with **Reload from disk** and **Overwrite file on disk** so you can choose which version to keep. See [Authoring](../authoring/index.md#when-the-markdown-file-changes-on-disk) for details.
+
+## Rebuild after an edit
+
+`gutendocs preview` shows the files in `dist/`. After you edit a Markdown file, an image, or `gutendocs.json`, run `gutendocs build` again and refresh the browser. If `dist/` has no built files, `gutendocs preview` stops and tells you to run `gutendocs build`.
+
+For WordPress downloads, page addresses, server options, and exit codes, see [CLI reference](cli-reference.md). Site settings are in [Configuration](../configuration/index.md).

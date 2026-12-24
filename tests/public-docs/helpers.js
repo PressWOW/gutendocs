@@ -55,6 +55,61 @@ export const SITES = [
   },
 ];
 
+export const EXPECTED_DOCS_ROUTES = Object.freeze([
+  '/',
+  '/getting-started/',
+  '/getting-started/first-build/',
+  '/getting-started/cli-reference/',
+  '/configuration/',
+  '/authoring/',
+  '/authoring/images/',
+  '/blocks/',
+  '/extending/',
+  '/agent-skill/',
+  '/changelog/',
+  '/licensing/',
+]);
+
+export const EXPECTED_DOCS_PAGES = Object.freeze([
+  'index.html',
+  'getting-started/index.html',
+  'getting-started/first-build/index.html',
+  'getting-started/cli-reference/index.html',
+  'configuration/index.html',
+  'authoring/index.html',
+  'authoring/images/index.html',
+  'blocks/index.html',
+  'extending/index.html',
+  'agent-skill/index.html',
+  'changelog/index.html',
+  'licensing/index.html',
+]);
+
+export const DOCS_NON_FEED_ROUTES = Object.freeze(new Set(['/licensing/', '/changelog/']));
+
+export const EXPECTED_DOCS_SITEMAP_URLS = Object.freeze([
+  'https://docs.gutendocs.com/',
+  'https://docs.gutendocs.com/agent-skill/',
+  'https://docs.gutendocs.com/authoring/',
+  'https://docs.gutendocs.com/authoring/images/',
+  'https://docs.gutendocs.com/blocks/',
+  'https://docs.gutendocs.com/changelog/',
+  'https://docs.gutendocs.com/configuration/',
+  'https://docs.gutendocs.com/extending/',
+  'https://docs.gutendocs.com/getting-started/',
+  'https://docs.gutendocs.com/getting-started/cli-reference/',
+  'https://docs.gutendocs.com/getting-started/first-build/',
+  'https://docs.gutendocs.com/licensing/',
+]);
+
+export const EXPECTED_DOCS_FEED_URLS = Object.freeze(
+  EXPECTED_DOCS_SITEMAP_URLS.filter(
+    (url) =>
+      url !== 'https://docs.gutendocs.com/licensing/' &&
+      url !== 'https://docs.gutendocs.com/changelog/',
+  ),
+);
+
 export const hasRepoBinScripts =
   existsSync(path.join(repoRoot, 'bin', 'deploy')) &&
   existsSync(path.join(repoRoot, 'bin', 'dev'));
@@ -757,7 +812,7 @@ export async function createSmokePeerStubServer(siteKind) {
           '/getting-started/first-build/': '<!doctype html><html><body>Your first build</body></html>',
           '/assets/a.css': 'body{}',
           '/pagefind/pagefind.js': 'export {};',
-          '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: 10 } } }),
+          '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: EXPECTED_DOCS_PAGES.length } } }),
         };
 
   const server = http.createServer((req, res) => {

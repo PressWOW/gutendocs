@@ -6,65 +6,90 @@ seo:
   description: Store images beside the page that uses them, write relative references, and let the build resize rasters and copy assets.
 ---
 
-Store each image beside the Markdown file that uses it, and reference it with a relative path. Gutendocs resolves the reference against the file’s own folder, copies the image into the build output, and rewrites the URL for the finished page.
+## Image file locations
 
-## What the build does with an image
+Store each image in the same folder as the Markdown file that uses it, or in a subfolder of that folder. Write the reference with a relative path from the page file to the image file. Gutendocs reads the reference from the folder of the Markdown file, copies the image to the build output, and writes the final image address in the built page.
 
-| Input | Build behavior |
+Save `tree.jpg` in the same folder as the page.
+
+```text title="files beside a page"
+docs/pages/
+  guide.md
+  tree.jpg
+```
+
+## Add an image to a page
+
+Write the alt text in square brackets and the relative path in parentheses. Put the image on its own line. The alt text is in the built page, so write alt text that states what the image shows.
+
+```md title="docs/pages/guide.md"
+![Oak tree with green leaves on a grassy meadow under a clear blue sky](tree.jpg)
+```
+
+![Oak tree with green leaves on a grassy meadow under a clear blue sky](tree.jpg)
+
+[Download tree.jpg](tree.jpg)
+
+Save the downloaded file as `tree.jpg` in the same folder as your page. Rename the file if your browser saves it with a hash in the name, such as `tree-1a2b3c4d5e6f.jpg`.
+
+## Upload an image in Gutenberg
+
+1. Open the page in Gutenberg and click `+` where you want the image.
+2. Insert an **Image** block.
+3. Select **Upload** and choose `tree.jpg`.
+4. Add alt text in the Block settings sidebar on the right.
+5. Click **Save**.
+
+When you upload an image in Gutenberg, Gutendocs writes the file to `./assets/<filename>` beside the page. It writes a relative `./assets/...` reference in the Markdown file.
+
+Keep the new file under `assets/` with the page change. If the image file is missing, the next build stops with an error.
+
+## What the build writes
+
+The build does not change files under `docs/`. It writes copies to the output folder. If five pages use the same image file, the build writes one set of copies.
+
+| Input | Output |
 | --- | --- |
-| PNG, JPG or JPEG, WebP, or AVIF | Copies the full-size original unchanged. Adds resized variants at 480, 960, and 1,440 pixels for widths smaller than the original, in the same format as the source, and emits a `srcset` that includes the original. |
-| GIF or TIFF (static) | Copies the full-size original unchanged. Adds resized variants at 480, 960, and 1,440 pixels for widths smaller than the original as PNG files, and emits a `srcset` that includes the original. |
-| Animated GIF, animated WebP, or APNG | Passes through unchanged. No resized variants. |
-| SVG | Passes through unchanged, with no resized variants. SVG scales on its own. |
+| PNG, JPG or JPEG, WebP, or AVIF | The original file and resized copies at 480, 960, and 1,440 pixels, for widths smaller than the original. The copies use the format of the source file. The built page has a `srcset` with the original and the copies. |
+| GIF or TIFF (static) | The original file and resized copies at 480, 960, and 1,440 pixels, for widths smaller than the original. The copies are PNG files. The built page has a `srcset` with the original and the copies. |
+| Animated GIF, animated WebP, or APNG | The original file. No resized copies. |
+| SVG | The original file. No resized copies. |
 
-The source files under `docs/` are never modified. Resized variants are generated into the output folder only, and identical source images are deduplicated, so using the same image on five pages produces only one set of variants.
+Use the largest image file you have. The build writes smaller copies and does not add detail to the original.
 
-## Writing the reference
+Use SVG for diagrams. Use PNG for screenshots.
 
-Add an image in Markdown with the alt text in square brackets and the relative path in parentheses, on its own line in the page file. Keep the image file in the same folder as the page, as this page does:
+The diagram below shows a page file and an image file in one folder, and the resized copies in the output folder.
 
 ![Diagram with three boxes: page.md and photo.jpg stored side by side, gutendocs build generating 480, 960, and 1440 pixel widths, and an img tag with srcset including the original.](assets-flow.svg)
 
-This 1,600-by-1,000-pixel PNG screenshot shows the “Images and assets” page in the WordPress Gutenberg editor:
-
-![The WordPress Gutenberg editor showing the Images and assets page, with the Gutendocs Docs top bar, the page content in the editor canvas, and the Page settings in the right sidebar.](editor-session.png)
-
-Rules that keep assets working:
-
-1. Keep the image in the same folder as the page, or in a subfolder of it, and use a relative path.
-2. Write alt text that describes what the image shows. It ends up in the HTML for every reader.
-3. Prefer SVG for diagrams and vector schematics. Text in an SVG stays sharp at every size and remains readable in Git diffs. Screenshots are raster images, so keep them as PNG.
-4. Use the largest screenshot you have. The build only shrinks images; it can’t add pixels the original doesn’t have.
-
-:::note[Both behaviors on this page]
-The flow diagram above is an SVG, so the build passes it through as-is. The editor screenshot below it is a 1,600-pixel PNG, so the build emits 480-, 960-, and 1,440-pixel variants alongside the original in `srcset`.
-:::
-
-## Uploading an image in Gutenberg
-
-When you upload an image while editing a page in Gutenberg, Gutendocs saves the file to `./assets/<filename>` beside the page and writes a relative `./assets/...` reference into the Markdown file. Commit the new file under `assets/` together with the page change, or the next build will fail on the missing image.
-
 ## Featured and social card images
 
-Two frontmatter fields point at an image beside the entry:
+Two frontmatter fields point to an image for a page or post:
 
 | Field | Use |
 | --- | --- |
-| `featuredImage` | The entry Featured Image, set with the WordPress Featured Image control or by hand. |
-| `seo.image` | A dedicated social card image. It wins over `featuredImage` when both are set. |
+| `featuredImage` | Featured Image. You can set the field with the WordPress Featured Image control or in the frontmatter. |
+| `seo.image` | Social card image. If both fields are set, the build uses `seo.image`. |
 
-Store the file beside the entry, or in a subfolder of it, and write the path relative to the entry file, for example `featuredImage: ./assets/install.jpg`. The frontmatter holds that relative path only. It holds no attachment ID, so the reference survives a move to another machine.
+Write the path relative to the page or post file:
 
-During the build, the social card for an entry uses the first image set in this order: entry `seo.image`, entry `featuredImage`, `contentTypes[folder].seo.image`, then `defaults.seo.image`. The chosen file is copied into the output like any other asset. [Configuration](../configuration/index.md) covers the config layers and the card output.
+```yaml title="frontmatter"
+featuredImage: ./assets/install.jpg
+```
 
-Clearing the Featured Image in Gutenberg removes `featuredImage` from the frontmatter and leaves the image file in place.
+The frontmatter has the relative path. It has no attachment ID.
+
+The build selects the first image in this order: entry `seo.image`, entry `featuredImage`, `contentTypes[folder].seo.image`, then `defaults.seo.image`. It copies the selected file to the output. [Configuration](../configuration/index.md) describes the settings.
+
+If you clear the Featured Image in Gutenberg, Gutendocs removes `featuredImage` from the frontmatter. The image file stays in its folder.
 
 ## Image references that fail the build
 
-Use relative paths for images. These references fail `gutendocs build`:
+Use a relative path for each image. These references stop the build with an error:
 
-- A relative path that does not exist on disk.
-- An external URL starting with `https://` or `http://`. Download the image, store it beside the page, and reference it with a relative path.
-- A hardcoded local editor URL from your editing session.
+- A relative path that has no file on disk.
+- An address that starts with `https://` or `http://`. Save the image beside the page and write a relative path.
+- A local editor address from an editing session.
 
-Broken asset references fail the build and name the source file and missing target, just like broken page links. Fix the path or add the file; by design, there’s no setting to silence the error.
+The error names the Markdown file and the missing or invalid reference. Fix the path or add the file. No setting turns this error off.

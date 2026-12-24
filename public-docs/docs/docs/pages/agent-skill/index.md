@@ -5,13 +5,27 @@ seo:
   description: Teach a coding agent to write Gutendocs pages with the bundled skill, review its edits file by file, and update the skill safely.
 ---
 
-Writers edit pages visually in Gutenberg and developers and agents edit the same Markdown files, one at a time. A Gutendocs project includes a skill file that teaches coding agents how to write pages and run the CLI, so they use valid frontmatter and block syntax instead of guessing. `gutendocs init` installs it at:
+Writers edit pages visually in Gutenberg, the WordPress block editor. Developers and coding agents edit the same Markdown files directly. A Gutendocs project includes a skill file that teaches coding agents how to write pages and run the CLI, so they use valid frontmatter and block syntax instead of guessing. `gutendocs init` installs it at:
 
 ```text title="project skill path"
 .agents/skills/gutendocs/SKILL.md
 ```
 
 `gutendocs init` uses whichever Gutendocs CLI version is installed. It never overwrites an existing skill file, so re-running `init` adds the file if it is missing and leaves a customized file as it is.
+
+## Copyable prompt for a starter project
+
+Use this prompt on a fresh project created with `gutendocs init my-docs`. No visual edit is needed first. Open your coding agent in the project root and give it this prompt:
+
+```text title="agent-prompt.txt"
+Add a top-level Getting started page with a short note callout and a steps block for the first build, and link to it from the home page.
+```
+
+Check the result:
+
+1. Open `docs/pages/getting-started.md` and check for `parent: null`, the note, and the build steps. Open `docs/pages/index.md` and check that the new link points to `getting-started.md` and that existing blocks are unchanged.
+2. Run `gutendocs check`, then `gutendocs build`, then `gutendocs preview`. Open the new page in the preview. `gutendocs check` validates configuration, frontmatter, links, and assets. It does not check whether documented commands, flags, or outputs are factually true. Read the page to confirm every product claim matches your project.
+3. Stop the preview with `Ctrl+C`. Run `gutendocs edit` and open the new page in Gutenberg to check that it loads before the next edit.
 
 ## Does your agent load the skill?
 
@@ -27,6 +41,7 @@ The agent reads `gutendocs.json` at the project root first. `paths` and `postTyp
 
 For edits, the skill sets these rules:
 
+- Ground product claims in project evidence and omit unsupported flags, options, exit codes, or sample outputs. Ask for essential missing facts before adding public content rather than writing editorial questions into published pages, and keep any explicitly requested draft at `status: draft` and unlinked from published pages.
 - Make targeted edits to the requested files and sections only. Preserve Gutenberg block comments and wrapper HTML, existing frontmatter style and unknown keys, and any uncommitted local edits in the working tree.
 - Run `gutendocs check` after editing for a fast check that does not start WordPress, then run `gutendocs build`. Fix errors the edit caused. If `gutendocs check` or the build reports a pre-existing error in an unrelated file, leave that file untouched and report the file, line, and error as an existing blocker.
 - Give each page a `title`. Use `order` and `parent` to position it in navigation and `status` to mark it as `publish` or `draft`. For a top-level sibling page under `docs/pages/`, such as `docs/pages/getting-started.md`, set `parent: null`. If you omit `parent` there, Gutendocs infers `parent: index` and nests the page under the home page (`docs/pages/index.md`).
@@ -39,15 +54,14 @@ For edits, the skill sets these rules:
 
 ## Working with an agent in a Gutendocs project
 
-A fresh `gutendocs init` project has one page, `docs/pages/index.md`. This prompt works on that starter project as written:
+A fresh `gutendocs init` project has one page, `docs/pages/index.md`. Use the prompt at the top of this page on that starter project as written:
 
 :::steps
 1. Run `gutendocs init` in the project, or check that `.agents/skills/gutendocs/SKILL.md` already exists in an older project.
 2. Open your coding agent in the project root and confirm it has loaded the skill.
-3. Ask for the change in reader terms: "Add a top-level Getting started page with a short note callout and a steps block for the first build, and link to it from the home page."
-4. Open `docs/pages/getting-started.md` and check for `parent: null`, the note, and the build steps. Open `docs/pages/index.md` and check that the new link points to `getting-started.md` and that existing blocks and local edits are intact. In a Git repository, you can also run `git status` to list untracked files and `git diff` to review unstaged changes to tracked files. `git diff` skips the contents of untracked files.
-5. Run `gutendocs check`, then `gutendocs build` yourself, then preview the result with `gutendocs preview` and open the local URL it prints. If you built drafts with `gutendocs build --include-drafts`, preview them privately with `gutendocs preview --host 127.0.0.1` so no network URL is advertised.
-6. Run `gutendocs edit` again and open the changed pages in Gutenberg to confirm they load cleanly before the next round of edits.
+3. Give the agent the prompt from [Copyable prompt for a starter project](#copyable-prompt-for-a-starter-project).
+4. Check the new and changed files, run `gutendocs check`, `gutendocs build`, and `gutendocs preview`, and stop the preview with `Ctrl+C`. In a Git repository, you can also run `git status` to list untracked files and `git diff` to review unstaged changes to tracked files. `git diff` skips the contents of untracked files.
+5. Run `gutendocs edit` again and open the changed pages in Gutenberg to check that they load before the next round of edits.
 :::
 
 :::tip[Give the agent a page to imitate]
@@ -56,23 +70,33 @@ Agents copy structure well. On a starter project, point yours at `docs/pages/ind
 
 ## Handing a page between a writer, an agent, and a developer
 
-Writers and agents edit the same Markdown files, so only one should work on a page at a time. Gutendocs is turn-based and does not merge simultaneous edits. You do not need to restart `gutendocs edit` after an agent finishes editing or adds a valid new file: opening a page loads the latest valid file, an open page with no unsaved edits refreshes on its own, and admin lists show a notice with a refresh link when new files are available. This order avoids conflicts:
+### Two-editor handoff prompt
+
+Use this prompt only after a writer has changed the starter note in Gutenberg to `Before you begin` with the text `Create a project folder.` and clicked **Save** (see [Getting started](../getting-started/index.md#edit-visually)). Give your coding agent this prompt:
+
+```text title="agent-prompt.txt"
+In docs/pages/index.md, change only 'Create a project folder.' to 'Create an empty project folder.' Keep the note title and the rest of the page unchanged.
+```
+
+The agent edits `docs/pages/index.md` only. After the edit, the note is `:::note[Before you begin]` with the text `Create an empty project folder.`
+
+Writers and agents edit the same Markdown files. Gutendocs does not merge simultaneous edits, so save in Gutenberg before an agent edits the same file. You do not need to restart `gutendocs edit` after an agent finishes editing or adds a valid new file: opening a page loads the latest valid file, an open page with no unsaved edits refreshes automatically, and admin lists show a notice with a refresh link when new files are available. Use this order:
 
 :::steps
-1. The writer runs `gutendocs edit` and edits the page in Gutenberg. The editor address carries a single-use launch token, so there's no login screen. Reopening a used link shows "Launch token has already been used"; the writer runs `gutendocs edit` again for a fresh link.
-2. The writer clicks Save and waits for the save to finish. Gutendocs writes the change back to the Markdown file in place. Frontmatter and blocks the writer didn't touch stay unchanged.
+1. The writer runs `gutendocs edit` and edits the page in Gutenberg. The writer is signed in with no login screen. For the editor address and the "Launch token has already been used" message, see [CLI reference](../getting-started/cli-reference.md).
+2. The writer clicks **Save** and waits for the save to finish. Gutendocs writes the change back to the Markdown file in place. Frontmatter and blocks the writer did not touch stay unchanged.
 3. The coding agent makes a targeted Markdown edit, finishes saving the file, and stops editing that file.
-4. The developer reads each new or changed Markdown file, runs `gutendocs check` and then `gutendocs build`, and previews the result with `gutendocs preview` at the address printed in the terminal. For a draft build, the developer uses `gutendocs preview --host 127.0.0.1` to keep the preview on that machine only.
+4. The developer reads each new or changed Markdown file, runs `gutendocs check`, `gutendocs build`, and `gutendocs preview`, and checks the result at the address printed in the terminal. For a private draft preview, see [CLI reference](../getting-started/cli-reference.md#build-drafts). Stop `gutendocs preview` with `Ctrl+C` when done.
 5. The writer opens the changed page in Gutenberg, or waits for an open clean page to show the updated file, before typing again. Restarting `gutendocs edit` is not required.
 :::
 
-A clean page updates by itself, so a conflict warning appears only when the writer has unsaved edits in Gutenberg. Neither choice in that warning is a default: preserve any edits you want to keep separately before choosing. **Reload from disk** discards the writer's unsaved editor edits to load the file on disk; **Overwrite file on disk** discards the file change on disk to write the editor version (and stops if another external edit arrived first). If you need both versions, copy the unsaved edits first, choose **Reload from disk**, and reapply them. See [Authoring](../authoring/index.md#when-the-markdown-file-changes-on-disk) for invalid, moved, and deleted file behavior.
+A clean page updates automatically, so a conflict warning appears only when the writer has unsaved edits in Gutenberg. Neither choice in that warning is a default: preserve any edits you want to keep separately before choosing. **Reload from disk** discards the writer's unsaved editor edits to load the file on disk; **Overwrite file on disk** discards the file change on disk to write the editor version (and stops if another external edit arrived first). If you need both versions, copy the unsaved edits first, choose **Reload from disk**, and reapply them. See [Authoring](../authoring/index.md#when-the-markdown-file-changes-on-disk) for invalid, moved, and deleted file behavior.
 
 ## Updating an existing skill without losing customizations
 
 Re-running `gutendocs init` in your working project will not update a customized skill, because `init` preserves an existing `.agents/skills/gutendocs/SKILL.md`. To see what a newer CLI version ships, compare against a separate project instead of touching the installed file:
 
-1. For a packaged release, check the CLI version with `gutendocs --version`. The current GitHub source install reports `0.0.0` for every commit. If you followed [Getting started](../getting-started/index.md), run `git -C ../gutendocs rev-parse --short HEAD` from your project and compare the result with the commit you intend to use. Adjust `../gutendocs` if you cloned the repository elsewhere.
+1. Gutendocs is installed from the public GitHub repository and is not published on npm. The source install reports version `0.0.0`. If you followed [Getting started](../getting-started/index.md), run `git -C ../gutendocs rev-parse --short HEAD` from your project to record the commit of the checkout you use. Compare that commit with the commit you intend to use. Adjust `../gutendocs` if you cloned the repository in another folder.
 2. Initialize a separate, empty project outside the working project, for example `gutendocs init ../gutendocs-skill-check`. Leave your working project's `.agents/skills/gutendocs/SKILL.md` in place without removing or moving it.
 3. Compare the fresh bundled file in the temporary project against the copy in your working project: `diff -u .agents/skills/gutendocs/SKILL.md ../gutendocs-skill-check/.agents/skills/gutendocs/SKILL.md`.
 4. If you stop here, delete the temporary `../gutendocs-skill-check` folder. Your working project stays completely untouched.

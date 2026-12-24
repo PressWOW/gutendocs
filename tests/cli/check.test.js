@@ -805,7 +805,7 @@ test('gutendocs check CLI rejects unexpected flags/args and passes offline on bo
   });
 
   for (const [siteRel, expectedDocs] of [
-    ['public-docs/docs', 10],
+    ['public-docs/docs', 12],
     ['public-docs/marketing', 2],
   ]) {
     const siteDir = path.join(REPO_ROOT, ...siteRel.split('/'));
