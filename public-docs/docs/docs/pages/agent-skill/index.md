@@ -96,7 +96,7 @@ A clean page updates automatically, so a conflict warning appears only when the 
 
 Re-running `gutendocs init` in your working project will not update a customized skill, because `init` preserves an existing `.agents/skills/gutendocs/SKILL.md`. To see what a newer CLI version ships, compare against a separate project instead of touching the installed file:
 
-1. Gutendocs is installed from the public GitHub repository and is not published on npm. The source install reports version `0.0.0`. If you followed [Getting started](../getting-started/index.md), run `git -C ../gutendocs rev-parse --short HEAD` from your project to record the commit of the checkout you use. Compare that commit with the commit you intend to use. Adjust `../gutendocs` if you cloned the repository in another folder.
+1. Run `gutendocs --version` to record the installed commit and compare it with the commit you intend to use. A standalone install from the public GitHub repository prints `0.0.0 (github PressWOW/gutendocs#<sha>)`, so you do not need a kept `../gutendocs` checkout. A CLI installed from a local checkout prints `0.0.0 (checkout <sha>)` with the checkout commit. Gutendocs is not published on npm yet.
 2. Initialize a separate, empty project outside the working project, for example `gutendocs init ../gutendocs-skill-check`. Leave your working project's `.agents/skills/gutendocs/SKILL.md` in place without removing or moving it.
 3. Compare the fresh bundled file in the temporary project against the copy in your working project: `diff -u .agents/skills/gutendocs/SKILL.md ../gutendocs-skill-check/.agents/skills/gutendocs/SKILL.md`.
 4. If you stop here, delete the temporary `../gutendocs-skill-check` folder. Your working project stays completely untouched.

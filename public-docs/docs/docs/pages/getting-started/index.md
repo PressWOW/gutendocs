@@ -2,26 +2,33 @@
 title: Getting started
 order: 10
 seo:
-  description: Install Gutendocs from source, create a project, make a first edit in Gutenberg and preview it.
+  description: Install Gutendocs in one command, create a project, make a first edit in Gutenberg and preview it.
 ---
 
 If you only have a browser and someone else runs the project, go to [If you only have a browser](#if-you-only-have-a-browser). If you already have a Gutendocs project, go to [Edit visually](#edit-visually). If you want to edit Markdown in a text editor, see [Authoring](../authoring/index.md). If you want to use a coding agent, see [Agent skill](../agent-skill/index.md).
 
 ## Install the CLI
 
-To install Gutendocs on your computer, you need Git, npm, and Node.js. Gutendocs was tested on Node.js 26.15 with npm 12.2. See [CLI reference](cli-reference.md) for the Node.js version in `package.json`. You do not need PHP, a database, or a WordPress installation.
-
-Gutendocs is not published on npm. Install it from the public GitHub repository at [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs):
+Gutendocs is not published on npm yet. Install the current public source from [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs) in one command:
 
 ```sh title="install.sh"
-git clone https://github.com/PressWOW/gutendocs.git
-cd gutendocs
-npm ci
-npm install --global .
-cd ..
+npm install -g --allow-git=root github:PressWOW/gutendocs
 ```
 
-Keep the cloned `gutendocs` folder. The installed `gutendocs` command uses that folder.
+The command installs the moving `main` branch. It is not a stable release, and you do not need to keep a source checkout.
+
+You need Node.js, npm, and Git. `package.json` declares Node.js `>= 24.18.0` and npm `>= 11.16.0`. Git must be on `PATH` with HTTPS access, and the global npm prefix must be user-writable and on `PATH`. You do not need PHP, a database, or a WordPress installation.
+
+The declared versions are the minimum. Gutendocs was tested on Linux x64 (glibc 2.39, Git 2.43.0) with Node.js 24.18.0 and npm 11.16.0, Node.js 26.15.1 and npm 11.21.3, and Node.js 26.15.1 and npm 12.2.3. macOS, Windows, and Linux musl have not been tested yet. [CLI reference](cli-reference.md#requirements) lists the platform limits and the npm and Node.js pairing.
+
+`--allow-git=root` applies only to this command, so you do not need to change any global npm settings. On npm 12, blocked-script warnings during the install are expected and you do not need to approve the scripts. See [CLI reference](cli-reference.md#install-upgrade-and-source-fallback) for the full warning details, `url.*.insteadOf` troubleshooting, platform limits, version output, upgrade, rollback, uninstall, and the contributor checkout fallback.
+
+Check the install and record the installed commit:
+
+```sh title="check-install.sh"
+gutendocs --version
+gutendocs --help
+```
 
 ## Create a project
 

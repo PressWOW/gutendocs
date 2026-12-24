@@ -77,13 +77,13 @@ export class PlaygroundRuntimeError extends Error {
 export function resolvePlaygroundCliPath(startDir = MODULE_DIR) {
   let cursor = path.resolve(startDir);
   while (true) {
-    const binCandidate = path.join(cursor, 'node_modules', '.bin', 'wp-playground-cli');
-    if (existsSync(binCandidate)) {
-      return binCandidate;
-    }
     const pkgEntry = path.join(cursor, 'node_modules', '@wp-playground', 'cli', 'wp-playground.js');
     if (existsSync(pkgEntry)) {
       return pkgEntry;
+    }
+    const binCandidate = path.join(cursor, 'node_modules', '.bin', 'wp-playground-cli');
+    if (existsSync(binCandidate)) {
+      return binCandidate;
     }
     const parent = path.dirname(cursor);
     if (parent === cursor) {

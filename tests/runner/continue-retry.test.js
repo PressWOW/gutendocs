@@ -11,6 +11,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -608,16 +609,41 @@ test('bin/check --retry-run and --retry-failed never stamp .git/check-passed and
   await withTempDir('gutendocs-bin-check-retry-', async (dir) => {
     git(dir, ['init', '-b', 'main']);
     writeFile(dir, 'LICENSE', 'Business Source License 1.1\n');
+    writeFile(dir, 'README.md', '# Init\n');
     writeFile(dir, 'AGENTS.md', '# Agents\n');
     symlinkSync('AGENTS.md', path.join(dir, 'CLAUDE.md'));
     writeFile(dir, 'paseo.json', '{}\n');
     writeFile(dir, '.paseo/engineers.json', '{}\n');
     writeFile(dir, 'src/wp-bridge/LICENSE', 'GNU GENERAL PUBLIC LICENSE\n');
+    writeFile(dir, 'skills/gutendocs/SKILL.md', '---\nname: gutendocs\ndescription: Temporary test skill.\n---\n');
+    writeFile(dir, 'src/cli/index.js', '#!/usr/bin/env node\n');
+    chmodSync(path.join(dir, 'src/cli/index.js'), 0o755);
+    const syntheticPkg = {
+      name: '@presswow/gutendocs',
+      version: '0.0.0',
+      type: 'module',
+      license: 'SEE LICENSE IN LICENSE',
+      publishConfig: { access: 'public' },
+      engines: { node: '>=24.18.0', npm: '>=11.16.0' },
+      bin: { gutendocs: 'src/cli/index.js' },
+      files: ['src/', 'skills/', 'LICENSE', 'README.md'],
+      scripts: { test: 'node tests/runner/run-tests.js --full' },
+    };
+    writeFile(dir, 'package.json', JSON.stringify(syntheticPkg, null, 2));
     writeFile(
       dir,
-      'package.json',
-      JSON.stringify({ name: 'tmp', type: 'module', scripts: { test: 'node tests/runner/run-tests.js --full' } }, null, 2),
+      'package-lock.json',
+      JSON.stringify({
+        name: syntheticPkg.name,
+        version: syntheticPkg.version,
+        lockfileVersion: 3,
+        packages: { '': { name: syntheticPkg.name, version: syntheticPkg.version, engines: syntheticPkg.engines } },
+      }, null, 2),
     );
+    writeFile(dir, 'node_modules/.package-lock.json', '{}\n');
+    const futureSec = Date.now() / 1000 + 60;
+    utimesSync(path.join(dir, 'node_modules/.package-lock.json'), futureSec, futureSec);
+    writeFile(dir, '.gitignore', 'node_modules/\n');
     writeFile(dir, 'tests/baseline.test.js', `import test from 'node:test'; test('flaky', () => { throw new Error('fail-once'); });\n`);
 
     for (const rel of [

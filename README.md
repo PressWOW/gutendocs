@@ -11,7 +11,32 @@ Writers edit pages visually in Gutenberg, the WordPress block editor. Developers
 
 ## Install
 
-Gutendocs is not published on npm. Install it from the public GitHub repository. You need Git, npm, and Node.js. `package.json` declares Node.js `>=24`. Gutendocs was tested on Node.js 26.15 with npm 12.2.
+Gutendocs is not published on npm yet. Install the current public source from GitHub in one command. The command installs the moving `main` branch, so it is not a stable release, and you do not need to keep a source checkout:
+
+```sh
+npm install -g --allow-git=root github:PressWOW/gutendocs
+```
+
+You need Node.js, npm, and Git. `package.json` declares Node.js `>= 24.18.0` and npm `>= 11.16.0`. Git must be on `PATH` with HTTPS access, and the global npm prefix must be user-writable and on `PATH`. You do not need PHP, a database, or a WordPress installation.
+
+The declared versions are the minimum. Gutendocs was tested on Linux x64 (glibc 2.39, Git 2.43.0) with Node.js 24.18.0 and npm 11.16.0, Node.js 26.15.1 and npm 11.21.3, and Node.js 26.15.1 and npm 12.2.3. macOS, Windows, and Linux musl have not been tested yet.
+
+`--allow-git=root` applies only to this command. npm 12 needs it for a direct Git install and otherwise fails with `EALLOWGIT`. npm 11.16.0 and later accept the flag. Do not change the global npm `allow-git` or `allow-scripts` settings. On npm 12, the install blocks install scripts for `ssh2` and the optional `cpu-features` and `fs-ext-extra-prebuilt` packages, and it may warn about the deprecated `@octokit/webhooks-types` package. SFTP deploys, builds, and search work with the scripts blocked.
+
+Check the install:
+
+```sh
+gutendocs --version
+gutendocs --help
+```
+
+A standalone public GitHub install prints `0.0.0 (github PressWOW/gutendocs#<sha>)` for `gutendocs --version`. A CLI installed from a local checkout prints `0.0.0 (checkout <sha>)`. A packaged release prints its version.
+
+Upgrade by running the install command again and checking `gutendocs --version`. Roll back to a recorded public commit with `npm install -g --allow-git=root "github:PressWOW/gutendocs#<sha>"`. Uninstall with `npm uninstall -g @presswow/gutendocs`, then reinstall for a clean install. Upgrading, rolling back, and uninstalling do not modify project files or a customized `.agents/skills/gutendocs/SKILL.md`.
+
+### Source checkout for contributors
+
+Contributors who work on Gutendocs itself can install from a kept source checkout instead. Run `npm uninstall -g @presswow/gutendocs` before you switch between the checkout install and the standalone command:
 
 ```sh
 git clone https://github.com/PressWOW/gutendocs.git
@@ -21,13 +46,7 @@ npm install --global .
 cd ..
 ```
 
-Keep the cloned `gutendocs` folder. The global install links to it, so deleting it breaks the `gutendocs` command.
-
-Check the install:
-
-```sh
-gutendocs --help
-```
+Keep the cloned `gutendocs` folder. The global install uses that folder, so deleting it breaks the `gutendocs` command.
 
 ## Quick start
 

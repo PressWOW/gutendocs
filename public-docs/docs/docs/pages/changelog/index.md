@@ -12,6 +12,7 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Added
 
+- Install Gutendocs in one command from the public GitHub repository without keeping a source checkout. `gutendocs --version` prints the installed public commit, and you can upgrade, roll back to a recorded commit, or uninstall and reinstall without changing project files or a customized agent skill.
 - Write in the WordPress block editor or edit the same Markdown files directly. New projects include a [guide for coding agents](../agent-skill/index.md).
 - Use [callouts, tabs, code examples, steps, cards and version badges](../blocks/index.md) in a guide.
 - Run `gutendocs check` to catch broken links and missing assets before a build. Run `gutendocs preview` after building to test navigation and search in a browser.

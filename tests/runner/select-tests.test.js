@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -606,6 +607,47 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   assert.ok(fixtureSel.selected.includes('tests/build/e2e.test.js'));
   assert.ok(fixtureSel.selected.includes('tests/blocks/content.test.js'));
   assert.ok(fixtureSel.selected.includes('tests/content/conversion.test.js'));
+
+  // GD-31 distribution coverage: discovered Tier 1 test, conservative FULL escalation on version/sync-public
+  assert.ok(classifyTests(realTests).tier1Set.has('tests/cli/distribution.test.js'));
+
+  const versionSel = selectTests({
+    repoRoot: REPO_ROOT,
+    mode: 'select',
+    changedFiles: ['src/cli/version.js'],
+    allTests: realTests,
+    importGraph: realGraph,
+  });
+  assert.equal(versionSel.mode, 'full');
+  assert.ok(versionSel.selected.includes('tests/cli/cli.test.js'));
+  assert.ok(versionSel.selected.includes('tests/cli/distribution.test.js'));
+  assert.ok(versionSel.selected.includes('tests/baseline.test.js'));
+
+  const syncSel = selectTests({
+    repoRoot: REPO_ROOT,
+    mode: 'select',
+    changedFiles: ['bin/sync-public'],
+    allTests: realTests,
+    importGraph: realGraph,
+  });
+  assert.equal(syncSel.mode, 'full');
+  assert.ok(syncSel.selected.includes('tests/cli/distribution.test.js'));
+  assert.ok(syncSel.selected.includes('tests/baseline.test.js'));
+
+  const distTestSel = selectTests({
+    repoRoot: REPO_ROOT,
+    mode: 'select',
+    changedFiles: ['tests/cli/distribution.test.js'],
+    allTests: realTests,
+    importGraph: realGraph,
+  });
+  assert.equal(distTestSel.mode, 'select');
+  assert.deepEqual(distTestSel.tier1, [
+    'tests/baseline.test.js',
+    'tests/cli/distribution.test.js',
+    'tests/hygiene.test.js',
+  ]);
+  assert.deepEqual(distTestSel.tier2, []);
 });
 
 test('multi-hop test helper (tests/public-docs/helpers.js) and orphan helper fallback work', async () => {
@@ -1106,12 +1148,40 @@ test('bin/check --explain is read-only while --fast and failed re-check clear .g
   await withTempDir('gutendocs-bin-check-stamp-', async (dir) => {
     git(dir, ['init', '-b', 'main']);
     writeFile(dir, 'LICENSE', 'Business Source License 1.1\n');
+    writeFile(dir, 'README.md', '# Init\n');
     writeFile(dir, 'AGENTS.md', '# Agents\n');
     symlinkSync('AGENTS.md', path.join(dir, 'CLAUDE.md'));
     writeFile(dir, 'paseo.json', '{}\n');
     writeFile(dir, '.paseo/engineers.json', '{}\n');
     writeFile(dir, 'src/wp-bridge/LICENSE', 'GNU GENERAL PUBLIC LICENSE\n');
-    writeFile(dir, 'package.json', JSON.stringify({ name: 'tmp', type: 'module', scripts: { test: 'node tests/runner/run-tests.js --full' } }, null, 2));
+    writeFile(dir, 'skills/gutendocs/SKILL.md', '---\nname: gutendocs\ndescription: Temporary test skill.\n---\n');
+    writeFile(dir, 'src/cli/index.js', '#!/usr/bin/env node\n');
+    chmodSync(path.join(dir, 'src/cli/index.js'), 0o755);
+    const syntheticPkg = {
+      name: '@presswow/gutendocs',
+      version: '0.0.0',
+      type: 'module',
+      license: 'SEE LICENSE IN LICENSE',
+      publishConfig: { access: 'public' },
+      engines: { node: '>=24.18.0', npm: '>=11.16.0' },
+      bin: { gutendocs: 'src/cli/index.js' },
+      files: ['src/', 'skills/', 'LICENSE', 'README.md'],
+      scripts: { test: 'node tests/runner/run-tests.js --full' },
+    };
+    writeFile(dir, 'package.json', JSON.stringify(syntheticPkg, null, 2));
+    writeFile(
+      dir,
+      'package-lock.json',
+      JSON.stringify({
+        name: syntheticPkg.name,
+        version: syntheticPkg.version,
+        lockfileVersion: 3,
+        packages: { '': { name: syntheticPkg.name, version: syntheticPkg.version, engines: syntheticPkg.engines } },
+      }, null, 2),
+    );
+    writeFile(dir, 'node_modules/.package-lock.json', '{}\n');
+    const futureSec = Date.now() / 1000 + 60;
+    utimesSync(path.join(dir, 'node_modules/.package-lock.json'), futureSec, futureSec);
     const tier1Marker = path.join(dir, 'tier1-ran');
     writeFile(dir, 'tests/baseline.test.js', `import assert from 'node:assert/strict'; import { writeFileSync } from 'node:fs'; import test from 'node:test'; test('ok', () => { writeFileSync(${JSON.stringify(tier1Marker)}, 'ran'); assert.equal(1, 1); });\n`);
     const sentinel = path.join(dir, 'tier2-must-not-run');
@@ -1134,7 +1204,7 @@ test('bin/check --explain is read-only while --fast and failed re-check clear .g
     chmodSync(path.join(dir, 'bin/sync-public'), 0o755);
     chmodSync(path.join(dir, '.githooks/pre-push'), 0o755);
 
-    writeFile(dir, '.gitignore', 'tier1-ran\ntier2-must-not-run\n');
+    writeFile(dir, '.gitignore', 'node_modules/\ntier1-ran\ntier2-must-not-run\n');
     git(dir, ['add', '.']);
     git(dir, ['commit', '-m', 'init']);
     const head = git(dir, ['rev-parse', 'HEAD']).trim();
@@ -1271,7 +1341,34 @@ test('bin/check forbids stamping on any manual scope override while stamping aut
     writeFile(dir, '.paseo/engineers.json', '{}\n');
     writeFile(dir, 'internal-docs/main-note.md', 'initial\n');
     writeFile(dir, 'src/wp-bridge/LICENSE', 'GNU GENERAL PUBLIC LICENSE\n');
-    writeFile(dir, 'package.json', JSON.stringify({ name: 'tmp', type: 'module', scripts: { test: 'node tests/runner/run-tests.js --full' } }, null, 2));
+    writeFile(dir, 'skills/gutendocs/SKILL.md', '---\nname: gutendocs\ndescription: Temporary test skill.\n---\n');
+    writeFile(dir, 'src/cli/index.js', '#!/usr/bin/env node\n');
+    chmodSync(path.join(dir, 'src/cli/index.js'), 0o755);
+    const syntheticPkg = {
+      name: '@presswow/gutendocs',
+      version: '0.0.0',
+      type: 'module',
+      license: 'SEE LICENSE IN LICENSE',
+      publishConfig: { access: 'public' },
+      engines: { node: '>=24.18.0', npm: '>=11.16.0' },
+      bin: { gutendocs: 'src/cli/index.js' },
+      files: ['src/', 'skills/', 'LICENSE', 'README.md'],
+      scripts: { test: 'node tests/runner/run-tests.js --full' },
+    };
+    writeFile(dir, 'package.json', JSON.stringify(syntheticPkg, null, 2));
+    writeFile(
+      dir,
+      'package-lock.json',
+      JSON.stringify({
+        name: syntheticPkg.name,
+        version: syntheticPkg.version,
+        lockfileVersion: 3,
+        packages: { '': { name: syntheticPkg.name, version: syntheticPkg.version, engines: syntheticPkg.engines } },
+      }, null, 2),
+    );
+    writeFile(dir, 'node_modules/.package-lock.json', '{}\n');
+    const futureSec = Date.now() / 1000 + 60;
+    utimesSync(path.join(dir, 'node_modules/.package-lock.json'), futureSec, futureSec);
     const tier1Marker = path.join(dir, 'tier1-ran');
     const tier2Marker = path.join(dir, 'tier2-ran');
     writeFile(dir, 'tests/baseline.test.js', `import assert from 'node:assert/strict'; import { writeFileSync } from 'node:fs'; import test from 'node:test'; test('ok', () => { writeFileSync(${JSON.stringify(tier1Marker)}, 'ran'); assert.equal(1, 1); });\n`);
@@ -1294,7 +1391,7 @@ test('bin/check forbids stamping on any manual scope override while stamping aut
     chmodSync(path.join(dir, 'bin/sync-public'), 0o755);
     chmodSync(path.join(dir, '.githooks/pre-push'), 0o755);
 
-    writeFile(dir, '.gitignore', 'tier1-ran\ntier2-ran\n');
+    writeFile(dir, '.gitignore', 'node_modules/\ntier1-ran\ntier2-ran\n');
     git(dir, ['add', '.']);
     git(dir, ['commit', '-m', 'init']);
     const baseSha = git(dir, ['rev-parse', 'HEAD']).trim();

@@ -1,11 +1,36 @@
 {
   "name": "@presswow/gutendocs",
   "version": "0.0.0",
+  "description": "Source-available static documentation generator built on Markdown, WordPress, and Gutenberg",
   "type": "module",
-  "engines": {
-    "node": ">=24.0.0"
+  "author": {
+    "name": "EVERYWOW AG (PressWOW)",
+    "url": "https://www.everywow.ch"
   },
+  "homepage": "https://gutendocs.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PressWOW/gutendocs.git"
+  },
+  "bugs": {
+    "url": "https://github.com/PressWOW/gutendocs/issues"
+  },
+  "keywords": [
+    "documentation",
+    "static-site-generator",
+    "markdown",
+    "gutenberg",
+    "wordpress",
+    "pagefind"
+  ],
   "license": "SEE LICENSE IN LICENSE",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=24.18.0",
+    "npm": ">=11.16.0"
+  },
   "bin": {
     "gutendocs": "src/cli/index.js"
   },

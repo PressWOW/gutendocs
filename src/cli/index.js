@@ -1,21 +1,12 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMAND_HELP_TEXT, hasHelpFlag, ROOT_HELP_TEXT } from './help.js';
 import { createProgress, sanitizeCliText } from './progress.js';
+import { resolveCliVersion } from './version.js';
 
 const MODULE_PATH = fileURLToPath(import.meta.url);
-const PACKAGE_JSON_PATH = path.resolve(path.dirname(MODULE_PATH), '..', '..', 'package.json');
-
-function readVersion() {
-  try {
-    const pkg = JSON.parse(readFileSync(PACKAGE_JSON_PATH, 'utf8'));
-    return pkg.version || '0.0.0';
-  } catch {
-    return '0.0.0';
-  }
-}
 
 /**
  * Format an error cleanly with stage, path/target, message, and corrective hint,
@@ -117,7 +108,7 @@ export async function runCli(
   }
 
   if (command === '-v' || command === '--version') {
-    stdout.write(`${readVersion()}\n`);
+    stdout.write(`${resolveCliVersion({ env })}\n`);
     return 0;
   }
 

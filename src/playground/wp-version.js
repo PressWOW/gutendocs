@@ -1,6 +1,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readPackageVersion } from '../cli/version.js';
 import { isValidExactWordPressVersion } from '../config/index.js';
 
 const WP_VERSION_CHECK_URL = 'https://api.wordpress.org/core/version-check/1.7/';
@@ -309,7 +310,7 @@ export async function resolveWordPressVersion(
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'Gutendocs/0.0.0',
+        'User-Agent': `Gutendocs/${readPackageVersion()}`,
       },
     });
     if (!response.ok) {

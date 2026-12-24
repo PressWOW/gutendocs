@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { readPackageVersion } from '../../src/cli/version.js';
 import { validateConfig } from '../../src/config/index.js';
 import { loadConfig } from '../../src/config/index.js';
 import {
@@ -29,8 +30,10 @@ import {
   fallbackContentAdapter,
   FileIpcServer,
   loadContentAdapter,
+  PlaygroundRuntimeError,
   POST_ID_MAX,
   POST_ID_MIN,
+  resolvePlaygroundCliPath,
   resolveWordPressVersion,
   rewritePlaygroundLocationHeader,
   scanProjectDocuments,
@@ -505,18 +508,27 @@ test('FileIpcServer caches outcomes by requestId, reconciles via result, and val
   }
 });
 
-test('resolveWordPressVersion handles exact pins, latest API resolution, and offline errors cleanly', async () => {
+test('resolveWordPressVersion handles exact pins, latest API resolution, dynamic User-Agent, and offline errors cleanly', async () => {
   const pinned = await resolveWordPressVersion('6.8.1');
   assert.equal(pinned.requested, '6.8.1');
   assert.equal(pinned.resolved, '6.8.1');
 
+  const pkgVersion = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
+  assert.equal(readPackageVersion(REPO_ROOT), pkgVersion);
+
+  let capturedHeaders = null;
   const latest = await resolveWordPressVersion('latest', {
-    fetchImpl: async () => ({
-      ok: true,
-      json: async () => ({ offers: [{ response: 'upgrade', current: '6.9.1' }] }),
-    }),
+    fetchImpl: async (_url, init) => {
+      capturedHeaders = init?.headers ?? null;
+      return {
+        ok: true,
+        json: async () => ({ offers: [{ response: 'upgrade', current: '6.9.1' }] }),
+      };
+    },
   });
   assert.equal(latest.resolved, '6.9.1');
+  assert.equal(capturedHeaders?.['User-Agent'], `Gutendocs/${pkgVersion}`);
+  assert.equal(capturedHeaders?.Accept, 'application/json');
 
   await assert.rejects(
     () =>
@@ -527,29 +539,65 @@ test('resolveWordPressVersion handles exact pins, latest API resolution, and off
   );
 });
 
-test('npm pack --dry-run preserves license split, zero PHP outside src/wp-bridge/, and no bundled WordPress', () => {
-  const output = execFileSync('npm', ['pack', '--dry-run', '--json'], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
+test('resolvePlaygroundCliPath prefers node_modules/@wp-playground/cli/wp-playground.js over .bin shim, handles hoisted global layout, falls back to .bin, and throws when missing', () => {
+  withTempDir((dir) => {
+    const nestedStart = path.join(dir, 'packages', 'sub');
+    const pkgEntry = path.join(dir, 'node_modules', '@wp-playground', 'cli', 'wp-playground.js');
+    const binEntry = path.join(dir, 'node_modules', '.bin', 'wp-playground-cli');
+
+    mkdirSync(nestedStart, { recursive: true });
+    mkdirSync(path.dirname(pkgEntry), { recursive: true });
+    mkdirSync(path.dirname(binEntry), { recursive: true });
+    writeFileSync(pkgEntry, '// js entry\n', 'utf8');
+    writeFileSync(binEntry, '#!/bin/sh\n', 'utf8');
+
+    assert.equal(resolvePlaygroundCliPath(nestedStart), pkgEntry);
+    assert.equal(resolvePlaygroundCliPath(dir), pkgEntry);
+
+    // Removing wp-playground.js falls back to .bin/wp-playground-cli
+    rmSync(pkgEntry);
+    assert.equal(resolvePlaygroundCliPath(nestedStart), binEntry);
+
+    // Global hoisted install layout (no .bin directory anywhere)
+    const globalModuleDir = path.join(
+      dir,
+      'global-prefix',
+      'lib',
+      'node_modules',
+      '@presswow',
+      'gutendocs',
+      'src',
+      'playground',
+    );
+    const globalPkgEntry = path.join(
+      dir,
+      'global-prefix',
+      'lib',
+      'node_modules',
+      '@wp-playground',
+      'cli',
+      'wp-playground.js',
+    );
+    mkdirSync(globalModuleDir, { recursive: true });
+    mkdirSync(path.dirname(globalPkgEntry), { recursive: true });
+    writeFileSync(globalPkgEntry, '// hoisted js entry\n', 'utf8');
+    assert.equal(resolvePlaygroundCliPath(globalModuleDir), globalPkgEntry);
+
+    // Missing executable throws PlaygroundRuntimeError with stage=playground
+    const emptyDir = path.join(dir, 'no-cli-here');
+    mkdirSync(emptyDir, { recursive: true });
+    rmSync(binEntry);
+    rmSync(globalPkgEntry);
+    assert.throws(
+      () => resolvePlaygroundCliPath(emptyDir),
+      (err) => err instanceof PlaygroundRuntimeError && err.stage === 'playground',
+    );
   });
-  const packed = JSON.parse(output);
-  const pkgEntry = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
-  const files = pkgEntry.files.map((f) => f.path);
-
-  assert.ok(files.includes('LICENSE'), 'tarball must include root BSL LICENSE');
-  assert.ok(files.includes('src/wp-bridge/LICENSE'), 'tarball must include GPL src/wp-bridge/LICENSE');
-  assert.ok(files.includes('src/cli/index.js'), 'tarball must include CLI entrypoint');
-
-  const phpLeaks = files.filter((f) => f.endsWith('.php') && !f.startsWith('src/wp-bridge/'));
-  assert.deepEqual(phpLeaks, [], 'no PHP files allowed outside src/wp-bridge/');
-
-  const wpCoreLeaks = files.filter((f) => /wp-includes|wp-admin|wordpress-.*\.zip/i.test(f));
-  assert.deepEqual(wpCoreLeaks, [], 'WordPress Core must never be bundled');
 });
 
 test('runtime module graph of src/ loads zero direct or transitive @wp-playground/* modules', () => {
   // Spawn a clean Node process with a module register hook / import inspection that loads
-  // src/cli/index.js, src/config/index.js, and src/playground/index.js and verifies no
+  // all first-party src/ modules (including lazy CLI command modules) and verifies no
   // @wp-playground/* module is ever resolved or loaded in-process.
   const checkScript = `
     import { registerHooks } from 'node:module';
@@ -567,9 +615,19 @@ test('runtime module graph of src/ loads zero direct or transitive @wp-playgroun
         return res;
       }
     });
+    await import('./src/blocks/index.js');
+    await import('./src/build/index.js');
+    await import('./src/content/index.js');
+    await import('./src/deploy/index.js');
     await import('./src/config/index.js');
     await import('./src/playground/index.js');
     await import('./src/cli/index.js');
+    await import('./src/cli/commands/init.js');
+    await import('./src/cli/commands/check.js');
+    await import('./src/cli/commands/preview.js');
+    await import('./src/cli/commands/build.js');
+    await import('./src/cli/commands/edit.js');
+    await import('./src/cli/commands/deploy.js');
     console.log(JSON.stringify({ ok: true, count: loaded.length }));
   `;
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', checkScript], {

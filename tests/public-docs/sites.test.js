@@ -424,14 +424,24 @@ test('docs: agent skill guide covers discovery, starter prompt, review, and safe
     guide.includes('Updating an existing skill without losing customizations'),
     'agent skill guide must document updating an existing skill',
   );
+  assert.match(
+    guide,
+    /\bgutendocs --version\b/,
+    'skill update must use gutendocs --version to record the installed commit',
+  );
   assert.ok(
-    guide.includes('git -C ../gutendocs rev-parse --short HEAD'),
-    'skill update must record the installed source checkout commit',
+    guide.includes('0.0.0 (github PressWOW/gutendocs#<sha>)'),
+    'skill update must document standalone public GitHub version output',
   );
   assert.doesNotMatch(
     guide,
-    /\bgutendocs --version\b/,
-    'skill update must not use removed gutendocs --version check',
+    /git -C \.\.\/gutendocs rev-parse/,
+    'skill update must not require git -C ../gutendocs for standalone installs',
+  );
+  assert.match(
+    guide,
+    /do not need a kept [`"]?\.\.\/gutendocs[`"]? checkout/i,
+    'skill update must state standalone installs do not require a kept ../gutendocs checkout',
   );
   assert.ok(
     guide.includes('gutendocs init ../gutendocs-skill-check'),
@@ -488,6 +498,18 @@ test('assertCleanBuiltHtmlAndLinks verifies cross-page #fragment targets', () =>
 test('README and public docs avoid stale bootstrap copy, unpublished npm install commands, and live deploy examples', () => {
   const readmePath = path.join(repoRoot, 'README.md');
   const readme = readFileSync(readmePath, 'utf8');
+  const gettingStarted = readFileSync(
+    path.join(SITES[1].root, 'docs', 'pages', 'getting-started', 'index.md'),
+    'utf8',
+  );
+  const cliRef = readFileSync(
+    path.join(SITES[1].root, 'docs', 'pages', 'getting-started', 'cli-reference.md'),
+    'utf8',
+  );
+  const changelog = readFileSync(
+    path.join(SITES[1].root, 'docs', 'pages', 'changelog', 'index.md'),
+    'utf8',
+  );
   assert.doesNotMatch(readme, /not implemented yet/i, 'README.md contains stale "not implemented yet" text');
   assert.doesNotMatch(
     readme,
@@ -496,8 +518,45 @@ test('README and public docs avoid stale bootstrap copy, unpublished npm install
   );
   assert.doesNotMatch(readme, /Planned CLI commands/i, 'README.md contains stale "Planned CLI commands" heading');
   assert.ok(
+    readme.includes('npm install -g --allow-git=root github:PressWOW/gutendocs'),
+    'README.md must document the one-command GitHub install',
+  );
+  assert.ok(
+    gettingStarted.includes('npm install -g --allow-git=root github:PressWOW/gutendocs'),
+    'getting-started/index.md must document the one-command GitHub install',
+  );
+  assert.ok(
     readme.includes('https://github.com/PressWOW/gutendocs.git'),
-    'README.md must document the public GitHub clone install route',
+    'README.md must document the contributor source-checkout fallback',
+  );
+  assert.ok(
+    cliRef.includes('https://github.com/PressWOW/gutendocs.git'),
+    'cli-reference.md must document the contributor source-checkout fallback',
+  );
+  assert.ok(cliRef.includes('24.18.0'), 'cli-reference.md must document the declared Node.js floor');
+  assert.ok(cliRef.includes('11.16.0'), 'cli-reference.md must document the declared npm floor');
+  assert.ok(
+    cliRef.includes('github:PressWOW/gutendocs#<sha>'),
+    'cli-reference.md must document pinned commit rollback',
+  );
+  assert.ok(
+    cliRef.includes('npm uninstall -g @presswow/gutendocs'),
+    'cli-reference.md must document uninstall',
+  );
+  assert.match(
+    cliRef,
+    /Do not change(?: the)? global npm/i,
+    'cli-reference.md must advise against changing global npm security settings',
+  );
+  assert.match(changelog, /one command/i, 'changelog must mention installing in one command');
+  assert.ok(
+    changelog.includes('gutendocs --version'),
+    'changelog must mention gutendocs --version',
+  );
+  assert.doesNotMatch(
+    changelog,
+    /\bGD-\d+\b/,
+    'changelog must not leak internal ticket IDs',
   );
 
   const mdFiles = [readmePath, ...SITES.flatMap((site) => listFiles(site.root, '.md'))];
@@ -505,8 +564,13 @@ test('README and public docs avoid stale bootstrap copy, unpublished npm install
     const content = readFileSync(file, 'utf8');
     assert.doesNotMatch(
       content,
-      /\b(?:npm\s+(?:i|install)\b[^\n]*@presswow\/gutendocs|npx\b[^\n]*@presswow\/gutendocs)/i,
+      /\b(?:npm\s+(?:i|install)|npx)\b(?:(?!\bnpm\b|[`;,\n]|\.(?:\s|$)|&&|\|\|).)*@presswow\/gutendocs/i,
       `${file}: must not recommend installing unpublished @presswow/gutendocs from npm`,
+    );
+    assert.doesNotMatch(
+      content,
+      /\bnpm\s+config\s+set\b/i,
+      `${file}: must not recommend changing global npm security settings`,
     );
     assert.doesNotMatch(
       content,

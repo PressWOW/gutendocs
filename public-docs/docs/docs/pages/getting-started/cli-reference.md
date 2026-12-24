@@ -10,7 +10,78 @@ Use these options for custom server settings, draft builds, and publishing. For 
 
 ## Requirements
 
-You need Git, npm, and Node.js. `package.json` declares Node.js `>=24`. Gutendocs was tested on Node.js 26.15 with npm 12.2.
+You need Node.js, npm, and Git. `package.json` declares Node.js `>= 24.18.0` and npm `>= 11.16.0`. Git must be on `PATH` with HTTPS access, and the global npm prefix must be user-writable and on `PATH`. You do not need PHP, a database, or a WordPress installation.
+
+The declared versions are the minimum. Gutendocs was tested on Linux x64 (glibc 2.39, Git 2.43.0) with these pairs:
+
+- Node.js 24.18.0 and npm 11.16.0
+- Node.js 26.15.1 and npm 11.21.3
+- Node.js 26.15.1 and npm 12.2.3
+
+Use a Node.js version that the chosen npm supports. For example, npm 12.2.3 does not support Node.js 25.
+
+macOS, Windows, and Linux musl have not been tested yet. Pagefind has prebuilt binaries for macOS, Linux, and Windows on `x64` and `arm64`, and for FreeBSD on `x64`. It has no prebuilt binary for `linux-arm`, `linuxmusl`, or `win32-ia32`.
+
+## Install, upgrade, and source fallback
+
+Gutendocs is not published on npm yet. Install the current public source from GitHub in one command:
+
+```sh title="install.sh"
+npm install -g --allow-git=root github:PressWOW/gutendocs
+```
+
+The command installs the moving `main` branch. It is not a stable release, and you do not need to keep a source checkout.
+
+`--allow-git=root` applies only to this command. npm 12 needs it for a direct Git install and otherwise fails with `EALLOWGIT`. npm 11.16.0 and later accept the flag. Do not change the global npm `allow-git` or `allow-scripts` settings.
+
+On npm 12, the install blocks install scripts for `ssh2` and the optional `cpu-features` and `fs-ext-extra-prebuilt` packages, and it may warn about the deprecated `@octokit/webhooks-types` package. SFTP deploys, builds, and search work with the scripts blocked. You do not need to approve the scripts.
+
+If your Git config rewrites HTTPS URLs to SSH with `url.*.insteadOf`, the anonymous HTTPS install can fail. Check that rewrite if the install fails.
+
+Record the installed version before you upgrade or roll back:
+
+```sh title="version.sh"
+gutendocs --version
+```
+
+`gutendocs --version` and `gutendocs -v` print one line. A standalone public GitHub install prints `0.0.0 (github PressWOW/gutendocs#<sha>)` with the installed public commit. A CLI linked to a local checkout prints `0.0.0 (checkout <sha>)`. A packaged release prints its version, for example `1.0.0`.
+
+Upgrade to the current `main` branch by running the install command again, then check the version:
+
+```sh title="upgrade.sh"
+npm install -g --allow-git=root github:PressWOW/gutendocs
+gutendocs --version
+```
+
+To pin an install or roll back to a recorded public commit, add the full commit SHA:
+
+```sh title="pin-or-rollback.sh"
+npm install -g --allow-git=root "github:PressWOW/gutendocs#<sha>"
+```
+
+Replace `<sha>` with the full SHA that `gutendocs --version` printed for the install you want.
+
+Uninstall Gutendocs with:
+
+```sh title="uninstall.sh"
+npm uninstall -g @presswow/gutendocs
+```
+
+For a clean reinstall, uninstall first and then run the install command again. Upgrading, rolling back, uninstalling, and reinstalling change only the CLI installation. They do not modify project files or a customized `.agents/skills/gutendocs/SKILL.md`.
+
+### Source checkout fallback for contributors
+
+Contributors who work on Gutendocs itself can install from a kept source checkout instead:
+
+```sh title="install-from-checkout.sh"
+git clone https://github.com/PressWOW/gutendocs.git
+cd gutendocs
+npm ci
+npm install --global .
+cd ..
+```
+
+Keep the cloned `gutendocs` folder. The global install uses that folder, so deleting it breaks the `gutendocs` command. Run `npm uninstall -g @presswow/gutendocs` before you switch from a checkout install to the standalone command.
 
 ## What gutendocs init creates
 
