@@ -1206,3 +1206,95 @@ test('buildContentGraph with pre-supplied parseOptions (without blocks) still di
     },
   );
 });
+
+test('buildContentGraph handles one-file inline render.text headings and preserves block.json path attribution in directories with spaces', () => {
+  // 1. One-file mapped block (zero gutendocs.json) registers h2 anchor from gutendocs.render.text
+  withProject(
+    {
+      'blocks/inline-section/block.json': JSON.stringify({
+        apiVersion: 3,
+        name: 'acme/inline-section',
+        title: 'Inline Section',
+        category: 'text',
+        attributes: { title: { type: 'string' } },
+        gutendocs: {
+          version: 1,
+          directive: 'inline-section',
+          render: { tag: 'section', text: { tag: 'h2', attribute: 'title' } },
+        },
+      }),
+      'blocks/inline-section/editor.js': '// stub\n',
+      'docs/pages/index.md': [
+        '---',
+        'title: Inline Anchors',
+        '---',
+        ':::inline-section {"title": "Inline Heading"}',
+        'Inside inline block.',
+        ':::',
+        '',
+        '[ok](#inline-heading) [missing](#absent-heading)',
+        '',
+      ].join('\n'),
+    },
+    {},
+    ({ config }) => {
+      const discovered = discoverBlocks({ blocks: config.paths.blocks });
+      const graph = buildContentGraph(config);
+      const res = validateContentGraph(graph, { config });
+      assertTocParity(graph.byKey.get('pages/index').parsedDocument, discovered.blocks, graph.headings.get('pages/index'));
+      assert.ok(graph.anchors.get('pages/index').has('inline-heading'));
+      assert.equal(res.errors.length, 1);
+      assert.equal(res.errors[0].code, DIAGNOSTIC_CODES.BROKEN_ANCHOR);
+      assert.equal(res.errors[0].target, '#absent-heading');
+    },
+  );
+
+  // 2. collectErrors: true keeps full relative blocks/broken-block/block.json path even when projectRoot has spaces
+  for (const [label, extraFiles, manifest] of [
+    [
+      'invalid inline block.json',
+      {},
+      {
+        apiVersion: 3,
+        name: 'acme/broken',
+        title: 'Broken',
+        category: 'widgets',
+        gutendocs: { version: 1, directive: 'broken', render: { tag: 'script' } },
+      },
+    ],
+    [
+      'inline and sidecar conflict',
+      { 'blocks/broken-block/gutendocs.json': JSON.stringify({ version: 1, directive: 'broken' }) },
+      {
+        apiVersion: 3,
+        name: 'acme/broken',
+        title: 'Broken',
+        category: 'widgets',
+        gutendocs: { version: 1, directive: 'broken' },
+      },
+    ],
+  ]) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'gd35 graph spaces '));
+    try {
+      mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+      mkdirSync(path.join(dir, 'blocks', 'broken-block'), { recursive: true });
+      writeFileSync(path.join(dir, 'blocks', 'broken-block', 'block.json'), JSON.stringify(manifest));
+      writeFileSync(path.join(dir, 'blocks', 'broken-block', 'editor.js'), '// stub\n');
+      for (const [rel, content] of Object.entries(extraFiles)) {
+        writeFileSync(path.join(dir, rel), content);
+      }
+      writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n## Hello\n');
+      const config = validateConfig({ version: 1, title: 'Spaces Graph' }, { projectRoot: dir });
+      const graph = buildContentGraph(config, { collectErrors: true });
+      assert.ok(graph.byKey.get('pages/index'), label);
+      assert.ok(
+        graph.diagnostics.some(
+          (d) => d.code === DIAGNOSTIC_CODES.PARSE_INVALID && d.file === 'blocks/broken-block/block.json',
+        ),
+        `${label}: expected blocks/broken-block/block.json in ${JSON.stringify(graph.diagnostics)}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

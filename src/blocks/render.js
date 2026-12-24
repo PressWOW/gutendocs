@@ -18,6 +18,46 @@ function formatLocation(sourcePath, line) {
   return line ? `${sourcePath}:${line}` : sourcePath;
 }
 
+/**
+ * Format source-aware warning text and actionable fixes shared between
+ * `buildPostContent()` and `gutendocs check`.
+ *
+ * @param {'default-render'|'saved-wrapper'} kind
+ * @param {object|null} plugin
+ * @param {string} blockName
+ * @param {string|null} [location]
+ * @returns {{ message: string, fix: string, buildMessage: string }}
+ */
+export function formatBlockRenderWarning(kind, plugin, blockName, location = null) {
+  const isInline = plugin?.mappingSource === 'inline';
+  const locSuffix = location ? ` (${location})` : '';
+
+  if (kind === 'saved-wrapper') {
+    const sourceDesc = isInline ? '"gutendocs" in block.json' : 'gutendocs.json';
+    const renderTarget = isInline ? '"gutendocs.render" in block.json' : '"render" in gutendocs.json';
+    const removeTarget = isInline ? '"gutendocs" from block.json' : 'gutendocs.json';
+    const suffix = `contains raw Gutenberg wrapper HTML; preserving the saved wrapper verbatim instead of generating output from ${sourceDesc}.`;
+    const fix = `Move the wrapper to ${renderTarget} with save: () => wp.element.createElement(wp.blockEditor.InnerBlocks.Content), or remove ${removeTarget} to author it as a markup-only block.`;
+    return {
+      message: `Block "${blockName}" ${suffix}`,
+      fix,
+      buildMessage: `Warning [blocks]: Block "${blockName}"${locSuffix} ${suffix} ${fix}`,
+    };
+  }
+
+  const classAttr = plugin?.renderPlan?.classAttr ?? `wp-block-${blockName.replace('/', '-')}`;
+  const omitTarget = isInline ? '"gutendocs.render" in block.json' : '"render" in gutendocs.json';
+  const addHint = isInline ? 'a "render" object inside "gutendocs" in block.json' : 'a "render" object in gutendocs.json';
+  const silenceKey = isInline ? '"gutendocs.render": {}' : '"render": {}';
+  const suffix = `omits ${omitTarget}; using default <div> with class "${classAttr}" and automatic data-* attributes because the editor save() function is not executed during build.`;
+  const fix = `Add ${addHint} to customize static output, or set ${silenceKey} to silence this warning.`;
+  return {
+    message: `Block "${blockName}" ${suffix}`,
+    fix,
+    buildMessage: `Warning [blocks]: Block "${blockName}"${locSuffix} ${suffix} ${fix}`,
+  };
+}
+
 function serializeDataValue(value) {
   if (typeof value === 'string') return value;
   return JSON.stringify(stable(value));
@@ -125,12 +165,8 @@ export function buildPostContent(document, options = {}) {
     // A markup fallback can carry an author's own static wrapper.
     if (node.kind === 'block' && node.parts.some((part) => part.trim())) {
       if (isMappedLocal) {
-        emitWarning(
-          'saved-wrapper',
-          name,
-          node,
-          (location) =>
-            `Warning [blocks]: Block "${name}" (${location}) contains raw Gutenberg wrapper HTML; preserving the saved wrapper verbatim instead of generating output from gutendocs.json. Move the wrapper to "render" in gutendocs.json with save: () => wp.element.createElement(wp.blockEditor.InnerBlocks.Content), or remove gutendocs.json to author it as a markup-only block.`,
+        emitWarning('saved-wrapper', name, node, (location) =>
+          formatBlockRenderWarning('saved-wrapper', plugin, name, location).buildMessage,
         );
       }
       return markup(
@@ -196,12 +232,8 @@ export function buildPostContent(document, options = {}) {
           );
         }
         if (!plugin.renderPlan.explicitRender) {
-          emitWarning(
-            'default-render',
-            name,
-            node,
-            (location) =>
-              `Warning [blocks]: Block "${name}" (${location}) omits "render" in gutendocs.json; using default <div> with class "${plugin.renderPlan.classAttr}" and automatic data-* attributes because editor.js save() is not executed during build. Add a "render" object in gutendocs.json to customize static output, or set "render": {} to silence this warning.`,
+          emitWarning('default-render', name, node, (location) =>
+            formatBlockRenderWarning('default-render', plugin, name, location).buildMessage,
           );
         }
         html = renderLocalBlock(plugin.renderPlan, validation.attrs, body());

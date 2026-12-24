@@ -1,0 +1,451 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Gutendocs Lightweight Block Manifest",
+  "description": "Authoring schema for lightweight PHP-free Gutendocs blocks (block.json with optional inline gutendocs v1 mapping and automatic conventional asset discovery).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "name",
+    "title",
+    "category"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional JSON Schema URI for IDE autocompletion and validation; stripped before staging for WordPress."
+    },
+    "apiVersion": {
+      "const": 3,
+      "description": "WordPress block API version (Gutendocs lightweight blocks require API version 3)."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*/[a-z][a-z0-9-]*$",
+      "description": "Unique namespaced block identifier (e.g. demo/hint)."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Human-readable block title displayed in the Gutenberg inserter."
+    },
+    "category": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Gutenberg block category (e.g. text, design, widgets, media, embed)."
+    },
+    "parent": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Block names that must be the direct parent of this block."
+    },
+    "ancestor": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Block names that must appear as an ancestor of this block."
+    },
+    "allowedBlocks": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Direct child block names allowed inside this block."
+    },
+    "icon": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Dashicon slug or inline SVG markup for the block icon."
+    },
+    "description": {
+      "type": "string",
+      "description": "Short description shown in the block inspector."
+    },
+    "keywords": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Search terms that help authors find this block."
+    },
+    "version": {
+      "type": "string",
+      "description": "WordPress block version string (independent of gutendocs.version)."
+    },
+    "textdomain": {
+      "type": "string",
+      "description": "Text domain used for translations."
+    },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/attributeSchema"
+      },
+      "description": "Declared block attribute schemas."
+    },
+    "providesContext": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Context values provided to descendant blocks."
+    },
+    "usesContext": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Context keys inherited from ancestor blocks."
+    },
+    "supports": {
+      "type": "object",
+      "description": "Gutenberg block supports configuration."
+    },
+    "selectors": {
+      "type": "object",
+      "description": "Custom CSS selectors for theme.json block styles."
+    },
+    "styles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "label"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "isDefault": {
+            "type": "boolean"
+          }
+        }
+      },
+      "description": "Block style variations."
+    },
+    "example": {
+      "type": "object",
+      "description": "Structured example data used for block previews."
+    },
+    "blockHooks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "enum": [
+          "before",
+          "after",
+          "firstChild",
+          "lastChild"
+        ]
+      },
+      "description": "Automatic insertion positions relative to anchor blocks."
+    },
+    "variations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "title"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "attributes": {
+            "type": "object"
+          },
+          "innerBlocks": {
+            "type": "array"
+          },
+          "example": {
+            "type": "object"
+          },
+          "scope": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "block",
+                "inserter",
+                "transform"
+              ]
+            }
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "isActive": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Inline JSON block variations (file-based or PHP variation handles are not supported)."
+    },
+    "editorScript": {
+      "description": "Optional when editor.js exists in the block folder; otherwise declares one or more in-folder relative .js files.",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/jsAssetPath"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/jsAssetPath"
+          }
+        }
+      ]
+    },
+    "style": {
+      "description": "Optional; auto-discovers style.css when omitted. Set to [] to disable automatic discovery, or declare in-folder relative .css file(s).",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/cssAssetPath"
+        },
+        {
+          "type": "array",
+          "minItems": 0,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/cssAssetPath"
+          }
+        }
+      ]
+    },
+    "viewScript": {
+      "description": "Optional; auto-discovers view.js when omitted. Set to [] to disable automatic discovery, or declare in-folder relative .js file(s).",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/jsAssetPath"
+        },
+        {
+          "type": "array",
+          "minItems": 0,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/jsAssetPath"
+          }
+        }
+      ]
+    },
+    "gutendocs": {
+      "$ref": "#/definitions/gutendocsMapping"
+    }
+  },
+  "definitions": {
+    "jsAssetPath": {
+      "type": "string",
+      "pattern": "^file:\\./(?:[^.\\u0000-\\u001f\\u007f/\\\\:%?#][^\\u0000-\\u001f\\u007f/\\\\:%?#]*/)*[^.\\u0000-\\u001f\\u007f/\\\\:%?#][^\\u0000-\\u001f\\u007f/\\\\:%?#]*\\.js$",
+      "description": "In-folder relative JavaScript asset path starting with file:./ and ending in .js, with no dot-prefixed segments."
+    },
+    "cssAssetPath": {
+      "type": "string",
+      "pattern": "^file:\\./(?:[^.\\u0000-\\u001f\\u007f/\\\\:%?#][^\\u0000-\\u001f\\u007f/\\\\:%?#]*/)*[^.\\u0000-\\u001f\\u007f/\\\\:%?#][^\\u0000-\\u001f\\u007f/\\\\:%?#]*\\.css$",
+      "description": "In-folder relative stylesheet asset path starting with file:./ and ending in .css, with no dot-prefixed segments."
+    },
+    "attributeSchema": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "string",
+            "boolean",
+            "object",
+            "array",
+            "integer",
+            "number",
+            "null"
+          ]
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1
+        },
+        "default": {},
+        "source": {
+          "type": "string"
+        },
+        "selector": {
+          "type": "string"
+        },
+        "attribute": {
+          "type": "string"
+        },
+        "multiline": {
+          "type": "string"
+        },
+        "query": {
+          "type": "object"
+        },
+        "meta": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "required": [
+            "enum"
+          ]
+        }
+      ]
+    },
+    "directiveSlug": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "gutendocsRenderText": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tag",
+        "attribute"
+      ],
+      "properties": {
+        "tag": {
+          "type": "string",
+          "enum": [
+            "strong",
+            "span",
+            "em",
+            "small",
+            "p",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6"
+          ]
+        },
+        "attribute": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "gutendocsRender": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tag": {
+          "type": "string",
+          "enum": [
+            "div",
+            "aside",
+            "section",
+            "article",
+            "blockquote"
+          ]
+        },
+        "className": {
+          "type": "string",
+          "pattern": "^[ \\t\\n\\f\\r]*[A-Za-z_][A-Za-z0-9_-]*(?:[ \\t\\n\\f\\r]+[A-Za-z_][A-Za-z0-9_-]*)*[ \\t\\n\\f\\r]*$"
+        },
+        "text": {
+          "$ref": "#/definitions/gutendocsRenderText"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(?!(?:gd|gutendocs|wp|pagefind)(?:-|$))[a-z][a-z0-9]*(?:-[a-z0-9]+)*$": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "gutendocsMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "directive"
+      ],
+      "properties": {
+        "version": {
+          "const": 1,
+          "description": "Gutendocs block mapping schema version (must be 1)."
+        },
+        "directive": {
+          "$ref": "#/definitions/directiveSlug",
+          "description": "Primary Markdown directive slug (e.g. hint for :::hint)."
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/directiveSlug"
+          },
+          "description": "Optional additional Markdown directive slugs."
+        },
+        "aliasAttribute": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Declared block attribute populated from the opening directive slug."
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Declared block attributes that must have a value."
+        },
+        "render": {
+          "$ref": "#/definitions/gutendocsRender",
+          "description": "Declarative static HTML wrapper configuration for build output."
+        }
+      },
+      "description": "Gutendocs-only Markdown directive mapping and static build rendering configuration; stripped before staging for WordPress."
+    }
+  }
+}

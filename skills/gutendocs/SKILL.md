@@ -315,13 +315,63 @@ Run `gutendocs build`.
 
 ### Custom blocks: blocks/<slug>/
 
-One folder per block. No PHP and no build step.
+One lowercase slug folder per block. No PHP, no symlinks, and no build step.
 
-- `block.json` with `apiVersion: 3`, a unique `namespace/name` (not `core/*`), `title`, `category`, attribute schemas, and `"editorScript": "file:./editor.js"`. Optional `style.css` and `view.js` are declared as `"style": "file:./style.css"` and `"viewScript": "file:./view.js"`. Do not use `"render"` in `block.json` or symlinks inside `blocks/`.
-- `editor.js` registers the block with the browser `wp` globals (Node never executes `editor.js`). Directive blocks use `save: () => wp.element.createElement(wp.blockEditor.InnerBlocks.Content)`.
-- `gutendocs.json` (allowed keys: `version: 1`, `directive`, optional `aliases`, `aliasAttribute`, `required`, and `render`) adds a Markdown directive for comment-serialized attributes only (no `"source"` attributes in `block.json`). Omit `gutendocs.json` for a markup-only block inserted from the editor.
-- `render` in `gutendocs.json` controls static HTML in `gutendocs build` without PHP: optional `tag` (`div`, `aside`, `section`, `article`, or `blockquote`; default `div`), `className` (extra static classes added after `wp-block-<ns>-<name>`), `text` (`{ "tag", "attribute" }` for a declared string attribute, with `tag` in `strong`, `span`, `em`, `small`, `p`, or `h2`-`h6`), and `data` (maps safe kebab suffixes to declared attributes; remaining declared present attributes render as `data-<kebab-key>`, rejecting reserved `gd`, `gutendocs`, `wp`, and `pagefind` prefixes). Omitting `render` emits `<div class="wp-block-<ns>-<name>" data-...>` with a build warning; `"render": {}` selects defaults quietly.
-- Put PHP in `plugins/`, never in `blocks/`, only when server-side WordPress hooks are needed.
+Minimal one-file mapped block (`blocks/hint/block.json` and `blocks/hint/editor.js`, usable with a global install and no `$schema` line or repository checkout):
+
+```json
+{
+  "apiVersion": 3,
+  "name": "demo/hint",
+  "title": "Hint",
+  "category": "text",
+  "gutendocs": {
+    "version": 1,
+    "directive": "hint",
+    "render": {}
+  }
+}
+```
+
+```js
+(() => {
+  const { createElement: h } = wp.element;
+  const { InnerBlocks, useBlockProps } = wp.blockEditor;
+  wp.blocks.registerBlockType('demo/hint', {
+    edit: () => h('div', useBlockProps(), h(InnerBlocks)),
+    save: () => h(InnerBlocks.Content),
+  });
+})();
+```
+
+`editor.js` registers the block with browser `wp` globals (Node never executes it); directive blocks use `save: () => h(InnerBlocks.Content)`.
+
+- Automatic asset discovery: omitting `editorScript` requires `editor.js` in the block folder; omitting `style` or `viewScript` loads `style.css` or `view.js` automatically whenever those files exist alongside `block.json` and `editor.js`. Add `style.css` or `view.js` to the folder with no `block.json` edit.
+- Explicit overrides and opt-outs: declaring `editorScript`, `style`, or `viewScript` replaces automatic discovery for that field (defaults are never appended). Each takes an in-folder relative `file:./...` string or an ordered array of unique paths (`.js` for scripts, `.css` for styles), with exact on-disk casing and no dot-prefixed segments, traversal, URLs, bare handles, duplicates, or missing files. Set `"style": []` or `"viewScript": []` to opt out of loading a present `style.css` or `view.js`; `"editorScript": []` is rejected. Formerly undeclared `style.css` and `view.js` files now load automatically unless opted out with `[]`:
+
+```json
+{
+  "apiVersion": 3,
+  "name": "demo/hint",
+  "title": "Hint",
+  "category": "text",
+  "editorScript": "file:./js/edit.js",
+  "style": ["file:./css/base.css", "file:./css/hint.css"],
+  "viewScript": [],
+  "gutendocs": {
+    "version": 1,
+    "directive": "hint",
+    "render": { "tag": "aside" }
+  }
+}
+```
+
+- Manifest and mapping rules: `block.json` requires `apiVersion: 3`, a unique `namespace/name` (not `core/*` or `core-embed/*`, with a unique flattened `<ns>-<name>` WordPress handle), nonblank `title` and `category`, and optional `attributes` (single JSON type or non-empty `enum`; no `"source"` attributes on mapped blocks). Inline `"gutendocs"` (or a sibling `gutendocs.json`) allows `version: 1`, `directive` (globally unique lowercase slug), and optional `aliases`, `aliasAttribute`, `required`, and `render`.
+- Static rendering (`gutendocs.render`): optional `tag` (`div`, `aside`, `section`, `article`, or `blockquote`; default `div`), `className` (extra static classes after `wp-block-<ns>-<name>`), `text` (`{ "tag", "attribute" }` for a declared string attribute, with `tag` in `strong`, `span`, `em`, `small`, `p`, or `h2`-`h6`), and `data` (maps kebab-case suffixes to declared attributes; remaining declared present attributes render as `data-<kebab-key>`, rejecting reserved `gd`, `gutendocs`, `wp`, and `pagefind` prefixes). Omitting `render` emits `<div class="wp-block-<ns>-<name>" data-...>` with a build warning; `"render": {}` selects defaults with no build warning.
+- Single-source and root-key conflicts: never keep both inline `"gutendocs"` in `block.json` and a sibling `gutendocs.json` in the same block folder (discovery fails immediately). Keep mapping keys (`directive`, `aliases`, `aliasAttribute`, `required`, `render`) inside `"gutendocs"` (or `gutendocs.json`), never at the root of `block.json`. Never overload WordPress root `"render"` (reserved for PHP templates; rejected in `blocks/`) or root `"version"` (WordPress block version string, separate from `gutendocs.version: 1`). Root `script`, `editorStyle`, `viewStyle`, `viewScriptModule`, and non-array `variations` are also rejected.
+- Migration from two-file blocks: move the block-local `gutendocs.json` object into `"gutendocs"` inside `block.json`, delete the block-local `gutendocs.json` in the same change, and drop redundant `"editorScript": "file:./editor.js"`, `"style": "file:./style.css"`, or `"viewScript": "file:./view.js"` entries while keeping custom paths. Keep the project-level `gutendocs.json` at the project root untouched.
+- Compatibility and optional IDE schema: existing two-file blocks (`block.json` + sibling `gutendocs.json`) and markup-only blocks (neither `"gutendocs"` nor `gutendocs.json`, inserted from Gutenberg) keep working unchanged. For IDE validation in a project-local install, you may add `"$schema": "../../node_modules/@presswow/gutendocs/src/blocks/block.schema.json"` (adjusting relative to `block.json` for custom `paths.blocks`); `$schema` is optional and never required.
+- Gutendocs conventions vs standard WordPress `block.json`: inline `"gutendocs"`, automatic discovery of `editor.js`, `style.css`, and `view.js`, and the optional Gutendocs `$schema` are Gutendocs-only authoring conventions. When staging a block for WordPress registration, Gutendocs strips `"gutendocs"` and `"$schema"`, writes standard `file:./...` asset fields, preserves other valid WordPress metadata fields, excludes block-local `gutendocs.json`, and leaves source files untouched. Put PHP in `plugins/`, never in `blocks/`, only when server-side WordPress hooks are needed.
 
 ### Themes: themes/<slug>/
 

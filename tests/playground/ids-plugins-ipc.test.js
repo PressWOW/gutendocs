@@ -14,14 +14,16 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { discoverBlocks as discoverCanonicalBlocks } from '../../src/blocks/index.js';
 import { readPackageVersion } from '../../src/cli/version.js';
 import { validateConfig } from '../../src/config/index.js';
 import { loadConfig } from '../../src/config/index.js';
+import * as playgroundModule from '../../src/playground/index.js';
+import * as pluginsModule from '../../src/playground/plugins.js';
 import {
   allocateDeterministicPostIds,
   computeBasePostId,
   computeCanonicalRoute,
-  discoverBlocks,
   discoverPlugins,
   discoverThemes,
   DocumentStore,
@@ -158,7 +160,10 @@ test('discoverPlugins resolves deterministic topological dependency order and ca
   });
 });
 
-test('discoverThemes and discoverBlocks enforce PHP-free lightweight blocks and valid assets', () => {
+test('discoverBlocks is removed from src/playground while discoverThemes and canonical src/blocks discovery work', () => {
+  assert.equal(Object.hasOwn(pluginsModule, 'discoverBlocks'), false);
+  assert.equal(Object.hasOwn(playgroundModule, 'discoverBlocks'), false);
+
   withTempDir((dir) => {
     const themesDir = path.join(dir, 'themes');
     mkdirSync(path.join(themesDir, 'my-theme'), { recursive: true });
@@ -185,19 +190,25 @@ test('discoverThemes and discoverBlocks enforce PHP-free lightweight blocks and 
     mkdirSync(path.join(blocksDir, 'callout'), { recursive: true });
     writeFileSync(
       path.join(blocksDir, 'callout', 'block.json'),
-      JSON.stringify({ apiVersion: 3, name: 'docs/callout', editorScript: 'file:./editor.js' }),
+      JSON.stringify({
+        apiVersion: 3,
+        name: 'docs/callout',
+        title: 'Callout',
+        category: 'design',
+        editorScript: 'file:./editor.js',
+      }),
     );
     writeFileSync(path.join(blocksDir, 'callout', 'editor.js'), '// block\n');
 
-    const blocks = discoverBlocks({ projectBlocksDir: blocksDir });
-    assert.equal(blocks.length, 1);
-    assert.equal(blocks[0].name, 'docs/callout');
+    const registry = discoverCanonicalBlocks({ blocks: blocksDir });
+    assert.ok(registry.blocks.has('docs/callout'));
+    assert.equal(registry.blocks.size, 9);
 
     // PHP inside lightweight block is rejected
     writeFileSync(path.join(blocksDir, 'callout', 'bad.php'), '<?php // illegal');
     assert.throws(
-      () => discoverBlocks({ projectBlocksDir: blocksDir }),
-      (err) => err instanceof ExtensionDiscoveryError && /PHP file/.test(err.message),
+      () => discoverCanonicalBlocks({ blocks: blocksDir }),
+      /plugins\//,
     );
   });
 });

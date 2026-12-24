@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { discoverBlocks, stageLightweightBlocks } from '../../src/blocks/index.js';
 import { FileIpcServer } from '../../src/playground/ipc.js';
 
 const execFileAsync = promisify(execFile);
@@ -276,6 +277,210 @@ test('gutendocs_register_blocks pre-registers editorScript handles with WP edito
     assert.ok(parsed.blocks[1].scriptsAtRegistration.includes('demo-custom-hint-editor-script-5'));
   } finally {
     rmSync(stageRoot, { recursive: true, force: true });
+  }
+});
+
+test('GD-35 stageLightweightBlocks output registers minimal, nested, multi-entry, and opted-out one-file blocks in gutendocs_register_blocks() with zero PHP warnings', () => {
+  const workRoot = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd35-php-'));
+  const srcRoot = path.join(workRoot, 'blocks');
+  const stageRoot = path.join(workRoot, 'staged');
+
+  const writeBlock = (slug, manifest, files) => {
+    const dir = path.join(srcRoot, slug);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'block.json'), JSON.stringify(manifest, null, 2));
+    for (const [rel, content] of Object.entries(files)) {
+      const abs = path.join(dir, rel);
+      mkdirSync(path.dirname(abs), { recursive: true });
+      writeFileSync(abs, content);
+    }
+  };
+
+  try {
+    writeBlock(
+      'minimal',
+      {
+        apiVersion: 3,
+        name: 'demo/minimal',
+        title: 'Minimal',
+        category: 'text',
+        gutendocs: { version: 1, directive: 'minimal', render: {} },
+      },
+      { 'editor.js': '// minimal\n' },
+    );
+    writeBlock(
+      'nested',
+      {
+        $schema: '../../node_modules/@presswow/gutendocs/src/blocks/block.schema.json',
+        apiVersion: 3,
+        name: 'demo/nested',
+        title: 'Nested',
+        category: 'design',
+        editorScript: 'file:./js/edit.js',
+        gutendocs: { version: 1, directive: 'nested', render: { tag: 'aside' } },
+      },
+      { 'js/edit.js': '// nested edit\n' },
+    );
+    writeBlock(
+      'multi',
+      {
+        apiVersion: 3,
+        name: 'demo/multi',
+        title: 'Multi',
+        category: 'design',
+        editorScript: ['file:./js/helpers.js', 'file:./js/edit.js'],
+        style: [],
+        viewScript: [],
+        gutendocs: { version: 1, directive: 'multi', render: {} },
+      },
+      {
+        'js/helpers.js': '// helpers\n',
+        'js/edit.js': '// edit\n',
+        'style.css': '/* opted out */\n',
+        'view.js': '// opted out\n',
+      },
+    );
+
+    const registry = discoverBlocks({ blocks: srcRoot });
+    const entries = [...registry.blocks.values()]
+      .filter((plugin) => !plugin.builtin)
+      .map((plugin) => ({
+        slug: path.basename(plugin.directory),
+        name: plugin.name,
+        dirPath: plugin.directory,
+        metadata: plugin.metadata,
+      }));
+    const staged = stageLightweightBlocks(entries, stageRoot);
+    assert.equal(staged.length, 3);
+
+    for (const item of staged) {
+      const json = JSON.parse(readFileSync(item.manifestPath, 'utf8'));
+      assert.equal(Object.hasOwn(json, 'gutendocs'), false);
+      assert.equal(Object.hasOwn(json, '$schema'), false);
+      assert.equal(existsSync(path.join(item.dirPath, 'gutendocs.json')), false);
+    }
+
+    const phpScript = `
+      error_reporting(E_ALL);
+      ini_set('display_errors', '1');
+      define('ABSPATH', '/tmp/');
+      define('WPMU_PLUGIN_URL', 'http://127.0.0.1:41234/wp-content/mu-plugins');
+      $_SERVER['HTTP_X_GUTENDOCS_PROXY_SECRET'] = 'proxy-secret-test';
+      $_SERVER['HTTP_X_GUTENDOCS_FORWARDED_ORIGIN'] = 'http://dev-1:8765';
+
+      $GLOBALS['registered_scripts'] = array();
+      $GLOBALS['registered_blocks'] = array();
+      $GLOBALS['php_warnings'] = array();
+      set_error_handler(function ($errno, $errstr) {
+        $GLOBALS['php_warnings'][] = $errstr;
+        return true;
+      });
+
+      function wp_parse_url($url) { return parse_url($url); }
+      function wp_normalize_path($path) { return str_replace('\\\\', '/', $path); }
+      function gutendocs_bridge_mode() { return 'edit'; }
+      function gutendocs_bridge_config() {
+        return array(
+          'mode' => 'edit',
+          'proxySecret' => 'proxy-secret-test',
+          'blocksDir' => ${JSON.stringify(stageRoot)},
+          'blocks' => json_decode(${JSON.stringify(JSON.stringify(entries.map((e) => ({ slug: e.slug, name: e.name }))))}, true),
+        );
+      }
+      function generate_block_asset_handle($block_name, $field_name, $index = 0) {
+        $handle = str_replace('/', '-', $block_name) . '-editor-script';
+        if ($index > 0) { $handle .= '-' . ($index + 1); }
+        return $handle;
+      }
+      function remove_block_asset_path_prefix($path) {
+        return preg_replace('#^file:(?:\\./)?#', '', $path);
+      }
+      function get_block_asset_url($file) {
+        $rel = ltrim(str_replace(${JSON.stringify(stageRoot)}, '', $file), '/');
+        return 'http://127.0.0.1:41234/wp-content/mu-plugins/gutendocs-blocks/' . $rel;
+      }
+      function wp_script_is($handle, $list = 'enqueued') {
+        return isset($GLOBALS['registered_scripts'][$handle]);
+      }
+      function wp_register_script($handle, $src, $deps = array(), $ver = false, $in_footer = false) {
+        $GLOBALS['registered_scripts'][$handle] = array(
+          'src' => $src,
+          'deps' => $deps,
+          'ver' => $ver,
+          'in_footer' => $in_footer,
+        );
+        return true;
+      }
+      function register_block_type($path) {
+        $meta = json_decode(file_get_contents($path . '/block.json'), true);
+        $GLOBALS['registered_blocks'][] = array(
+          'name' => $meta['name'] ?? null,
+          'hasGutendocs' => array_key_exists('gutendocs', $meta),
+          'hasSchema' => array_key_exists('$schema', $meta),
+          'style' => $meta['style'] ?? null,
+          'viewScript' => $meta['viewScript'] ?? null,
+          'scriptsAtRegistration' => array_keys($GLOBALS['registered_scripts']),
+        );
+      }
+
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'auth.php'))};
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+
+      gutendocs_register_blocks();
+
+      echo json_encode(array(
+        'warnings' => $GLOBALS['php_warnings'],
+        'scripts' => $GLOBALS['registered_scripts'],
+        'blocks' => $GLOBALS['registered_blocks'],
+      ));
+    `;
+    const stdout = execFileSync('php', ['-r', phpScript], { encoding: 'utf8' });
+    const parsed = JSON.parse(stdout);
+    const expectedDeps = ['wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n'];
+
+    assert.deepEqual(parsed.warnings, []);
+    assert.equal(parsed.blocks.length, 3);
+    for (const block of parsed.blocks) {
+      assert.equal(block.hasGutendocs, false);
+      assert.equal(block.hasSchema, false);
+    }
+
+    assert.equal(
+      parsed.scripts['demo-minimal-editor-script']?.src,
+      'http://dev-1:8765/wp-content/mu-plugins/gutendocs-blocks/minimal/editor.js',
+    );
+    assert.equal(
+      parsed.scripts['demo-nested-editor-script']?.src,
+      'http://dev-1:8765/wp-content/mu-plugins/gutendocs-blocks/nested/js/edit.js',
+    );
+    assert.equal(
+      parsed.scripts['demo-multi-editor-script']?.src,
+      'http://dev-1:8765/wp-content/mu-plugins/gutendocs-blocks/multi/js/helpers.js',
+    );
+    assert.equal(
+      parsed.scripts['demo-multi-editor-script-2']?.src,
+      'http://dev-1:8765/wp-content/mu-plugins/gutendocs-blocks/multi/js/edit.js',
+    );
+    for (const handle of [
+      'demo-minimal-editor-script',
+      'demo-nested-editor-script',
+      'demo-multi-editor-script',
+      'demo-multi-editor-script-2',
+    ]) {
+      assert.deepEqual(parsed.scripts[handle].deps, expectedDeps);
+      assert.equal(parsed.scripts[handle].in_footer, true);
+    }
+    const minimalBlock = parsed.blocks.find((b) => b.name === 'demo/minimal');
+    const nestedBlock = parsed.blocks.find((b) => b.name === 'demo/nested');
+    const multiBlock = parsed.blocks.find((b) => b.name === 'demo/multi');
+    assert.ok(minimalBlock.scriptsAtRegistration.includes('demo-minimal-editor-script'));
+    assert.ok(nestedBlock.scriptsAtRegistration.includes('demo-nested-editor-script'));
+    assert.ok(multiBlock.scriptsAtRegistration.includes('demo-multi-editor-script'));
+    assert.ok(multiBlock.scriptsAtRegistration.includes('demo-multi-editor-script-2'));
+    assert.deepEqual(multiBlock.style, []);
+    assert.deepEqual(multiBlock.viewScript, []);
+  } finally {
+    rmSync(workRoot, { recursive: true, force: true });
   }
 });
 

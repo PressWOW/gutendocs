@@ -22,6 +22,11 @@ These changes are available from the [source repository](https://github.com/Pres
 - Publish searchable static HTML to a local folder or transfer it to your host with rsync or SFTP.
 - `gutendocs edit`, `gutendocs build`, and `gutendocs deploy` show live terminal progress (suppressible with `-q` / `--quiet`), and every subcommand accepts `--help` / `-h`.
 - After the first run, `gutendocs edit` and `gutendocs build` reuse a clean WordPress installation from the local cache, and each run starts with fresh isolated state and reads your current Markdown files. Set `GUTENDOCS_DISABLE_WP_BASELINE=1` to skip the cached copy.
+- Create a custom block with one metadata file: put the Markdown mapping in `block.json` under `gutendocs`, with only `block.json` and `editor.js` required. Gutendocs finds `editor.js`, `style.css`, and `view.js` in the block folder automatically when they are present and undeclared. See [Extending Gutendocs](../extending/index.md).
+
+### Changed
+
+- Undeclared `style.css` and `view.js` files inside `blocks/<slug>/` now load automatically. Add `"style": []` or `"viewScript": []` to that block’s `block.json` to keep a present file disabled.
 
 ### Fixed
 

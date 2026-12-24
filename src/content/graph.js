@@ -4,7 +4,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
 import { gfmTable } from 'micromark-extension-gfm-table';
 import * as parse5 from 'parse5';
-import { discoverBlocks } from '../blocks/index.js';
+import { discoverBlocks, parseBlockRegistryError } from '../blocks/index.js';
 import {
   extractConfigAssets,
   getContentTypes,
@@ -1369,27 +1369,20 @@ export function buildContentGraph(
       if (!collectErrors) {
         throw err;
       }
-      const errMsg = err?.message ?? String(err);
-      let diagFile = config?.relativePaths?.blocks ?? 'blocks';
-      if (config?.projectRoot) {
-        const pathMatch = /^([^\s:]+)(?:\s+\([^)]+\))?:/.exec(errMsg);
-        if (pathMatch && path.isAbsolute(pathMatch[1])) {
-          const rel = path.relative(config.projectRoot, pathMatch[1]).replace(/\\/g, '/');
-          if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
-            diagFile = rel;
-          }
-        }
-      }
+      const parsedErr = parseBlockRegistryError(err, {
+        rootDir: config?.projectRoot ?? null,
+        fallbackFile: config?.relativePaths?.blocks ?? 'blocks',
+      });
       extraDiagnostics.push(
         createDiagnostic({
           severity: 'error',
           code: DIAGNOSTIC_CODES.PARSE_INVALID,
-          file: diagFile,
+          file: parsedErr.file,
           line: 1,
           column: 1,
-          target: null,
-          message: `Failed to load local blocks: ${errMsg}`,
-          fix: 'Fix the invalid block.json or gutendocs.json under your blocks directory.',
+          target: parsedErr.target,
+          message: `Failed to load local blocks: ${parsedErr.message}`,
+          fix: parsedErr.fix ?? 'Fix the invalid block.json or gutendocs.json under your blocks directory.',
         }),
       );
       discovered = discoverBlocks({});

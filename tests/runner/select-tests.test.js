@@ -46,8 +46,11 @@ const POST_SPLIT_TESTS = [
   'tests/baseline.test.js',
   'tests/hygiene.test.js',
   'tests/blocks/content.test.js',
+  'tests/blocks/custom-block-browser.e2e.test.js',
   'tests/blocks/local-e2e.test.js',
   'tests/blocks/registry.test.js',
+  'tests/blocks/schema.test.js',
+  'tests/blocks/staging.test.js',
   'tests/blocks/views.test.js',
   'tests/build/e2e.test.js',
   'tests/build/gd14-metadata-discovery.e2e.test.js',
@@ -367,11 +370,20 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.ok(blocks.tier1.includes('tests/wp-bridge/bridge.test.js'));
   assert.deepEqual(blocks.tier2, [
     'tests/playground/editor-browser.test.js',
+    'tests/blocks/custom-block-browser.e2e.test.js',
     'tests/build/e2e.test.js',
     'tests/blocks/local-e2e.test.js',
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/skill/skill-build.e2e.test.js',
   ]);
+
+  const blockSchema = sel(['src/blocks/block.schema.json']);
+  assert.equal(blockSchema.mode, 'select');
+  assert.ok(blockSchema.tier1.includes('tests/blocks/schema.test.js'));
+  assert.ok(blockSchema.tier1.includes('tests/blocks/staging.test.js'));
+  assert.ok(blockSchema.tier1.includes('tests/blocks/registry.test.js'));
+  assert.ok(blockSchema.tier2.includes('tests/blocks/local-e2e.test.js'));
+  assert.ok(blockSchema.tier2.includes('tests/blocks/custom-block-browser.e2e.test.js'));
 
   // Build
   const build = sel(['src/build/toc.js']);

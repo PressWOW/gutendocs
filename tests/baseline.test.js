@@ -179,6 +179,8 @@ test('package.json matches the distribution metadata contract', () => {
   assert.equal(pkg.scripts?.test, 'node tests/runner/run-tests.js --full');
   assert.equal(pkg.scripts?.['test:fast'], 'node tests/runner/run-tests.js --fast');
   assert.equal(pkg.scripts?.['test:select'], 'node tests/runner/run-tests.js --select');
+  assert.equal(pkg.devDependencies?.ajv, '8.18.0');
+  assert.equal(Object.hasOwn(pkg.dependencies ?? {}, 'ajv'), false);
 });
 
 test('package-lock.json root matches package.json and engines cover all locked dependencies', () => {
@@ -192,6 +194,7 @@ test('package-lock.json root matches package.json and engines cover all locked d
   assert.equal(rootEntry.license, pkg.license);
   assert.deepEqual(rootEntry.bin, pkg.bin);
   assert.deepEqual(rootEntry.engines, pkg.engines);
+  assert.equal(rootEntry.devDependencies?.ajv, '8.18.0');
 
   for (const field of ['node', 'npm']) {
     const declared = parseDeclaredFloor(field, pkg.engines[field]);
@@ -339,6 +342,7 @@ test('npm pack --dry-run enforces license split, entrypoints, GD-37 runtime file
     'src/wp-bridge/gutendocs-bridge.php',
     'src/wp-bridge/baseline-capture.php',
     'src/wp-bridge/health-probe.php',
+    'src/blocks/block.schema.json',
     'src/theme/theme.json',
   ]) {
     assert.ok(byPath.has(required), `tarball must include ${required}`);

@@ -1193,3 +1193,814 @@ test('buildDirectives works standalone without discoverBlocks and rejects non-fi
     (err) => /missing required key "directive"/.test(err.message) && !/undefined/.test(err.message),
   );
 });
+
+// --- GD-35: One-file block metadata, automatic asset discovery, overrides, opt-outs, and safety ---
+
+function addRawBlock(blocksRoot, slug, blockJson, files = {}) {
+  const folder = join(blocksRoot, slug);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, 'block.json'),
+    typeof blockJson === 'string' ? blockJson : JSON.stringify(blockJson, null, 2),
+  );
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = join(folder, rel);
+    mkdirSync(join(abs, '..'), { recursive: true });
+    writeFileSync(abs, content);
+  }
+  return folder;
+}
+
+const DEFAULT_HINT_EDITOR = `wp.blocks.registerBlockType('demo/hint', {
+  edit: () => wp.element.createElement(wp.blockEditor.InnerBlocks),
+  save: () => wp.element.createElement(wp.blockEditor.InnerBlocks.Content),
+});\n`;
+
+test('GD-35 auto-discovers editor.js, optional style.css, and optional view.js without explicit asset declarations', (t) => {
+  const { blocks } = createTempBlocks(t);
+  const minimalFolder = addRawBlock(
+    blocks,
+    'minimal',
+    {
+      apiVersion: 3,
+      name: 'demo/minimal',
+      title: 'Minimal',
+      category: 'text',
+      gutendocs: { version: 1, directive: 'minimal', render: {} },
+    },
+    { 'editor.js': '// minimal editor\n' },
+  );
+  const fullFolder = addRawBlock(
+    blocks,
+    'full',
+    {
+      apiVersion: 3,
+      name: 'demo/full',
+      title: 'Full',
+      category: 'design',
+      gutendocs: { version: 1, directive: 'full', render: { tag: 'aside' } },
+    },
+    {
+      'editor.js': '// full editor\n',
+      'style.css': '.wp-block-demo-full { padding: 4px; }\n',
+      'view.js': '// full view\n',
+    },
+  );
+
+  const registry = discoverBlocks({ blocks });
+  const minimal = registry.blocks.get('demo/minimal');
+  assert.equal(minimal.files.editorScript, join(minimalFolder, 'editor.js'));
+  assert.equal(minimal.files.style, undefined);
+  assert.equal(minimal.files.viewScript, undefined);
+  assert.equal(minimal.metadata.editorScript, 'file:./editor.js');
+  assert.equal(Object.hasOwn(minimal.metadata, 'style'), false);
+  assert.equal(Object.hasOwn(minimal.metadata, 'viewScript'), false);
+  assert.equal(Object.hasOwn(minimal.metadata, 'gutendocs'), false);
+
+  const full = registry.blocks.get('demo/full');
+  assert.equal(full.files.editorScript, join(fullFolder, 'editor.js'));
+  assert.equal(full.files.style, join(fullFolder, 'style.css'));
+  assert.equal(full.files.viewScript, join(fullFolder, 'view.js'));
+  assert.equal(full.metadata.editorScript, 'file:./editor.js');
+  assert.equal(full.metadata.style, 'file:./style.css');
+  assert.equal(full.metadata.viewScript, 'file:./view.js');
+});
+
+test('GD-35 respects explicit nested scalar/array paths, declaration order, partial overrides, and [] opt-outs', (t) => {
+  const { blocks } = createTempBlocks(t);
+  const overrideDir = addRawBlock(
+    blocks,
+    'override',
+    {
+      apiVersion: 3,
+      name: 'demo/override',
+      title: 'Override',
+      category: 'design',
+      editorScript: ['file:./js/helpers.js', 'file:./js/edit.js'],
+      style: ['file:./css/base.css', 'file:./css/theme.css'],
+      viewScript: [],
+      gutendocs: { version: 1, directive: 'override', render: {} },
+    },
+    {
+      'editor.js': '// ignored default editor\n',
+      'style.css': '/* ignored default style */\n',
+      'view.js': '// opted-out default view\n',
+      'js/helpers.js': '// helpers\n',
+      'js/edit.js': '// edit\n',
+      'css/base.css': '/* base */\n',
+      'css/theme.css': '/* theme */\n',
+    },
+  );
+  const partialDir = addRawBlock(
+    blocks,
+    'partial',
+    {
+      apiVersion: 3,
+      name: 'demo/partial',
+      title: 'Partial',
+      category: 'design',
+      style: 'file:./custom.css',
+      gutendocs: { version: 1, directive: 'partial', render: {} },
+    },
+    {
+      'editor.js': '// auto editor\n',
+      'style.css': '/* ignored default */\n',
+      'custom.css': '/* explicit */\n',
+      'view.js': '// auto view\n',
+    },
+  );
+  const optStyleDir = addRawBlock(
+    blocks,
+    'optstyle',
+    {
+      apiVersion: 3,
+      name: 'demo/optstyle',
+      title: 'Opt Style',
+      category: 'design',
+      style: [],
+    },
+    {
+      'editor.js': '// auto editor\n',
+      'style.css': '/* opted-out */\n',
+      'view.js': '// auto view\n',
+    },
+  );
+
+  const registry = discoverBlocks({ blocks });
+
+  const ov = registry.blocks.get('demo/override');
+  assert.deepEqual(ov.files.editorScript, [
+    join(overrideDir, 'js', 'helpers.js'),
+    join(overrideDir, 'js', 'edit.js'),
+  ]);
+  assert.deepEqual(ov.files.style, [
+    join(overrideDir, 'css', 'base.css'),
+    join(overrideDir, 'css', 'theme.css'),
+  ]);
+  assert.equal(ov.files.viewScript, undefined);
+  assert.deepEqual(ov.metadata.editorScript, ['file:./js/helpers.js', 'file:./js/edit.js']);
+  assert.deepEqual(ov.metadata.style, ['file:./css/base.css', 'file:./css/theme.css']);
+  assert.deepEqual(ov.metadata.viewScript, []);
+
+  const pa = registry.blocks.get('demo/partial');
+  assert.equal(pa.files.editorScript, join(partialDir, 'editor.js'));
+  assert.equal(pa.files.style, join(partialDir, 'custom.css'));
+  assert.equal(pa.files.viewScript, join(partialDir, 'view.js'));
+  assert.equal(pa.metadata.style, 'file:./custom.css');
+
+  const osBlock = registry.blocks.get('demo/optstyle');
+  assert.equal(osBlock.files.editorScript, join(optStyleDir, 'editor.js'));
+  assert.equal(osBlock.files.style, undefined);
+  assert.equal(osBlock.files.viewScript, join(optStyleDir, 'view.js'));
+  assert.deepEqual(osBlock.metadata.style, []);
+});
+
+test('GD-35 rejects missing editor.js, directory at conventional asset name, empty editorScript, duplicates, noncanonical paths, case mismatch, hidden segments, escapes, symlinks, PHP, unsupported fields, and misplaced root mapping keys', (t) => {
+  const base = { apiVersion: 3, name: 'demo/check', title: 'Check', category: 'text' };
+  const baseFiles = { 'editor.js': '// ed\n', 'style.css': '/* s */\n', 'view.js': '// v\n' };
+
+  const errorCases = [
+    ['missing editor.js when omitted', base, { 'style.css': '/* s */\n' }, [/block\.json/, /missing asset for "editorScript"/, /editor\.js/, /Create "editor\.js"/]],
+    ['empty editorScript array', { ...base, editorScript: [] }, baseFiles, [/block\.json/, /invalid "editorScript"/, /empty array is not allowed/]],
+    ['missing declared array asset', { ...base, style: ['file:./style.css', 'file:./missing.css'] }, baseFiles, [/block\.json/, /missing asset referenced by "style\[1\]"/, /file:\.\/missing\.css/, /Create "missing\.css"/]],
+    ['null editorScript', { ...base, editorScript: null }, baseFiles, [/block\.json/, /invalid "editorScript"/, /expected a string or array/]],
+    ['boolean style', { ...base, style: true }, baseFiles, [/block\.json/, /invalid "style"/, /expected a string or array/]],
+    ['number viewScript', { ...base, viewScript: 42 }, baseFiles, [/block\.json/, /invalid "viewScript"/, /expected a string or array/]],
+    ['nested array in style', { ...base, style: [['file:./style.css']] }, baseFiles, [/block\.json/, /invalid "style\[0\]"/, /expected a non-empty "file:\.\/\.\.\.\.css" string/]],
+    ['blank string asset', { ...base, style: '   ' }, baseFiles, [/block\.json/, /invalid "style"/, /expected a non-empty "file:\.\/\.\.\.\.css" string/]],
+    ['wrong extension .css in editorScript', { ...base, editorScript: 'file:./style.css' }, baseFiles, [/block\.json/, /invalid "editorScript"/, /file:\.\/style\.css/, /must end with "\.js"/]],
+    ['wrong extension .js in style', { ...base, style: 'file:./editor.js' }, baseFiles, [/block\.json/, /invalid "style"/, /file:\.\/editor\.js/, /must end with "\.css"/]],
+    ['wrong extension .mjs in viewScript', { ...base, viewScript: 'file:./view.mjs' }, { ...baseFiles, 'view.mjs': '' }, [/block\.json/, /invalid "viewScript"/, /file:\.\/view\.mjs/, /must end with "\.js"/]],
+    ['exact duplicate inside array', { ...base, style: ['file:./style.css', 'file:./style.css'] }, baseFiles, [/block\.json/, /duplicate asset "file:\.\/style\.css"/i, /"style\[0\]"/, /"style\[1\]"/, /at most once/]],
+    ['cross-field duplicate auto editor.js vs viewScript', { ...base, viewScript: 'file:./editor.js' }, baseFiles, [/block\.json/, /duplicate asset "file:\.\/editor\.js"/i, /"editorScript" \(auto-discovered "file:\.\/editor\.js"\)/, /"viewScript" \("file:\.\/editor\.js"\)/]],
+    ['noncanonical file:././style.css', { ...base, style: 'file:././style.css' }, baseFiles, [/block\.json/, /invalid "style"/, /file:\.\/\.\/style\.css/, /disallowed traversal or noncanonical segment "\."/, /without dot-prefixed segments/]],
+    ['noncanonical file:./js/./a.js', { ...base, viewScript: 'file:./js/./a.js' }, { ...baseFiles, 'js/a.js': '' }, [/block\.json/, /invalid "viewScript"/, /file:\.\/js\/\.\/a\.js/, /disallowed traversal or noncanonical segment "\."/]],
+    ['noncanonical in-block traversal file:./js/../editor.js', { ...base, editorScript: 'file:./js/../editor.js' }, { ...baseFiles, 'js/x.js': '' }, [/block\.json/, /invalid "editorScript"/, /file:\.\/js\/\.\.\/editor\.js/, /disallowed traversal or noncanonical segment "\.\."/]],
+    ['double slash file:./js//a.js', { ...base, viewScript: 'file:./js//a.js' }, { ...baseFiles, 'js/a.js': '' }, [/block\.json/, /invalid "viewScript"/, /file:\.\/js\/\/a\.js/, /empty path segment/]],
+    ['case mismatch file:./Style.css', { ...base, style: 'file:./Style.css' }, baseFiles, [/block\.json/, /invalid "style"/, /file:\.\/Style\.css/, /exact on-disk spelling \("style\.css" vs "Style\.css"\)/, /exact on-disk casing \("style\.css"\)/]],
+    ['hidden dot directory file:./.assets/editor.js', { ...base, editorScript: 'file:./.assets/editor.js' }, { ...baseFiles, '.assets/editor.js': '' }, [/block\.json/, /invalid "editorScript"/, /file:\.\/\.assets\/editor\.js/, /hidden dot-prefixed segment "\.assets"/]],
+    ['hidden dot filename file:./.style.css', { ...base, style: 'file:./.style.css' }, { ...baseFiles, '.style.css': '' }, [/block\.json/, /invalid "style"/, /file:\.\/\.style\.css/, /hidden dot-prefixed segment "\.style\.css"/]],
+    ['escape file:./../outside.js', { ...base, viewScript: 'file:./../outside.js' }, baseFiles, [/block\.json/, /invalid "viewScript"/, /file:\.\/\.\.\/outside\.js/, /disallowed traversal or noncanonical segment "\.\."/]],
+    ['escape file:../outside.js', { ...base, viewScript: 'file:../outside.js' }, baseFiles, [/block\.json/, /invalid "viewScript"/, /file:\.\.\/outside\.js/, /escapes the block folder/]],
+    ['backslash separator', { ...base, editorScript: 'file:./js\\editor.js' }, baseFiles, [/block\.json/, /invalid "editorScript"/, /forward slashes instead of backslashes/]],
+    ['absolute path file:/etc/passwd', { ...base, editorScript: 'file:/etc/passwd' }, baseFiles, [/block\.json/, /invalid "editorScript"/, /absolute path "file:\/etc\/passwd" is not allowed/]],
+    ['bare handle', { ...base, editorScript: 'my-handle' }, baseFiles, [/block\.json/, /invalid "editorScript"/, /asset path "my-handle" must start with "file:\.\/"/]],
+    ['remote URL', { ...base, viewScript: 'https://example.com/view.js' }, baseFiles, [/block\.json/, /invalid "viewScript"/, /remote URL "https:\/\/example\.com\/view\.js" is not allowed/]],
+    ['protocol-relative URL', { ...base, viewScript: '//cdn.example.com/view.js' }, baseFiles, [/block\.json/, /invalid "viewScript"/, /remote URL "\/\/cdn\.example\.com\/view\.js" is not allowed/]],
+    ['percent escape', { ...base, viewScript: 'file:./%2e%2e/a.js' }, baseFiles, [/block\.json/, /invalid "viewScript"/, /file:\.\/%2e%2e\/a\.js/, /must not contain queries, fragments, percent-escapes, or colons/]],
+    ['query string', { ...base, viewScript: 'file:./view.js?v=1' }, baseFiles, [/block\.json/, /invalid "viewScript"/, /file:\.\/view\.js\?v=1/, /must not contain queries, fragments, percent-escapes, or colons/]],
+    ['fragment', { ...base, viewScript: 'file:./view.js#top' }, baseFiles, [/block\.json/, /invalid "viewScript"/, /file:\.\/view\.js#top/, /must not contain queries, fragments, percent-escapes, or colons/]],
+    ['control char', { ...base, viewScript: 'file:./view\u0007.js' }, baseFiles, [/block\.json/, /invalid "viewScript"/, /contains control characters/]],
+    ['root render string', { ...base, render: 'file:./render.php' }, baseFiles, [/block\.json/, /unsupported resource render/, /gutendocs\.render/]],
+    ['root render empty string', { ...base, render: '' }, baseFiles, [/block\.json/, /unsupported resource render/, /gutendocs\.render/]],
+    ['root render null', { ...base, render: null }, baseFiles, [/block\.json/, /unsupported resource render/, /gutendocs\.render/]],
+    ['root script empty array', { ...base, script: [] }, baseFiles, [/block\.json/, /unsupported resource script/, /editorScript, style, and viewScript/]],
+    ['root editorStyle null', { ...base, editorStyle: null }, baseFiles, [/block\.json/, /unsupported resource editorStyle/, /editorScript, style, and viewScript/]],
+    ['root viewStyle', { ...base, viewStyle: 'file:./style.css' }, baseFiles, [/block\.json/, /unsupported resource viewStyle/, /editorScript, style, and viewScript/]],
+    ['root viewScriptModule', { ...base, viewScriptModule: 'file:./view.js' }, baseFiles, [/block\.json/, /unsupported resource viewScriptModule/, /editorScript, style, and viewScript/]],
+    ['non-array variations string', { ...base, variations: 'file:./variations.php' }, baseFiles, [/block\.json/, /unsupported resource variations/, /inline JSON array/]],
+    ['non-array variations null', { ...base, variations: null }, baseFiles, [/block\.json/, /unsupported resource variations/, /inline JSON array/]],
+    ['flattened root directive', { ...base, directive: 'hint' }, baseFiles, [/block\.json/, /invalid "directive"/, /misplaced mapping key at root/, /"gutendocs\.directive"/]],
+    ['flattened root directive empty string', { ...base, directive: '' }, baseFiles, [/block\.json/, /invalid "directive"/, /misplaced mapping key at root/, /"gutendocs\.directive"/]],
+    ['flattened root aliases empty array', { ...base, aliases: [] }, baseFiles, [/block\.json/, /invalid "aliases"/, /misplaced mapping key at root/, /"gutendocs\.aliases"/]],
+    ['flattened root aliasAttribute null', { ...base, aliasAttribute: null }, baseFiles, [/block\.json/, /invalid "aliasAttribute"/, /misplaced mapping key at root/, /"gutendocs\.aliasAttribute"/]],
+    ['flattened root required', { ...base, required: ['title'] }, baseFiles, [/block\.json/, /invalid "required"/, /misplaced mapping key at root/, /"gutendocs\.required"/]],
+  ];
+
+  for (const [label, manifest, files, patterns] of errorCases) {
+    const { blocks } = createTempBlocks(t);
+    addRawBlock(blocks, 'case', manifest, files);
+    assert.throws(
+      () => discoverBlocks({ blocks }),
+      (err) => {
+        for (const pattern of patterns) {
+          assert.match(err.message, pattern, `${label}: expected error matching ${pattern}, got: ${err.message}`);
+        }
+        return true;
+      },
+      label,
+    );
+  }
+
+  // Directory occupying any conventional filename (editor.js, style.css, view.js) fails discovery.
+  for (const [assetDirName, fieldName, otherFiles] of [
+    ['editor.js', 'editorScript', {}],
+    ['style.css', 'style', { 'editor.js': '// ed\n' }],
+    ['view.js', 'viewScript', { 'editor.js': '// ed\n' }],
+  ]) {
+    const { blocks } = createTempBlocks(t);
+    const dir = addRawBlock(blocks, 'dir-asset', base, otherFiles);
+    mkdirSync(join(dir, assetDirName));
+    assert.throws(
+      () => discoverBlocks({ blocks }),
+      (err) => {
+        assert.match(err.message, new RegExp(`invalid "${fieldName}".*not a regular file`), assetDirName);
+        assert.match(err.message, new RegExp(assetDirName.replace('.', '\\.')), assetDirName);
+        return true;
+      },
+      `directory at ${assetDirName}`,
+    );
+  }
+
+  // Unused .asset.php file fails PHP boundary check.
+  {
+    const { blocks } = createTempBlocks(t);
+    addRawBlock(blocks, 'asset-php', base, { ...baseFiles, 'editor.asset.php': '<?php return [];' });
+    assert.throws(() => discoverBlocks({ blocks }), /plugins\//);
+  }
+
+  // Valid inline variations array passes discovery.
+  {
+    const { blocks } = createTempBlocks(t);
+    addRawBlock(
+      blocks,
+      'with-vars',
+      { ...base, variations: [{ name: 'alt', title: 'Alt' }] },
+      baseFiles,
+    );
+    const reg = discoverBlocks({ blocks });
+    assert.deepEqual(reg.blocks.get('demo/check').metadata.variations, [{ name: 'alt', title: 'Alt' }]);
+  }
+
+  // Complete symlink matrix: dangling link, blocks root, block dir, intermediate subdir, block.json, gutendocs.json.
+  {
+    const { blocks } = createTempBlocks(t);
+    const dir = addRawBlock(blocks, 'dangling', base, baseFiles);
+    symlinkSync('/nonexistent/gd35-target.js', join(dir, 'extra.js'));
+    assert.throws(() => discoverBlocks({ blocks }), /symbolic links are not allowed/, 'dangling symlink');
+  }
+  {
+    const { root, blocks } = createTempBlocks(t);
+    addRawBlock(blocks, 'real', base, baseFiles);
+    const linkedRoot = join(root, 'linked-blocks');
+    symlinkSync(blocks, linkedRoot);
+    assert.throws(() => discoverBlocks({ blocks: linkedRoot }), /symbolic links are not allowed/, 'blocks root symlink');
+  }
+  {
+    const { root, blocks } = createTempBlocks(t);
+    const realBlock = join(root, 'real-block');
+    mkdirSync(realBlock, { recursive: true });
+    writeFileSync(join(realBlock, 'block.json'), JSON.stringify(base));
+    writeFileSync(join(realBlock, 'editor.js'), '// ed\n');
+    symlinkSync(realBlock, join(blocks, 'linked'));
+    assert.throws(() => discoverBlocks({ blocks }), /symbolic links are not allowed/, 'block dir symlink');
+  }
+  {
+    const { root, blocks } = createTempBlocks(t);
+    const realSubdir = join(root, 'outside-js');
+    mkdirSync(realSubdir, { recursive: true });
+    writeFileSync(join(realSubdir, 'edit.js'), '// outside\n');
+    const dir = addRawBlock(blocks, 'sublink', { ...base, editorScript: 'file:./js/edit.js' }, {});
+    symlinkSync(realSubdir, join(dir, 'js'));
+    assert.throws(() => discoverBlocks({ blocks }), /symbolic links are not allowed/, 'intermediate subdir symlink');
+  }
+  {
+    const { root, blocks } = createTempBlocks(t);
+    const outsideManifest = join(root, 'outside-block.json');
+    writeFileSync(outsideManifest, JSON.stringify(base));
+    const dir = join(blocks, 'manifest-link');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'editor.js'), '// ed\n');
+    symlinkSync(outsideManifest, join(dir, 'block.json'));
+    assert.throws(() => discoverBlocks({ blocks }), /symbolic links are not allowed/, 'block.json symlink');
+  }
+  {
+    const { root, blocks } = createTempBlocks(t);
+    const outsideSidecar = join(root, 'outside-gutendocs.json');
+    writeFileSync(outsideSidecar, JSON.stringify({ version: 1, directive: 'check' }));
+    const dir = addRawBlock(blocks, 'sidecar-link', base, baseFiles);
+    symlinkSync(outsideSidecar, join(dir, 'gutendocs.json'));
+    assert.throws(() => discoverBlocks({ blocks }), /symbolic links are not allowed/, 'gutendocs.json symlink');
+  }
+
+  // Flattened WordPress asset handle collision (a-b/c vs a/b-c).
+  {
+    const { blocks } = createTempBlocks(t);
+    addRawBlock(blocks, 'first', { apiVersion: 3, name: 'a-b/c', title: 'First', category: 'text' }, baseFiles);
+    addRawBlock(blocks, 'second', { apiVersion: 3, name: 'a/b-c', title: 'Second', category: 'text' }, baseFiles);
+    assert.throws(() => discoverBlocks({ blocks }), /handle|a-b\/c.*a\/b-c|a\/b-c.*a-b\/c/i);
+  }
+});
+
+test('GD-35 detects inline+sidecar conflicts before sidecar parse and enforces source-aware errors and warnings', (t) => {
+  const base = {
+    apiVersion: 3,
+    name: 'demo/conflict',
+    title: 'Conflict',
+    category: 'text',
+    attributes: { title: { type: 'string' }, _bad: { type: 'string' } },
+  };
+  const files = { 'editor.js': DEFAULT_HINT_EDITOR };
+
+  // Presence conflict fires for every inline value, including identical, {}, null, false, [], and malformed sidecar.
+  for (const [label, inlineValue, sidecarText] of [
+    ['identical mapping', { version: 1, directive: 'conflict' }, JSON.stringify({ version: 1, directive: 'conflict' })],
+    ['divergent mapping', { version: 1, directive: 'one' }, JSON.stringify({ version: 1, directive: 'two' })],
+    ['empty object', {}, JSON.stringify({ version: 1, directive: 'conflict' })],
+    ['null value', null, JSON.stringify({ version: 1, directive: 'conflict' })],
+    ['false value', false, JSON.stringify({ version: 1, directive: 'conflict' })],
+    ['array value', [], JSON.stringify({ version: 1, directive: 'conflict' })],
+    ['malformed sidecar JSON', { version: 1, directive: 'conflict' }, '{ not json'],
+  ]) {
+    const { blocks } = createTempBlocks(t);
+    addRawBlock(blocks, 'conflict', { ...base, gutendocs: inlineValue }, { ...files, 'gutendocs.json': sidecarText });
+    assert.throws(
+      () => discoverBlocks({ blocks }),
+      (err) => {
+        assert.match(err.message, /block\.json/, label);
+        assert.match(err.message, /gutendocs\.json/, label);
+        assert.match(err.message, /gutendocs/, label);
+        assert.match(err.message, /demo\/conflict/, label);
+        return true;
+      },
+      label,
+    );
+  }
+
+  // Inline-only edge cases without sidecar.
+  for (const [label, inlineValue, fieldRe] of [
+    ['inline null', null, /gutendocs/],
+    ['inline array', [], /gutendocs/],
+    ['inline empty object', {}, /gutendocs\.version/],
+  ]) {
+    const { blocks } = createTempBlocks(t);
+    addRawBlock(blocks, 'inline-only', { ...base, gutendocs: inlineValue }, files);
+    assert.throws(() => discoverBlocks({ blocks }), fieldRe, label);
+  }
+
+  // Attribute declaration error attributes to block.json and points remedy at gutendocs.render.data (never delete block.json).
+  {
+    const { blocks } = createTempBlocks(t);
+    addRawBlock(
+      blocks,
+      'inline-attr',
+      {
+        ...base,
+        gutendocs: { version: 1, directive: 'inline-attr' },
+      },
+      files,
+    );
+    assert.throws(
+      () => discoverBlocks({ blocks }),
+      (err) => {
+        assert.match(err.message, /block\.json/);
+        assert.match(err.message, /attributes\._bad/);
+        assert.match(err.message, /gutendocs\.render\.data/);
+        assert.doesNotMatch(err.message, /remove .*block\.json/i);
+        return true;
+      },
+    );
+  }
+
+  // Inline warnings reference block.json + gutendocs.render and avoid assuming editor.js when custom editorScript is set.
+  {
+    const { blocks } = createTempBlocks(t);
+    addRawBlock(
+      blocks,
+      'inline-warn',
+      {
+        apiVersion: 3,
+        name: 'demo/inline-warn',
+        title: 'Inline Warn',
+        category: 'text',
+        editorScript: 'file:./js/custom-edit.js',
+        attributes: { title: { type: 'string' } },
+        gutendocs: { version: 1, directive: 'inline-warn' },
+      },
+      { 'js/custom-edit.js': DEFAULT_HINT_EDITOR },
+    );
+    const registry = discoverBlocks({ blocks });
+
+    const defaultDoc = parseDocument(
+      Buffer.from('---\ntitle: Warn\n---\n:::inline-warn {"title":"Hi"}\nBody\n:::\n'),
+      { path: 'docs/pages/w.md', ...registry },
+    );
+    const defaultRes = renderWithWarnings(defaultDoc, registry, 'docs/pages/w.md');
+    assert.equal(defaultRes.warnings.length, 1);
+    assert.match(defaultRes.warnings[0].message, /block\.json/);
+    assert.match(defaultRes.warnings[0].message, /gutendocs\.render/);
+    assert.doesNotMatch(defaultRes.warnings[0].message, /gutendocs\.json/);
+    assert.doesNotMatch(defaultRes.warnings[0].message, /editor\.js/);
+
+    const wrappedDoc = parseDocument(
+      Buffer.from('---\ntitle: Wrap\n---\n<!-- wp:demo/inline-warn {"title":"Hi"} --><aside>Raw</aside><!-- /wp:demo/inline-warn -->\n'),
+      { path: 'docs/pages/wrap.md', ...registry },
+    );
+    const wrappedRes = renderWithWarnings(wrappedDoc, registry, 'docs/pages/wrap.md');
+    assert.equal(wrappedRes.warnings.length, 1);
+    assert.match(wrappedRes.warnings[0].message, /block\.json/);
+    assert.match(wrappedRes.warnings[0].message, /gutendocs\.render/);
+    assert.doesNotMatch(wrappedRes.warnings[0].message, /gutendocs\.json/);
+  }
+
+  // Conflict precedence: filesystem inspection (symlinked sidecar, PHP file) and malformed block.json
+  // fail before inline+sidecar conflict detection.
+  {
+    const { root, blocks } = createTempBlocks(t);
+    const outsideSidecar = join(root, 'outside-conflict.json');
+    writeFileSync(outsideSidecar, JSON.stringify({ version: 1, directive: 'conflict' }));
+    const dir = addRawBlock(
+      blocks,
+      'symlink-sidecar',
+      { ...base, gutendocs: { version: 1, directive: 'conflict' } },
+      files,
+    );
+    symlinkSync(outsideSidecar, join(dir, 'gutendocs.json'));
+    assert.throws(
+      () => discoverBlocks({ blocks }),
+      (err) => {
+        assert.match(err.message, /symbolic links are not allowed/);
+        assert.doesNotMatch(err.message, /defines "gutendocs" in block\.json alongside/);
+        return true;
+      },
+      'symlinked sidecar must fail before conflict check',
+    );
+  }
+  {
+    const { blocks } = createTempBlocks(t);
+    addRawBlock(
+      blocks,
+      'php-conflict',
+      { ...base, gutendocs: { version: 1, directive: 'conflict' } },
+      { ...files, 'gutendocs.json': JSON.stringify({ version: 1, directive: 'conflict' }), 'helper.php': '<?php\n' },
+    );
+    assert.throws(
+      () => discoverBlocks({ blocks }),
+      (err) => {
+        assert.match(err.message, /PHP belongs in plugins\//);
+        assert.doesNotMatch(err.message, /defines "gutendocs" in block\.json alongside/);
+        return true;
+      },
+      'PHP file must fail before conflict check',
+    );
+  }
+  {
+    const { blocks } = createTempBlocks(t);
+    const dir = join(blocks, 'malformed-manifest');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'block.json'), '{ invalid json');
+    writeFileSync(join(dir, 'editor.js'), DEFAULT_HINT_EDITOR);
+    writeFileSync(join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, directive: 'conflict' }));
+    assert.throws(
+      () => discoverBlocks({ blocks }),
+      (err) => {
+        assert.match(err.message, /block\.json/);
+        assert.doesNotMatch(err.message, /defines "gutendocs" in block\.json alongside/);
+        return true;
+      },
+      'malformed block.json must fail JSON parse before conflict check',
+    );
+  }
+});
+
+test('GD-35 inline diagnostics cover source attributes, mapping subfields, duplicate directive slugs, and standalone buildDirectives', (t) => {
+  const base = {
+    apiVersion: 3,
+    name: 'demo/inline-diag',
+    title: 'Inline Diag',
+    category: 'text',
+    attributes: {
+      title: { type: 'string' },
+      tone: { type: 'string', enum: ['ok'] },
+      count: { type: 'number' },
+    },
+  };
+  const files = { 'editor.js': DEFAULT_HINT_EDITOR };
+
+  // Inline "source" attribute error cites block.json, attributes.body, and gutendocs removal remedy.
+  {
+    const { blocks } = createTempBlocks(t);
+    addRawBlock(
+      blocks,
+      'inline-source',
+      {
+        ...base,
+        attributes: { body: { type: 'string', source: 'html' } },
+        gutendocs: { version: 1, directive: 'sourced' },
+      },
+      files,
+    );
+    assert.throws(
+      () => discoverBlocks({ blocks }),
+      (err) => {
+        assert.ok(err.file?.endsWith('block.json'), `expected block.json file, got ${err.file}`);
+        assert.equal(err.field, 'attributes.body');
+        assert.match(err.message, /attributes\.body/);
+        assert.match(err.message, /declares "source"/);
+        assert.match(err.message, /remove "gutendocs" from block\.json for a markup-only block/i);
+        assert.doesNotMatch(err.message, /gutendocs\.json/);
+        return true;
+      },
+    );
+  }
+
+  // Inline subfield validation errors cite block.json and exact gutendocs.* field.
+  for (const [label, gutendocs, expectedField, detailRe] of [
+    ['directive slug', { version: 1, directive: 'Bad Slug' }, 'gutendocs.directive', /invalid directive slug/],
+    ['aliases slug', { version: 1, directive: 'ok', aliases: ['UPPER'] }, 'gutendocs.aliases', /invalid directive alias/],
+    ['undeclared aliasAttribute', { version: 1, directive: 'ok', aliasAttribute: 'missing' }, 'gutendocs.aliasAttribute', /is not declared in block\.json/],
+    ['enum-rejecting aliasAttribute', { version: 1, directive: 'ok', aliases: ['other'], aliasAttribute: 'tone' }, 'gutendocs.aliasAttribute', /does not accept directive slug "other"/],
+    ['undeclared required attr', { version: 1, directive: 'ok', required: ['nope'] }, 'gutendocs.required', /is not declared in block\.json/],
+    ['invalid render.className', { version: 1, directive: 'ok', render: { className: '1bad' } }, 'gutendocs.render.className', /invalid CSS class token/],
+    ['undeclared render.text.attribute', { version: 1, directive: 'ok', render: { text: { tag: 'strong', attribute: 'missing' } } }, 'gutendocs.render.text.attribute', /is not declared in block\.json/],
+    ['non-string render.text.attribute', { version: 1, directive: 'ok', render: { text: { tag: 'strong', attribute: 'count' } } }, 'gutendocs.render.text.attribute', /must declare "type": "string"/],
+  ]) {
+    const { blocks } = createTempBlocks(t);
+    addRawBlock(blocks, 'sub', { ...base, gutendocs }, files);
+    assert.throws(
+      () => discoverBlocks({ blocks }),
+      (err) => {
+        assert.ok(err.file?.endsWith('block.json'), `${label}: ${err.file}`);
+        assert.equal(err.field, expectedField, label);
+        assert.match(err.message, /block\.json/, label);
+        assert.match(err.message, new RegExp(expectedField.replace(/\./g, '\\.')), label);
+        assert.match(err.message, detailRe, label);
+        assert.doesNotMatch(err.message, /gutendocs\.json/, label);
+        return true;
+      },
+      label,
+    );
+  }
+
+  // Duplicate directive slugs across inline-vs-inline, sidecar-vs-inline, inline-vs-sidecar, and inline-vs-builtin.
+  const makeBlockJson = (name, extra = {}) => ({
+    apiVersion: 3,
+    name,
+    title: name,
+    category: 'text',
+    ...extra,
+  });
+  for (const [label, setup, expectedFileSuffix, expectedField, ownerRe, forbiddenRe] of [
+    [
+      'inline vs inline directive collision',
+      (blocks) => {
+        addRawBlock(blocks, 'alpha', makeBlockJson('demo/alpha', { gutendocs: { version: 1, directive: 'shared' } }), files);
+        addRawBlock(blocks, 'beta', makeBlockJson('demo/beta', { gutendocs: { version: 1, directive: 'shared' } }), files);
+      },
+      join('beta', 'block.json'),
+      'gutendocs.directive',
+      /already registered by "demo\/alpha"/,
+      /gutendocs\.json/,
+    ],
+    [
+      'inline vs inline alias collision',
+      (blocks) => {
+        addRawBlock(blocks, 'alpha', makeBlockJson('demo/alpha', { gutendocs: { version: 1, directive: 'shared' } }), files);
+        addRawBlock(blocks, 'beta', makeBlockJson('demo/beta', { gutendocs: { version: 1, directive: 'other', aliases: ['shared'] } }), files);
+      },
+      join('beta', 'block.json'),
+      'gutendocs.aliases',
+      /already registered by "demo\/alpha"/,
+      /gutendocs\.json/,
+    ],
+    [
+      'sidecar vs inline collision (inline later)',
+      (blocks) => {
+        addRawBlock(blocks, 'alpha', makeBlockJson('demo/alpha'), { ...files, 'gutendocs.json': JSON.stringify({ version: 1, directive: 'shared' }) });
+        addRawBlock(blocks, 'beta', makeBlockJson('demo/beta', { gutendocs: { version: 1, directive: 'shared' } }), files);
+      },
+      join('beta', 'block.json'),
+      'gutendocs.directive',
+      /already registered by "demo\/alpha"/,
+      /gutendocs\.json/,
+    ],
+    [
+      'inline vs sidecar collision (sidecar later)',
+      (blocks) => {
+        addRawBlock(blocks, 'alpha', makeBlockJson('demo/alpha', { gutendocs: { version: 1, directive: 'shared' } }), files);
+        addRawBlock(blocks, 'beta', makeBlockJson('demo/beta'), { ...files, 'gutendocs.json': JSON.stringify({ version: 1, directive: 'shared' }) });
+      },
+      join('beta', 'gutendocs.json'),
+      'directive',
+      /already registered by "demo\/alpha"/,
+      /gutendocs\.directive/,
+    ],
+    [
+      'inline vs builtin collision',
+      (blocks) => {
+        addRawBlock(blocks, 'builtin-clash', makeBlockJson('demo/builtin-clash', { gutendocs: { version: 1, directive: 'note' } }), files);
+      },
+      join('builtin-clash', 'block.json'),
+      'gutendocs.directive',
+      /already registered by "gutendocs\/callout"/,
+      /gutendocs\.json/,
+    ],
+  ]) {
+    const { blocks } = createTempBlocks(t);
+    setup(blocks);
+    assert.throws(
+      () => discoverBlocks({ blocks }),
+      (err) => {
+        assert.ok(err.file?.endsWith(expectedFileSuffix), `${label}: expected file ending with ${expectedFileSuffix}, got ${err.file}`);
+        assert.equal(err.field, expectedField, label);
+        assert.match(err.message, ownerRe, label);
+        assert.doesNotMatch(err.message, forbiddenRe, label);
+        return true;
+      },
+      label,
+    );
+  }
+
+  // Standalone buildDirectives() with uncached synthetic inline entries.
+  {
+    const synthetic = new Map([
+      [
+        'demo/standalone',
+        {
+          name: 'demo/standalone',
+          directory: '/tmp/standalone',
+          metadata: { attributes: { tone: { type: 'string', enum: ['alpha', 'beta'] } } },
+          mapping: { version: 1, directive: 'alpha', aliases: ['beta'], aliasAttribute: 'tone' },
+          mappingSource: 'inline',
+          mappingFile: '/tmp/standalone/block.json',
+        },
+      ],
+    ]);
+    const directives = buildDirectives(synthetic);
+    assert.deepEqual(directives.get('alpha').defaults, { tone: 'alpha' });
+    assert.deepEqual(directives.get('beta').defaults, { tone: 'beta' });
+    assert.equal(directives.get('alpha').validate({ tone: 'alpha' }), true);
+    assert.equal(directives.get('alpha').validate({ tone: 'gamma' }), false);
+  }
+  {
+    const invalidSynthetic = new Map([
+      [
+        'demo/standalone-bad',
+        {
+          name: 'demo/standalone-bad',
+          directory: '/tmp/standalone',
+          metadata: { attributes: {} },
+          mapping: { version: 2, directive: 'alpha' },
+          mappingSource: 'inline',
+          mappingFile: '/tmp/standalone/block.json',
+        },
+      ],
+    ]);
+    assert.throws(
+      () => buildDirectives(invalidSynthetic),
+      (err) => {
+        assert.equal(err.file, '/tmp/standalone/block.json');
+        assert.equal(err.field, 'gutendocs.version');
+        assert.match(err.message, /block\.json/);
+        assert.match(err.message, /gutendocs\.version/);
+        assert.doesNotMatch(err.message, /gutendocs\.json/);
+        return true;
+      },
+    );
+  }
+});
+
+test('GD-35 PM Condition 4: migrated one-file block matches legacy two-file directive, render plan, HTML, and byte-preserved edits', (t) => {
+  const legacyEnv = createTempBlocks(t);
+  const inlineEnv = createTempBlocks(t);
+  const assets = {
+    'editor.js': DEFAULT_HINT_EDITOR,
+    'style.css': '.gd-install-option { border: 1px solid #ccc; }\n',
+    'view.js': 'document.documentElement.dataset.gdInstallOption = "1";\n',
+  };
+
+  addRawBlock(
+    legacyEnv.blocks,
+    'install-option',
+    {
+      $schema: 'https://schemas.wp.org/trunk/block.json',
+      apiVersion: 3,
+      name: 'gutendocs/install-option',
+      version: '1.0.0',
+      title: 'Install Option',
+      category: 'design',
+      icon: 'download',
+      attributes: {
+        slug: { type: 'string', enum: ['macos', 'linux', 'windows'] },
+        title: { type: 'string' },
+      },
+      supports: { html: false, customClassName: false },
+      editorScript: 'file:./editor.js',
+      style: 'file:./style.css',
+      viewScript: 'file:./view.js',
+    },
+    {
+      ...assets,
+      'gutendocs.json': JSON.stringify({
+        version: 1,
+        directive: 'install-option',
+        required: ['slug', 'title'],
+        render: {
+          tag: 'section',
+          className: 'gd-install-option',
+          text: { tag: 'h3', attribute: 'title' },
+          data: { os: 'slug' },
+        },
+      }),
+    },
+  );
+
+  addRawBlock(
+    inlineEnv.blocks,
+    'install-option',
+    {
+      apiVersion: 3,
+      name: 'gutendocs/install-option',
+      version: '1.0.0',
+      title: 'Install Option',
+      category: 'design',
+      icon: 'download',
+      attributes: {
+        slug: { type: 'string', enum: ['macos', 'linux', 'windows'] },
+        title: { type: 'string' },
+      },
+      supports: { html: false, customClassName: false },
+      gutendocs: {
+        version: 1,
+        directive: 'install-option',
+        required: ['slug', 'title'],
+        render: {
+          tag: 'section',
+          className: 'gd-install-option',
+          text: { tag: 'h3', attribute: 'title' },
+          data: { os: 'slug' },
+        },
+      },
+    },
+    assets,
+  );
+
+  const legacyReg = discoverBlocks({ blocks: legacyEnv.blocks });
+  const inlineReg = discoverBlocks({ blocks: inlineEnv.blocks });
+
+  const legacyBlock = legacyReg.blocks.get('gutendocs/install-option');
+  const inlineBlock = inlineReg.blocks.get('gutendocs/install-option');
+
+  assert.deepEqual(inlineBlock.metadata, legacyBlock.metadata);
+  assert.deepEqual(inlineBlock.renderPlan, legacyBlock.renderPlan);
+  assert.equal(inlineReg.directives.has('install-option'), true);
+  assert.equal(legacyReg.directives.has('install-option'), true);
+
+  const md = [
+    '---',
+    'title: Install',
+    '---',
+    '',
+    'Untouched **intro** with `code`.',
+    '',
+    ':::install-option {"slug":"macos","title":"macOS"}',
+    'Run the installer.',
+    ':::',
+    '',
+  ].join('\n');
+
+  const legacyDoc = parseDocument(Buffer.from(md), { path: 'docs/pages/install.md', ...legacyReg });
+  const inlineDoc = parseDocument(Buffer.from(md), { path: 'docs/pages/install.md', ...inlineReg });
+  assert.equal(inlineDoc.postContent, legacyDoc.postContent);
+
+  const legacyBuild = renderWithWarnings(legacyDoc, legacyReg, 'docs/pages/install.md');
+  const inlineBuild = renderWithWarnings(inlineDoc, inlineReg, 'docs/pages/install.md');
+  assert.deepEqual(inlineBuild.warnings, []);
+  assert.deepEqual(legacyBuild.warnings, []);
+  assert.equal(inlineBuild.html, legacyBuild.html);
+
+  const edited = serializeDocument(inlineDoc, {
+    postContent: inlineDoc.postContent.replace('Run the installer.', 'Run the updated installer.'),
+  }).toString();
+  assert.equal(edited, md.replace('Run the installer.', 'Run the updated installer.'));
+});

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,7 @@ import { BuildError, runBuild } from '../../src/build/index.js';
 import { findElements, getAttr, hasAttr } from '../../src/build/html-utils.js';
 import { loadConfig } from '../../src/config/index.js';
 import { parseDocument, serializeDocument } from '../../src/content/index.js';
+import { startPlaygroundSession } from '../../src/playground/index.js';
 
 function createBufferStream() {
   let out = '';
@@ -339,6 +340,235 @@ test(
       assert.equal(readFileSync(path.join(distDir, 'index.html'), 'utf8'), priorHomeHtml);
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'live build produces equivalent output for migrated sidecar vs inline blocks and excludes explicit [] opt-outs',
+  { timeout: 180_000 },
+  async () => {
+    const legacyDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd35-equiv-legacy-'));
+    const inlineDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd35-equiv-inline-'));
+    const optoutDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd35-optout-'));
+    try {
+      const sharedEditorJs = `wp.blocks.registerBlockType('my-docs/clue', {
+  edit: (props) => wp.element.createElement('aside', wp.blockEditor.useBlockProps({ className: 'my-clue' }), wp.element.createElement('strong', null, props.attributes.title || ''), wp.element.createElement(wp.blockEditor.InnerBlocks)),
+  save: () => wp.element.createElement(wp.blockEditor.InnerBlocks.Content)
+});\n`;
+      const sharedStyleCss = '.my-clue { border-left: 3px solid #2b6cb0; padding: 0.75rem 1rem; }\n';
+      const sharedViewJs = 'document.documentElement.dataset.gdClueViewLoaded = "1";\n';
+      const pageMd = [
+        '---',
+        'title: Equivalence Home',
+        '---',
+        '',
+        ':::clue[Secret Hint]',
+        'This is inside the custom clue directive.',
+        ':::',
+        '',
+      ].join('\n');
+
+      // Legacy two-file project
+      writeProjectConfig(legacyDir, 'Equivalence Docs');
+      writeClueBlock(legacyDir, {
+        version: 1,
+        directive: 'clue',
+        render: { tag: 'aside', className: 'my-clue', text: { tag: 'strong', attribute: 'title' } },
+      });
+      mkdirSync(path.join(legacyDir, 'docs', 'pages'), { recursive: true });
+      writeFileSync(path.join(legacyDir, 'docs', 'pages', 'index.md'), pageMd);
+
+      // Migrated one-file project (zero $schema, zero asset fields, zero gutendocs.json)
+      writeProjectConfig(inlineDir, 'Equivalence Docs');
+      const inlineBlockDir = path.join(inlineDir, 'blocks', 'clue');
+      mkdirSync(inlineBlockDir, { recursive: true });
+      writeFileSync(
+        path.join(inlineBlockDir, 'block.json'),
+        JSON.stringify(
+          {
+            apiVersion: 3,
+            name: 'my-docs/clue',
+            title: 'Clue',
+            category: 'design',
+            attributes: { title: { type: 'string', default: '' } },
+            gutendocs: {
+              version: 1,
+              directive: 'clue',
+              render: { tag: 'aside', className: 'my-clue', text: { tag: 'strong', attribute: 'title' } },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      writeFileSync(path.join(inlineBlockDir, 'editor.js'), sharedEditorJs);
+      writeFileSync(path.join(inlineBlockDir, 'style.css'), sharedStyleCss);
+      writeFileSync(path.join(inlineBlockDir, 'view.js'), sharedViewJs);
+      mkdirSync(path.join(inlineDir, 'docs', 'pages'), { recursive: true });
+      writeFileSync(path.join(inlineDir, 'docs', 'pages', 'index.md'), pageMd);
+
+      const legacyCfg = loadConfig(legacyDir);
+      const inlineCfg = loadConfig(inlineDir);
+      const legacySummary = await runBuild({ config: legacyCfg, stdout: createBufferStream(), stderr: createBufferStream() });
+      const inlineSummary = await runBuild({ config: inlineCfg, stdout: createBufferStream(), stderr: createBufferStream() });
+      assert.deepEqual(legacySummary.warnings, []);
+      assert.deepEqual(inlineSummary.warnings, []);
+
+      const legacyHtml = readFileSync(path.join(legacyCfg.paths.output, 'index.html'), 'utf8');
+      const inlineHtml = readFileSync(path.join(inlineCfg.paths.output, 'index.html'), 'utf8');
+      const legacyArticle = findElements(parse5.parse(legacyHtml), (n) => n.tagName === 'article')[0];
+      const inlineArticle = findElements(parse5.parse(inlineHtml), (n) => n.tagName === 'article')[0];
+      assert.equal(parse5.serialize(inlineArticle), parse5.serialize(legacyArticle));
+      assertClueStyleAndViewLoaded(inlineCfg.paths.output, 'index.html', parse5.parse(inlineHtml));
+
+      // Explicit style: [] and viewScript: [] opt-outs exclude sentinel files from built output.
+      writeProjectConfig(optoutDir, 'Optout Docs');
+      const optBlockDir = path.join(optoutDir, 'blocks', 'clue');
+      mkdirSync(optBlockDir, { recursive: true });
+      writeFileSync(
+        path.join(optBlockDir, 'block.json'),
+        JSON.stringify({
+          apiVersion: 3,
+          name: 'my-docs/clue',
+          title: 'Clue',
+          category: 'design',
+          attributes: { title: { type: 'string', default: '' } },
+          style: [],
+          viewScript: [],
+          gutendocs: { version: 1, directive: 'clue', render: { tag: 'aside', className: 'my-clue' } },
+        }),
+      );
+      writeFileSync(path.join(optBlockDir, 'editor.js'), sharedEditorJs);
+      writeFileSync(path.join(optBlockDir, 'style.css'), '.gd-optout-style-sentinel { color: red; }\n');
+      writeFileSync(path.join(optBlockDir, 'view.js'), 'window.__GD_OPTOUT_VIEW_SENTINEL__ = true;\n');
+      mkdirSync(path.join(optoutDir, 'docs', 'pages'), { recursive: true });
+      writeFileSync(path.join(optoutDir, 'docs', 'pages', 'index.md'), pageMd);
+
+      const optCfg = loadConfig(optoutDir);
+      const optSummary = await runBuild({ config: optCfg, stdout: createBufferStream(), stderr: createBufferStream() });
+      assert.deepEqual(optSummary.warnings, []);
+      const optHtml = readFileSync(path.join(optCfg.paths.output, 'index.html'), 'utf8');
+      assert.doesNotMatch(optHtml, /gd-optout-style-sentinel/);
+      assert.doesNotMatch(optHtml, /__GD_OPTOUT_VIEW_SENTINEL__/);
+      const optAssetsDir = path.join(optCfg.paths.output, 'assets');
+      if (existsSync(optAssetsDir)) {
+        for (const name of readdirSync(optAssetsDir)) {
+          const full = path.join(optAssetsDir, name);
+          if (!statSync(full).isFile()) continue;
+          const body = readFileSync(full, 'utf8');
+          assert.doesNotMatch(body, /gd-optout-style-sentinel/, `${name} leaked opted-out style.css`);
+          assert.doesNotMatch(body, /__GD_OPTOUT_VIEW_SENTINEL__/, `${name} leaked opted-out view.js`);
+        }
+      }
+    } finally {
+      rmSync(legacyDir, { recursive: true, force: true });
+      rmSync(inlineDir, { recursive: true, force: true });
+      rmSync(optoutDir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'live build registers and builds a one-file mapped block identically across cold-capture and warm baseline staging paths',
+  {
+    skip: /^(1|true|yes)$/i.test(String(process.env.GUTENDOCS_DISABLE_WP_BASELINE ?? '').trim())
+      ? 'GUTENDOCS_DISABLE_WP_BASELINE is enabled'
+      : false,
+    timeout: 240_000,
+  },
+  async () => {
+    const projectDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd35-baseline-proj-'));
+    const baselineCacheDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd35-baseline-cache-'));
+    try {
+      const sharedEditorJs = `wp.blocks.registerBlockType('my-docs/clue', {
+  edit: (props) => wp.element.createElement('aside', wp.blockEditor.useBlockProps({ className: 'my-clue' }), wp.element.createElement('strong', null, props.attributes.title || ''), wp.element.createElement(wp.blockEditor.InnerBlocks)),
+  save: () => wp.element.createElement(wp.blockEditor.InnerBlocks.Content)
+});\n`;
+      const sharedStyleCss = '.my-clue { border-left: 3px solid #2b6cb0; padding: 0.75rem 1rem; }\n';
+      const sharedViewJs = 'document.documentElement.dataset.gdClueViewLoaded = "1";\n';
+      const pageMd = [
+        '---',
+        'title: Baseline Parity',
+        '---',
+        '',
+        ':::clue[Baseline Parity]',
+        'Verified across cold-capture and warm baseline staging.',
+        ':::',
+        '',
+      ].join('\n');
+
+      writeProjectConfig(projectDir, 'Baseline Parity Docs');
+      const blockDir = path.join(projectDir, 'blocks', 'clue');
+      mkdirSync(blockDir, { recursive: true });
+      writeFileSync(
+        path.join(blockDir, 'block.json'),
+        JSON.stringify(
+          {
+            apiVersion: 3,
+            name: 'my-docs/clue',
+            title: 'Clue',
+            category: 'design',
+            attributes: { title: { type: 'string', default: '' } },
+            gutendocs: {
+              version: 1,
+              directive: 'clue',
+              render: { tag: 'aside', className: 'my-clue', text: { tag: 'strong', attribute: 'title' } },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      writeFileSync(path.join(blockDir, 'editor.js'), sharedEditorJs);
+      writeFileSync(path.join(blockDir, 'style.css'), sharedStyleCss);
+      writeFileSync(path.join(blockDir, 'view.js'), sharedViewJs);
+      mkdirSync(path.join(projectDir, 'docs', 'pages'), { recursive: true });
+      writeFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), pageMd);
+
+      const observedBaselineModes = [];
+      const startSession = async (opts) => {
+        const session = await startPlaygroundSession({
+          ...opts,
+          baselineCacheDir,
+          disableBaseline: false,
+        });
+        observedBaselineModes.push(session.baselineMode);
+        return session;
+      };
+
+      const config = loadConfig(projectDir);
+      const summary1 = await runBuild({
+        config,
+        startSession,
+        stdout: createBufferStream(),
+        stderr: createBufferStream(),
+      });
+      assert.deepEqual(summary1.warnings, []);
+      const coldHtml = readFileSync(path.join(config.paths.output, 'index.html'), 'utf8');
+      const coldAst = parse5.parse(coldHtml);
+      const coldArticle = parse5.serialize(findElements(coldAst, (n) => n.tagName === 'article')[0]);
+      assert.match(coldArticle, /<aside class="wp-block-my-docs-clue my-clue">/);
+      assertClueStyleAndViewLoaded(config.paths.output, 'index.html', coldAst);
+
+      const summary2 = await runBuild({
+        config,
+        startSession,
+        stdout: createBufferStream(),
+        stderr: createBufferStream(),
+      });
+      assert.deepEqual(summary2.warnings, []);
+      const warmHtml = readFileSync(path.join(config.paths.output, 'index.html'), 'utf8');
+      const warmAst = parse5.parse(warmHtml);
+      const warmArticle = parse5.serialize(findElements(warmAst, (n) => n.tagName === 'article')[0]);
+      assertClueStyleAndViewLoaded(config.paths.output, 'index.html', warmAst);
+
+      assert.deepEqual(observedBaselineModes, ['cold-capture', 'warm']);
+      assert.equal(warmArticle, coldArticle);
+      assert.equal(warmHtml, coldHtml);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+      rmSync(baselineCacheDir, { recursive: true, force: true });
     }
   },
 );

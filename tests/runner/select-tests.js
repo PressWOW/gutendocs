@@ -5,6 +5,7 @@ import path from 'node:path';
 export const TIER2_LPT_ORDER = Object.freeze([
   'tests/playground/gd29-refresh-browser.test.js',
   'tests/playground/editor-browser.test.js',
+  'tests/blocks/custom-block-browser.e2e.test.js',
   'tests/playground/wp-baseline.e2e.test.js',
   'tests/build/e2e.test.js',
   'tests/playground/live-integration.test.js',
@@ -109,6 +110,7 @@ const PLAYGROUND_BOOTSTRAP_FULL_FILES = new Set([
 const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/gd29-refresh-browser.test.js': 'editor-browser',
   'tests/playground/editor-browser.test.js': 'editor-browser',
+  'tests/blocks/custom-block-browser.e2e.test.js': 'editor-browser',
   'tests/playground/wp-baseline.e2e.test.js': 'playground-runtime',
   'tests/playground/live-integration.test.js': 'playground-runtime',
   'tests/playground/gd14-live-e2e.test.js': 'playground-runtime',
@@ -1203,6 +1205,7 @@ function matchManifestRule(file) {
           'tests/cli/check.test.js',
           'tests/wp-bridge/bridge.test.js',
           'tests/blocks/local-e2e.test.js',
+          'tests/blocks/custom-block-browser.e2e.test.js',
           'tests/build/e2e.test.js',
           'tests/playground/editor-browser.test.js',
           'tests/public-docs/docs-build.e2e.test.js',

@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
-import { discoverBlocks } from '../../src/blocks/index.js';
+import { discoverBlocks, stageLightweightBlocks } from '../../src/blocks/index.js';
 import { loadConfig, validateConfig } from '../../src/config/index.js';
 import { runCli } from '../../src/cli/index.js';
 import { parseDocument, serializeDocument, validateTree } from '../../src/content/index.js';
@@ -54,6 +54,41 @@ function extractFences(markdown) {
   }
   assert.equal(open, null, 'SKILL.md must not contain an unclosed fenced block');
   return fences;
+}
+
+function extractSection(markdown, heading) {
+  const headingMatch = /^(#{1,6})\s+(.+)$/.exec(heading.trim());
+  assert.ok(headingMatch, `invalid heading selector: ${heading}`);
+  const targetLevel = headingMatch[1].length;
+  const lines = markdown.split('\n');
+  let openFence = null;
+  let start = -1;
+  let end = lines.length;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!openFence) {
+      const fenceMatch = /^(`{3,}|~{3,})/.exec(line);
+      if (fenceMatch) {
+        openFence = fenceMatch[1];
+        continue;
+      }
+      if (start === -1) {
+        if (line.trim() === heading.trim()) start = i;
+      } else {
+        const nextHeading = /^(#{1,6})\s+/.exec(line);
+        if (nextHeading && nextHeading[1].length <= targetLevel) {
+          end = i;
+          break;
+        }
+      }
+    } else if (line.startsWith(openFence) && /^(`{3,}|~{3,})\s*$/.test(line)) {
+      openFence = null;
+    }
+  }
+
+  assert.notEqual(start, -1, `SKILL.md must contain section "${heading}"`);
+  return lines.slice(start, end).join('\n');
 }
 
 const fences = extractFences(skill);
@@ -297,7 +332,8 @@ test('skill grounds product claims, keeps missing-fact drafts unlinked, and dist
 });
 
 test('every config example in the skill validates with loadConfig/validateConfig', () => {
-  const jsonBlocks = fences.filter((fence) => fence.info === 'json');
+  const configSection = extractSection(skill, '## Configuration: gutendocs.json');
+  const jsonBlocks = extractFences(configSection).filter((fence) => fence.info === 'json');
   assert.ok(jsonBlocks.length >= 2, 'skill must show a minimal and a full gutendocs.json example');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-skill-config-'));
   try {
@@ -319,6 +355,106 @@ test('every config example in the skill validates with loadConfig/validateConfig
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('custom block examples in the skill discover, auto-discover assets, override/opt-out, and stage cleanly', () => {
+  assert.doesNotMatch(skill, /\bGD-\d+\b/, 'SKILL.md must not contain internal ticket IDs');
+  assert.doesNotMatch(skill, /—/, 'SKILL.md must not contain em dashes');
+
+  const section = extractSection(skill, '### Custom blocks: blocks/<slug>/');
+  const sectionFences = extractFences(section);
+  const jsonBlocks = sectionFences.filter((fence) => fence.info === 'json');
+  const jsBlocks = sectionFences.filter((fence) => fence.info === 'js');
+  assert.ok(jsonBlocks.length >= 2, 'custom blocks section must include minimal and override/opt-out JSON examples');
+  assert.ok(jsBlocks.length >= 1, 'custom blocks section must include a copyable editor.js example');
+
+  const minimalManifest = JSON.parse(jsonBlocks[0].body);
+  assert.equal(Object.hasOwn(minimalManifest, '$schema'), false, 'minimal block.json must not require $schema');
+  assert.equal(Object.hasOwn(minimalManifest, 'editorScript'), false, 'minimal block.json must omit editorScript');
+  assert.equal(Object.hasOwn(minimalManifest, 'style'), false, 'minimal block.json must omit style');
+  assert.equal(Object.hasOwn(minimalManifest, 'viewScript'), false, 'minimal block.json must omit viewScript');
+  assert.equal(minimalManifest.gutendocs?.version, 1);
+  assert.equal(minimalManifest.gutendocs?.directive, 'hint');
+
+  const overrideManifest = JSON.parse(jsonBlocks[1].body);
+  assert.equal(overrideManifest.editorScript, 'file:./js/edit.js');
+  assert.deepEqual(overrideManifest.style, ['file:./css/base.css', 'file:./css/hint.css']);
+  assert.deepEqual(overrideManifest.viewScript, []);
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-skill-blocks-'));
+  try {
+    // 1. Minimal one-file block with only block.json + editor.js auto-discovers editorScript and stages cleanly.
+    const minimalBlocksRoot = path.join(dir, 'minimal-blocks');
+    const hintDir = path.join(minimalBlocksRoot, 'hint');
+    mkdirSync(hintDir, { recursive: true });
+    writeFileSync(path.join(hintDir, 'block.json'), jsonBlocks[0].body, 'utf8');
+    writeFileSync(path.join(hintDir, 'editor.js'), jsBlocks[0].body, 'utf8');
+
+    const minimalRegistry = discoverBlocks({ blocks: minimalBlocksRoot });
+    const minimalPlugin = minimalRegistry.blocks.get('demo/hint');
+    assert.ok(minimalPlugin, 'minimal block example must be discovered');
+    assert.equal(minimalPlugin.mappingSource, 'inline');
+    assert.equal(minimalPlugin.metadata.editorScript, 'file:./editor.js');
+    assert.equal(Object.hasOwn(minimalPlugin.metadata, 'style'), false);
+    assert.equal(Object.hasOwn(minimalPlugin.metadata, 'viewScript'), false);
+    assert.equal(Object.hasOwn(minimalPlugin.metadata, 'gutendocs'), false);
+    assert.equal(Object.hasOwn(minimalPlugin.metadata, '$schema'), false);
+    assert.ok(minimalRegistry.directives.has('hint'));
+
+    const stagedMinimalDir = path.join(dir, 'staged-minimal');
+    const [stagedMinimal] = stageLightweightBlocks(
+      [{ slug: 'hint', name: minimalPlugin.name, dirPath: hintDir, metadata: minimalPlugin.metadata }],
+      stagedMinimalDir,
+    );
+    const stagedMinimalJson = JSON.parse(readFileSync(stagedMinimal.manifestPath, 'utf8'));
+    assert.equal(stagedMinimalJson.editorScript, 'file:./editor.js');
+    assert.equal(Object.hasOwn(stagedMinimalJson, 'gutendocs'), false);
+    assert.equal(readFileSync(path.join(hintDir, 'block.json'), 'utf8'), jsonBlocks[0].body);
+
+    // 2. Adding style.css and view.js alongside block.json and editor.js auto-discovers both without editing block.json.
+    writeFileSync(path.join(hintDir, 'style.css'), '.wp-block-demo-hint { padding: 1rem; }\n', 'utf8');
+    writeFileSync(path.join(hintDir, 'view.js'), 'document.querySelectorAll(".wp-block-demo-hint");\n', 'utf8');
+    const autoAssetRegistry = discoverBlocks({ blocks: minimalBlocksRoot });
+    const autoAssetPlugin = autoAssetRegistry.blocks.get('demo/hint');
+    assert.equal(autoAssetPlugin.metadata.style, 'file:./style.css');
+    assert.equal(autoAssetPlugin.metadata.viewScript, 'file:./view.js');
+
+    // 3. Explicit overrides and [] opt-out work even when view.js exists in the block root.
+    const overrideBlocksRoot = path.join(dir, 'override-blocks');
+    const overrideDir = path.join(overrideBlocksRoot, 'hint');
+    mkdirSync(path.join(overrideDir, 'js'), { recursive: true });
+    mkdirSync(path.join(overrideDir, 'css'), { recursive: true });
+    writeFileSync(path.join(overrideDir, 'block.json'), jsonBlocks[1].body, 'utf8');
+    writeFileSync(path.join(overrideDir, 'js', 'edit.js'), jsBlocks[0].body, 'utf8');
+    writeFileSync(path.join(overrideDir, 'css', 'base.css'), '.wp-block-demo-hint { display: block; }\n', 'utf8');
+    writeFileSync(path.join(overrideDir, 'css', 'hint.css'), '.wp-block-demo-hint { border: 1px solid; }\n', 'utf8');
+    writeFileSync(path.join(overrideDir, 'view.js'), 'console.log("opted out");\n', 'utf8');
+
+    const overrideRegistry = discoverBlocks({ blocks: overrideBlocksRoot });
+    const overridePlugin = overrideRegistry.blocks.get('demo/hint');
+    assert.ok(overridePlugin, 'override/opt-out block example must be discovered');
+    assert.equal(overridePlugin.files.editorScript, path.join(overrideDir, 'js', 'edit.js'));
+    assert.deepEqual(overridePlugin.files.style, [
+      path.join(overrideDir, 'css', 'base.css'),
+      path.join(overrideDir, 'css', 'hint.css'),
+    ]);
+    assert.equal(overridePlugin.files.viewScript, undefined);
+    assert.deepEqual(overridePlugin.metadata.viewScript, []);
+    assert.equal(overridePlugin.renderPlan?.tag, 'aside');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Verify required custom-block conventions and guardrails are documented.
+  assert.match(section, /style\.css[\s\S]*?view\.js/);
+  assert.match(section, /"editorScript":\s*\[\]`?\s+is rejected/);
+  assert.match(section, /formerly undeclared `style\.css` and `view\.js`[\s\S]*?`\[\]`/i);
+  assert.match(section, /both inline `"gutendocs"`[\s\S]*?sibling `gutendocs\.json`/i);
+  assert.match(section, /never overload WordPress root `"render"`[\s\S]*?`"version"`/i);
+  assert.match(section, /project-level `gutendocs\.json`[\s\S]*?untouched/i);
+  assert.match(section, /existing two-file blocks[\s\S]*?markup-only blocks[\s\S]*?unchanged/i);
+  assert.match(section, /src\/blocks\/block\.schema\.json/);
+  assert.match(section, /strips `"gutendocs"` and `"\$schema"`[\s\S]*?leaves source files untouched/i);
 });
 
 test('every Markdown and directive example in the skill parses and round-trips', () => {

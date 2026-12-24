@@ -67,6 +67,41 @@ function extractFences(markdown) {
   return fences;
 }
 
+function extractSection(markdown, heading) {
+  const headingMatch = /^(#{1,6})\s+(.+)$/.exec(heading.trim());
+  assert.ok(headingMatch, `invalid heading selector: ${heading}`);
+  const targetLevel = headingMatch[1].length;
+  const lines = markdown.split('\n');
+  let openFence = null;
+  let start = -1;
+  let end = lines.length;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!openFence) {
+      const fenceMatch = /^(`{3,}|~{3,})/.exec(line);
+      if (fenceMatch) {
+        openFence = fenceMatch[1];
+        continue;
+      }
+      if (start === -1) {
+        if (line.trim() === heading.trim()) start = i;
+      } else {
+        const nextHeading = /^(#{1,6})\s+/.exec(line);
+        if (nextHeading && nextHeading[1].length <= targetLevel) {
+          end = i;
+          break;
+        }
+      }
+    } else if (line.startsWith(openFence) && /^(`{3,}|~{3,})\s*$/.test(line)) {
+      openFence = null;
+    }
+  }
+
+  assert.notEqual(start, -1, `SKILL.md must contain section "${heading}"`);
+  return lines.slice(start, end).join('\n');
+}
+
 const fences = extractFences(skill);
 
 test(
@@ -77,13 +112,19 @@ test(
     const dir = path.join(workDir, 'project');
     mkdirSync(dir, { recursive: true });
     try {
-      const jsonBlocks = fences.filter((fence) => fence.info === 'json');
+      const configJsonBlocks = extractFences(extractSection(skill, '## Configuration: gutendocs.json')).filter(
+        (fence) => fence.info === 'json',
+      );
+      assert.ok(
+        configJsonBlocks.length >= 2,
+        'SKILL.md Configuration section must include minimal and full gutendocs.json examples',
+      );
       const markdownBlocks = fences.filter((fence) => fence.info === 'markdown');
       const fullDocs = markdownBlocks.filter((fence) => fence.body.startsWith('---\n'));
       const fragments = markdownBlocks.filter((fence) => !fence.body.startsWith('---\n'));
 
       // Use the minimal gutendocs.json example directly from SKILL.md.
-      writeFileSync(path.join(dir, 'gutendocs.json'), jsonBlocks[0].body, 'utf8');
+      writeFileSync(path.join(dir, 'gutendocs.json'), configJsonBlocks[0].body, 'utf8');
       mkdirSync(path.join(dir, 'docs', 'pages', 'guide'), { recursive: true });
       mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
 
@@ -238,9 +279,10 @@ test(
       );
 
       // Verify gutendocs deploy --dry-run --skip-build works with the skill's folder deploy target.
-      const fullConfigExample = JSON.parse(jsonBlocks.at(-1).body);
+      const fullConfigExample = JSON.parse(configJsonBlocks.at(-1).body);
+      assert.ok(fullConfigExample.deploy, 'full gutendocs.json example must define deploy');
       const minimalWithDeploy = {
-        ...JSON.parse(jsonBlocks[0].body),
+        ...JSON.parse(configJsonBlocks[0].body),
         deploy: fullConfigExample.deploy,
       };
       writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify(minimalWithDeploy, null, 2), 'utf8');

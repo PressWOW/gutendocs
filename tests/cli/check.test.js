@@ -1490,3 +1490,213 @@ test('real merged GD-15 content graph integration catches links, drafts, anchors
     assert.deepEqual(snapshotTree(dir), before);
   });
 });
+
+test('GD-35 inline block.json diagnostics, conflicts, warning parity, and project paths with spaces', async () => {
+  const inlineBlockFiles = (blockJson, extra = {}) => ({
+    'blocks/clue/block.json': typeof blockJson === 'string' ? blockJson : JSON.stringify(blockJson, null, 2),
+    'blocks/clue/editor.js': '// never executed\nthrow new Error("editor.js executed");\n',
+    ...extra,
+  });
+  const baseBlock = {
+    apiVersion: 3,
+    name: 'my-docs/clue',
+    title: 'Clue',
+    category: 'text',
+    attributes: {
+      title: { type: 'string' },
+      tone: { type: 'string', enum: ['info', 'warn'], default: 'info' },
+    },
+  };
+
+  // 1. Inline mapping errors report blocks/clue/block.json and gutendocs.* field names
+  const badInlineCases = [
+    [
+      'bad gutendocs.render.tag',
+      { ...baseBlock, gutendocs: { version: 1, directive: 'clue', render: { tag: 'script' } } },
+      /gutendocs\.render\.tag/,
+    ],
+    [
+      'reserved gutendocs.render.data prefix',
+      { ...baseBlock, gutendocs: { version: 1, directive: 'clue', render: { data: { 'gd-tone': 'tone' } } } },
+      /gutendocs\.render\.data\.gd-tone/,
+    ],
+    [
+      'unknown inline gutendocs key',
+      { ...baseBlock, gutendocs: { version: 1, directive: 'clue', bogus: true } },
+      /gutendocs\.bogus/,
+    ],
+    [
+      'flattened root directive',
+      { ...baseBlock, directive: 'clue' },
+      /directive.*gutendocs/i,
+    ],
+  ];
+
+  for (const [label, manifest, detailRe] of badInlineCases) {
+    await withTempDir(async (dir) => {
+      writeProjectFiles(dir, {
+        'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Inline Err' }),
+        ...inlineBlockFiles(manifest),
+        'docs/pages/index.md': '---\ntitle: Home\n---\n\nHello.\n',
+      });
+      const out = createBufferStream();
+      const err = createBufferStream();
+      const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
+      assert.equal(code, 1, label);
+      assert.match(
+        err.toString(),
+        /^blocks\/clue\/block\.json:1:1: error \[block-registry-invalid\] target="my-docs\/clue"/,
+        `${label}: ${err.toString()}`,
+      );
+      assert.doesNotMatch(err.toString(), new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), label);
+      assert.match(err.toString(), detailRe, `${label}: ${err.toString()}`);
+    });
+  }
+
+  // 2. Inline + sidecar conflict reports both files with zero leaked absolute temp roots
+  await withTempDir(async (dir) => {
+    writeProjectFiles(dir, {
+      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Conflict' }),
+      ...inlineBlockFiles(
+        { ...baseBlock, gutendocs: { version: 1, directive: 'clue' } },
+        { 'blocks/clue/gutendocs.json': '{ invalid sidecar json' },
+      ),
+      'docs/pages/index.md': '---\ntitle: Home\n---\n\nHello.\n',
+    });
+    const out = createBufferStream();
+    const err = createBufferStream();
+    const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
+    assert.equal(code, 1);
+    const errText = err.toString();
+    assert.match(errText, /^blocks\/clue\/block\.json:1:1: error \[block-registry-invalid\] target="my-docs\/clue"/);
+    assert.match(errText, /blocks\/clue\/gutendocs\.json/);
+    assert.match(errText, /gutendocs/);
+    assert.doesNotMatch(errText, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  });
+
+  // 3. Inline default-render and saved-wrapper warnings cite block.json and gutendocs.render
+  //    across both shared-graph and fallback paths, with identical output.
+  {
+    const createFallbackGraphApi = () => {
+      let probeCount = 0;
+      const api = {};
+      Object.defineProperties(api, {
+        buildContentGraph: {
+          enumerable: true,
+          get() {
+            probeCount += 1;
+            return undefined;
+          },
+        },
+        validateContentGraph: {
+          enumerable: true,
+          get() {
+            probeCount += 1;
+            return undefined;
+          },
+        },
+      });
+      return { api, getProbeCount: () => probeCount };
+    };
+
+    const warningsOutputs = new Map();
+    for (const modeLabel of ['shared graph', 'fallback']) {
+      await withTempDir(async (dir) => {
+        writeProjectFiles(dir, {
+          'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Warnings Parity' }),
+          ...inlineBlockFiles({
+            ...baseBlock,
+            gutendocs: { version: 1, directive: 'clue', required: ['title'] },
+          }),
+          'docs/pages/a.md': '---\ntitle: A\n---\n\n:::clue[First]\nBody.\n:::\n',
+          'docs/pages/b.md':
+            '---\ntitle: B\n---\n\n<!-- wp:my-docs/clue {"title":"Saved"} -->\n<aside class="raw">Saved</aside>\n<!-- /wp:my-docs/clue -->\n',
+        });
+        const probe = modeLabel === 'fallback' ? createFallbackGraphApi() : null;
+        const checkDeps = probe ? { graphApi: probe.api } : {};
+        const out = createBufferStream();
+        const err = createBufferStream();
+        const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err, checkDeps });
+        assert.equal(code, 0, `${modeLabel}: ${err.toString()}`);
+        if (probe) {
+          assert.ok(probe.getProbeCount() >= 2, `expected fallback graphApi probe >= 2, got ${probe.getProbeCount()}`);
+        }
+        const projectResult = await checkProject(loadConfig(dir), modeLabel === 'fallback' ? { graphApi: {} } : {});
+        assert.equal(projectResult.usedSharedGraph, modeLabel === 'shared graph', modeLabel);
+        const errText = err.toString();
+        assert.match(errText, /warning \[block-default-render\].*block\.json.*gutendocs\.render/);
+        assert.match(errText, /warning \[block-saved-wrapper\].*block\.json.*gutendocs\.render/);
+        assert.doesNotMatch(errText, /gutendocs\.json/);
+        warningsOutputs.set(modeLabel, { stdout: out.toString(), stderr: errText });
+      });
+    }
+    assert.deepEqual(warningsOutputs.get('fallback'), warningsOutputs.get('shared graph'));
+
+    // 3b. Inline block-attrs-invalid parity across shared-graph and fallback paths
+    const attrOutputs = new Map();
+    for (const modeLabel of ['shared graph', 'fallback']) {
+      await withTempDir(async (dir) => {
+        writeProjectFiles(dir, {
+          'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Attrs Parity' }),
+          ...inlineBlockFiles({
+            ...baseBlock,
+            gutendocs: { version: 1, directive: 'clue', required: ['title'], render: {} },
+          }),
+          'docs/pages/c.md':
+            '---\ntitle: C\n---\n\n<!-- wp:my-docs/clue {"title":"Ok","bogus":1} -->\nBody.\n<!-- /wp:my-docs/clue -->\n',
+          'docs/pages/d.md':
+            '---\ntitle: D\n---\n\n<!-- wp:my-docs/clue -->\nBody.\n<!-- /wp:my-docs/clue -->\n',
+        });
+        const probe = modeLabel === 'fallback' ? createFallbackGraphApi() : null;
+        const checkDeps = probe ? { graphApi: probe.api } : {};
+        const out = createBufferStream();
+        const err = createBufferStream();
+        const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err, checkDeps });
+        assert.equal(code, 1, `${modeLabel}: ${err.toString()}`);
+        if (probe) {
+          assert.ok(probe.getProbeCount() >= 2, `expected fallback graphApi probe >= 2, got ${probe.getProbeCount()}`);
+        }
+        const projectResult = await checkProject(loadConfig(dir), modeLabel === 'fallback' ? { graphApi: {} } : {});
+        assert.equal(projectResult.usedSharedGraph, modeLabel === 'shared graph', modeLabel);
+        const attrErrors = projectResult.errors.filter((d) => d.code === 'block-attrs-invalid');
+        assert.equal(attrErrors.length, 2, `${modeLabel}: ${JSON.stringify(projectResult.errors)}`);
+        const cErr = attrErrors.find((d) => d.file === 'docs/pages/c.md');
+        const dErr = attrErrors.find((d) => d.file === 'docs/pages/d.md');
+        assert.equal(cErr?.key, 'bogus', modeLabel);
+        assert.equal(cErr?.target, 'my-docs/clue', modeLabel);
+        assert.match(cErr?.fix ?? '', /blocks\/clue\/block\.json/, modeLabel);
+        assert.equal(dErr?.key, 'title', modeLabel);
+        assert.equal(dErr?.target, 'my-docs/clue', modeLabel);
+        assert.match(dErr?.fix ?? '', /blocks\/clue\/block\.json/, modeLabel);
+        const errText = err.toString();
+        assert.match(errText, /^docs\/pages\/c\.md:\d+:1: error \[block-attrs-invalid\] target="my-docs\/clue".*bogus.*blocks\/clue\/block\.json/m);
+        assert.match(errText, /^docs\/pages\/d\.md:\d+:1: error \[block-attrs-invalid\] target="my-docs\/clue".*title.*blocks\/clue\/block\.json/m);
+        assert.doesNotMatch(errText, /gutendocs\.json/);
+        assert.doesNotMatch(errText, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+        attrOutputs.set(modeLabel, { stdout: out.toString(), stderr: errText });
+      });
+    }
+    assert.deepEqual(attrOutputs.get('fallback'), attrOutputs.get('shared graph'));
+  }
+
+  // 4. Project directory containing spaces keeps exact clickable relative block path
+  const spacedParent = mkdtempSync(path.join(os.tmpdir(), 'gd35 spaces project '));
+  try {
+    writeProjectFiles(spacedParent, {
+      'gutendocs.json': JSON.stringify({ version: 1, title: 'Spaced Project' }),
+      ...inlineBlockFiles({
+        ...baseBlock,
+        gutendocs: { version: 1, directive: 'clue', render: { tag: 'script' } },
+      }),
+      'docs/pages/index.md': '---\ntitle: Home\n---\n\nHello.\n',
+    });
+    const out = createBufferStream();
+    const err = createBufferStream();
+    const code = await runCli(['check'], { cwd: spacedParent, stdout: out, stderr: err });
+    assert.equal(code, 1);
+    assert.match(err.toString(), /^blocks\/clue\/block\.json:1:1: error \[block-registry-invalid\] target="my-docs\/clue"/);
+    assert.doesNotMatch(err.toString(), new RegExp(spacedParent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  } finally {
+    rmSync(spacedParent, { recursive: true, force: true });
+  }
+});

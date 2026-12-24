@@ -1,7 +1,8 @@
 import { isUtf8 } from 'node:buffer';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { discoverBlocks } from '../blocks/index.js';
+import { discoverBlocks, parseBlockRegistryError } from '../blocks/index.js';
+import { formatBlockRenderWarning } from '../blocks/render.js';
 import * as configApi from '../config/index.js';
 import * as content from './index.js';
 import * as metadata from './metadata.js';
@@ -115,43 +116,6 @@ function offsetToLine(source, offset) {
   return line;
 }
 
-function parseBlockRegistryError(err, config, rootDir) {
-  const rawMsg = err?.message || String(err);
-  const colonIdx = rawMsg.indexOf(': ');
-  const prefix = colonIdx > 0 ? rawMsg.slice(0, colonIdx) : '';
-  const body = colonIdx > 0 ? rawMsg.slice(colonIdx + 2) : rawMsg;
-
-  const sidecarMatch = /^(.*?)\s+\(([a-z][a-z0-9-]*\/[a-z][a-z0-9-]*)\)$/.exec(prefix);
-  if (sidecarMatch) {
-    const [, rawFile, blockName] = sidecarMatch;
-    const file =
-      rawFile && path.isAbsolute(rawFile)
-        ? toPosixRelative(rawFile, rootDir)
-        : rawFile
-          ? rawFile.replace(/\\/g, '/').replace(/^\.\//, '')
-          : config.relativePaths?.blocks || 'blocks';
-    return {
-      file,
-      target: blockName,
-      message: `${blockName}: ${relativizeEmbeddedRootPaths(body, rootDir)}`,
-    };
-  }
-
-  if (prefix && path.isAbsolute(prefix)) {
-    return {
-      file: toPosixRelative(prefix, rootDir),
-      target: null,
-      message: relativizeEmbeddedRootPaths(body, rootDir),
-    };
-  }
-
-  return {
-    file: config.relativePaths?.blocks || 'blocks',
-    target: null,
-    message: relativizeEmbeddedRootPaths(rawMsg, rootDir),
-  };
-}
-
 function validateLocalMappedBlocks(parsedDoc, { file, blocks, rootDir, seenBlockWarnings, diagnostics }) {
   if (!blocks || typeof blocks.get !== 'function' || !parsedDoc?.tree?.children) {
     return;
@@ -168,6 +132,7 @@ function validateLocalMappedBlocks(parsedDoc, { file, blocks, rootDir, seenBlock
           const dedupKey = `${node.name}\0saved-wrapper`;
           if (!seenBlockWarnings.has(dedupKey)) {
             seenBlockWarnings.add(dedupKey);
+            const warning = formatBlockRenderWarning('saved-wrapper', plugin, node.name);
             diagnostics.push({
               severity: 'warning',
               code: DIAGNOSTIC_CODES.BLOCK_SAVED_WRAPPER,
@@ -176,8 +141,8 @@ function validateLocalMappedBlocks(parsedDoc, { file, blocks, rootDir, seenBlock
               column: 1,
               key: null,
               target: node.name,
-              message: `Block "${node.name}" contains raw Gutenberg wrapper HTML; preserving the saved wrapper verbatim instead of generating output from gutendocs.json.`,
-              fix: DEFAULT_FIX_BY_CODE[DIAGNOSTIC_CODES.BLOCK_SAVED_WRAPPER],
+              message: warning.message,
+              fix: warning.fix,
             });
           }
         }
@@ -209,6 +174,7 @@ function validateLocalMappedBlocks(parsedDoc, { file, blocks, rootDir, seenBlock
           const dedupKey = `${node.name}\0default-render`;
           if (!seenBlockWarnings.has(dedupKey)) {
             seenBlockWarnings.add(dedupKey);
+            const warning = formatBlockRenderWarning('default-render', plugin, node.name);
             diagnostics.push({
               severity: 'warning',
               code: DIAGNOSTIC_CODES.BLOCK_DEFAULT_RENDER,
@@ -217,8 +183,8 @@ function validateLocalMappedBlocks(parsedDoc, { file, blocks, rootDir, seenBlock
               column: 1,
               key: null,
               target: node.name,
-              message: `Block "${node.name}" omits "render" in gutendocs.json; using default <div> with class "${plugin.renderPlan.classAttr}" and automatic data-* attributes because editor.js save() is not executed during build.`,
-              fix: DEFAULT_FIX_BY_CODE[DIAGNOSTIC_CODES.BLOCK_DEFAULT_RENDER],
+              message: warning.message,
+              fix: warning.fix,
             });
           }
         }
@@ -835,17 +801,20 @@ export async function checkProject(
   try {
     blockRegistry = discoverBlocksFn(config.paths);
   } catch (err) {
-    const parsedErr = parseBlockRegistryError(err, config, rootDir);
+    const parsedErr = parseBlockRegistryError(err, {
+      rootDir,
+      fallbackFile: config.relativePaths?.blocks || 'blocks',
+    });
     diagnostics.push({
       severity: 'error',
       code: DIAGNOSTIC_CODES.BLOCK_REGISTRY_INVALID,
       file: parsedErr.file,
       line: 1,
       column: 1,
-      key: 'paths.blocks',
+      key: parsedErr.field ?? 'paths.blocks',
       target: parsedErr.target,
       message: parsedErr.message,
-      fix: 'Fix the invalid block manifest or sidecar under your blocks directory.',
+      fix: parsedErr.fix ?? DEFAULT_FIX_BY_CODE[DIAGNOSTIC_CODES.BLOCK_REGISTRY_INVALID],
     });
     return buildResult(diagnostics, 0, false, rootDir);
   }

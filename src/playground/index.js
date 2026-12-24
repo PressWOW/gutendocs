@@ -61,7 +61,6 @@ export {
   stripEditorMediaProjection,
 } from './live-documents.js';
 export {
-  discoverBlocks,
   discoverPlugins,
   discoverThemes,
   ExtensionDiscoveryError,

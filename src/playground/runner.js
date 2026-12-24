@@ -18,7 +18,11 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { buildPostContent, discoverBlocks as discoverBlockRegistry } from '../blocks/index.js';
+import {
+  buildPostContent,
+  discoverBlocks as discoverBlockRegistry,
+  stageLightweightBlocks,
+} from '../blocks/index.js';
 import { getContentTypes } from '../config/index.js';
 import { exportBootstrapMetadataSchema } from '../content/metadata.js';
 import {
@@ -571,17 +575,30 @@ export async function startPlaygroundSession({
   const blockRegistry = discoverBlockRegistry({
     blocks: config.paths.blocks,
   });
-  const usedBlockSlugs = new Set();
+  const usedBlockSlugs = new Map();
   const blocks = [];
   for (const plugin of blockRegistry.blocks.values()) {
     const baseSlug = path.basename(plugin.directory);
-    const stagedSlug = usedBlockSlugs.has(baseSlug) ? plugin.name.replace('/', '--') : baseSlug;
-    usedBlockSlugs.add(stagedSlug);
+    const baseKey = baseSlug.toLowerCase();
+    const stagedSlug = usedBlockSlugs.has(baseKey) ? plugin.name.replace('/', '--') : baseSlug;
+    const stagedKey = stagedSlug.toLowerCase();
+    if (usedBlockSlugs.has(stagedKey)) {
+      const existing = usedBlockSlugs.get(stagedKey);
+      throw new PlaygroundRuntimeError(
+        `Block staging slug collision "${stagedSlug}" between "${existing.name}" (${existing.directory}) and "${plugin.name}" (${plugin.directory}).`,
+        {
+          stage: 'staging',
+          path: plugin.directory,
+          hint: 'Rename one of the conflicting block folders or block names so staged block slugs stay unique.',
+        },
+      );
+    }
+    usedBlockSlugs.set(stagedKey, plugin);
     blocks.push({
       slug: stagedSlug,
       name: plugin.name,
       dirPath: plugin.directory,
-      blockJson: plugin.metadata,
+      metadata: plugin.metadata,
     });
   }
   const parseOptions = {
@@ -817,9 +834,7 @@ export async function startPlaygroundSession({
       for (const plugin of plugins) {
         cpSync(plugin.dirPath, path.join(stagedPluginsDir, plugin.slug), { recursive: true });
       }
-      for (const block of blocks) {
-        cpSync(block.dirPath, path.join(stagedBlocksDir, block.slug), { recursive: true });
-      }
+      stageLightweightBlocks(blocks, stagedBlocksDir);
       stageDocAssets(config.paths.docs, stagedMediaDir);
     }
 
@@ -857,11 +872,7 @@ export async function startPlaygroundSession({
         cpSync(plugin.dirPath, dest, { recursive: true });
       }
 
-      for (const block of blocks) {
-        const dest = path.join(targetBlocksDir, block.slug);
-        rmSync(dest, { recursive: true, force: true });
-        cpSync(block.dirPath, dest, { recursive: true });
-      }
+      stageLightweightBlocks(blocks, targetBlocksDir);
 
       stageDocAssets(config.paths.docs, targetMediaDir);
       // Point DocumentStore live media writes at the writable mounted private media dir
