@@ -41,12 +41,14 @@ export {
 } from './plugins.js';
 export {
   buildMinimalChildEnv,
+  createWordPressDownloadObserver,
   findFreeLoopbackPort,
   PlaygroundRuntimeError,
   resolvePlaygroundCliPath,
   startPlaygroundSession,
 } from './runner.js';
 export {
+  findAnyCachedWordPressVersion,
   findCachedWordPressZip,
   getPlaygroundCacheDir,
   resolveWordPressVersion,

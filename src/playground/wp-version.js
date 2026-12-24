@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isValidExactWordPressVersion } from '../config/index.js';
@@ -15,6 +15,49 @@ export class WordPressVersionError extends Error {
   }
 }
 
+function createAbortError(cause) {
+  const err = new Error('WordPress version resolution aborted.', cause ? { cause } : undefined);
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  err.stage = 'wordpress-version';
+  return err;
+}
+
+function isRegularNonEmptyFile(filePath) {
+  try {
+    const stat = statSync(filePath);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function safeStatRegularFile(filePath) {
+  try {
+    const stat = statSync(filePath);
+    if (!stat.isFile()) return null;
+    return { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino };
+  } catch {
+    return null;
+  }
+}
+
+function sameFileSnapshot(a, b) {
+  if (!a || !b) return false;
+  return a.size === b.size && a.mtimeMs === b.mtimeMs && a.ino === b.ino;
+}
+
+function compareVersionDesc(a, b) {
+  const partsA = a.split('.').map(Number);
+  const partsB = b.split('.').map(Number);
+  const maxLen = Math.max(partsA.length, partsB.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    const diff = (partsB[i] ?? 0) - (partsA[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 /**
  * Return the local Playground cache directory (`~/.wordpress-playground` by default).
  *
@@ -27,6 +70,7 @@ export function getPlaygroundCacheDir(homeDir = os.homedir()) {
 
 /**
  * Check whether a verified non-empty cached zip exists for a resolved WordPress version.
+ * Checks `<version>.zip` first (current `@wp-playground/cli` cache layout), then legacy names.
  *
  * @param {string} version
  * @param {string} [cacheDir]
@@ -34,18 +78,159 @@ export function getPlaygroundCacheDir(homeDir = os.homedir()) {
  */
 export function findCachedWordPressZip(version, cacheDir = getPlaygroundCacheDir()) {
   const candidates = [
+    path.join(cacheDir, `${version}.zip`),
     path.join(cacheDir, `wordpress-${version}.zip`),
     path.join(cacheDir, `wp-${version}.zip`),
   ];
   for (const file of candidates) {
-    if (existsSync(file)) {
-      const stat = statSync(file);
-      if (stat.isFile() && stat.size > 0) {
-        return file;
-      }
+    if (isRegularNonEmptyFile(file)) {
+      return file;
     }
   }
   return null;
+}
+
+/**
+ * Find the newest usable non-empty cached exact WordPress version (`<ver>.zip`) in `cacheDir`, if any.
+ *
+ * @param {string} [cacheDir]
+ * @param {{ excludeVersion?: string | null }} [options]
+ * @returns {string|null}
+ */
+export function findAnyCachedWordPressVersion(
+  cacheDir = getPlaygroundCacheDir(),
+  { excludeVersion = null } = {},
+) {
+  let entries;
+  try {
+    entries = readdirSync(cacheDir);
+  } catch {
+    return null;
+  }
+  /** @type {Set<string>} */
+  const versions = new Set();
+  for (const name of entries) {
+    const match = /^(\d+\.\d+(?:\.\d+)?)\.zip$/.exec(name);
+    if (!match) continue;
+    const ver = match[1];
+    if (excludeVersion && ver === excludeVersion) continue;
+    if (!isValidExactWordPressVersion(ver)) continue;
+    if (isRegularNonEmptyFile(path.join(cacheDir, name))) {
+      versions.add(ver);
+    }
+  }
+  if (versions.size === 0) {
+    return null;
+  }
+  return [...versions].sort(compareVersionDesc)[0];
+}
+
+function buildVersionPinHint(cacheDir) {
+  const cached = findAnyCachedWordPressVersion(cacheDir);
+  if (cached) {
+    return `Check network connectivity and retry, or pin "wordpress": "${cached}" in gutendocs.json to use your cached version.`;
+  }
+  return 'Check network connectivity and retry, or pin an exact version using the "wordpress" setting in gutendocs.json (e.g. "wordpress": "6.8.1").';
+}
+
+/**
+ * Check whether `cachedZip` is the exact `<cacheDir>/<version>.zip` path that `@wp-playground/cli`
+ * actually uses without re-downloading.
+ *
+ * @param {string} version
+ * @param {string | null | undefined} cachedZip
+ * @param {string} [cacheDir]
+ * @returns {boolean}
+ */
+function isUsablePlaygroundCacheZip(version, cachedZip, cacheDir = getPlaygroundCacheDir()) {
+  if (!cachedZip) return false;
+  const primaryZip = path.join(cacheDir, `${version}.zip`);
+  return path.resolve(cachedZip) === path.resolve(primaryZip);
+}
+
+/**
+ * Observe `@wp-playground/cli`'s `<version>.zip.partial` -> `<version>.zip` download transitions
+ * truthfully without ever contradicting an already-announced state or trusting stale partials.
+ *
+ * @param {{
+ *   version: string,
+ *   cacheDir?: string,
+ *   initialCachedZip?: string | null,
+ * }} options
+ */
+export function createWordPressDownloadObserver({
+  version,
+  cacheDir = getPlaygroundCacheDir(),
+  initialCachedZip = null,
+}) {
+  const zipPath = path.join(cacheDir, `${version}.zip`);
+  const partialPath = path.join(cacheDir, `${version}.zip.partial`);
+
+  const initialZipSnap = safeStatRegularFile(zipPath);
+  const initialPartialSnap = safeStatRegularFile(partialPath);
+
+  // Only claim a cached launch when `@wp-playground/cli` can actually use `<cacheDir>/<version>.zip`.
+  let usedCache = Boolean(
+    initialZipSnap &&
+      initialZipSnap.size > 0 &&
+      isUsablePlaygroundCacheZip(version, initialCachedZip, cacheDir),
+  );
+  let inDownloadPhase = false;
+  let lastPartialSize = -1;
+  let stopped = false;
+
+  return {
+    didUseCache() {
+      return usedCache;
+    },
+    wasDownloading() {
+      return inDownloadPhase;
+    },
+    stop() {
+      stopped = true;
+    },
+    poll(progress) {
+      if (stopped || !progress) {
+        return;
+      }
+
+      const partialSnap = safeStatRegularFile(partialPath);
+      const zipSnap = safeStatRegularFile(zipPath);
+
+      if (partialSnap) {
+        // Ignore untouched stale partials that existed before spawn
+        const isStale = initialPartialSnap && sameFileSnapshot(partialSnap, initialPartialSnap);
+        if (!isStale && (partialSnap.size > 0 || inDownloadPhase)) {
+          usedCache = false;
+          if (!inDownloadPhase) {
+            inDownloadPhase = true;
+            lastPartialSize = partialSnap.size;
+            progress.phase?.('download', `Downloading WordPress ${version}`, {
+              bytes: partialSnap.size,
+            });
+          } else if (partialSnap.size !== lastPartialSize) {
+            lastPartialSize = partialSnap.size;
+            progress.update?.({ bytes: partialSnap.size });
+          }
+          return;
+        }
+      }
+
+      // Observe rename from `.zip.partial` to final `<version>.zip`
+      if (
+        inDownloadPhase &&
+        !partialSnap &&
+        zipSnap &&
+        zipSnap.size > 0 &&
+        !sameFileSnapshot(zipSnap, initialZipSnap)
+      ) {
+        progress.update?.({ bytes: zipSnap.size });
+        progress.phase?.('boot', 'Starting WordPress and importing docs');
+        inDownloadPhase = false;
+        stopped = true;
+      }
+    },
+  };
 }
 
 /**
@@ -54,13 +239,36 @@ export function findCachedWordPressZip(version, cacheDir = getPlaygroundCacheDir
  * - `"latest"` queries the WordPress.org stable release API once and freezes the exact version string.
  *
  * @param {string} requestedVersion
- * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number, cacheDir?: string }} [options]
+ * @param {{
+ *   fetchImpl?: typeof fetch,
+ *   timeoutMs?: number,
+ *   cacheDir?: string,
+ *   progress?: { start?: Function, done?: Function } | null,
+ *   signal?: AbortSignal,
+ * }} [options]
  * @returns {Promise<{ requested: string, resolved: string, cachedZip: string|null }>}
  */
 export async function resolveWordPressVersion(
   requestedVersion = 'latest',
-  { fetchImpl = globalThis.fetch, timeoutMs = 15_000, cacheDir = getPlaygroundCacheDir() } = {},
+  {
+    fetchImpl = globalThis.fetch,
+    timeoutMs = 15_000,
+    cacheDir = getPlaygroundCacheDir(),
+    progress = null,
+    signal = undefined,
+  } = {},
 ) {
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
+
+  progress?.start?.(
+    'resolve',
+    requestedVersion === 'latest'
+      ? 'Resolving WordPress version'
+      : `Checking WordPress ${requestedVersion}`,
+  );
+
   if (requestedVersion !== 'latest') {
     if (!isValidExactWordPressVersion(requestedVersion)) {
       throw new WordPressVersionError(
@@ -71,15 +279,26 @@ export async function resolveWordPressVersion(
         },
       );
     }
+    const cachedZip = findCachedWordPressZip(requestedVersion, cacheDir);
+    const usableCache = isUsablePlaygroundCacheZip(requestedVersion, cachedZip, cacheDir);
+    progress?.done?.(`WordPress ${requestedVersion}${usableCache ? ' (cached)' : ''}`);
     return {
       requested: requestedVersion,
       resolved: requestedVersion,
-      cachedZip: findCachedWordPressZip(requestedVersion, cacheDir),
+      cachedZip,
     };
   }
 
   const controller = new AbortController();
+  const onCallerAbort = () => controller.abort(signal.reason);
+  if (signal) {
+    if (signal.aborted) {
+      throw createAbortError(signal.reason);
+    }
+    signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
 
   try {
     const response = await fetchImpl(WP_VERSION_CHECK_URL, {
@@ -94,7 +313,7 @@ export async function resolveWordPressVersion(
         `Failed to resolve latest stable WordPress version (HTTP ${response.status}).`,
         {
           requestedVersion,
-          hint: 'Retry when online or pin an exact cached version in gutendocs.json (e.g. "wordpress": "6.8.1").',
+          hint: buildVersionPinHint(cacheDir),
         },
       );
     }
@@ -111,17 +330,23 @@ export async function resolveWordPressVersion(
         'WordPress.org version API returned no valid stable release version.',
         {
           requestedVersion,
-          hint: 'Retry later or pin an exact version in gutendocs.json (e.g. "wordpress": "6.8.1").',
+          hint: buildVersionPinHint(cacheDir),
         },
       );
     }
 
+    const cachedZip = findCachedWordPressZip(resolved, cacheDir);
+    const usableCache = isUsablePlaygroundCacheZip(resolved, cachedZip, cacheDir);
+    progress?.done?.(`WordPress ${resolved}${usableCache ? ' (cached)' : ''}`);
     return {
       requested: requestedVersion,
       resolved,
-      cachedZip: findCachedWordPressZip(resolved, cacheDir),
+      cachedZip,
     };
   } catch (err) {
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason ?? err);
+    }
     if (err instanceof WordPressVersionError) {
       throw err;
     }
@@ -129,11 +354,14 @@ export async function resolveWordPressVersion(
       `Could not resolve latest stable WordPress version: ${err.message}`,
       {
         requestedVersion,
-        hint: 'Check network connectivity and retry, or pin a cached version in gutendocs.json (e.g. "wordpress": "6.8.1").',
+        hint: buildVersionPinHint(cacheDir),
         cause: err,
       },
     );
   } finally {
     clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onCallerAbort);
+    }
   }
 }

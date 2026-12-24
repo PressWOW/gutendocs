@@ -346,23 +346,24 @@ Do not set `"delete"` inside `gutendocs.json` deploy `options` (use the `--delet
 
 ## CLI workflow
 
-Run every command from the project root. Each command exits non-zero with the failing stage and a fix hint when something is wrong.
+Run every command from the project root. Pass `--help` or `-h` to `gutendocs` or any subcommand to print usage to `stdout` with zero side effects. Each command exits non-zero with the failing stage and a fix hint when something is wrong.
 
 ```bash
 gutendocs init [directory]
-gutendocs edit [--host HOST] [--port N] [--no-open]
+gutendocs edit [--host HOST] [--port N] [--no-open] [-q|--quiet]
 gutendocs check
-gutendocs build [--include-drafts]
+gutendocs build [--include-drafts] [-q|--quiet]
 gutendocs preview [--host HOST] [--port N] [--no-open]
-gutendocs deploy [target] [--dry-run] [--skip-build] [--delete]
+gutendocs deploy [target] [--dry-run] [--skip-build] [--delete] [-q|--quiet]
 ```
 
 - `gutendocs init [directory]` scaffolds `gutendocs.json`, `docs/pages/index.md`, `docs/posts/`, `.agents/skills/gutendocs/SKILL.md`, and `.gitignore` rules. It never overwrites existing files, including a customized skill - re-running it only adds what is missing.
 - `gutendocs edit` starts the local Gutenberg editor and opens the browser. `--no-open` prints the link without opening it; `--host` and `--port` pick the listen address. Edits in the editor are written back to the Markdown files. Opening a page loads the latest valid Markdown from disk, clean open editors refresh automatically within a few seconds, and admin lists show a `Refresh list` notice for valid new files without restarting `gutendocs edit`.
 - `gutendocs check` validates config, frontmatter, links, heading anchors, local images, aliases, local block configs, and round-trip integrity with zero WordPress startup, disk writes, or network. It exits `0` on pass or warnings only and `1` on errors. Run it after content edits; fix errors caused by your changes and report pre-existing errors in unrelated files without modifying them.
-- `gutendocs build` builds the static site into `paths.output` (default `dist/`). Drafts are excluded unless `--include-drafts` is passed. Run it after content edits; fix errors caused by your changes and report pre-existing errors in unrelated files without modifying them.
+- `gutendocs build` builds the static site in `dist/` by default (or the configured `paths.output`). Drafts are excluded unless `--include-drafts` is passed. Run it after content edits; fix errors caused by your changes and report pre-existing errors in unrelated files without modifying them.
 - `gutendocs preview` serves the existing build in `paths.output` without WordPress, automatic rebuilding, or file watching, so run `gutendocs build` again after edits. It honors the `siteUrl` subpath, serves built redirect stubs, and returns real HTTP `404` responses with `404.html` when one was built. It warns when the build used `--include-drafts`. It binds `0.0.0.0` by default, so use `--host 127.0.0.1` for a private local-only preview of draft builds.
 - `gutendocs deploy` builds once (unless `--skip-build` is passed), then deploys to the named target (default target name: `default`). `--dry-run` reports planned changes without writing to the destination; combine `--dry-run --skip-build` to preview an existing build without rebuilding. `--skip-build` verifies `.gutendocs/build-manifest.json` and rejects preview builds created with `--include-drafts`. `--delete` removes previously deployed files no longer in the build, and requires prior tracked deployment state for that target and destination (it fails on a first deploy or after changing destination or plugin).
+- Progress output and `-q` / `--quiet`: `edit`, `build`, and `deploy` emit bounded plain-mode progress milestones to `stderr` in non-TTY and agent runs, keeping `stdout` reserved for summaries and results. Pass `-q` or `--quiet` on those three commands to suppress progress on `stderr` while preserving warnings, errors, exit codes, and `stdout`. `init`, `check`, and `preview` do not accept `-q` or `--quiet`.
 - Release preparation: run `gutendocs build`, then `gutendocs deploy [target] --dry-run --skip-build`, and stop. Run a live `gutendocs deploy [target] --skip-build` (or `gutendocs deploy [target]`) only when the user expressly asks to publish.
 
 ## Pitfalls

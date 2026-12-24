@@ -457,7 +457,12 @@ test(
 
       const result = await runCliProcess(['build'], dir, { signal: t.signal });
       assert.equal(result.code, 0, `gutendocs build exited ${result.code}:\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
-      assert.equal(result.stderr.trim(), '', `gutendocs build must emit zero warnings/errors, got:\n${result.stderr}`);
+      assert.doesNotMatch(
+        result.stderr,
+        /\b(?:warn|warning|error)\b|\x1b/i,
+        `gutendocs build must emit zero warnings, errors, or ANSI escapes on non-TTY stderr, got:\n${result.stderr}`,
+      );
+      assert.match(result.stderr, /^==> Building /);
       assert.doesNotMatch(result.stdout, /\b(?:warn|warning|error)\b/i);
       assert.match(
         result.stdout,
@@ -567,7 +572,12 @@ test(
         0,
         `gutendocs deploy --dry-run --skip-build exited ${deployDryRun.code}:\nstdout:\n${deployDryRun.stdout}\nstderr:\n${deployDryRun.stderr}`,
       );
-      assert.equal(deployDryRun.stderr.trim(), '', `deploy dry-run must emit zero errors, got:\n${deployDryRun.stderr}`);
+      assert.doesNotMatch(
+        deployDryRun.stderr,
+        /\b(?:warn|warning|error)\b|\x1b/i,
+        `deploy dry-run must emit zero warnings, errors, or ANSI escapes on non-TTY stderr, got:\n${deployDryRun.stderr}`,
+      );
+      assert.match(deployDryRun.stderr, /^==> Dry-run deploy /);
       assert.equal(
         existsSync(path.join(workDir, 'site')),
         false,

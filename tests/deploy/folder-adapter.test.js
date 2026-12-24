@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { watch as fsWatch } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
@@ -213,7 +213,7 @@ test('folder adapter aborts cleanly mid-deploy, reports affectedFiles, leaves no
   await deploy({ projectRoot, skipBuild: true });
   const stateBefore = await fs.readFile(getDeployStatePath(projectRoot, 'default'), 'utf8');
 
-  // Prepare v2 with many sizable files so fs.watch deterministically triggers mid-deploy
+  // Prepare v2 with many sizable files and abort deterministically once the first page file is renamed into destDir (no fs.watch inotify handle needed)
   /** @type {Record<string, string>} */
   const v2Files = { 'initial.html': '<h1>v1</h1>' };
   for (let i = 0; i < 40; i += 1) {
@@ -222,21 +222,33 @@ test('folder adapter aborts cleanly mid-deploy, reports affectedFiles, leaves no
   await writeFixtureBuild(projectRoot, v2Files);
 
   const controller = new AbortController();
-  const watcher = fsWatch(destDir, (_eventType, filename) => {
-    if (typeof filename === 'string' && filename.startsWith('page-') && !filename.includes('.gutendocs-tmp-')) {
-      controller.abort();
-    }
-  });
-  t.after(() => watcher.close());
+  let sawTransferredPage = false;
+  const progress = {
+    start() {},
+    update(metric) {
+      if (!controller.signal.aborted && metric?.current >= 1) {
+        const entries = readdirSync(destDir);
+        if (entries.some((name) => name.startsWith('page-') && !name.includes('.gutendocs-tmp-'))) {
+          sawTransferredPage = true;
+          controller.abort();
+        }
+      }
+    },
+    done() {},
+    interrupt(fn) {
+      return fn();
+    },
+  };
 
   let caught;
   try {
-    await deploy({ projectRoot, skipBuild: true, signal: controller.signal });
+    await deploy({ projectRoot, skipBuild: true, signal: controller.signal, progress });
     assert.fail('Expected mid-deploy abort to throw');
   } catch (err) {
     caught = err;
   }
 
+  assert.equal(sawTransferredPage, true);
   assert.ok(caught instanceof DeployError);
   assert.equal(caught.code, 'DEPLOY_ABORTED');
   assert.ok(caught.affectedFiles.length >= 1, `Expected >= 1 affected file, got ${caught.affectedFiles.length}`);

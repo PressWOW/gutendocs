@@ -21,7 +21,14 @@ import { DocumentStore } from './documents.js';
 import { loadContentAdapter } from './fallback-content.js';
 import { FileIpcServer, IPC_PROTOCOL_VERSION } from './ipc.js';
 import { discoverPlugins, discoverThemes } from './plugins.js';
-import { resolveWordPressVersion } from './wp-version.js';
+import {
+  createWordPressDownloadObserver,
+  findAnyCachedWordPressVersion,
+  getPlaygroundCacheDir,
+  resolveWordPressVersion,
+} from './wp-version.js';
+
+export { createWordPressDownloadObserver };
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_SRC_DIR = path.resolve(MODULE_DIR, '..');
@@ -252,6 +259,51 @@ async function verifyLoopbackIsolation(port) {
   }
 }
 
+function formatTimeoutDuration(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return '0ms';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const secs = Math.round(ms / 1000);
+  if (secs < 60) return `${secs}s`;
+  return `${Math.floor(secs / 60)}m ${secs % 60}s`;
+}
+
+function createRunnerAbortError(cause) {
+  const err = new Error('WordPress Playground startup aborted.', cause ? { cause } : undefined);
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  err.stage = 'playground';
+  return err;
+}
+
+function buildDownloadRetryHint(effectiveRetryCommand, cacheDir, failedVersion) {
+  const cachedFallback = findAnyCachedWordPressVersion(cacheDir, {
+    excludeVersion: failedVersion,
+  });
+  return cachedFallback
+    ? `Check network connectivity and retry "${effectiveRetryCommand}", or pin "wordpress": "${cachedFallback}" in gutendocs.json to use your cached version.`
+    : `Check network connectivity and retry "${effectiveRetryCommand}", or pin a cached version using the "wordpress" setting in gutendocs.json.`;
+}
+
+function waitInterruptible(ms, signal) {
+  if (signal?.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    function onAbort() {
+      clearTimeout(timer);
+      resolve();
+    }
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
 /**
  * Start a fresh, isolated WordPress Playground subprocess with staged bridge, theme, plugins, blocks,
  * media, deterministic SQLite import, and private mounted file IPC.
@@ -267,6 +319,15 @@ async function verifyLoopbackIsolation(port) {
  *   bridgeDir?: string,
  *   bundledThemeDir?: string,
  *   bundledBlocksDir?: string,
+ *   progress?: { start?: Function, phase?: Function, update?: Function, done?: Function } | null,
+ *   signal?: AbortSignal,
+ *   cacheDir?: string,
+ *   retryCommand?: string | null,
+ *   playgroundCliPath?: string | null,
+ *   spawnImpl?: typeof spawn,
+ *   fetchImpl?: typeof fetch,
+ *   pollIntervalMs?: number,
+ *   verifyLoopback?: typeof verifyLoopbackIsolation,
  * }} options
  */
 export async function startPlaygroundSession({
@@ -280,15 +341,31 @@ export async function startPlaygroundSession({
   bridgeDir = path.join(REPO_SRC_DIR, 'wp-bridge'),
   bundledThemeDir = path.join(REPO_SRC_DIR, 'theme'),
   bundledBlocksDir = path.join(REPO_SRC_DIR, 'blocks'),
+  progress = null,
+  signal = undefined,
+  cacheDir = getPlaygroundCacheDir(),
+  retryCommand = null,
+  playgroundCliPath: injectedPlaygroundCliPath = null,
+  spawnImpl = spawn,
+  fetchImpl = globalThis.fetch,
+  pollIntervalMs = 150,
+  verifyLoopback = verifyLoopbackIsolation,
 }) {
   if (mode !== 'edit' && mode !== 'build') {
     throw new PlaygroundRuntimeError(`Unsupported session mode "${mode}".`);
   }
+  if (signal?.aborted) {
+    throw createRunnerAbortError(signal.reason);
+  }
 
-  const playgroundCliPath = resolvePlaygroundCliPath();
-  const contentAdapter = await loadContentAdapter(injectedContentAdapter);
+  const effectiveRetryCommand = retryCommand || (mode === 'edit' ? 'gutendocs edit' : 'gutendocs build');
+  const playgroundCliPath = injectedPlaygroundCliPath ?? resolvePlaygroundCliPath();
 
   // 1. Discover extensions and documents before spawning anything
+  if (mode === 'build') {
+    progress?.start?.('prepare', 'Preparing workspace');
+  }
+  const contentAdapter = await loadContentAdapter(injectedContentAdapter);
   const plugins = discoverPlugins(config.paths.plugins);
   const themeDiscovery = discoverThemes({
     projectThemesDir: config.paths.themes,
@@ -324,13 +401,28 @@ export async function startPlaygroundSession({
     parseOptions,
   });
   store.initialize();
+  // Build mode completes `prepare`; edit mode completes `check` opened by edit shell.
+  progress?.done?.();
+
+  if (signal?.aborted) {
+    throw createRunnerAbortError(signal.reason);
+  }
 
   // 2. Resolve WordPress version once per invocation
   const wpVersionInfo = await resolveWordPressVersion(config.wordpress, {
     fetchImpl: wpVersionFetcher,
+    cacheDir,
+    progress,
+    signal,
   });
 
-  // 3. Create private per-run ephemeral storage (mode 0700)
+  if (signal?.aborted) {
+    throw createRunnerAbortError(signal.reason);
+  }
+
+  // 3. Open WordPress stage and create private per-run ephemeral storage (mode 0700)
+  progress?.start?.('wordpress', `Starting WordPress ${wpVersionInfo.resolved}`);
+  progress?.phase?.('setup', `Preparing WordPress ${wpVersionInfo.resolved}`);
   const sessionId = randomBytes(16).toString('hex');
   const loginSecret = mode === 'edit' ? randomBytes(32).toString('hex') : null;
   const proxySecret = mode === 'edit' ? randomBytes(32).toString('hex') : null;
@@ -672,12 +764,30 @@ export async function startPlaygroundSession({
 
     args.push('--blueprint', blueprintPath);
 
-    // 9. Spawn Playground strictly as a child process (shell: false, minimal env)
+    // 9. Snapshot cache state and spawn Playground strictly as a child process (shell: false, minimal env)
+    if (signal?.aborted) {
+      throw createRunnerAbortError(signal.reason);
+    }
+
+    const downloadObserver = progress
+      ? createWordPressDownloadObserver({
+          version: wpVersionInfo.resolved,
+          cacheDir,
+          initialCachedZip: wpVersionInfo.cachedZip,
+        })
+      : null;
+
+    if (downloadObserver?.didUseCache()) {
+      progress?.phase?.('cachedLaunch', `Starting WordPress ${wpVersionInfo.resolved} (cached)`);
+    } else {
+      progress?.phase?.('launch', `Starting WordPress ${wpVersionInfo.resolved}`);
+    }
+
     const stderrChunks = [];
     const stdoutChunks = [];
     let exitedEarly = null;
 
-    child = spawn(process.execPath, args, {
+    child = spawnImpl(process.execPath, args, {
       cwd: sessionDir,
       shell: false,
       env: buildMinimalChildEnv(),
@@ -692,28 +802,44 @@ export async function startPlaygroundSession({
     });
 
     const exitPromise = new Promise((resolve) => {
-      child.once('exit', (code, signal) => {
-        exitedEarly = { code, signal };
+      child.once('exit', (code, exitSignal) => {
+        exitedEarly = { code, signal: exitSignal };
         resolve(exitedEarly);
       });
     });
 
     // 10. Wait for bootstrap-status.json + loopback HTTP readiness
     const statusPath = path.join(ipcDir, 'bootstrap-status.json');
+    const phasePath = path.join(ipcDir, 'bootstrap-phase.json');
     const deadline = Date.now() + startupTimeoutMs;
     let bootstrapStatus = null;
     let healthVerified = false;
+    let healthPhaseEntered = false;
+    let observedBridgePhase = null;
 
     while (Date.now() < deadline) {
+      if (signal?.aborted) {
+        downloadObserver?.stop();
+        throw createRunnerAbortError(signal.reason);
+      }
+
       if (exitedEarly) {
-        const stderrText = stderrChunks.join('').trim();
-        const stdoutText = stdoutChunks.join('').trim();
+        downloadObserver?.stop();
+        const wasDownloading = Boolean(downloadObserver?.wasDownloading() && !observedBridgePhase && !bootstrapStatus);
+        const exitDetail =
+          exitedEarly.signal !== null && exitedEarly.signal !== undefined
+            ? `signal ${exitedEarly.signal}`
+            : `exit code ${exitedEarly.code}`;
+        const hint = wasDownloading
+          ? buildDownloadRetryHint(effectiveRetryCommand, cacheDir, wpVersionInfo.resolved)
+          : `Retry "${effectiveRetryCommand}".`;
         throw new PlaygroundRuntimeError(
-          `WordPress Playground exited during startup (code=${exitedEarly.code}, signal=${exitedEarly.signal}).` +
-            (stderrText ? `\n${stderrText}` : stdoutText ? `\n${stdoutText}` : ''),
+          wasDownloading
+            ? `WordPress ${wpVersionInfo.resolved} download was interrupted (${exitDetail}).`
+            : `WordPress ${wpVersionInfo.resolved} exited unexpectedly during startup (${exitDetail}).`,
           {
             stage: 'playground',
-            hint: `Check WordPress version "${wpVersionInfo.resolved}" and network connectivity, or pin a cached version in gutendocs.json.`,
+            hint,
           },
         );
       }
@@ -726,7 +852,32 @@ export async function startPlaygroundSession({
         }
       }
 
+      if (!bootstrapStatus) {
+        if (progress && existsSync(phasePath)) {
+          try {
+            const marker = JSON.parse(readFileSync(phasePath, 'utf8'));
+            const markerPhase = typeof marker?.phase === 'string' ? marker.phase : null;
+            if (markerPhase === 'bootstrap' && observedBridgePhase === null) {
+              observedBridgePhase = 'bootstrap';
+              downloadObserver?.stop();
+              progress.phase?.('bootstrap', `Booting WordPress ${wpVersionInfo.resolved}`);
+            } else if (markerPhase === 'import' && observedBridgePhase !== 'import') {
+              observedBridgePhase = 'import';
+              downloadObserver?.stop();
+              progress.phase?.('import', 'Importing docs into WordPress');
+            }
+          } catch {
+            // Wait for atomic rename to complete
+          }
+        }
+
+        if (!observedBridgePhase) {
+          downloadObserver?.poll(progress);
+        }
+      }
+
       if (bootstrapStatus) {
+        downloadObserver?.stop();
         if (!bootstrapStatus.ok) {
           throw new PlaygroundRuntimeError(
             bootstrapStatus.error || 'WordPress bridge bootstrap failed.',
@@ -737,10 +888,16 @@ export async function startPlaygroundSession({
           );
         }
 
+        if (!healthPhaseEntered) {
+          healthPhaseEntered = true;
+          progress?.phase?.('health', 'Checking WordPress readiness');
+        }
+
         // Verify loopback HTTP server is accepting requests and bridge health matches protocol
         try {
-          const probeRes = await fetch(`http://127.0.0.1:${playgroundPort}/?gutendocs_health=1`, {
+          const probeRes = await fetchImpl(`http://127.0.0.1:${playgroundPort}/?gutendocs_health=1`, {
             redirect: 'manual',
+            signal,
             headers: proxySecret ? { 'X-Gutendocs-Proxy-Secret': proxySecret } : {},
           });
           if (probeRes.ok) {
@@ -751,27 +908,47 @@ export async function startPlaygroundSession({
             }
           }
         } catch {
+          if (signal?.aborted) {
+            throw createRunnerAbortError(signal.reason);
+          }
           // Server still binding
         }
       }
 
-      await new Promise((r) => setTimeout(r, 150));
+      await waitInterruptible(pollIntervalMs, signal);
+    }
+
+    if (signal?.aborted) {
+      downloadObserver?.stop();
+      throw createRunnerAbortError(signal.reason);
     }
 
     if (!bootstrapStatus || !healthVerified) {
-      const stderrText = stderrChunks.join('').trim();
+      downloadObserver?.stop();
+      const timeoutLabel = formatTimeoutDuration(startupTimeoutMs);
+      const timedOutDownloading = Boolean(
+        downloadObserver?.wasDownloading() && !observedBridgePhase && !bootstrapStatus,
+      );
+      if (timedOutDownloading) {
+        throw new PlaygroundRuntimeError(
+          `Timed out downloading WordPress ${wpVersionInfo.resolved} (${timeoutLabel}).`,
+          {
+            stage: 'playground',
+            hint: buildDownloadRetryHint(effectiveRetryCommand, cacheDir, wpVersionInfo.resolved),
+          },
+        );
+      }
       throw new PlaygroundRuntimeError(
-        `Timed out waiting for WordPress Playground ${bootstrapStatus ? 'HTTP health check' : 'bootstrap'} after ${startupTimeoutMs}ms.` +
-          (stderrText ? `\n${stderrText}` : ''),
+        `Timed out waiting for WordPress ${wpVersionInfo.resolved} to ${bootstrapStatus ? 'pass readiness check' : 'start'} (${timeoutLabel}).`,
         {
           stage: 'playground',
-          hint: 'Retry or pin an exact cached WordPress version in gutendocs.json.',
+          hint: `Retry "${effectiveRetryCommand}".`,
         },
       );
     }
 
     // 11. Verify strict loopback isolation and bootstrap invariants
-    await verifyLoopbackIsolation(playgroundPort);
+    await verifyLoopback(playgroundPort);
 
     if (bootstrapStatus.protocolVersion !== IPC_PROTOCOL_VERSION) {
       throw new PlaygroundRuntimeError(
@@ -792,6 +969,13 @@ export async function startPlaygroundSession({
       );
     }
 
+    const resolvedVersion = bootstrapStatus.wordpressVersion || wpVersionInfo.resolved;
+    progress?.done?.(
+      downloadObserver?.didUseCache()
+        ? `WordPress ${resolvedVersion} ready (cached)`
+        : `WordPress ${resolvedVersion} ready`,
+    );
+
     return {
       sessionId,
       mode,
@@ -799,7 +983,7 @@ export async function startPlaygroundSession({
       playgroundOrigin: `http://127.0.0.1:${playgroundPort}`,
       loginSecret,
       proxySecret,
-      wordpressVersion: bootstrapStatus.wordpressVersion || wpVersionInfo.resolved,
+      wordpressVersion: resolvedVersion,
       requestedWordPressVersion: wpVersionInfo.requested,
       theme: bootstrapStatus.theme,
       plugins: bootstrapStatus.activatedPlugins ?? [],

@@ -1,8 +1,4 @@
-import {
-  formatCheckSummary,
-  formatDiagnosticLine,
-  runProjectCheck,
-} from '../../content/check.js';
+import { COMMAND_HELP_TEXT, hasHelpFlag } from '../help.js';
 
 /**
  * Parse CLI arguments for `gutendocs check`.
@@ -57,7 +53,18 @@ export async function runCheckCommand({
   discoverBlocksFn,
   roundTripVerifier,
 } = {}) {
+  if (hasHelpFlag(args)) {
+    stdout.write(COMMAND_HELP_TEXT.check);
+    return 0;
+  }
+
   parseCheckArgs(args);
+
+  const {
+    formatCheckSummary,
+    formatDiagnosticLine,
+    runProjectCheck,
+  } = await import('../../content/check.js');
 
   const deps = {};
   if (loadConfig !== undefined) deps.loadConfig = loadConfig;

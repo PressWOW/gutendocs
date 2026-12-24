@@ -291,6 +291,23 @@ function gutendocs_filter_canonical_permalink( string $permalink, $post ): strin
 }
 
 /**
+ * Write a lightweight bootstrap phase marker atomically to `/gutendocs-ipc/bootstrap-phase.json`
+ * so Node can report observable PHP bootstrap vs document import boundaries.
+ *
+ * @param string $phase Phase identifier ('bootstrap' or 'import').
+ */
+function gutendocs_write_bootstrap_phase( string $phase ): void {
+	$config  = gutendocs_bridge_config();
+	$ipc_dir = isset( $config['ipcDir'] ) ? rtrim( (string) $config['ipcDir'], '/' ) : '/gutendocs-ipc';
+	gutendocs_write_atomic_json(
+		$ipc_dir . '/bootstrap-phase.json',
+		array(
+			'phase' => $phase,
+		)
+	);
+}
+
+/**
  * Write bootstrap status atomically to `/gutendocs-ipc/bootstrap-status.json`.
  *
  * @param array<string, mixed> $status Status payload.
@@ -309,6 +326,7 @@ function gutendocs_write_bootstrap_status( array $status ): void {
 function gutendocs_bootstrap_activate(): void {
 	$config = gutendocs_bridge_config();
 	$GLOBALS['gutendocs_importing'] = true;
+	gutendocs_write_bootstrap_phase( 'bootstrap' );
 
 	try {
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
@@ -381,6 +399,7 @@ function gutendocs_bootstrap_import(): void {
 
 	$config = gutendocs_bridge_config();
 	$GLOBALS['gutendocs_importing'] = true;
+	gutendocs_write_bootstrap_phase( 'import' );
 
 	// Run import under local administrator user context and suspend KSES so valid Gutenberg block HTML is preserved.
 	$admins = get_users(

@@ -1,25 +1,33 @@
 import { loadConfig } from '../../config/index.js';
-import {
-  startEditGateway,
-  startPlaygroundSession,
-} from '../../playground/index.js';
 import { openBrowserNonBlocking } from '../browser.js';
+import { COMMAND_HELP_TEXT, hasHelpFlag } from '../help.js';
+
+function createAbortError(cause) {
+  const err = new Error('Editor startup aborted.', cause ? { cause } : undefined);
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  err.stage = 'edit';
+  return err;
+}
 
 export function parseEditArgs(args) {
   let host = '0.0.0.0';
   let port = 0;
   let openBrowser = true;
+  let quiet = false;
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '--no-open') {
       openBrowser = false;
+    } else if (arg === '-q' || arg === '--quiet') {
+      quiet = true;
     } else if (arg === '--host') {
       const next = args[i + 1];
       if (!next || next.startsWith('-')) {
         const err = new Error('Missing value for --host.');
         err.stage = 'cli';
-        err.hint = 'Usage: gutendocs edit [--host HOST] [--port N] [--no-open]';
+        err.hint = 'Usage: gutendocs edit [--host HOST] [--port N] [--no-open] [-q|--quiet]';
         throw err;
       }
       host = next;
@@ -48,48 +56,102 @@ export function parseEditArgs(args) {
     } else {
       const err = new Error(`Unknown option for "edit": ${arg}`);
       err.stage = 'cli';
-      err.hint = 'Usage: gutendocs edit [--host HOST] [--port N] [--no-open]';
+      err.hint = 'Usage: gutendocs edit [--host HOST] [--port N] [--no-open] [-q|--quiet]';
       throw err;
     }
   }
 
-  return { host, port, openBrowser };
+  return { host, port, openBrowser, quiet };
 }
 
 /**
- * Execute `gutendocs edit [--host HOST] [--port N] [--no-open]`.
+ * Execute `gutendocs edit [--host HOST] [--port N] [--no-open] [-q|--quiet]`.
  */
 export async function runEditCommand({
   args = [],
   cwd = process.cwd(),
   stdout = process.stdout,
-  startSession = startPlaygroundSession,
-  startGateway = startEditGateway,
+  startSession = null,
+  startGateway = null,
   openUrl = openBrowserNonBlocking,
   waitForSignal = true,
+  progress = null,
+  signal = undefined,
+  onReady = null,
 }) {
+  if (hasHelpFlag(args)) {
+    stdout.write(COMMAND_HELP_TEXT.edit);
+    return null;
+  }
   const { host, port, openBrowser } = parseEditArgs(args);
   const config = loadConfig(cwd);
 
-  const session = await startSession({
+  progress?.heading?.({
+    command: 'edit',
+    title: config.title,
+  });
+
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
+
+  progress?.start?.('check', 'Checking project and content');
+
+  let resolveStartSession = startSession;
+  let resolveStartGateway = startGateway;
+  if (!resolveStartSession || !resolveStartGateway) {
+    const playgroundMod = await import('../../playground/index.js');
+    resolveStartSession = resolveStartSession ?? playgroundMod.startPlaygroundSession;
+    resolveStartGateway = resolveStartGateway ?? playgroundMod.startEditGateway;
+  }
+
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
+
+  const session = await resolveStartSession({
     config,
     mode: 'edit',
     includeDrafts: true,
+    progress,
+    signal,
+    retryCommand: 'gutendocs edit',
   });
 
+  if (signal?.aborted) {
+    await session.stop().catch(() => {});
+    throw createAbortError(signal.reason);
+  }
+
+  // No-op if runner already completed check/resolve/wordpress; closes check for injected mocks.
+  progress?.done?.();
+  progress?.start?.('gateway', 'Starting editor gateway');
+
   let gateway = null;
+  let links = null;
   try {
-    gateway = await startGateway({
+    gateway = await resolveStartGateway({
       session,
       host,
       port,
     });
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason);
+    }
+    links = gateway.issueLaunchLinks();
   } catch (err) {
-    await session.stop();
+    if (gateway) {
+      await gateway.stop().catch(() => {});
+    }
+    await session.stop().catch(() => {});
     throw err;
   }
 
-  const links = gateway.issueLaunchLinks();
+  progress?.done?.();
+  progress?.finish?.();
+
+  // Hand off startup signal listeners before printing ready output and registering ready-state stop handler
+  onReady?.();
 
   stdout.write(
     `Gutendocs edit ready (WordPress ${session.wordpressVersion}, ${session.importedCount} docs)\n`,

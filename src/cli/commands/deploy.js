@@ -1,7 +1,16 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../../config/index.js';
+import { COMMAND_HELP_TEXT, hasHelpFlag } from '../help.js';
 import { runBuildCommand } from './build.js';
+
+function createAbortError(cause) {
+  const err = new Error('Deployment aborted.', cause ? { cause } : undefined);
+  err.name = 'AbortError';
+  err.code = 'ABORT_ERR';
+  err.stage = 'deploy';
+  return err;
+}
 
 export function parseDeployArgs(args) {
   let target = 'default';
@@ -9,6 +18,7 @@ export function parseDeployArgs(args) {
   let dryRun = false;
   let skipBuild = false;
   let deleteFiles = false;
+  let quiet = false;
 
   for (const arg of args) {
     if (arg === '--dry-run') {
@@ -17,10 +27,12 @@ export function parseDeployArgs(args) {
       skipBuild = true;
     } else if (arg === '--delete') {
       deleteFiles = true;
+    } else if (arg === '-q' || arg === '--quiet') {
+      quiet = true;
     } else if (arg.startsWith('-')) {
       const err = new Error(`Unknown option for "deploy": ${arg}`);
       err.stage = 'cli';
-      err.hint = 'Usage: gutendocs deploy [target] [--dry-run] [--skip-build] [--delete]';
+      err.hint = 'Usage: gutendocs deploy [target] [--dry-run] [--skip-build] [--delete] [-q|--quiet]';
       throw err;
     } else if (!targetSpecified) {
       target = arg;
@@ -28,12 +40,12 @@ export function parseDeployArgs(args) {
     } else {
       const err = new Error(`Unexpected extra argument for "deploy": ${arg}`);
       err.stage = 'cli';
-      err.hint = 'Usage: gutendocs deploy [target] [--dry-run] [--skip-build] [--delete]';
+      err.hint = 'Usage: gutendocs deploy [target] [--dry-run] [--skip-build] [--delete] [-q|--quiet]';
       throw err;
     }
   }
 
-  return { target, dryRun, skipBuild, delete: deleteFiles };
+  return { target, dryRun, skipBuild, delete: deleteFiles, quiet };
 }
 
 async function resolveDefaultDeployHandler() {
@@ -41,7 +53,18 @@ async function resolveDefaultDeployHandler() {
   if (existsSync(fileURLToPath(deployIndexUrl))) {
     const mod = await import(deployIndexUrl.href);
     if (typeof mod.deploy === 'function') {
-      return async ({ config, target, dryRun, skipBuild, delete: deleteFlag, stdout, stderr }) => {
+      return async ({
+        config,
+        target,
+        dryRun,
+        skipBuild,
+        delete: deleteFlag,
+        stdout,
+        stderr,
+        progress = null,
+        signal = undefined,
+      }) => {
+        const retryCommand = target && target !== 'default' ? `gutendocs deploy ${target}` : 'gutendocs deploy';
         const summary = await mod.deploy({
           projectRoot: config.projectRoot,
           config,
@@ -50,8 +73,20 @@ async function resolveDefaultDeployHandler() {
           dryRun,
           skipBuild,
           delete: deleteFlag,
-          build: async () => {
-            await runBuildCommand({ args: [], cwd: config.projectRoot, stdout, stderr });
+          progress,
+          signal,
+          build: async ({ signal: buildSignal }) => {
+            await runBuildCommand({
+              args: [],
+              cwd: config.projectRoot,
+              config,
+              stdout,
+              stderr,
+              progress,
+              signal: buildSignal ?? signal,
+              emitHeading: false,
+              retryCommand,
+            });
           },
           log: (message) => {
             if (message) stdout.write(`${message}\n`);
@@ -73,7 +108,7 @@ async function resolveDefaultDeployHandler() {
 }
 
 /**
- * Execute `gutendocs deploy [target] [--dry-run] [--skip-build] [--delete]`.
+ * Execute `gutendocs deploy [target] [--dry-run] [--skip-build] [--delete] [-q|--quiet]`.
  * Validates `gutendocs.json`, resolved `paths`, and target existence before calling the deploy pipeline.
  */
 export async function runDeployCommand({
@@ -82,11 +117,32 @@ export async function runDeployCommand({
   stdout = process.stdout,
   stderr = process.stderr,
   deployHandler = null,
+  progress = null,
+  signal = undefined,
 }) {
+  if (hasHelpFlag(args)) {
+    stdout.write(COMMAND_HELP_TEXT.deploy);
+    return null;
+  }
   const parsed = parseDeployArgs(args);
   const config = loadConfig(cwd);
 
-  const targetConfig = config.deploy[parsed.target];
+  progress?.heading?.({
+    command: 'deploy',
+    title: config.title,
+    target: parsed.target,
+    dryRun: parsed.dryRun,
+  });
+
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
+
+  progress?.start?.('target', 'Validating target');
+
+  const targetConfig = Object.prototype.hasOwnProperty.call(config.deploy, parsed.target)
+    ? config.deploy[parsed.target]
+    : null;
   if (!targetConfig) {
     const available = Object.keys(config.deploy);
     const err = new Error(`Deploy target "${parsed.target}" is not defined in gutendocs.json.`);
@@ -109,7 +165,11 @@ export async function runDeployCommand({
     throw err;
   }
 
-  return handler({
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason);
+  }
+
+  const result = await handler({
     config,
     target: parsed.target,
     targetConfig,
@@ -118,5 +178,10 @@ export async function runDeployCommand({
     delete: parsed.delete,
     stdout,
     stderr,
+    progress,
+    signal,
   });
+
+  progress?.done?.();
+  return result;
 }

@@ -200,7 +200,7 @@ async function stageAndRenameFile(srcFile, destFile, signal) {
     await pipeline(
       createReadStream(srcFile),
       createWriteStream(tmpFile, { flags: 'wx', mode: 0o644 }),
-      signal ? { signal } : undefined,
+      ...(signal ? [{ signal }] : []),
     );
     await fs.chmod(tmpFile, 0o644);
     await fs.rename(tmpFile, destFile);
@@ -294,6 +294,7 @@ const folderAdapter = {
     projectPaths,
     target,
     redirectRulesGuard = null,
+    onProgress = null,
   }) {
     if (signal?.aborted) {
       throw new DeployError('Folder deployment aborted before starting.', {
@@ -510,6 +511,15 @@ const folderAdapter = {
     /** @type {string[]} */
     const deletedDone = [];
 
+    const totalOps = toAdd.length + toUpdate.length + toDelete.length;
+    let completedOps = 0;
+    const reportOp = () => {
+      if (typeof onProgress === 'function' && totalOps > 0) {
+        onProgress({ current: completedOps, total: totalOps });
+      }
+    };
+    reportOp();
+
     try {
       await fs.mkdir(destRoot, { recursive: true, mode: 0o755 });
       const realDestRoot = await fs.realpath(destRoot);
@@ -562,6 +572,8 @@ const folderAdapter = {
         } else {
           updatedDone.push(relPath);
         }
+        completedOps += 1;
+        reportOp();
       }
 
       for (const relPath of toDelete) {
@@ -606,6 +618,8 @@ const folderAdapter = {
         affectedFiles.push(relPath);
         deletedDone.push(relPath);
         await pruneEmptyParents(realDestRoot, destFile);
+        completedOps += 1;
+        reportOp();
       }
 
       log(

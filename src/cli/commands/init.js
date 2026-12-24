@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_FILENAME } from '../../config/index.js';
+import { COMMAND_HELP_TEXT } from '../help.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = path.resolve(MODULE_DIR, '..', '..', '..');
@@ -79,19 +80,50 @@ function mergeGitignore(existingText) {
 }
 
 /**
+ * Parse CLI arguments for `gutendocs init [directory]`.
+ *
+ * @param {string[]} [args=[]]
+ * @returns {{ directory: string | null, help: boolean }}
+ */
+export function parseInitArgs(args = []) {
+  let directory = null;
+
+  for (const arg of args) {
+    if (arg === '-h' || arg === '--help') {
+      return { directory: null, help: true };
+    }
+    if (arg.startsWith('-')) {
+      const err = new Error(`Unknown option for "init": ${arg}`);
+      err.stage = 'cli';
+      err.hint = 'Usage: gutendocs init [directory]';
+      throw err;
+    }
+    if (directory === null) {
+      directory = arg;
+    } else {
+      const err = new Error(`Unexpected extra arguments for "init": ${arg}`);
+      err.stage = 'init';
+      err.hint = 'Usage: gutendocs init [directory]';
+      throw err;
+    }
+  }
+
+  return { directory, help: false };
+}
+
+/**
  * Execute `gutendocs init [directory]`.
  * Preflights collisions, preserves existing files, writes minimal gutendocs.json (`version` + `title` only),
  * starter home doc with Markdown + callout, docs/posts/, bundled agent skill, and .gitignore entries.
  */
 export async function runInitCommand({ args = [], cwd = process.cwd(), stdout = process.stdout }) {
-  if (args.length > 1) {
-    const err = new Error(`Unexpected extra arguments for "init": ${args.slice(1).join(' ')}`);
-    err.stage = 'init';
-    err.hint = 'Usage: gutendocs init [directory]';
-    throw err;
+  const { directory, help } = parseInitArgs(args);
+  if (help) {
+    stdout.write(COMMAND_HELP_TEXT.init);
+    return null;
   }
 
-  const targetDir = args[0] ? path.resolve(cwd, args[0]) : path.resolve(cwd);
+  const targetDir = directory ? path.resolve(cwd, directory) : path.resolve(cwd);
 
   // Preflight: ensure targetDir is not an existing file
   if (existsSync(targetDir) && !statSync(targetDir).isDirectory()) {

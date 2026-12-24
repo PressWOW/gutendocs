@@ -536,6 +536,7 @@ export function planDeploy({
  * @param {(ctx: { projectRoot: string, config: Record<string, unknown>, paths: { docs: string, plugins: string, themes: string, blocks: string, output: string }, signal: AbortSignal, log: (msg: string) => void }) => Promise<void>} [params.build] - Build runner invoked once when `!skipBuild`
  * @param {AbortSignal} [params.signal] - Cancellation signal
  * @param {(message: string) => void} [params.log] - Output logger (automatically secret-redacted)
+ * @param {{ start?: Function, phase?: Function, update?: Function, done?: Function, interrupt?: Function } | null} [params.progress] - Optional CLI progress reporter
  * @param {string} [params.manifestPath] - Optional override path to build manifest
  * @param {string} [params.stateDir] - Optional override directory for deployment state
  * @param {Record<string, string | undefined>} [params.env=process.env] - Environment variables
@@ -552,13 +553,19 @@ export async function deploy(params) {
     build,
     signal: callerSignal,
     log: rawLog,
+    progress = null,
     manifestPath,
     stateDir,
     env = process.env,
   } = params;
 
   const extraSecrets = collectEnvSecrets(env);
-  const log = createRedactedLogger(rawLog, extraSecrets);
+  const baseLog = createRedactedLogger(rawLog, extraSecrets);
+  const log = progress?.interrupt
+    ? (message) => {
+        progress.interrupt(() => baseLog(message));
+      }
+    : baseLog;
   const signal = callerSignal ?? new AbortController().signal;
 
   if (signal.aborted) {
@@ -571,6 +578,7 @@ export async function deploy(params) {
   }
 
   // 1. Validate target, adapter, and destination BEFORE running build
+  progress?.start?.('target', 'Validating target');
   const resolved = await resolveDeployTarget({
     projectRoot,
     config: suppliedConfig,
@@ -600,6 +608,7 @@ export async function deploy(params) {
       stateReason: priorStateLookup.reason,
     });
   }
+  progress?.done?.();
 
   // 2. Build once by default unless --skip-build
   let buildExecuted = false;
@@ -635,20 +644,24 @@ export async function deploy(params) {
         paths: resolved.paths,
         signal,
         log,
+        progress,
       });
       buildExecuted = true;
     } catch (err) {
       throw toDeployError(err, {
         code: 'BUILD_FAILED',
-        stage: 'build',
+        stage: typeof err?.stage === 'string' && err.stage ? err.stage : 'build',
         target: resolved.target,
         plugin: resolved.plugin,
+        path: err?.path,
+        hint: err?.hint,
         extraSecrets,
       });
     }
   }
 
   // 3. Verify build manifest against resolved paths.output (including redirects & siteUrl)
+  progress?.start?.('verify', 'Verifying build manifest');
   const snapshot = await verifyBuildManifest({
     projectRoot: resolved.projectRoot,
     outputDir: resolved.paths.output,
@@ -657,8 +670,10 @@ export async function deploy(params) {
     signal,
     siteUrl: resolved.siteUrl,
   });
+  progress?.done?.();
 
   // 3.5 Prepare target-specific native redirect rules staging & validate exclusions
+  progress?.start?.('plan', 'Planning deployment');
   const desiredNativeFile =
     resolved.resolvedRedirectFormat !== 'html' && snapshot.redirects.length > 0
       ? NATIVE_REDIRECT_FILE_BY_FORMAT[resolved.resolvedRedirectFormat]
@@ -688,6 +703,7 @@ export async function deploy(params) {
   );
 
   let stagedSnapshot = null;
+  let stagedSnapshotCleaned = false;
   if (desiredNativeFile !== null) {
     const rulesContent =
       resolved.resolvedRedirectFormat === 'htaccess'
@@ -770,6 +786,8 @@ export async function deploy(params) {
       deleteFlag: Boolean(deleteFlag),
     });
 
+    progress?.done?.();
+
     // 6. Execute adapter with frozen contract inputs + redacted logger
     const adapterOptions = deepFreezeClone({
       ...resolved.options,
@@ -786,8 +804,16 @@ export async function deploy(params) {
       });
     }
 
+    if (dryRun) {
+      progress?.start?.('dryRun', `Reviewing changes for ${resolved.target}`);
+    } else {
+      progress?.start?.('transfer', `Transferring files to ${resolved.target}`);
+    }
+
     let adapterResult;
     try {
+      const onProgress =
+        progress?.update && !dryRun ? (metric) => progress.update(metric) : undefined;
       const adapterContext = resolved.builtin
         ? {
             root: effectiveRoot,
@@ -804,6 +830,7 @@ export async function deploy(params) {
             projectPaths: resolved.paths,
             env,
             redirectRulesGuard,
+            ...(onProgress ? { onProgress } : {}),
           }
         : {
             root: effectiveRoot,
@@ -878,6 +905,12 @@ export async function deploy(params) {
       stateUpdated = true;
     }
 
+    if (stagedSnapshot) {
+      await stagedSnapshot.cleanup();
+      stagedSnapshotCleaned = true;
+    }
+    progress?.done?.();
+
     return {
       target: resolved.target,
       plugin: resolved.plugin,
@@ -902,7 +935,7 @@ export async function deploy(params) {
       },
     };
   } finally {
-    if (stagedSnapshot) {
+    if (stagedSnapshot && !stagedSnapshotCleaned) {
       await stagedSnapshot.cleanup();
     }
   }

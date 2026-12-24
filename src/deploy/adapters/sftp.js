@@ -766,6 +766,7 @@ const sftpAdapter = {
     env = process.env,
     target,
     redirectRulesGuard = null,
+    onProgress = null,
   }) {
     const host = validateSshHost(options.host, { plugin: 'sftp', target });
     const remotePath = validateRemotePath(options.path, { plugin: 'sftp', target });
@@ -1044,6 +1045,15 @@ const sftpAdapter = {
         ...toUpdate.map((file) => ({ file, kind: 'update' })),
       ];
 
+      const totalOps = uploads.length + toDelete.length;
+      let completedOps = 0;
+      const reportOp = () => {
+        if (typeof onProgress === 'function' && totalOps > 0) {
+          onProgress({ current: completedOps, total: totalOps });
+        }
+      };
+      reportOp();
+
       // Create all needed parent directories sequentially first to avoid parallel mkdir races
       for (const { file } of uploads) {
         if (signal?.aborted) {
@@ -1089,7 +1099,7 @@ const sftpAdapter = {
           await pipeline(
             createReadStream(localFile),
             sftp.createWriteStream(tmpRemote, { mode: 0o644 }),
-            signal ? { signal } : undefined,
+            ...(signal ? [{ signal }] : []),
           );
           await sftp.chmod(tmpRemote, 0o644).catch(() => {});
           await renameRemoteAtomic(sftp, tmpRemote, remoteFile);
@@ -1104,6 +1114,8 @@ const sftpAdapter = {
         } else {
           updatedDone.push(file.path);
         }
+        completedOps += 1;
+        reportOp();
       });
 
       if (signal?.aborted) {
@@ -1156,6 +1168,8 @@ const sftpAdapter = {
           await sftp.unlink(remoteFile);
           affectedFiles.push(relPath);
           deletedDone.push(relPath);
+          completedOps += 1;
+          reportOp();
         }
       });
 

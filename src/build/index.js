@@ -129,6 +129,18 @@ function collectRenderedAnchors(document) {
   return anchors;
 }
 
+function throwIfBuildAborted(signal) {
+  if (signal?.aborted) {
+    const err = new BuildError('Build aborted.', {
+      stage: 'build',
+      cause: signal.reason,
+    });
+    err.name = 'AbortError';
+    err.code = 'ABORT_ERR';
+    throw err;
+  }
+}
+
 /**
  * Execute the full Gutendocs static build pipeline:
  * 1. Freeze project documents & canonical routes from resolved `paths.docs`.
@@ -145,6 +157,9 @@ function collectRenderedAnchors(document) {
  *   includeDrafts?: boolean,
  *   stdout?: { write: Function }|null,
  *   stderr?: { write: Function }|null,
+ *   progress?: { start?: Function, phase?: Function, update?: Function, done?: Function, warn?: Function }|null,
+ *   signal?: AbortSignal,
+ *   retryCommand?: string,
  *   contentAdapter?: object|null,
  *   startSession?: typeof startPlaygroundSession,
  *   fetchImpl?: typeof fetch,
@@ -161,6 +176,9 @@ export async function runBuild({
   includeDrafts = false,
   stdout = process.stdout,
   stderr = process.stderr,
+  progress = null,
+  signal = undefined,
+  retryCommand = 'gutendocs build',
   contentAdapter: injectedContentAdapter = null,
   startSession = startPlaygroundSession,
   fetchImpl = globalThis.fetch,
@@ -177,14 +195,22 @@ export async function runBuild({
     });
   }
 
+  throwIfBuildAborted(signal);
+  progress?.start?.('check', 'Checking project and content');
+
   const emittedWarnings = new Set();
   function emitWarnings(warnings) {
-    if (!stderr || !Array.isArray(warnings)) return;
+    if ((!stderr && !progress) || !Array.isArray(warnings)) return;
     for (const diag of warnings) {
       const dedupeKey = `${diag.code ?? ''}|${diag.file ?? ''}|${diag.line ?? ''}|${diag.column ?? ''}|${diag.target ?? ''}|${diag.message ?? ''}`;
       if (emittedWarnings.has(dedupeKey)) continue;
       emittedWarnings.add(dedupeKey);
-      stderr.write(`Warning: ${formatDiagnosticLine(diag)}\n`);
+      const line = `Warning: ${formatDiagnosticLine(diag)}`;
+      if (progress?.warn) {
+        progress.warn(line);
+      } else if (stderr) {
+        stderr.write(`${line}\n`);
+      }
     }
   }
 
@@ -299,6 +325,9 @@ export async function runBuild({
     includeDrafts,
   });
 
+  throwIfBuildAborted(signal);
+  progress?.done?.();
+
   const stagingDir = createStagingDirectory(config.paths.output);
   let session = null;
 
@@ -310,6 +339,9 @@ export async function runBuild({
       includeDrafts,
       contentAdapter,
       wpVersionFetcher,
+      progress,
+      signal,
+      retryCommand,
     };
     if (bridgeDir) sessionOpts.bridgeDir = bridgeDir;
     if (bundledThemeDir) sessionOpts.bundledThemeDir = bundledThemeDir;
@@ -324,17 +356,28 @@ export async function runBuild({
       );
     }
 
+    throwIfBuildAborted(signal);
+
     // 3. Render every canonical route via strictly anonymous HTTP GET
+    progress?.start?.('render', 'Rendering pages', {
+      current: 0,
+      total: includedDocuments.length,
+    });
     const renderedPages = [];
     for (const doc of includedDocuments) {
+      throwIfBuildAborted(signal);
       const routeUrl = `${session.playgroundOrigin}${doc.route}`;
       let res;
       try {
         res = await fetchImpl(routeUrl, {
           method: 'GET',
           redirect: 'manual',
+          ...(signal ? { signal } : {}),
         });
       } catch (err) {
+        if (signal?.aborted) {
+          throwIfBuildAborted(signal);
+        }
         throw new BuildError(
           `HTTP request failed while rendering route "${doc.route}" for "${doc.relPath}": ${err.message}`,
           {
@@ -384,9 +427,20 @@ export async function runBuild({
       }
 
       renderedPages.push({ doc, rawHtml });
+      progress?.update?.({
+        current: renderedPages.length,
+        total: includedDocuments.length,
+      });
     }
+    progress?.done?.();
+
+    throwIfBuildAborted(signal);
 
     // 4. Process slots, ToC, Pagefind boundaries, responsive images, and HTML/CSS asset rewriting
+    progress?.start?.('assets', 'Processing assets and images', {
+      current: 0,
+      total: renderedPages.length,
+    });
     let assetPipeline = null;
     const imageProcessor = new ResponsiveImageProcessor({
       stagingDir,
@@ -419,6 +473,7 @@ export async function runBuild({
     const finalPages = [];
 
     for (const { doc, rawHtml } of renderedPages) {
+      throwIfBuildAborted(signal);
       const outputRelPath = routeToOutputRelPath(doc.route);
       const rootRel = siteRootRelativePath(outputRelPath);
       const resolved = resolvedByKey.get(doc.key) ?? getResolvedMetadata(config, doc);
@@ -488,11 +543,19 @@ export async function runBuild({
       assetPipeline.validateFinalPage(ast, finalHtml, { doc });
 
       finalPages.push({ doc, outputRelPath, finalHtml });
+      progress?.update?.({
+        current: finalPages.length,
+        total: renderedPages.length,
+      });
     }
     const renderedPageCount = renderedPages.length;
     renderedPages.length = 0;
+    progress?.done?.();
+
+    throwIfBuildAborted(signal);
 
     // Verify rendered-only links and plugin/theme anchors across all rendered pages
+    progress?.start?.('stage', 'Checking links and staging HTML');
     const renderedErrors = [];
     const renderedWarnings = [];
     for (const { doc, finalHtml } of finalPages) {
@@ -519,24 +582,38 @@ export async function runBuild({
       mkdirSync(path.dirname(destAbsPath), { recursive: true });
       writeFileSync(destAbsPath, finalHtml, 'utf8');
     }
+    progress?.done?.();
 
     const wordpressVersion = session.wordpressVersion || config.wordpress;
     const warnings = Array.isArray(session.warnings) ? [...session.warnings] : [];
 
     // 5. Shut down Playground cleanly before discovery output, indexing, and atomic swap
+    progress?.start?.('shutdown', 'Stopping WordPress');
     await session.stop();
     session = null;
+    progress?.done?.();
+
+    throwIfBuildAborted(signal);
 
     // 6. Write generated discovery files (sitemap.xml, RSS feeds, robots.txt) exclusively to staging
+    progress?.start?.('discovery', 'Writing discovery files');
     writeDiscovery(stagingDir, discoveryPlan);
+    progress?.done?.();
+
+    throwIfBuildAborted(signal);
 
     // 7. Run Pagefind search indexer against the completed HTML staging tree
+    progress?.start?.('index', 'Indexing search');
     const searchResult = await buildPagefindIndex(stagingDir);
+    progress?.done?.();
+
+    throwIfBuildAborted(signal);
 
     // 7b. Write static HTML redirect stubs AFTER Pagefind indexing so stubs are never indexed
+    // 8. Validate staging tree, swap atomically into paths.output with rollback, and write .gutendocs/build-manifest.json
+    progress?.start?.('output', 'Writing output');
     writeRedirectStubs(stagingDir, activeRedirects, redirectSiteUrl);
 
-    // 8. Validate staging tree, swap atomically into paths.output with rollback, and write .gutendocs/build-manifest.json
     const manifest = await atomicSwapWithManifest({
       projectRoot: config.projectRoot,
       outputDir: config.paths.output,
@@ -548,6 +625,7 @@ export async function runBuild({
       beforeSwapHook,
       afterSwapHook,
     });
+    progress?.done?.();
 
     const summary = {
       outputDir: config.paths.output,
@@ -562,7 +640,11 @@ export async function runBuild({
       manifest,
     };
 
-    if (stderr) {
+    if (progress?.warn) {
+      for (const warning of warnings) {
+        progress.warn(warning);
+      }
+    } else if (stderr) {
       for (const warning of warnings) {
         stderr.write(`${warning}\n`);
       }

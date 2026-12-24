@@ -8,9 +8,11 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import * as configApi from '../../config/index.js';
-import { BUILD_MANIFEST_RELATIVE_PATH } from '../../deploy/manifest.js';
 import { detectReachableHost } from '../../playground/gateway.js';
 import { openBrowserNonBlocking } from '../browser.js';
+import { COMMAND_HELP_TEXT, hasHelpFlag } from '../help.js';
+
+const BUILD_MANIFEST_RELATIVE_PATH = '.gutendocs/build-manifest.json';
 
 const MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -851,6 +853,10 @@ export async function runPreviewCommand({
   waitForSignal = true,
   signalSource = process,
 }) {
+  if (hasHelpFlag(args)) {
+    stdout.write(COMMAND_HELP_TEXT.preview);
+    return null;
+  }
   const { host, port, openBrowser } = parsePreviewArgs(args);
   const config = loadProjectConfig(cwd);
   const outputDir = config.paths.output;
