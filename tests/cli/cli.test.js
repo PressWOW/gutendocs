@@ -26,7 +26,7 @@ function createBufferStream() {
   };
 }
 
-test('CLI entrypoint has executable bit and responds to --help and --version', () => {
+test('CLI entrypoint has executable bit and responds to --help, --version, and unknown commands', async () => {
   const mode = statSync(CLI_ENTRY).mode;
   assert.ok((mode & 0o111) !== 0, 'src/cli/index.js must be executable');
 
@@ -34,8 +34,19 @@ test('CLI entrypoint has executable bit and responds to --help and --version', (
   assert.match(helpOut, /Usage: gutendocs/);
   assert.match(helpOut, /init/);
   assert.match(helpOut, /edit/);
+  assert.match(helpOut, /\bcheck\b/);
   assert.match(helpOut, /build/);
+  assert.match(helpOut, /\bpreview\b/);
   assert.match(helpOut, /deploy/);
+
+  const unknownErr = createBufferStream();
+  const unknownCode = await runCli(['bogus'], {
+    stdout: createBufferStream(),
+    stderr: unknownErr,
+  });
+  assert.equal(unknownCode, 1);
+  assert.match(unknownErr.toString(), /Unknown command "bogus"/);
+  assert.match(unknownErr.toString(), /init, edit, check, build, preview, deploy/);
 
   const verOut = execFileSync(process.execPath, [CLI_ENTRY, '--version'], { encoding: 'utf8' });
   assert.match(verOut.trim(), /^\d+\.\d+\.\d+/);

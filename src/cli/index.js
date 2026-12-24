@@ -4,9 +4,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redactSecrets } from '../playground/gateway.js';
 import { runBuildCommand } from './commands/build.js';
+import { runCheckCommand } from './commands/check.js';
 import { runDeployCommand } from './commands/deploy.js';
 import { runEditCommand } from './commands/edit.js';
 import { runInitCommand } from './commands/init.js';
+import { runPreviewCommand } from './commands/preview.js';
 
 const MODULE_PATH = fileURLToPath(import.meta.url);
 const PACKAGE_JSON_PATH = path.resolve(path.dirname(MODULE_PATH), '..', '..', 'package.json');
@@ -16,7 +18,9 @@ const HELP_TEXT = `Usage: gutendocs <command> [options]
 Commands:
   init [directory]                                      Scaffold a minimal Gutendocs project
   edit [--host HOST] [--port N] [--no-open]             Start the local Gutenberg editor
+  check                                                 Validate config, frontmatter, links, and round-trip integrity
   build [--include-drafts]                              Build the static site to paths.output
+  preview [--host HOST] [--port N] [--no-open]          Preview the built static site locally
   deploy [target] [--dry-run] [--skip-build] [--delete] Deploy the built site to a target
 
 Options:
@@ -66,6 +70,8 @@ export function formatCliError(err) {
  *   buildHandler?: Function|null,
  *   deployHandler?: Function|null,
  *   editDeps?: object,
+ *   checkDeps?: object,
+ *   previewDeps?: object,
  * }} [deps]
  * @returns {Promise<number>} exit code (0 on success, 1 on error)
  */
@@ -78,6 +84,8 @@ export async function runCli(
     buildHandler = null,
     deployHandler = null,
     editDeps = {},
+    checkDeps = {},
+    previewDeps = {},
   } = {},
 ) {
   const [command, ...rest] = argv;
@@ -100,8 +108,13 @@ export async function runCli(
       case 'edit':
         await runEditCommand({ args: rest, cwd, stdout, ...editDeps });
         return 0;
+      case 'check':
+        return await runCheckCommand({ args: rest, cwd, stdout, stderr, ...checkDeps });
       case 'build':
         await runBuildCommand({ args: rest, cwd, stdout, stderr, buildHandler });
+        return 0;
+      case 'preview':
+        await runPreviewCommand({ args: rest, cwd, stdout, stderr, ...previewDeps });
         return 0;
       case 'deploy':
         await runDeployCommand({ args: rest, cwd, stdout, stderr, deployHandler });
@@ -109,7 +122,7 @@ export async function runCli(
       default: {
         const err = new Error(`Unknown command "${command}".`);
         err.stage = 'cli';
-        err.hint = 'Run "gutendocs --help" to see available commands (init, edit, build, deploy).';
+        err.hint = 'Run "gutendocs --help" to see available commands (init, edit, check, build, preview, deploy).';
         throw err;
       }
     }

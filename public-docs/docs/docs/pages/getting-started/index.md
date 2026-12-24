@@ -23,7 +23,7 @@ cd ..
 
 Keep the cloned `gutendocs` folder. The global install links to it, so deleting it breaks the `gutendocs` command.
 
-The CLI has four commands: `init`, `edit`, `build`, and `deploy`. Running `gutendocs` with no command prints the same help as `gutendocs --help`.
+The CLI has six commands: `init`, `edit`, `check`, `build`, `preview`, and `deploy`. Running `gutendocs` with no command prints the same help as `gutendocs --help`.
 
 ## Quick start
 
@@ -31,8 +31,8 @@ The CLI has four commands: `init`, `edit`, `build`, and `deploy`. Running `guten
 1. Run `gutendocs init my-docs` to create a project in a new `my-docs` folder beside the `gutendocs` checkout, then run `cd my-docs`. Run `gutendocs init` with no argument to use the current folder.
 2. Open `my-docs/docs/pages/index.md`. That file is your home page, and it already includes a sample callout you can edit.
 3. Run `gutendocs edit` inside the project to open Gutenberg, or edit the Markdown directly.
-4. Run `gutendocs build` to write the static site to `dist/`.
-5. Preview `dist/` over HTTP, then add a deploy target to `gutendocs.json` and publish with a dry run first.
+4. Run `gutendocs check` to catch config, frontmatter, link, or asset errors, then run `gutendocs build` to write the static site to `dist/`.
+5. Run `gutendocs preview` to check the built site in your browser, then add a deploy target to `gutendocs.json` and publish with a dry run first.
 :::
 
 ## Create a project
@@ -73,6 +73,14 @@ The document sidebar has a Gutendocs panel for SEO title, description, `noindex`
 
 Stop the editor with `Ctrl+C` before you hand a page to a coding agent or edit the same file elsewhere. New Markdown files created on disk are picked up when `gutendocs edit` starts, not while it’s running. If a file changes on disk while it’s open in Gutenberg, the editor detects the change within about three seconds and blocks the stale save instead of overwriting the file on disk. You can then reload the page from disk or overwrite the file with your editor changes. See [Agent skill](../agent-skill/index.md) for the full handoff workflow.
 
+## Check the project
+
+```sh title="check.sh"
+gutendocs check
+```
+
+`gutendocs check` validates `gutendocs.json`, frontmatter, internal links and heading anchors, local images, aliases, local block configs, and Markdown round-tripping without starting WordPress, writing files, or using the network. It exits `0` on pass or warnings only and `1` on errors. See [Your first build](first-build.md) for a worked example.
+
 ## Build the static site
 
 ```sh title="build.sh"
@@ -95,13 +103,15 @@ gutendocs build --include-drafts
 
 ## Preview the build locally
 
-Serve `dist/` over HTTP. Opening `dist/index.html` directly as a file breaks page links and search.
+Serve `dist/` with `gutendocs preview`. Opening `dist/index.html` directly as a file breaks page links and search.
 
 ```sh title="preview.sh"
-python3 -m http.server -d dist
+gutendocs preview
 ```
 
-Open the local URL printed in your terminal (port 8000 by default for Python) in your browser and check that pages load and search works. On a machine without Python, `npx serve dist` does the same job.
+`gutendocs preview` serves your existing build output without starting WordPress, watching files, or rebuilding automatically. It prints `Local:` and `Network:` URLs on the default `0.0.0.0` bind, serves redirect stubs from `aliases`, and returns real HTTP `404` responses with your built `404.html`. Use `--port N`, `--host HOST`, and `--no-open` as in `gutendocs edit`, and press `Ctrl+C` to stop.
+
+When you preview a draft build created with `gutendocs build --include-drafts`, `gutendocs preview` prints a draft warning. Bind loopback only with `gutendocs preview --host 127.0.0.1` so draft pages stay on your machine, and run a clean `gutendocs build` before sharing a preview URL or deploying.
 
 ## Deploy
 

@@ -1,37 +1,9 @@
-import { spawn } from 'node:child_process';
 import { loadConfig } from '../../config/index.js';
 import {
   startEditGateway,
   startPlaygroundSession,
 } from '../../playground/index.js';
-
-function openBrowserNonBlocking(url) {
-  let cmd;
-  let args;
-  if (process.platform === 'darwin') {
-    cmd = 'open';
-    args = [url];
-  } else if (process.platform === 'win32') {
-    cmd = 'cmd';
-    args = ['/c', 'start', '', url];
-  } else {
-    cmd = 'xdg-open';
-    args = [url];
-  }
-  try {
-    const child = spawn(cmd, args, {
-      stdio: 'ignore',
-      detached: true,
-      shell: false,
-    });
-    child.on('error', () => {
-      // Ignore if browser opener is unavailable (e.g. headless server)
-    });
-    child.unref();
-  } catch {
-    // Ignore browser launch errors
-  }
-}
+import { openBrowserNonBlocking } from '../browser.js';
 
 export function parseEditArgs(args) {
   let host = '0.0.0.0';

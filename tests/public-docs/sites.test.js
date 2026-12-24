@@ -380,11 +380,24 @@ function assertCleanBuiltHtmlAndLinks(distDir, siteName) {
 
   const leakRe =
     /(?:127\.0\.0\.1|localhost:\d+|\/wp-admin|\/wp-json|xmlrpc\.php|wp-login\.php|playground\.wordpress\.net|gutendocs_login|x-gutendocs-(?:internal|login|proxy)-secret)/i;
+  const codeLeakRe =
+    /(?:127\.0\.0\.1:\d+|localhost:\d+|\/wp-admin|\/wp-json|xmlrpc\.php|wp-login\.php|playground\.wordpress\.net|gutendocs_login|x-gutendocs-(?:internal|login|proxy)-secret)/i;
+  const stripCodeBodies = (html) =>
+    html
+      .replace(/(<pre\b[^>]*>)[\s\S]*?(<\/pre>)/gi, '$1$2')
+      .replace(/(<code\b[^>]*>)[\s\S]*?(<\/code>)/gi, '$1$2');
 
   for (const rel of emittedFiles) {
     if (rel.startsWith('pagefind/')) continue;
-    if (
-      rel.endsWith('.html') ||
+    if (rel.endsWith('.html')) {
+      const content = readFileSync(path.join(distDir, ...rel.split('/')), 'utf8');
+      assert.doesNotMatch(content, codeLeakRe, `${siteName}: leaked session/WP URL in ${rel}`);
+      assert.doesNotMatch(
+        stripCodeBodies(content),
+        leakRe,
+        `${siteName}: leaked session/WP URL outside code blocks in ${rel}`,
+      );
+    } else if (
       rel.endsWith('.css') ||
       rel.endsWith('.js') ||
       rel.endsWith('.xml') ||
@@ -1039,10 +1052,15 @@ test('docs: agent skill guide covers discovery, starter prompt, review, and safe
   );
   // Result review flow
   assert.ok(guide.includes('git diff'), 'agent skill guide must review results with git diff');
+  assert.ok(guide.includes('gutendocs check'), 'agent skill guide must validate with gutendocs check');
   assert.ok(guide.includes('gutendocs build'), 'agent skill guide must review results with gutendocs build');
   assert.ok(
-    guide.includes('python3 -m http.server -d dist'),
-    'agent skill guide must preview results over local HTTP',
+    guide.includes('gutendocs preview'),
+    'agent skill guide must preview results with gutendocs preview',
+  );
+  assert.ok(
+    guide.includes('--host 127.0.0.1'),
+    'agent skill guide must document --host 127.0.0.1 for private draft previews',
   );
   assert.ok(guide.includes('gutendocs edit'), 'agent skill guide must reopen results in gutendocs edit');
   // Separate-project comparison skill-update workflow without removing the installed skill

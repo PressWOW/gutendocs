@@ -47,6 +47,14 @@ gutendocs edit
 
 The command opens the editor in your browser and signs you in automatically. Save to update the Markdown file.
 
+Check the project before you build:
+
+```sh
+gutendocs check
+```
+
+`gutendocs check` reports errors in the config, frontmatter, and links without starting WordPress, so it is quick to run after each edit.
+
 Build the site:
 
 ```sh
@@ -58,10 +66,10 @@ The first build fetches the current WordPress release, so it may run for a while
 Preview the build over HTTP. Opening `dist/index.html` as a file breaks page links and search, so serve the folder instead:
 
 ```sh
-python3 -m http.server -d dist
+gutendocs preview
 ```
 
-Open the local URL printed in your terminal (port 8000 by default for Python) in your browser.
+Open the local URL printed in your terminal in your browser. The preview binds `0.0.0.0` by default and also prints a network URL. When you preview a draft build made with `gutendocs build --include-drafts`, keep it on your own machine with `gutendocs preview --host 127.0.0.1`.
 
 To publish, add a deploy target in `gutendocs.json`. Start with a local folder target or a dry run before you upload to a server. The [documentation](https://docs.gutendocs.com) covers configuration and deployment in full.
 
@@ -72,8 +80,11 @@ To publish, add a deploy target in `gutendocs.json`. Start with a local folder t
 | `gutendocs init [directory]` | Creates a project. With no argument, it uses the current folder. |
 | `gutendocs edit` | Opens the local Gutenberg editor for the project. |
 | `gutendocs edit --host 0.0.0.0 --port 8080 --no-open` | Binds the editor to a host and port without opening a browser. |
+| `gutendocs check` | Validates config, frontmatter, links, heading anchors, assets, aliases, and round-trip integrity without WordPress, writes, or network access. |
 | `gutendocs build` | Writes the static site to `dist/`. Draft pages are left out. |
 | `gutendocs build --include-drafts` | Builds draft pages as well. Use it for previews, not for production. |
+| `gutendocs preview` | Serves built static output locally without WordPress; binds `0.0.0.0` by default. |
+| `gutendocs preview --host 127.0.0.1 --port 8080 --no-open` | Binds preview locally without advertising a network URL or opening a browser. Recommended when previewing `--include-drafts` builds. |
 | `gutendocs deploy [target]` | Builds and publishes to the named target (or `default` if omitted). |
 | `gutendocs deploy <target> --dry-run` | Shows what would change without uploading anything. Run this before a real deploy. |
 | `gutendocs deploy <target> --skip-build` | Publishes the existing `dist/` output without building again. |

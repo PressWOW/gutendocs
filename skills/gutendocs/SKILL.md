@@ -1,19 +1,19 @@
 ---
 name: gutendocs
-description: Author, edit, extend, build, and prepare releases for documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg-saved block markup), frontmatter, aliases, redirects, SEO metadata, featured images, social cards, sitemap.xml, robots.txt, RSS feeds, built-in documentation blocks, custom blocks, themes, plugins, or gutendocs.json, or when running gutendocs init, edit, build, or deploy.
+description: Author, edit, extend, build, and prepare releases for documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg-saved block markup), frontmatter, aliases, redirects, SEO metadata, featured images, social cards, sitemap.xml, robots.txt, RSS feeds, built-in documentation blocks, custom blocks, themes, plugins, or gutendocs.json, or when running gutendocs init, edit, check, build, preview, or deploy.
 ---
 
 # Gutendocs
 
 Gutendocs is a source-available static documentation generator built on Markdown, WordPress, and Gutenberg. It is licensed under BSL 1.1, converting to Apache-2.0 three years after each release; only `src/wp-bridge/` is GPL-2.0-or-later. Describe it as source-available, never as OSI-approved open source.
 
-Writers edit pages visually in the WordPress block editor (Gutenberg); developers and AI agents edit the same Markdown files directly, taking turns one at a time. Saving in Gutenberg updates the `.md` file on disk. Edit the Markdown files directly, then verify with `gutendocs build`.
+Writers edit pages visually in the WordPress block editor (Gutenberg); developers and AI agents edit the same Markdown files directly, taking turns one at a time. Saving in Gutenberg updates the `.md` file on disk. Edit the Markdown files directly, then verify with `gutendocs check` and `gutendocs build`.
 
 ## Workflow
 
 1. Read `gutendocs.json` at the project root first to find the configured `paths` (default `docs/` and `dist/`), `siteUrl`, `postTypes`, `defaults`, `contentTypes`, and `deploy` targets. Never assume default paths or inherited metadata without checking.
 2. Make surgical edits only to the requested files and sections under `paths.docs`. Preserve untouched Markdown, Gutenberg block comments and wrapper HTML, existing frontmatter style and unknown keys, and any uncommitted local edits in the working tree.
-3. Run `gutendocs build` after your edits to verify them:
+3. Run `gutendocs check` after your edits for fast validation. It starts no WordPress, writes no files, and uses no network. Fix check errors caused by your own edits, and report pre-existing errors in unrelated files without editing them. Then run `gutendocs build` when you need to verify the final rendered output, search, and assets:
    - Fix build errors caused by your own edits.
    - If `gutendocs build` fails on a pre-existing error in an unrelated file (even an obvious fixable typo like `status: published` or a broken link in another page), leave that unrelated file untouched and report the file, line, and error as an existing blocker.
 4. When asked to prepare, check, or verify a release, run `gutendocs build` and `gutendocs deploy [target] --dry-run --skip-build` (or `gutendocs deploy [target] --dry-run` to build and preview in one step), then stop and report the plan. Do not run a live `gutendocs deploy` unless the user expressly asks to publish.
@@ -302,7 +302,7 @@ Run `gutendocs build`.
 - Eligibility: only published, indexable (`seo.noindex: false`) canonical entries appear in `sitemap.xml` and RSS feeds, even during `gutendocs build --include-drafts` previews.
 - Reserved output paths: `assets`, `pagefind`, `sitemap.xml`, `robots.txt`, `feed.xml`, and `<folder>/feed.xml` (for `pages`, `posts`, and every configured `postTypes` folder) are always reserved and cannot be used as document routes or aliases.
 - Redirect stubs: for each published alias, the build writes an HTML redirect stub after Pagefind indexing and records active redirects in `.gutendocs/build-manifest.json`. Draft aliases stay unpublished even with `--include-drafts`, and stubs are excluded from Pagefind, `sitemap.xml`, and RSS feeds.
-- Heading anchors: pre-build checks verify `#heading-id` anchors for headings in Markdown, static HTML, built-in blocks, and local blocks whose `gutendocs.json` defines `render.text` for `h2` to `h4`, including duplicate numbering such as `-2` and `-3`. Anchors from dynamic WordPress or PHP blocks, shortcodes, or theme templates cannot be proven before rendering. Pre-build checks report them as unverified warnings on pages with dynamic blocks, and `gutendocs build` verifies them against the rendered HTML.
+- Heading anchors: `gutendocs check` verifies `#heading-id` anchors for headings in Markdown, static HTML, built-in blocks, and local blocks whose `gutendocs.json` defines `render.text` for `h2` to `h4`, including duplicate numbering such as `-2` and `-3`. Anchors from dynamic WordPress or PHP blocks, shortcodes, or theme templates cannot be proven before rendering. `gutendocs check` reports them as unverified warnings on pages with dynamic blocks, and `gutendocs build` verifies them against the rendered HTML.
 
 ## Extending Gutendocs
 
@@ -345,13 +345,17 @@ Run every command from the project root. Each command exits non-zero with the fa
 ```bash
 gutendocs init [directory]
 gutendocs edit [--host HOST] [--port N] [--no-open]
+gutendocs check
 gutendocs build [--include-drafts]
+gutendocs preview [--host HOST] [--port N] [--no-open]
 gutendocs deploy [target] [--dry-run] [--skip-build] [--delete]
 ```
 
 - `gutendocs init [directory]` scaffolds `gutendocs.json`, `docs/pages/index.md`, `docs/posts/`, `.agents/skills/gutendocs/SKILL.md`, and `.gitignore` rules. It never overwrites existing files, including a customized skill - re-running it only adds what is missing.
 - `gutendocs edit` starts the local Gutenberg editor and opens the browser. `--no-open` prints the link without opening it; `--host` and `--port` pick the listen address. Edits in the editor are written back to the Markdown files. Restart `gutendocs edit` to load newly created `.md` files.
+- `gutendocs check` validates config, frontmatter, links, heading anchors, local images, aliases, local block configs, and round-trip integrity with zero WordPress startup, disk writes, or network. It exits `0` on pass or warnings only and `1` on errors. Run it after content edits; fix errors caused by your changes and report pre-existing errors in unrelated files without modifying them.
 - `gutendocs build` builds the static site into `paths.output` (default `dist/`). Drafts are excluded unless `--include-drafts` is passed. Run it after content edits; fix errors caused by your changes and report pre-existing errors in unrelated files without modifying them.
+- `gutendocs preview` serves the existing build in `paths.output` without WordPress, automatic rebuilding, or file watching, so run `gutendocs build` again after edits. It honors the `siteUrl` subpath, serves built redirect stubs, and returns real HTTP `404` responses with `404.html` when one was built. It warns when the build used `--include-drafts`. It binds `0.0.0.0` by default, so use `--host 127.0.0.1` for a private local-only preview of draft builds.
 - `gutendocs deploy` builds once (unless `--skip-build` is passed), then deploys to the named target (default target name: `default`). `--dry-run` reports planned changes without writing to the destination; combine `--dry-run --skip-build` to preview an existing build without rebuilding. `--skip-build` verifies `.gutendocs/build-manifest.json` and rejects preview builds created with `--include-drafts`. `--delete` removes previously deployed files no longer in the build, and requires prior tracked deployment state for that target and destination (it fails on a first deploy or after changing destination or plugin).
 - Release preparation: run `gutendocs build`, then `gutendocs deploy [target] --dry-run --skip-build`, and stop. Run a live `gutendocs deploy [target] --skip-build` (or `gutendocs deploy [target]`) only when the user expressly asks to publish.
 

@@ -28,13 +28,13 @@ The agent reads `gutendocs.json` at the project root first. `paths` and `postTyp
 For edits, the skill sets these rules:
 
 - Make targeted edits to the requested files and sections only. Preserve Gutenberg block comments and wrapper HTML, existing frontmatter style and unknown keys, and any uncommitted local edits in the working tree.
-- Run `gutendocs build` after editing and fix errors the edit caused. If the build reports a pre-existing error in an unrelated file, leave that file untouched and report the file, line, and error as an existing blocker.
+- Run `gutendocs check` after editing for a fast check that does not start WordPress, then run `gutendocs build`. Fix errors the edit caused. If `gutendocs check` or the build reports a pre-existing error in an unrelated file, leave that file untouched and report the file, line, and error as an existing blocker.
 - Give each page a `title`. Use `order` and `parent` to position it in navigation and `status` to mark it as `publish` or `draft`. For a top-level sibling page under `docs/pages/`, such as `docs/pages/getting-started.md`, set `parent: null`. If you omit `parent` there, Gutendocs infers `parent: index` and nests the page under the home page (`docs/pages/index.md`).
 - Write only explicit overrides for `seo.title`, `seo.description`, `seo.noindex`, `seo.image`, and `feed` in frontmatter. Omitted fields inherit values from the folder’s `contentTypes` settings, then from `defaults` in `gutendocs.json`.
 - Set `featuredImage` on the entry itself using a path relative to its Markdown file. Social cards use the entry’s `seo.image` first, then its Featured Image, then the configured image.
 - Use the built-in documentation directives: callouts (`note`, `tip`, `warning`, `danger`), `tabs` with `tab` children, `steps`, `cards` with `card` children, and `since` for a version badge. A fenced code block with a language and `title="..."` becomes the enhanced code block with a filename header and copy button.
 - Project blocks in `blocks/<slug>/` can add a `gutendocs.json` file with a static `render` setting, so `gutendocs build` writes the block's static HTML without PHP. Blocks have no PHP and no build step.
-- Run the CLI as `gutendocs init`, `gutendocs edit`, `gutendocs build`, and `gutendocs deploy`. When asked to prepare, check, or verify a release, stop at `gutendocs deploy [target] --dry-run` (with `--skip-build` after a separate `gutendocs build`) and report the plan. Run a live `gutendocs deploy` only when expressly asked to publish.
+- Run the CLI as `gutendocs init`, `gutendocs edit`, `gutendocs check`, `gutendocs build`, `gutendocs preview`, and `gutendocs deploy`. When asked to prepare, check, or verify a release, stop at `gutendocs deploy [target] --dry-run` (with `--skip-build` after a separate `gutendocs build`) and report the plan. Run a live `gutendocs deploy` only when expressly asked to publish.
 - Use `aliases` for old published routes. A URL alias preserves published URL links when a page moves, while relative `.md` links and `parent` keys point to files and navigation and need a manual update. Set `deploy.<target>.redirects` when a host needs native redirect rules instead of HTML stubs.
 
 ## Working with an agent in a Gutendocs project
@@ -46,7 +46,7 @@ A fresh `gutendocs init` project has one page, `docs/pages/index.md`. This promp
 2. Open your coding agent in the project root and confirm it has loaded the skill.
 3. Ask for the change in reader terms: "Add a top-level Getting started page with a short note callout and a steps block for the first build, and link to it from the home page."
 4. Open `docs/pages/getting-started.md` and check for `parent: null`, the note, and the build steps. Open `docs/pages/index.md` and check that the new link points to `getting-started.md` and that existing blocks and local edits are intact. In a Git repository, you can also run `git status` to list untracked files and `git diff` to review unstaged changes to tracked files. `git diff` skips the contents of untracked files.
-5. Run `gutendocs build` yourself, then preview the result over local HTTP, for example `python3 -m http.server -d dist`, and open the local URL it prints.
+5. Run `gutendocs check`, then `gutendocs build` yourself, then preview the result with `gutendocs preview` and open the local URL it prints. If you built drafts with `gutendocs build --include-drafts`, preview them privately with `gutendocs preview --host 127.0.0.1` so no network URL is advertised.
 6. Run `gutendocs edit` again and open the changed pages in Gutenberg to confirm they load cleanly before the next round of edits.
 :::
 
@@ -63,7 +63,7 @@ Writers and agents edit the same Markdown files, so only one should work on a pa
 2. The writer clicks Save. Gutendocs writes the change back to the Markdown file in place. Frontmatter and blocks the writer didn't touch stay unchanged.
 3. The writer stops `gutendocs edit` with `Ctrl+C`. Only then does the coding agent edit the file.
 4. The coding agent makes a targeted Markdown edit and stops.
-5. The developer reads each new or changed Markdown file, runs `gutendocs build`, and previews the result with `python3 -m http.server -d dist` at the address printed in the terminal.
+5. The developer reads each new or changed Markdown file, runs `gutendocs check` and then `gutendocs build`, and previews the result with `gutendocs preview` at the address printed in the terminal. For a draft build, the developer uses `gutendocs preview --host 127.0.0.1` to keep the preview on that machine only.
 6. The developer reopens `gutendocs edit` and confirms the updated page loads cleanly in Gutenberg before the next round of edits.
 :::
 
