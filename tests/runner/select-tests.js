@@ -8,6 +8,7 @@ export const TIER2_LPT_ORDER = Object.freeze([
   'tests/blocks/custom-block-browser.e2e.test.js',
   'tests/playground/wp-baseline.e2e.test.js',
   'tests/build/e2e.test.js',
+  'tests/build/blocks-theme.e2e.test.js',
   'tests/playground/live-integration.test.js',
   'tests/cli/e2e-check-preview.test.js',
   'tests/build/gd14-metadata-discovery.e2e.test.js',
@@ -17,9 +18,14 @@ export const TIER2_LPT_ORDER = Object.freeze([
   'tests/public-docs/marketing-build.e2e.test.js',
   'tests/skill/skill-build.e2e.test.js',
   'tests/theme/theme-live.e2e.test.js',
+  'tests/blocks/code-copy-browser.test.js',
 ]);
 
 export const SPLIT_E2E_PAIRS = Object.freeze([
+  Object.freeze({
+    legacy: 'tests/build/e2e.test.js',
+    e2e: Object.freeze(['tests/build/blocks-theme.e2e.test.js']),
+  }),
   Object.freeze({
     legacy: 'tests/build/gd14-metadata-discovery.test.js',
     e2e: Object.freeze(['tests/build/gd14-metadata-discovery.e2e.test.js']),
@@ -107,6 +113,22 @@ const PLAYGROUND_BOOTSTRAP_FULL_FILES = new Set([
   'src/wp-bridge/README.md',
 ]);
 
+const BUILTIN_BLOCK_SLUGS = new Set([
+  'callout',
+  'card',
+  'cards',
+  'code',
+  'since',
+  'steps',
+  'tab',
+  'tabs',
+]);
+
+const BUILTIN_BLOCK_ASSET_RE =
+  /^src\/blocks\/([a-z0-9]+(?:-[a-z0-9]+)*)\/(view\.js|style\.css|editor\.js|block\.json|gutendocs\.json)$/;
+
+const THEME_TEMPLATE_OR_PART_RE = /^src\/theme\/(?:templates|parts)\/[a-z0-9-]+\.html$/;
+
 const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/gd29-refresh-browser.test.js': 'editor-browser',
   'tests/playground/editor-browser.test.js': 'editor-browser',
@@ -115,6 +137,7 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/live-integration.test.js': 'playground-runtime',
   'tests/playground/gd14-live-e2e.test.js': 'playground-runtime',
   'tests/build/e2e.test.js': 'static-build',
+  'tests/build/blocks-theme.e2e.test.js': 'static-build',
   'tests/build/gd14-metadata-discovery.e2e.test.js': 'static-build',
   'tests/build/gd14-metadata-discovery.test.js': 'static-build',
   'tests/blocks/local-e2e.test.js': 'static-build',
@@ -126,6 +149,7 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/skill/skill.test.js': 'skill-and-theme',
   'tests/theme/theme-live.e2e.test.js': 'skill-and-theme',
   'tests/theme/theme.test.js': 'skill-and-theme',
+  'tests/blocks/code-copy-browser.test.js': 'reader-browser',
 });
 
 function codepointCompare(a, b) {
@@ -972,6 +996,12 @@ function matchManifestRule(file) {
           'tests/cli/check.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
         ]);
+        if (
+          file.startsWith('public-docs/marketing/themes/landing/') ||
+          file === 'public-docs/marketing/docs/pages/index.md'
+        ) {
+          addResolved(selected, classified.allSet, ['tests/blocks/code-copy-browser.test.js']);
+        }
       },
     };
   }
@@ -1095,6 +1125,7 @@ function matchManifestRule(file) {
         for (const f of getTier1ByPrefix(classified, 'tests/build/')) selected.add(f);
         addResolved(selected, classified.allSet, [
           'tests/build/e2e.test.js',
+          'tests/build/blocks-theme.e2e.test.js',
           'tests/cli/e2e-check-preview.test.js',
           'tests/skill/skill-build.e2e.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
@@ -1136,6 +1167,7 @@ function matchManifestRule(file) {
         addAllTier1(selected, classified);
         addResolved(selected, classified.allSet, [
           'tests/build/e2e.test.js',
+          'tests/build/blocks-theme.e2e.test.js',
           'tests/build/gd14-metadata-discovery.e2e.test.js',
           'tests/cli/e2e-check-preview.test.js',
           'tests/playground/live-integration.test.js',
@@ -1169,53 +1201,224 @@ function matchManifestRule(file) {
     };
   }
 
-  // 8. Theme
+  // 8. Theme (bundled docs theme only; marketing uses its own standalone `landing` theme)
   if (file.startsWith('src/theme/')) {
+    const isStyleCss = file === 'src/theme/style.css';
+    const isThemeJson = file === 'src/theme/theme.json';
+    const isTemplateOrPart = THEME_TEMPLATE_OR_PART_RE.test(file);
+    if (isStyleCss || isThemeJson || isTemplateOrPart) {
+      const reason = isStyleCss
+        ? `Bundled theme presentation stylesheet (${file})`
+        : isThemeJson
+          ? `Bundled theme settings and global styles (${file})`
+          : `Bundled theme template/part (${file})`;
+      return {
+        kind: 'ruled',
+        reason,
+        apply(selected, classified) {
+          addFastTarget(selected, classified, 'tests/theme/theme.test.js');
+          addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+          addResolved(selected, classified.allSet, [
+            'tests/build/unit.test.js',
+            'tests/build/redirects.test.js',
+            'tests/theme/theme-live.e2e.test.js',
+            'tests/public-docs/docs-build.e2e.test.js',
+            'tests/blocks/code-copy-browser.test.js',
+          ]);
+        },
+      };
+    }
     return {
-      kind: 'ruled',
-      reason: `Bundled theme (${file})`,
-      apply(selected, classified) {
-        addFastTarget(selected, classified, 'tests/theme/theme.test.js');
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-        addResolved(selected, classified.allSet, [
-          'tests/build/unit.test.js',
-          'tests/build/redirects.test.js',
-          'tests/theme/theme-live.e2e.test.js',
-          'tests/build/e2e.test.js',
-          'tests/public-docs/marketing-build.e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-        ]);
-      },
+      kind: 'full',
+      reason: `Unclassified bundled theme file changed (${file})`,
     };
   }
 
-  // 9. Blocks
+  // 9. Blocks (separate reader scripts, block styles, editor scripts, metadata, schema, render, and registration)
   if (file.startsWith('src/blocks/')) {
+    if (file === 'src/blocks/index.js') {
+      return {
+        kind: 'ruled',
+        reason: `Block registration and discovery barrel (${file})`,
+        apply(selected, classified) {
+          for (const f of getTier1ByPrefix(classified, 'tests/blocks/')) selected.add(f);
+          for (const f of classified.all) {
+            if (f.startsWith('tests/content/') && f.endsWith('.test.js')) selected.add(f);
+          }
+          addFastTarget(selected, classified, 'tests/skill/skill.test.js');
+          addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+          addResolved(selected, classified.allSet, [
+            'tests/cli/check.test.js',
+            'tests/wp-bridge/bridge.test.js',
+            'tests/build/unit.test.js',
+            'tests/blocks/local-e2e.test.js',
+            'tests/build/e2e.test.js',
+            'tests/build/blocks-theme.e2e.test.js',
+            'tests/playground/editor-browser.test.js',
+            'tests/public-docs/docs-build.e2e.test.js',
+            'tests/public-docs/marketing-build.e2e.test.js',
+            'tests/skill/skill-build.e2e.test.js',
+            'tests/blocks/code-copy-browser.test.js',
+            'tests/blocks/custom-block-browser.e2e.test.js',
+          ]);
+        },
+      };
+    }
+
+    if (file === 'src/blocks/render.js') {
+      return {
+        kind: 'ruled',
+        reason: `Build-only block HTML renderer (${file})`,
+        isolatedFromRevs: true,
+        apply(selected, classified) {
+          for (const f of getTier1ByPrefix(classified, 'tests/blocks/')) selected.add(f);
+          for (const f of classified.all) {
+            if (f.startsWith('tests/content/') && f.endsWith('.test.js')) selected.add(f);
+          }
+          addFastTarget(selected, classified, 'tests/skill/skill.test.js');
+          addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+          addResolved(selected, classified.allSet, [
+            'tests/cli/check.test.js',
+            'tests/build/unit.test.js',
+            'tests/blocks/local-e2e.test.js',
+            'tests/build/blocks-theme.e2e.test.js',
+            'tests/public-docs/docs-build.e2e.test.js',
+            'tests/public-docs/marketing-build.e2e.test.js',
+            'tests/skill/skill-build.e2e.test.js',
+            'tests/blocks/code-copy-browser.test.js',
+            'tests/blocks/custom-block-browser.e2e.test.js',
+            'tests/installer/website-ui.test.js',
+          ]);
+        },
+      };
+    }
+
+    if (file === 'src/blocks/block.schema.json') {
+      return {
+        kind: 'ruled',
+        reason: `Authoring block JSON Schema (${file})`,
+        isolatedFromRevs: true,
+        apply(selected, classified) {
+          for (const f of getTier1ByPrefix(classified, 'tests/blocks/')) selected.add(f);
+          addFastTarget(selected, classified, 'tests/skill/skill.test.js');
+          addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        },
+      };
+    }
+
+    const assetMatch = BUILTIN_BLOCK_ASSET_RE.exec(file);
+    if (assetMatch && BUILTIN_BLOCK_SLUGS.has(assetMatch[1])) {
+      const [, blockSlug, assetName] = assetMatch;
+      if (assetName === 'view.js') {
+        return {
+          kind: 'ruled',
+          reason: `Reader-only block view script (${file})`,
+          isolatedFromRevs: true,
+          apply(selected, classified) {
+            addFastTarget(selected, classified, 'tests/blocks/views.test.js');
+            addFastTarget(selected, classified, 'tests/blocks/registry.test.js');
+            if (blockSlug === 'code') {
+              addFastTarget(selected, classified, 'tests/build/unit.test.js');
+              addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+              addResolved(selected, classified.allSet, [
+                'tests/blocks/code-copy-browser.test.js',
+                'tests/installer/website-ui.test.js',
+              ]);
+            }
+            addResolved(selected, classified.allSet, ['tests/public-docs/docs-build.e2e.test.js']);
+          },
+        };
+      }
+      if (assetName === 'style.css') {
+        return {
+          kind: 'ruled',
+          reason: `Block presentation stylesheet (${file})`,
+          apply(selected, classified) {
+            addFastTarget(selected, classified, 'tests/theme/theme.test.js');
+            addFastTarget(selected, classified, 'tests/blocks/registry.test.js');
+            addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+            addResolved(selected, classified.allSet, ['tests/public-docs/docs-build.e2e.test.js']);
+            if (blockSlug === 'code') {
+              addResolved(selected, classified.allSet, ['tests/blocks/code-copy-browser.test.js']);
+            }
+          },
+        };
+      }
+      if (assetName === 'editor.js') {
+        return {
+          kind: 'ruled',
+          reason: `Gutenberg editor-only block script (${file})`,
+          isolatedFromRevs: true,
+          apply(selected, classified) {
+            addFastTarget(selected, classified, 'tests/blocks/content.test.js');
+            addFastTarget(selected, classified, 'tests/blocks/registry.test.js');
+            addResolved(selected, classified.allSet, [
+              'tests/wp-bridge/bridge.test.js',
+              'tests/playground/editor-browser.test.js',
+            ]);
+          },
+        };
+      }
+      // block.json / gutendocs.json: shared block metadata and directive mapping
+      return {
+        kind: 'ruled',
+        reason: `Block metadata and directive mapping (${file})`,
+        apply(selected, classified) {
+          for (const f of getTier1ByPrefix(classified, 'tests/blocks/')) selected.add(f);
+          for (const f of classified.all) {
+            if (f.startsWith('tests/content/') && f.endsWith('.test.js')) selected.add(f);
+          }
+          addFastTarget(selected, classified, 'tests/skill/skill.test.js');
+          addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+          addResolved(selected, classified.allSet, [
+            'tests/cli/check.test.js',
+            'tests/wp-bridge/bridge.test.js',
+            'tests/playground/editor-browser.test.js',
+            'tests/build/blocks-theme.e2e.test.js',
+            'tests/public-docs/docs-build.e2e.test.js',
+            'tests/skill/skill-build.e2e.test.js',
+            'tests/blocks/custom-block-browser.e2e.test.js',
+          ]);
+          if (blockSlug === 'callout' || blockSlug === 'code') {
+            addResolved(selected, classified.allSet, [
+              'tests/public-docs/marketing-build.e2e.test.js',
+            ]);
+          }
+          if (blockSlug === 'code') {
+            addResolved(selected, classified.allSet, ['tests/blocks/code-copy-browser.test.js']);
+          }
+        },
+      };
+    }
+
     return {
-      kind: 'ruled',
-      reason: `Blocks module (${file})`,
-      apply(selected, classified) {
-        for (const f of getTier1ByPrefix(classified, 'tests/blocks/')) selected.add(f);
-        for (const f of classified.all) {
-          if (f.startsWith('tests/content/') && f.endsWith('.test.js')) selected.add(f);
-        }
-        addFastTarget(selected, classified, 'tests/skill/skill.test.js');
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-        addResolved(selected, classified.allSet, [
-          'tests/cli/check.test.js',
-          'tests/wp-bridge/bridge.test.js',
-          'tests/blocks/local-e2e.test.js',
-          'tests/blocks/custom-block-browser.e2e.test.js',
-          'tests/build/e2e.test.js',
-          'tests/playground/editor-browser.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-          'tests/skill/skill-build.e2e.test.js',
-        ]);
-      },
+      kind: 'full',
+      reason: `Unclassified block file changed (${file})`,
     };
   }
 
   // 10. Static build pipeline
+  if (file === 'src/build/client.js') {
+    return {
+      kind: 'ruled',
+      reason: `Static client runtime (${file})`,
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        addFastTarget(selected, classified, 'tests/build/unit.test.js');
+        addFastTarget(selected, classified, 'tests/build/redirects.test.js');
+        addFastTarget(selected, classified, 'tests/cli/preview.test.js');
+        addFastTarget(selected, classified, 'tests/theme/theme.test.js');
+        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        addResolved(selected, classified.allSet, [
+          'tests/build/e2e.test.js',
+          'tests/public-docs/docs-build.e2e.test.js',
+          'tests/public-docs/marketing-build.e2e.test.js',
+          'tests/blocks/code-copy-browser.test.js',
+          'tests/theme/theme-compat.e2e.test.js',
+        ]);
+      },
+    };
+  }
   if (file.startsWith('src/build/')) {
     return {
       kind: 'ruled',
@@ -1228,6 +1431,7 @@ function matchManifestRule(file) {
           'tests/deploy/redirects.test.js',
           'tests/cli/preview.test.js',
           'tests/build/e2e.test.js',
+          'tests/build/blocks-theme.e2e.test.js',
           'tests/build/gd14-metadata-discovery.e2e.test.js',
           'tests/blocks/local-e2e.test.js',
           'tests/cli/e2e-check-preview.test.js',
@@ -1268,6 +1472,7 @@ function matchManifestRule(file) {
             addResolved(selected, classified.allSet, [
               'tests/build/gd14-metadata-discovery.e2e.test.js',
               'tests/build/e2e.test.js',
+              'tests/build/blocks-theme.e2e.test.js',
             ]);
           }
         },

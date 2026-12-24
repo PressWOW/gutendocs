@@ -4,7 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import * as parse5 from 'parse5';
+import { buildPostContent } from '../../src/blocks/index.js';
 import { planDiscovery } from '../../src/build/discovery.js';
+import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
 import { serializeDocument } from '../../src/content/index.js';
 import { resolveDeployTarget } from '../../src/deploy/index.js';
 import { discoverThemes } from '../../src/playground/plugins.js';
@@ -27,6 +30,7 @@ import {
   repoRoot,
   resolveSitePageMetadata,
   SITES,
+  textContent,
 } from './helpers.js';
 
 for (const site of SITES) {
@@ -871,6 +875,145 @@ test('marketing: site-local zero-PHP landing theme is valid, synced, accessible,
   const pageTemplate = checkBlockFile('templates/page.html');
   assert.ok(pageTemplate.html.includes('id="gd-main-content"'));
   assert.ok(pageTemplate.html.includes('gd-landing-article'));
+});
+
+test('marketing: shared built-in block assets exist, resolve landing theme tokens, and render copy and callout hooks', () => {
+  const marketing = SITES[0];
+  const { config, registry, documents, mdFiles } = loadSite(marketing);
+
+  const byRel = new Map();
+  const usedBuiltinBlocks = new Set();
+  const usedByFile = new Map();
+  for (let i = 0; i < documents.length; i += 1) {
+    const rel = path.relative(marketing.root, mdFiles[i]).split(path.sep).join('/');
+    const doc = documents[i];
+    byRel.set(rel, doc);
+    const names = new Set();
+    const walk = (node) => {
+      if (node?.name?.startsWith('gutendocs/')) {
+        names.add(node.name);
+        usedBuiltinBlocks.add(node.name);
+      }
+      for (const child of node?.children ?? []) walk(child);
+    };
+    walk(doc.tree);
+    usedByFile.set(rel, names);
+  }
+
+  assert.ok(
+    usedByFile.get('docs/pages/index.md')?.has('gutendocs/code'),
+    'marketing index.md must exercise gutendocs/code',
+  );
+  assert.ok(
+    usedByFile.get('docs/pages/licensing.md')?.has('gutendocs/callout'),
+    'marketing licensing.md must exercise gutendocs/callout',
+  );
+
+  const landingThemeJson = JSON.parse(
+    readFileSync(path.join(marketing.root, 'themes', 'landing', 'theme.json'), 'utf8'),
+  );
+  const wpToKebabCase = (input) =>
+    String(input)
+      .replace(/([a-z])([A-Z])/g, '$1-$2')
+      .replace(/([0-9])([a-zA-Z])/g, '$1-$2')
+      .replace(/([a-zA-Z])([0-9])/g, '$1-$2')
+      .replace(/[_\s]+/g, '-')
+      .toLowerCase();
+  const definedVars = new Set();
+  for (const entry of landingThemeJson.settings?.color?.palette ?? []) {
+    definedVars.add(`--wp--preset--color--${wpToKebabCase(entry.slug)}`);
+  }
+  for (const entry of landingThemeJson.settings?.typography?.fontFamilies ?? []) {
+    definedVars.add(`--wp--preset--font-family--${wpToKebabCase(entry.slug)}`);
+  }
+  for (const entry of landingThemeJson.settings?.typography?.fontSizes ?? []) {
+    definedVars.add(`--wp--preset--font-size--${wpToKebabCase(entry.slug)}`);
+  }
+  for (const entry of landingThemeJson.settings?.spacing?.spacingSizes ?? []) {
+    definedVars.add(`--wp--preset--spacing--${wpToKebabCase(entry.slug)}`);
+  }
+  const walkCustom = (obj, prefix) => {
+    for (const [key, value] of Object.entries(obj ?? {})) {
+      const next = [...prefix, wpToKebabCase(key)];
+      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        walkCustom(value, next);
+      } else {
+        definedVars.add(`--wp--custom--${next.join('--')}`);
+      }
+    }
+  };
+  walkCustom(landingThemeJson.settings?.custom, []);
+
+  for (const blockName of usedBuiltinBlocks) {
+    const slug = blockName.slice('gutendocs/'.length);
+    const blockDir = path.join(repoRoot, 'src', 'blocks', slug);
+    const metaPath = path.join(blockDir, 'block.json');
+    assert.ok(existsSync(metaPath), `missing block.json for ${blockName}`);
+    const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+
+    assert.equal(meta.style, 'file:./style.css', `${blockName} must declare file:./style.css`);
+    const stylePath = path.join(blockDir, 'style.css');
+    assert.ok(existsSync(stylePath) && statSync(stylePath).size > 0, `missing or empty ${stylePath}`);
+    const strippedCss = readFileSync(stylePath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const cssVar of strippedCss.match(/--wp--(?:preset|custom)--[a-z0-9-]+/g) ?? []) {
+      assert.ok(
+        definedVars.has(cssVar),
+        `${blockName} style.css references ${cssVar} missing from landing/theme.json`,
+      );
+    }
+
+    if (blockName === 'gutendocs/code') {
+      assert.equal(meta.viewScript, 'file:./view.js', 'gutendocs/code must declare file:./view.js');
+      const viewPath = path.join(blockDir, 'view.js');
+      assert.ok(existsSync(viewPath) && statSync(viewPath).size > 0, `missing or empty ${viewPath}`);
+    }
+  }
+
+  const indexHtml = buildPostContent(byRel.get('docs/pages/index.md'), {
+    blocks: registry.blocks,
+  });
+  const indexAst = parse5.parseFragment(indexHtml);
+  const codeBlocks = findElements(indexAst, (n) => hasAttr(n, 'data-gd-code'));
+  assert.ok(codeBlocks.length >= 1, 'marketing index.md must render at least one [data-gd-code] block');
+  let foundIndexFence = false;
+  for (const block of codeBlocks) {
+    assert.ok(
+      findElements(block, (n) => hasAttr(n, 'data-gd-copy')).length >= 1,
+      '[data-gd-code] must include [data-gd-copy] button',
+    );
+    assert.ok(
+      findElements(block, (n) => hasClass(n, 'gd-code__status') && getAttr(n, 'role') === 'status').length >= 1,
+      '[data-gd-code] must include .gd-code__status[role="status"]',
+    );
+    const bodyEl = findElements(block, (n) => n.tagName === 'code' && hasClass(n, 'gd-code__body'))[0];
+    assert.ok(bodyEl && bodyEl.parentNode?.tagName === 'pre' && hasClass(bodyEl.parentNode, 'gd-code__pre'));
+    const titleEl = findElements(block, (n) => hasClass(n, 'gd-code__title'))[0];
+    if (titleEl && textContent(titleEl).trim() === 'docs/pages/index.md') {
+      assert.equal(
+        textContent(bodyEl),
+        ':::note[Before you begin]\nCreate a project folder.\n:::',
+      );
+      foundIndexFence = true;
+    }
+  }
+  assert.equal(foundIndexFence, true, 'expected titled fence docs/pages/index.md on marketing home');
+
+  const licensingHtml = buildPostContent(byRel.get('docs/pages/licensing.md'), {
+    blocks: registry.blocks,
+  });
+  const licensingAst = parse5.parseFragment(licensingHtml);
+  const callouts = findElements(
+    licensingAst,
+    (n) =>
+      hasClass(n, 'wp-block-gutendocs-callout') &&
+      getAttr(n, 'role') === 'note' &&
+      getAttr(n, 'data-tone') === 'note',
+  );
+  assert.ok(
+    callouts.some((el) => textContent(el).includes('When in doubt, ask')),
+    'marketing licensing.md must render note callout "When in doubt, ask"',
+  );
+  assert.equal(config.theme, 'landing');
 });
 
 test('public-docs SVG diagrams include role="img", <title>, and <desc>', () => {
