@@ -42,6 +42,7 @@ import {
   applySlotsAndPagefind,
 } from '../../src/build/index.js';
 import { buildClientScriptSource } from '../../src/build/client.js';
+import { applyDocumentHead, stripManagedHead } from '../../src/build/head.js';
 import { isApngBuffer } from '../../src/build/images.js';
 import { renderRedirectStub } from '../../src/build/redirects.js';
 import {
@@ -1957,6 +1958,562 @@ test('runBuild atomic swap rollback preserves prior dist/ intact when afterSwapH
 
       assert.equal(readFileSync(path.join(distDir, 'index.html'), 'utf8'), priorHome);
       assert.equal(readFileSync(path.join(distDir, 'section', 'index.html'), 'utf8'), priorSection);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+test('classic theme head compatibility: exact rel="pingback" stripped, exact external rel="profile" preserved, mixed/leaked rels and backend/form endpoints rejected', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig({ version: 1, title: 'Classic Compat' }, { projectRoot: dir });
+    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+
+    const origin = 'http://127.0.0.1:43219';
+    const docs = [
+      { key: 'pages/index', relPath: 'pages/index.md', route: '/', absPath: path.join(dir, 'docs', 'pages', 'index.md') },
+    ];
+    const makePipeline = () =>
+      new AssetPipeline({
+        config,
+        stagingDir,
+        playgroundOrigin: origin,
+        documents: docs,
+        imageProcessor: new ResponsiveImageProcessor({ stagingDir }),
+      });
+
+    // 1. Valid classic theme head with exact rel="pingback" (stripped) + exact external rel="profile" (preserved)
+    //    + external hyperlink containing ?rest_route= (allowed external link)
+    const classicHtml = [
+      '<!doctype html><html><head>',
+      `<link rel="pingback" href="${origin}/xmlrpc.php">`,
+      '<link rel="  PINGBACK  " href="/xmlrpc.php">',
+      '<link rel="profile" href="https://gmpg.org/xfn/11">',
+      '<link rel="  Profile  " href="https://gmpg.org/xfn/11">',
+      '</head><body>',
+      '<article><h1>Home</h1><a href="https://example.org/?rest_route=/wp/v2/posts">External REST doc</a></article>',
+      '</body></html>',
+    ].join('');
+    const okAst = parse5.parse(classicHtml);
+    stripWordPressCoreNoise(okAst, origin);
+    const okPipeline = makePipeline();
+    await okPipeline.rewriteDocument(okAst, { doc: docs[0], fromOutputRelPath: 'index.html' });
+    const okOut = parse5.serialize(okAst);
+    okPipeline.validateFinalPage(okAst, okOut, { doc: docs[0] });
+
+    assert.doesNotMatch(okOut, /pingback|xmlrpc\.php/i);
+    assert.match(okOut, /rel="profile" href="https:\/\/gmpg\.org\/xfn\/11"/);
+    assert.match(okOut, /href="https:\/\/example\.org\/\?rest_route=\/wp\/v2\/posts"/);
+
+    // 2. Reject mixed rel="pingback stylesheet", <a href=".../xmlrpc.php">, mixed rel="profile stylesheet",
+    //    leaked/loopback/session rel="profile", wp-comments-post.php, formaction, local ?rest_route=,
+    //    standalone admin-ajax.php, WP search/comment forms, external <form action>, and unresolved archive links.
+    const rejectedCases = [
+      {
+        label: 'mixed rel="pingback stylesheet" xmlrpc.php',
+        html: `<head><link rel="pingback stylesheet" href="${origin}/xmlrpc.php"></head><body><p>x</p></body>`,
+        pattern: /backend(?: asset)? endpoint/i,
+      },
+      {
+        label: 'ordinary <a href=".../xmlrpc.php"> link',
+        html: `<body><a href="${origin}/xmlrpc.php">XMLRPC</a></body>`,
+        pattern: /backend endpoint/i,
+      },
+      {
+        label: 'mixed rel="profile stylesheet" external',
+        html: '<head><link rel="profile stylesheet" href="https://gmpg.org/xfn/11"></head><body><p>x</p></body>',
+        pattern: /External runtime dependency/i,
+      },
+      {
+        label: 'rel="profile" pointing to Playground origin',
+        html: `<head><link rel="profile" href="${origin}/xfn/11"></head><body><p>x</p></body>`,
+        pattern: /Unresolved internal link|Leaked local/i,
+      },
+      {
+        label: 'rel="profile" pointing to foreign loopback',
+        html: '<head><link rel="profile" href="http://127.0.0.1:9999/xfn/11"></head><body><p>x</p></body>',
+        pattern: /Leaked local session URL/i,
+      },
+      {
+        label: 'rel="profile" leaking session token',
+        html: '<head><link rel="profile" href="https://gmpg.org/xfn/11?gutendocs_gateway_session=abc"></head><body><p>x</p></body>',
+        pattern: /session token/i,
+      },
+      {
+        label: 'relative wp-comments-post.php form action',
+        html: '<body><form action="/wp-comments-post.php" method="post"><button type="submit">Post</button></form></body>',
+        pattern: /backend endpoint/i,
+      },
+      {
+        label: 'WP comment form pointing to Playground origin',
+        html: `<body><form action="${origin}/wp-comments-post.php" method="post"><button type="submit">Post</button></form></body>`,
+        pattern: /Leaked local Playground\/session URL/i,
+      },
+      {
+        label: 'WP search form pointing to Playground origin',
+        html: `<body><form role="search" method="get" action="${origin}/"><input type="search" name="s"></form></body>`,
+        pattern: /Leaked local Playground\/session URL/i,
+      },
+      {
+        label: 'external <form action="https://..."> still rejected',
+        html: '<body><form action="https://forms.example.com/submit" method="post"><button type="submit">Send</button></form></body>',
+        pattern: /External runtime dependency/i,
+      },
+      {
+        label: 'button formaction targeting wp-comments-post.php',
+        html: '<body><form><button type="submit" formaction="/wp-comments-post.php">Comment</button></form></body>',
+        pattern: /backend endpoint/i,
+      },
+      {
+        label: 'input formaction targeting external URL',
+        html: '<body><form><input type="submit" formaction="https://forms.example.com/submit"></form></body>',
+        pattern: /External runtime dependency/i,
+      },
+      {
+        label: 'button formaction targeting local ?rest_route=',
+        html: '<body><form><button type="submit" formaction="/?rest_route=/wp/v2/posts">API</button></form></body>',
+        pattern: /backend endpoint/i,
+      },
+      {
+        label: 'local ?rest_route= link',
+        html: '<body><a href="/?rest_route=/wp/v2/posts">REST</a></body>',
+        pattern: /backend endpoint/i,
+      },
+      {
+        label: 'relative ?rest_route= link with query prefix',
+        html: '<body><a href="index.php?foo=1&rest_route=/wp/v2/posts">REST</a></body>',
+        pattern: /backend endpoint/i,
+      },
+      {
+        label: 'standalone admin-ajax.php link (no /wp-admin/ prefix)',
+        html: '<body><a href="admin-ajax.php?action=ping">AJAX</a></body>',
+        pattern: /backend endpoint/i,
+      },
+      {
+        label: 'standalone /admin-ajax.php form action',
+        html: '<body><form action="/admin-ajax.php" method="post"></form></body>',
+        pattern: /backend endpoint/i,
+      },
+      {
+        label: 'input formaction targeting standalone admin-ajax.php',
+        html: '<body><form><input type="submit" formaction="admin-ajax.php?action=save"></form></body>',
+        pattern: /backend endpoint/i,
+      },
+      {
+        label: 'unresolved author archive link',
+        html: `<body><a href="${origin}/author/admin/">Admin</a></body>`,
+        pattern: /Unresolved internal link/i,
+      },
+      {
+        label: 'unresolved category archive link',
+        html: '<body><a href="/category/uncategorized/">Uncategorized</a></body>',
+        pattern: /Unresolved internal link/i,
+      },
+      {
+        label: 'unresolved tag archive link',
+        html: '<body><a href="/tag/releases/">Releases</a></body>',
+        pattern: /Unresolved internal link/i,
+      },
+    ];
+
+    for (const item of rejectedCases) {
+      const ast = parse5.parse(`<!doctype html><html>${item.html}</html>`);
+      stripWordPressCoreNoise(ast, origin);
+      const p = makePipeline();
+      await assert.rejects(
+        async () => {
+          await p.rewriteDocument(ast, { doc: docs[0], fromOutputRelPath: 'index.html' });
+          p.validateFinalPage(ast, parse5.serialize(ast), { doc: docs[0] });
+        },
+        (err) => err instanceof BuildError && item.pattern.test(err.message),
+        `Expected BuildError matching ${item.pattern} for ${item.label}`,
+      );
+    }
+
+    // Also verify validateFinalPage directly rejects leaked rel="profile" even if rewriteDocument was bypassed
+    const directLeakAst = parse5.parse(
+      `<!doctype html><html><head><link rel="profile" href="${origin}/xfn/11"></head><body></body></html>`,
+    );
+    assert.throws(
+      () => makePipeline().validateFinalPage(directLeakAst, parse5.serialize(directLeakAst), { doc: docs[0] }),
+      (err) => err instanceof BuildError && /Leaked local Playground\/session URL/i.test(err.message),
+    );
+  });
+});
+
+test('classic theme head deduplicates multiple <title> tags and <div>-only vs .entry-content themes handle ToC and Pagefind cleanly', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig({ version: 1, title: 'Classic Docs' }, { projectRoot: dir });
+    const doc = {
+      key: 'pages/guide',
+      folder: 'pages',
+      relPath: 'pages/guide.md',
+      route: '/guide/',
+      metadata: { title: 'Guide Title' },
+    };
+
+    // 1. Duplicate <title> tags (e.g. theme header.php hardcoded <title> + WP add_theme_support('title-tag'))
+    const dupTitleHtml = [
+      '<!doctype html><html><head>',
+      '<title>Theme Hardcoded Title</title>',
+      '<title>WordPress Title Tag</title>',
+      '<link rel="profile" href="https://gmpg.org/xfn/11">',
+      '</head><body><main><h1>Guide Title</h1></main></body></html>',
+    ].join('');
+    const headAst = parse5.parse(dupTitleHtml);
+    stripManagedHead(headAst);
+    await applyDocumentHead(headAst, {
+      config,
+      doc,
+      outputRelPath: 'guide/index.html',
+    });
+    const titles = findElements(headAst, (n) => n.tagName === 'title');
+    assert.equal(titles.length, 1, 'must emit exactly one deduplicated <title> tag');
+    assert.equal(titles[0].childNodes[0].value, 'Guide Title');
+    const profileLinks = findElements(headAst, (n) => n.tagName === 'link' && getAttr(n, 'rel') === 'profile');
+    assert.equal(profileLinks.length, 1, 'unrelated rel="profile" must survive stripManagedHead');
+
+    // 2. Classic theme with <div class="entry-content"> (no <article> or <main>)
+    const entryContentHtml = [
+      '<!doctype html><html><body>',
+      '<header class="site-header"><p>Brand</p></header>',
+      '<div class="wrapper"><div class="entry-content"><h2>Install</h2><p>Steps</p><h3>Verify</h3></div></div>',
+      '<footer class="site-footer"><p>Copyright</p></footer>',
+      '</body></html>',
+    ].join('');
+    const entryAst = parse5.parse(entryContentHtml);
+    const entryToc = extractTocAndStampHeadings(entryAst);
+    assert.deepEqual(
+      entryToc.entries.map((e) => ({ level: e.level, id: e.id, text: e.text })),
+      [
+        { level: 2, id: 'install', text: 'Install' },
+        { level: 3, id: 'verify', text: 'Verify' },
+      ],
+    );
+    applySlotsAndPagefind(entryAst, { slots: {}, indexable: true });
+    assert.equal(
+      findElements(entryAst, (n) => hasAttr(n, 'data-pagefind-body')).length,
+      0,
+      'div-only .entry-content theme omits data-pagefind-body so Pagefind falls back to body minus ignored chrome',
+    );
+    assert.equal(
+      findElements(entryAst, (n) => n.tagName === 'header' && hasAttr(n, 'data-pagefind-ignore')).length,
+      1,
+    );
+    assert.equal(
+      findElements(entryAst, (n) => n.tagName === 'footer' && hasAttr(n, 'data-pagefind-ignore')).length,
+      1,
+    );
+
+    // 3. Bare <div>-only theme (no .entry-content, no <article>, no <main>)
+    const divOnlyHtml = [
+      '<!doctype html><html><body>',
+      '<div class="top">Header</div>',
+      '<div class="content"><h2>Section A</h2><p>Body text</p></div>',
+      '</body></html>',
+    ].join('');
+    const divOnlyAst = parse5.parse(divOnlyHtml);
+    const divOnlyToc = extractTocAndStampHeadings(divOnlyAst);
+    assert.deepEqual(divOnlyToc.entries, []);
+    assert.equal(divOnlyToc.tocHtml, '');
+    applySlotsAndPagefind(divOnlyAst, { slots: {}, indexable: true });
+    assert.equal(findElements(divOnlyAst, (n) => hasAttr(n, 'data-pagefind-body')).length, 0);
+  });
+});
+
+test('AssetPipeline rewrites WordPress <script type="importmap"> (imports, scopes, integrity) and <link rel="modulepreload"> on root and nested pages and rejects unsafe/malformed import maps', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig({ version: 1, title: 'Import Map Test' }, { projectRoot: dir });
+    mkdirSync(path.join(dir, 'docs', 'pages', 'guide'), { recursive: true });
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+
+    const interactivityJs = 'export const store = () => {};\n';
+    const navViewJs = 'import { store } from "@wordpress/interactivity"; store();\n';
+    const scopedDepJs = 'export const scoped = true;\n';
+    const server = http.createServer((req, res) => {
+      const reqPath = (req.url || '/').split('?')[0];
+      if (reqPath === '/wp-includes/js/dist/script-modules/interactivity/index.min.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript' });
+        res.end(interactivityJs);
+        return;
+      }
+      if (reqPath === '/wp-includes/js/dist/script-modules/block-library/navigation/view.min.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript' });
+        res.end(navViewJs);
+        return;
+      }
+      if (reqPath === '/wp-content/plugins/demo/scoped-dep.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript' });
+        res.end(scopedDepJs);
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      const docs = [
+        { key: 'pages/index', relPath: 'pages/index.md', route: '/', absPath: path.join(dir, 'docs', 'pages', 'index.md') },
+        { key: 'pages/guide', relPath: 'pages/guide.md', route: '/guide/', absPath: path.join(dir, 'docs', 'pages', 'guide.md') },
+      ];
+      const makePipeline = () =>
+        new AssetPipeline({
+          config,
+          stagingDir,
+          playgroundOrigin: origin,
+          documents: docs,
+          imageProcessor: new ResponsiveImageProcessor({ stagingDir }),
+        });
+
+      const interactivityUrl = `${origin}/wp-includes/js/dist/script-modules/interactivity/index.min.js?ver=7.2.0`;
+      const navViewUrl = `${origin}/wp-includes/js/dist/script-modules/block-library/navigation/view.min.js?ver=7.2.0`;
+      const scopedDepUrl = `${origin}/wp-content/plugins/demo/scoped-dep.js?ver=1.0`;
+      const sriHash = 'sha384-fakeHashForInteractivityModule';
+
+      const importMapObj = {
+        imports: {
+          '@wordpress/interactivity': interactivityUrl,
+        },
+        scopes: {
+          [navViewUrl]: {
+            'demo/scoped': scopedDepUrl,
+          },
+          [`${origin}/guide/`]: {
+            '@wordpress/interactivity': interactivityUrl,
+          },
+        },
+        integrity: {
+          [interactivityUrl]: sriHash,
+        },
+      };
+
+      const rawPageHtml = [
+        '<!doctype html><html><head>',
+        `<script type="importmap" id="wp-importmap">${JSON.stringify(importMapObj)}</script>`,
+        `<link rel="modulepreload" href="${interactivityUrl}" id="@wordpress/interactivity-js-modulepreload">`,
+        '</head><body>',
+        '<article><h1>Page</h1></article>',
+        '<script type="application/json" id="wp-script-module-data-@wordpress/block-library/navigation">{"state":{"overlayOpen":false}}</script>',
+        `<script type="module" src="${navViewUrl}" id="@wordpress/block-library/navigation/view-js-module"></script>`,
+        '</body></html>',
+      ].join('');
+
+      const pipeline = makePipeline();
+
+      // 1. Root page (index.html): import map URLs MUST start with "./" (never bare "assets/...")
+      const rootAst = parse5.parse(rawPageHtml);
+      await pipeline.rewriteDocument(rootAst, { doc: docs[0], fromOutputRelPath: 'index.html' });
+      const rootHtml = parse5.serialize(rootAst);
+      pipeline.validateFinalPage(rootAst, rootHtml, { doc: docs[0] });
+
+      const rootImportMapEl = findElements(
+        rootAst,
+        (n) => n.tagName === 'script' && getAttr(n, 'type') === 'importmap',
+      )[0];
+      assert.ok(rootImportMapEl, 'importmap script preserved');
+      const rootMap = JSON.parse(rootImportMapEl.childNodes[0].value);
+      const rootInteractivityMapped = rootMap.imports['@wordpress/interactivity'];
+      assert.match(rootInteractivityMapped, /^\.\/assets\/index-min-[a-f0-9]+\.js$/);
+      assert.equal(rootMap.integrity[rootInteractivityMapped], sriHash);
+      const rootNavScopeKey = Object.keys(rootMap.scopes).find((k) => k.includes('view-min-'));
+      assert.match(rootNavScopeKey, /^\.\/assets\/view-min-[a-f0-9]+\.js$/);
+      assert.match(rootMap.scopes[rootNavScopeKey]['demo/scoped'], /^\.\/assets\/scoped-dep-[a-f0-9]+\.js$/);
+      assert.equal(rootMap.scopes['./guide/']['@wordpress/interactivity'], rootInteractivityMapped);
+
+      // Verify <link rel="modulepreload"> and <script type="module" src> resolve to the exact same bundled files
+      const rootPreload = findElements(
+        rootAst,
+        (n) => n.tagName === 'link' && getAttr(n, 'rel') === 'modulepreload',
+      )[0];
+      assert.equal(`./${getAttr(rootPreload, 'href')}`, rootInteractivityMapped);
+      const rootModuleScript = findElements(
+        rootAst,
+        (n) => n.tagName === 'script' && getAttr(n, 'type') === 'module',
+      )[0];
+      assert.equal(`./${getAttr(rootModuleScript, 'src')}`, rootNavScopeKey);
+      assert.equal(existsSync(path.join(stagingDir, rootInteractivityMapped.slice(2))), true);
+
+      // 2. Nested page (guide/index.html): import map URLs start with "../" and route scope "./"
+      const nestedAst = parse5.parse(rawPageHtml);
+      await pipeline.rewriteDocument(nestedAst, { doc: docs[1], fromOutputRelPath: 'guide/index.html' });
+      const nestedHtml = parse5.serialize(nestedAst);
+      pipeline.validateFinalPage(nestedAst, nestedHtml, { doc: docs[1] });
+
+      const nestedImportMapEl = findElements(
+        nestedAst,
+        (n) => n.tagName === 'script' && getAttr(n, 'type') === 'importmap',
+      )[0];
+      const nestedMap = JSON.parse(nestedImportMapEl.childNodes[0].value);
+      const nestedInteractivityMapped = nestedMap.imports['@wordpress/interactivity'];
+      assert.match(nestedInteractivityMapped, /^\.\.\/assets\/index-min-[a-f0-9]+\.js$/);
+      assert.equal(nestedMap.integrity[nestedInteractivityMapped], sriHash);
+      const nestedNavScopeKey = Object.keys(nestedMap.scopes).find((k) => k.includes('view-min-'));
+      assert.match(nestedNavScopeKey, /^\.\.\/assets\/view-min-[a-f0-9]+\.js$/);
+      assert.match(nestedMap.scopes[nestedNavScopeKey]['demo/scoped'], /^\.\.\/assets\/scoped-dep-[a-f0-9]+\.js$/);
+      assert.equal(nestedMap.scopes['./']['@wordpress/interactivity'], nestedInteractivityMapped);
+
+      const nestedPreload = findElements(
+        nestedAst,
+        (n) => n.tagName === 'link' && getAttr(n, 'rel') === 'modulepreload',
+      )[0];
+      assert.equal(getAttr(nestedPreload, 'href'), nestedInteractivityMapped);
+
+      // 3. Reject external URLs, backend endpoints, unresolved assets, and malformed JSON inside <script type="importmap">
+      const badImportMaps = [
+        {
+          label: 'external URL in imports',
+          json: JSON.stringify({ imports: { pkg: 'https://cdn.example.com/pkg.js' } }),
+          pattern: /External runtime dependency/i,
+        },
+        {
+          label: 'external URL in scopes',
+          json: JSON.stringify({ scopes: { 'https://cdn.example.com/': { pkg: interactivityUrl } } }),
+          pattern: /External runtime dependency/i,
+        },
+        {
+          label: 'backend admin-ajax.php in imports',
+          json: JSON.stringify({ imports: { ajax: `${origin}/wp-admin/admin-ajax.php` } }),
+          pattern: /backend endpoint/i,
+        },
+        {
+          label: 'backend ?rest_route= in imports',
+          json: JSON.stringify({ imports: { api: `${origin}/?rest_route=/wp/v2/posts` } }),
+          pattern: /backend endpoint/i,
+        },
+        {
+          label: 'backend wp-json in integrity',
+          json: JSON.stringify({ integrity: { '/wp-json/wp/v2/types': 'sha384-abc' } }),
+          pattern: /backend endpoint/i,
+        },
+        {
+          label: 'missing/404 local script module',
+          json: JSON.stringify({ imports: { missing: `${origin}/wp-includes/js/missing.js` } }),
+          pattern: /Missing static asset/i,
+        },
+        {
+          label: 'malformed JSON',
+          json: '{"imports": { broken }',
+          pattern: /Malformed JSON/i,
+        },
+        {
+          label: 'non-object JSON root',
+          json: '["not-an-object"]',
+          pattern: /expected a JSON object/i,
+        },
+      ];
+
+      for (const bad of badImportMaps) {
+        const badAst = parse5.parse(
+          `<!doctype html><html><head><script type="importmap">${bad.json}</script></head><body></body></html>`,
+        );
+        const p = makePipeline();
+        await assert.rejects(
+          async () => {
+            await p.rewriteDocument(badAst, { doc: docs[0], fromOutputRelPath: 'index.html' });
+            p.validateFinalPage(badAst, parse5.serialize(badAst), { doc: docs[0] });
+          },
+          (err) => err instanceof BuildError && err.path === 'pages/index.md' && bad.pattern.test(err.message),
+          `Expected BuildError matching ${bad.pattern} for ${bad.label}`,
+        );
+      }
+
+      // 4. validateFinalPage directly rejects bare relative "assets/foo.js" and malformed section types inside importmap
+      const bareRelAst = parse5.parse(
+        '<!doctype html><html><head><script type="importmap">{"imports":{"x":"assets/foo.js"}}</script></head><body></body></html>',
+      );
+      assert.throws(
+        () => makePipeline().validateFinalPage(bareRelAst, parse5.serialize(bareRelAst), { doc: docs[0] }),
+        (err) => err instanceof BuildError && /must start with "\.\/" or "\.\.\/"/i.test(err.message),
+      );
+      for (const badDirectJson of [
+        '{"imports":[]}',
+        '{"scopes":null}',
+        '{"scopes":{"./assets/":"not-an-object"}}',
+        '{"integrity":{"./assets/a.js":""}}',
+      ]) {
+        const directBadAst = parse5.parse(
+          `<!doctype html><html><head><script type="importmap">${badDirectJson}</script></head><body></body></html>`,
+        );
+        assert.throws(
+          () => makePipeline().validateFinalPage(directBadAst, parse5.serialize(directBadAst), { doc: docs[0] }),
+          BuildError,
+          `validateFinalPage must reject malformed importmap ${badDirectJson}`,
+        );
+      }
+
+      // 5. Escaping `</script>` -> `\u003c/script>` and `__proto__` own-property safety in serialized import map JSON
+      const escapingImportMap = JSON.stringify({
+        imports: {
+          'pkg/</script><script>alert(1)</script>': interactivityUrl,
+          ['__proto__']: scopedDepUrl,
+        },
+      }).replace(/</g, '\\u003c');
+      const escapingAst = parse5.parse(
+        `<!doctype html><html><head><script type="importmap">${escapingImportMap}</script></head><body></body></html>`,
+      );
+      const escapingPipeline = makePipeline();
+      await escapingPipeline.rewriteDocument(escapingAst, { doc: docs[0], fromOutputRelPath: 'index.html' });
+      const escapingHtml = parse5.serialize(escapingAst);
+      escapingPipeline.validateFinalPage(escapingAst, escapingHtml, { doc: docs[0] });
+      const escapingEl = findElements(
+        escapingAst,
+        (n) => n.tagName === 'script' && getAttr(n, 'type') === 'importmap',
+      )[0];
+      const rawSerializedMap = escapingEl.childNodes[0].value;
+      assert.doesNotMatch(rawSerializedMap, /<\/script>/i, 'serialized importmap must escape `<` to avoid script breakout');
+      assert.match(rawSerializedMap, /\\u003c\/script>/);
+      assert.match(rawSerializedMap, /"__proto__":/);
+      const parsedEscapedMap = JSON.parse(rawSerializedMap);
+      assert.match(parsedEscapedMap.imports['pkg/</script><script>alert(1)</script>'], /^\.\/assets\/index-min-[a-f0-9]+\.js$/);
+
+      // 6. `/wp-includes/.../` and `/wp-content/.../` directory scopes collapse cleanly to `./assets/` (or `../assets/`),
+      //    and conflicting collapsed scope mappings fail with a clear BuildError
+      const collapsedOkMap = {
+        scopes: {
+          [`${origin}/wp-includes/js/dist/script-modules/`]: {
+            'dep/a': interactivityUrl,
+          },
+          [`${origin}/wp-content/plugins/demo/`]: {
+            'dep/b': scopedDepUrl,
+          },
+        },
+      };
+      const collapsedAst = parse5.parse(
+        `<!doctype html><html><head><script type="importmap">${JSON.stringify(collapsedOkMap)}</script></head><body></body></html>`,
+      );
+      const collapsedPipeline = makePipeline();
+      await collapsedPipeline.rewriteDocument(collapsedAst, { doc: docs[1], fromOutputRelPath: 'guide/index.html' });
+      collapsedPipeline.validateFinalPage(collapsedAst, parse5.serialize(collapsedAst), { doc: docs[1] });
+      const collapsedEl = findElements(
+        collapsedAst,
+        (n) => n.tagName === 'script' && getAttr(n, 'type') === 'importmap',
+      )[0];
+      const collapsedParsed = JSON.parse(collapsedEl.childNodes[0].value);
+      assert.match(collapsedParsed.scopes['../assets/']['dep/a'], /^\.\.\/assets\/index-min-[a-f0-9]+\.js$/);
+      assert.match(collapsedParsed.scopes['../assets/']['dep/b'], /^\.\.\/assets\/scoped-dep-[a-f0-9]+\.js$/);
+
+      const conflictingScopesMap = {
+        scopes: {
+          [`${origin}/wp-includes/js/dist/script-modules/`]: {
+            'shared/dep': interactivityUrl,
+          },
+          [`${origin}/wp-content/plugins/demo/`]: {
+            'shared/dep': scopedDepUrl,
+          },
+        },
+      };
+      const conflictAst = parse5.parse(
+        `<!doctype html><html><head><script type="importmap">${JSON.stringify(conflictingScopesMap)}</script></head><body></body></html>`,
+      );
+      await assert.rejects(
+        () => makePipeline().rewriteDocument(conflictAst, { doc: docs[0], fromOutputRelPath: 'index.html' }),
+        (err) => err instanceof BuildError && /Conflicting import map scope entry/i.test(err.message),
+      );
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

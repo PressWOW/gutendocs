@@ -331,6 +331,123 @@ test('skill grounds product claims, keeps missing-fact drafts unlinked, and dist
   );
 });
 
+function extractMarkdownSection(markdown, heading) {
+  const start = markdown.indexOf(`\n${heading}\n`);
+  assert.notEqual(start, -1, `SKILL.md must contain section heading "${heading}"`);
+  const bodyStart = start + heading.length + 2;
+  const rest = markdown.slice(bodyStart);
+  const nextHeading = rest.search(/\n##+ /);
+  return nextHeading === -1 ? rest : rest.slice(0, nextHeading);
+}
+
+test('skill documents WordPress 7.2 theme and plugin compatibility, persistence, and static alternatives without stale pure-block requirements', () => {
+  // Guard against stale wording implying user themes must be pure-block / PHP-free.
+  assert.doesNotMatch(skill, /Project block themes/i, 'project structure must not restrict themes/ to block themes only');
+  assert.doesNotMatch(skill, /keeping themes PHP-free/i, 'build output section must not imply user themes are PHP-free');
+  assert.doesNotMatch(
+    skill,
+    /A theme is a WordPress block theme folder/i,
+    'themes section must not restrict user themes to block themes only',
+  );
+  assert.doesNotMatch(
+    skill,
+    /use a pure[- ]block theme/i,
+    'skill must not tell users they must use a pure-block theme',
+  );
+
+  const themesSection = extractMarkdownSection(skill, '### Themes: themes/<slug>/');
+  const pluginsSection = extractMarkdownSection(skill, '### WordPress plugins: plugins/<slug>/');
+
+  // Theme section: verified WordPress version, PHP boundary, theme types, precedence/preflight, slots/containers, head/modules, stock templates.
+  assert.match(
+    themesSection,
+    /Theme compatibility is verified on WordPress `7\.2`/,
+    'themes section must state verified WordPress 7.2 version',
+  );
+  assert.match(
+    themesSection,
+    /Only the bundled `gutendocs` theme and lightweight `blocks\/<slug>\/` blocks are PHP-free[^\n]*may contain PHP/,
+    'themes section must distinguish PHP-free bundled theme and blocks/ from PHP-capable user themes',
+  );
+  assert.match(
+    themesSection,
+    /Supported theme types:[^\n]*block themes[^\n]*twentytwentyfive[^\n]*classic PHP themes[^\n]*hybrid themes[^\n]*parts\/\*\.html[^\n]*child themes[^\n]*Template:/,
+    'themes section must cover block, stock core, classic PHP, hybrid, and child themes',
+  );
+  assert.match(
+    themesSection,
+    /themes\/<slug>\/style\.css` takes precedence[^\n]*malformed `themes\/<slug>` folder fails fast at discovery before WordPress starts[^\n]*missing stock theme or missing child parent `Template:` fails at WordPress bootstrap preflight[^\n]*pin `"wordpress"`/i,
+    'themes section must distinguish discovery vs WordPress bootstrap preflight failures and document reproducibility',
+  );
+  assert.match(
+    themesSection,
+    /`data-gutendocs` slots \(`sidebar`, `toc`, `prev-next`, `search`\) are optional\./,
+    'themes section must document optional data-gutendocs slots',
+  );
+  assert.match(
+    themesSection,
+    /Heading IDs and ToC inspect `\.gd-prose`, `\.wp-block-post-content`, `\.entry-content`, `<article>`, or `<main>` \(not `data-pagefind-body`\)\./,
+    'themes section must list exact ToC/heading ID containers without conflating data-pagefind-body',
+  );
+  assert.match(
+    themesSection,
+    /Pagefind scopes indexing to `data-pagefind-body`, `article\.gd-article`, a non-nested `<article>`, or `<main>` \(not `\.entry-content`\), and ignores `<header>`, `<nav>`, `<aside>`, and `<footer>` outside that body container\./,
+    'themes section must list exact Pagefind scoping and landmark ignore rules without conflating .entry-content',
+  );
+  assert.match(
+    themesSection,
+    /`<div>`-only templates without those containers skip automatic heading ID stamping and index the full `<body>`\./,
+    'themes section must document div-only template fallback behavior',
+  );
+  assert.match(
+    themesSection,
+    /<link rel="pingback">[^\n]*stripped[^\n]*<link rel="profile" href="https:\/\/gmpg\.org\/xfn\/11">[^\n]*preserved[^\n]*<script type="importmap">[^\n]*<link rel="modulepreload">/,
+    'themes section must document pingback stripping, profile preservation, and WP 7.2 importmap/modulepreload bundling',
+  );
+  assert.match(
+    themesSection,
+    /single\.html[^\n]*thin child theme or a project copy/,
+    'themes section must document overriding stock single.html templates when they emit disallowed links',
+  );
+
+  // Plugin section: verified WordPress version, lifecycle, backend boundaries, persistence, and static alternatives.
+  assert.match(
+    pluginsSection,
+    /Plugin compatibility is verified on WordPress `7\.2`/,
+    'plugins section must state verified WordPress 7.2 version',
+  );
+  assert.match(
+    pluginsSection,
+    /`Plugin Name:` header within the first `8192` bytes[^\n]*`Requires Plugins:`[^\n]*`WP_Error`, `\\Throwable`, and fatal or exit failures/,
+    'plugins section must document plugin header discovery, Requires Plugins ordering, and activation errors',
+  );
+  assert.match(
+    pluginsSection,
+    /Editor-controls plugins:[^\n]*`enqueue_block_editor_assets`, `add_menu_page`, and `add_options_page`[^\n]*`dist\/`/,
+    'plugins section must document editor-controls plugins',
+  );
+  assert.match(
+    pluginsSection,
+    /Build-time rendering plugins:[^\n]*`add_shortcode`[^\n]*`render_callback` or `render\.php`[^\n]*`the_content` and `render_block`/,
+    'plugins section must document build-time rendering plugins',
+  );
+  assert.match(
+    pluginsSection,
+    /Local or site URLs targeting `\/wp-admin\/`, `admin-ajax\.php`, `\/wp-json\/`, `\?rest_route=`, `wp-login\.php`, `xmlrpc\.php`, or `wp-comments-post\.php` \(across links, forms, `formaction`, `src`, `poster`, and `data`\) and external `<form action="https:\/\/\.\.\.">` submissions are rejected at build time; ordinary external hyperlinks remain allowed\.[^\n]*fetch\('\/wp-json\/\.\.\.'\)[^\n]*`404`/,
+    'plugins section must specify local/site backend URL attributes, allow external hyperlinks, and distinguish JS 404 after deploy',
+  );
+  assert.match(
+    pluginsSection,
+    /Only repository files \(`docs\/`, `gutendocs\.json`, `themes\/`, `plugins\/`, `blocks\/`, and staged media[^\n]*`wp_options`, Customizer `theme_mods`, Site Editor DB overrides, WordPress menus, and widgets\) reset every session/,
+    'plugins section must document repository persistence vs per-session database reset',
+  );
+  assert.match(
+    pluginsSection,
+    /Pagefind \(`data-gutendocs="search"`\)[^\n]*<a href="https:\/\/\.\.\.">[^\n]*external discussions[^\n]*static host or edge[^\n]*commit files/,
+    'plugins section must document practical static alternatives for server features',
+  );
+});
+
 test('every config example in the skill validates with loadConfig/validateConfig', () => {
   const configSection = extractSection(skill, '## Configuration: gutendocs.json');
   const jsonBlocks = extractFences(configSection).filter((fence) => fence.info === 'json');

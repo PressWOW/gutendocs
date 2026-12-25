@@ -19,12 +19,15 @@ import {
   relativePageHref,
   removeNode,
   setAttr,
+  siteRootRelativePath,
   walkElements,
 } from './html-utils.js';
 import { findForbiddenArtifactReason } from './staging.js';
 
 const BACKEND_ENDPOINT_RE =
-  /(?:^|\/)(?:wp-admin(?:\/|$|\?)|wp-json(?:\/|$|\?)|xmlrpc\.php(?:$|\?)|wp-login\.php(?:$|\?)|_gutendocs\/(?:launch|session)(?:\/|$|\?))/i;
+  /(?:^|\/)(?:wp-admin(?:\/|$|\?)|wp-json(?:\/|$|\?)|xmlrpc\.php(?:\/|$|\?)|wp-login\.php(?:\/|$|\?)|wp-comments-post\.php(?:\/|$|\?)|admin-ajax\.php(?:\/|$|\?)|_gutendocs\/(?:launch|session)(?:\/|$|\?))/i;
+
+const REST_ROUTE_QUERY_RE = /(?:^|[?&])rest_route=/i;
 
 const LEAKED_SESSION_TOKEN_RE =
   /(?:gutendocs_gateway_session|gutendocs_internal_login|gutendocs_health|x-gutendocs-(?:login|proxy)-secret)/i;
@@ -93,9 +96,35 @@ function isConfiguredSiteUrl(url, siteUrl) {
   return url === withoutTrailingSlash || url.startsWith(normalizedSiteUrl);
 }
 
+function hasDisallowedBackendEndpoint(urlOrPath) {
+  const { pathPart, query } = splitUrlParts(urlOrPath);
+  return BACKEND_ENDPOINT_RE.test(pathPart) || REST_ROUTE_QUERY_RE.test(query);
+}
+
 function hasDisallowedBackendPath(urlOrPath) {
-  const { pathPart, raw } = splitUrlParts(urlOrPath);
-  return BACKEND_ENDPOINT_RE.test(pathPart) || LEAKED_SESSION_TOKEN_RE.test(raw);
+  const { raw } = splitUrlParts(urlOrPath);
+  return hasDisallowedBackendEndpoint(raw) || LEAKED_SESSION_TOKEN_RE.test(raw);
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Format an emitted asset path as an import-map-compatible relative URL.
+ * Browsers reject bare relative addresses such as `assets/foo.js` inside `<script type="importmap">`;
+ * relative addresses must begin with `./` or `../`.
+ *
+ * @param {string} fromOutputRelPath
+ * @param {string} toAssetRelPath
+ * @returns {string}
+ */
+function formatImportMapRelativeUrl(fromOutputRelPath, toAssetRelPath) {
+  const rel = relativeFileHref(fromOutputRelPath, toAssetRelPath);
+  if (rel.startsWith('./') || rel.startsWith('../') || rel.startsWith('/')) {
+    return rel;
+  }
+  return `./${rel}`;
 }
 
 function extensionFromContentType(contentType) {
@@ -148,7 +177,8 @@ export function stripWordPressCoreNoise(document, playgroundOrigin) {
         rel === 'https://api.w.org/' ||
         rel === 'edituri' ||
         rel === 'wlwmanifest' ||
-        rel === 'shortlink'
+        rel === 'shortlink' ||
+        rel === 'pingback'
       ) {
         toRemove.push(node);
         return;
@@ -614,7 +644,7 @@ export class AssetPipeline {
           stage: 'validate',
           path: sourceFile,
           target: raw,
-          hint: 'Static builds cannot depend on /wp-admin, /wp-json, xmlrpc.php, or wp-login.php.',
+          hint: 'Static builds cannot depend on /wp-admin, /wp-json, ?rest_route=, admin-ajax.php, wp-comments-post.php, xmlrpc.php, or wp-login.php.',
         },
       );
     }
@@ -739,7 +769,7 @@ export class AssetPipeline {
           stage: 'validate',
           path: sourceFile,
           target: raw,
-          hint: 'Static builds cannot depend on /wp-admin, /wp-json, xmlrpc.php, or wp-login.php.',
+          hint: 'Static builds cannot depend on /wp-admin, /wp-json, ?rest_route=, admin-ajax.php, wp-comments-post.php, xmlrpc.php, or wp-login.php.',
         },
       );
     }
@@ -1012,7 +1042,7 @@ export class AssetPipeline {
           stage: 'validate',
           path: doc.relPath,
           target: trimmed,
-          hint: 'Remove links to /wp-admin, /wp-json, xmlrpc.php, or wp-login.php.',
+          hint: 'Remove links to /wp-admin, /wp-json, ?rest_route=, admin-ajax.php, wp-comments-post.php, xmlrpc.php, or wp-login.php.',
         },
       );
     }
@@ -1288,15 +1318,18 @@ export class AssetPipeline {
         }
       }
 
-      // 5. <script src>
+      // 5. <script src> and inline <script type="importmap">
       if (tag === 'script') {
         const src = (getAttr(node, 'src') ?? '').trim();
+        const scriptType = (getAttr(node, 'type') ?? '').trim().toLowerCase();
         if (src && !/^data:/i.test(src)) {
           const assetRel = await this.collectStaticAsset(src, {
             sourceFile: doc.relPath,
             docRelDir,
           });
           setAttr(node, 'src', relativeFileHref(fromOutputRelPath, assetRel));
+        } else if (!src && scriptType === 'importmap') {
+          await this._rewriteImportMapScript(node, { doc, docRelDir, fromOutputRelPath });
         }
       }
 
@@ -1359,6 +1392,400 @@ export class AssetPipeline {
     }
   }
 
+  async _rewriteImportMapUrl(rawUrl, { sourceFile, docRelDir, fromOutputRelPath, rewrittenByRawUrl }) {
+    if (typeof rawUrl !== 'string' || rawUrl.trim().length === 0) {
+      throw new BuildError(
+        `Invalid import map URL (${JSON.stringify(rawUrl)}) in "${sourceFile}".`,
+        {
+          stage: 'assets',
+          path: sourceFile,
+          target: String(rawUrl ?? ''),
+          hint: 'Every import map target must be a non-empty local script URL string.',
+        },
+      );
+    }
+
+    const trimmed = rawUrl.trim();
+    if (/^data:/i.test(trimmed)) {
+      return trimmed;
+    }
+
+    if (rewrittenByRawUrl.has(trimmed)) {
+      return rewrittenByRawUrl.get(trimmed);
+    }
+
+    if (hasDisallowedBackendPath(trimmed)) {
+      throw new BuildError(
+        `Forbidden WordPress backend endpoint "${trimmed}" in <script type="importmap"> of "${sourceFile}".`,
+        {
+          stage: 'validate',
+          path: sourceFile,
+          target: trimmed,
+          hint: 'Static builds cannot map import map entries to WordPress backend endpoints.',
+        },
+      );
+    }
+
+    if (EXTERNAL_HTTP_RE.test(trimmed) && !isSameOriginUrl(trimmed, this.playgroundOrigin)) {
+      const isLoopback = LOOPBACK_URL_RE.test(trimmed);
+      throw new BuildError(
+        isLoopback
+          ? `Leaked local session URL "${trimmed}" in <script type="importmap"> of "${sourceFile}".`
+          : `External runtime dependency "${trimmed}" in <script type="importmap"> of "${sourceFile}".`,
+        {
+          stage: 'validate',
+          path: sourceFile,
+          target: trimmed,
+          hint: isLoopback
+            ? 'Replace hardcoded localhost/127.0.0.1 import map URLs with local bundled script modules.'
+            : 'Bundle all ES script modules locally instead of mapping external origins in import maps.',
+        },
+      );
+    }
+
+    const { pathPart } = splitUrlParts(trimmed);
+    if (pathPart.endsWith('/')) {
+      throw new BuildError(
+        `Unsupported directory-prefix import map target "${trimmed}" in "${sourceFile}".`,
+        {
+          stage: 'assets',
+          path: sourceFile,
+          target: trimmed,
+          hint: 'Map explicit local module files in <script type="importmap"> so Gutendocs can bundle them.',
+        },
+      );
+    }
+
+    const assetRel = await this.collectStaticAsset(trimmed, {
+      sourceFile,
+      docRelDir,
+    });
+    const rewritten = formatImportMapRelativeUrl(fromOutputRelPath, assetRel);
+    rewrittenByRawUrl.set(trimmed, rewritten);
+    return rewritten;
+  }
+
+  async _rewriteImportMapSpecifierKey(specifierKey, { sourceFile, docRelDir, fromOutputRelPath, rewrittenByRawUrl }) {
+    if (LEAKED_SESSION_TOKEN_RE.test(specifierKey)) {
+      throw new BuildError(
+        `Leaked Gutendocs session token in import map specifier "${specifierKey}" of "${sourceFile}".`,
+        {
+          stage: 'validate',
+          path: sourceFile,
+          target: specifierKey,
+          hint: 'Remove Gutendocs session tokens from <script type="importmap">.',
+        },
+      );
+    }
+    if (isSameOriginUrl(specifierKey, this.playgroundOrigin)) {
+      return this._rewriteImportMapUrl(specifierKey, {
+        sourceFile,
+        docRelDir,
+        fromOutputRelPath,
+        rewrittenByRawUrl,
+      });
+    }
+    if (LOOPBACK_URL_RE.test(specifierKey)) {
+      throw new BuildError(
+        `Leaked local session URL "${specifierKey}" in <script type="importmap"> of "${sourceFile}".`,
+        {
+          stage: 'validate',
+          path: sourceFile,
+          target: specifierKey,
+          hint: 'Replace hardcoded localhost/127.0.0.1 URLs in import maps with relative local paths.',
+        },
+      );
+    }
+    return specifierKey;
+  }
+
+  async _rewriteImportMapScopeKey(rawScopeKey, { doc, docRelDir, fromOutputRelPath, rewrittenByRawUrl }) {
+    const sourceFile = doc.relPath;
+    const trimmed = String(rawScopeKey ?? '').trim();
+    if (!trimmed) {
+      throw new BuildError(`Empty scope key in <script type="importmap"> of "${sourceFile}".`, {
+        stage: 'assets',
+        path: sourceFile,
+        target: rawScopeKey,
+        hint: 'Provide a valid local route or module URL as an import map scope key.',
+      });
+    }
+
+    if (hasDisallowedBackendPath(trimmed)) {
+      throw new BuildError(
+        `Forbidden WordPress backend endpoint "${trimmed}" in <script type="importmap"> scope of "${sourceFile}".`,
+        {
+          stage: 'validate',
+          path: sourceFile,
+          target: trimmed,
+          hint: 'Remove WordPress backend endpoints from <script type="importmap"> scopes.',
+        },
+      );
+    }
+
+    if (EXTERNAL_HTTP_RE.test(trimmed) && !isSameOriginUrl(trimmed, this.playgroundOrigin)) {
+      const isLoopback = LOOPBACK_URL_RE.test(trimmed);
+      throw new BuildError(
+        isLoopback
+          ? `Leaked local session URL "${trimmed}" in <script type="importmap"> scope of "${sourceFile}".`
+          : `External runtime dependency "${trimmed}" in <script type="importmap"> scope of "${sourceFile}".`,
+        {
+          stage: 'validate',
+          path: sourceFile,
+          target: trimmed,
+          hint: 'Import map scopes must reference local bundled assets or published document routes.',
+        },
+      );
+    }
+
+    const { pathPart } = splitUrlParts(trimmed);
+    if (!pathPart.endsWith('/')) {
+      return this._rewriteImportMapUrl(trimmed, {
+        sourceFile,
+        docRelDir,
+        fromOutputRelPath,
+        rewrittenByRawUrl,
+      });
+    }
+
+    let pathname = null;
+    if (isSameOriginUrl(trimmed, this.playgroundOrigin)) {
+      pathname = new URL(trimmed).pathname;
+    } else if (pathPart.startsWith('/')) {
+      pathname = path.posix.normalize(pathPart);
+    } else {
+      const pageDir = path.posix.dirname(fromOutputRelPath);
+      pathname = path.posix.normalize(path.posix.join('/', pageDir === '.' ? '' : pageDir, pathPart));
+    }
+
+    if (hasDisallowedBackendPath(pathname)) {
+      throw new BuildError(
+        `Forbidden WordPress backend endpoint "${trimmed}" in <script type="importmap"> scope of "${sourceFile}".`,
+        {
+          stage: 'validate',
+          path: sourceFile,
+          target: trimmed,
+          hint: 'Remove WordPress backend endpoints from <script type="importmap"> scopes.',
+        },
+      );
+    }
+
+    const normRoute = normalizeRoute(pathname);
+    if (this.docByRoute.has(normRoute) || this.aliasRoutes.has(normRoute)) {
+      const pageRel = relativePageHref(fromOutputRelPath, normRoute);
+      const withPrefix =
+        pageRel.startsWith('./') || pageRel.startsWith('../') ? pageRel : `./${pageRel}`;
+      return withPrefix.endsWith('/') ? withPrefix : `${withPrefix}/`;
+    }
+
+    if (
+      pathname.startsWith('/wp-content/') ||
+      pathname.startsWith('/wp-includes/') ||
+      pathname === '/assets/' ||
+      pathname.startsWith('/assets/')
+    ) {
+      return `${siteRootRelativePath(fromOutputRelPath)}assets/`;
+    }
+
+    throw new BuildError(
+      `Unresolved import map scope "${trimmed}" in "${sourceFile}".`,
+      {
+        stage: 'validate',
+        path: sourceFile,
+        target: trimmed,
+        hint: 'Import map scopes must point to a published document route or local bundled asset path.',
+      },
+    );
+  }
+
+  async _rewriteImportMapScript(node, { doc, docRelDir, fromOutputRelPath }) {
+    const sourceFile = doc.relPath;
+    const rawJson = getTextContent(node).trim();
+    if (!rawJson) {
+      throw new BuildError(`Empty <script type="importmap"> in "${sourceFile}".`, {
+        stage: 'assets',
+        path: sourceFile,
+        target: '<script type="importmap">',
+        hint: 'Provide valid JSON inside <script type="importmap">.',
+      });
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch (err) {
+      throw new BuildError(
+        `Malformed JSON in <script type="importmap"> of "${sourceFile}": ${err.message}`,
+        {
+          stage: 'assets',
+          path: sourceFile,
+          target: '<script type="importmap">',
+          hint: 'Fix the JSON syntax emitted in <script type="importmap">.',
+          cause: err,
+        },
+      );
+    }
+
+    if (!isPlainObject(parsed)) {
+      throw new BuildError(
+        `Invalid <script type="importmap"> root value in "${sourceFile}": expected a JSON object.`,
+        {
+          stage: 'assets',
+          path: sourceFile,
+          target: '<script type="importmap">',
+          hint: 'Ensure <script type="importmap"> contains a JSON object with "imports", "scopes", or "integrity".',
+        },
+      );
+    }
+
+    const rewritten = {};
+    const rewrittenByRawUrl = new Map();
+
+    if (Object.prototype.hasOwnProperty.call(parsed, 'imports')) {
+      if (!isPlainObject(parsed.imports)) {
+        throw new BuildError(
+          `Invalid "imports" field in <script type="importmap"> of "${sourceFile}": expected an object.`,
+          {
+            stage: 'assets',
+            path: sourceFile,
+            target: 'importmap.imports',
+            hint: 'Ensure "imports" maps module specifiers to local script URLs.',
+          },
+        );
+      }
+      const nextImports = Object.create(null);
+      for (const [specifier, targetUrl] of Object.entries(parsed.imports)) {
+        const nextSpecifier = await this._rewriteImportMapSpecifierKey(specifier, {
+          sourceFile,
+          docRelDir,
+          fromOutputRelPath,
+          rewrittenByRawUrl,
+        });
+        nextImports[nextSpecifier] = await this._rewriteImportMapUrl(targetUrl, {
+          sourceFile,
+          docRelDir,
+          fromOutputRelPath,
+          rewrittenByRawUrl,
+        });
+      }
+      rewritten.imports = nextImports;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(parsed, 'scopes')) {
+      if (!isPlainObject(parsed.scopes)) {
+        throw new BuildError(
+          `Invalid "scopes" field in <script type="importmap"> of "${sourceFile}": expected an object.`,
+          {
+            stage: 'assets',
+            path: sourceFile,
+            target: 'importmap.scopes',
+            hint: 'Ensure "scopes" maps scope URLs to specifier-to-URL objects.',
+          },
+        );
+      }
+      const nextScopes = Object.create(null);
+      for (const [scopeKey, scopeMap] of Object.entries(parsed.scopes)) {
+        if (!isPlainObject(scopeMap)) {
+          throw new BuildError(
+            `Invalid scope entry "${scopeKey}" in <script type="importmap"> of "${sourceFile}": expected an object.`,
+            {
+              stage: 'assets',
+              path: sourceFile,
+              target: scopeKey,
+              hint: 'Each import map scope must map module specifiers to local script URLs.',
+            },
+          );
+        }
+        const nextScopeKey = await this._rewriteImportMapScopeKey(scopeKey, {
+          doc,
+          docRelDir,
+          fromOutputRelPath,
+          rewrittenByRawUrl,
+        });
+        const targetScopeObj = Object.prototype.hasOwnProperty.call(nextScopes, nextScopeKey)
+          ? nextScopes[nextScopeKey]
+          : Object.create(null);
+        for (const [specifier, targetUrl] of Object.entries(scopeMap)) {
+          const nextSpecifier = await this._rewriteImportMapSpecifierKey(specifier, {
+            sourceFile,
+            docRelDir,
+            fromOutputRelPath,
+            rewrittenByRawUrl,
+          });
+          const nextUrl = await this._rewriteImportMapUrl(targetUrl, {
+            sourceFile,
+            docRelDir,
+            fromOutputRelPath,
+            rewrittenByRawUrl,
+          });
+          if (
+            Object.prototype.hasOwnProperty.call(targetScopeObj, nextSpecifier) &&
+            targetScopeObj[nextSpecifier] !== nextUrl
+          ) {
+            throw new BuildError(
+              `Conflicting import map scope entry "${nextSpecifier}" under "${nextScopeKey}" in "${sourceFile}".`,
+              {
+                stage: 'assets',
+                path: sourceFile,
+                target: nextSpecifier,
+                hint: 'Use distinct file-level scope URLs when mapping the same specifier to different assets.',
+              },
+            );
+          }
+          targetScopeObj[nextSpecifier] = nextUrl;
+        }
+        nextScopes[nextScopeKey] = targetScopeObj;
+      }
+      rewritten.scopes = nextScopes;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(parsed, 'integrity')) {
+      if (!isPlainObject(parsed.integrity)) {
+        throw new BuildError(
+          `Invalid "integrity" field in <script type="importmap"> of "${sourceFile}": expected an object.`,
+          {
+            stage: 'assets',
+            path: sourceFile,
+            target: 'importmap.integrity',
+            hint: 'Ensure "integrity" maps local module URLs to SRI hash strings.',
+          },
+        );
+      }
+      const nextIntegrity = Object.create(null);
+      for (const [rawKey, rawHash] of Object.entries(parsed.integrity)) {
+        if (typeof rawHash !== 'string' || rawHash.trim().length === 0) {
+          throw new BuildError(
+            `Invalid integrity hash for "${rawKey}" in <script type="importmap"> of "${sourceFile}".`,
+            {
+              stage: 'assets',
+              path: sourceFile,
+              target: rawKey,
+              hint: 'Provide a non-empty Subresource Integrity hash string.',
+            },
+          );
+        }
+        const nextKey = await this._rewriteImportMapUrl(rawKey, {
+          sourceFile,
+          docRelDir,
+          fromOutputRelPath,
+          rewrittenByRawUrl,
+        });
+        nextIntegrity[nextKey] = rawHash;
+      }
+      rewritten.integrity = nextIntegrity;
+    }
+
+    // Only emit standard import map top-level keys (imports, scopes, integrity).
+    const serializedJson = JSON.stringify(rewritten).replace(/</g, '\\u003c');
+    node.childNodes = [
+      {
+        nodeName: '#text',
+        value: serializedJson,
+        parentNode: node,
+      },
+    ];
+  }
+
   async _rewriteSrcset(srcset, { sourceFile, docRelDir, fromOutputRelPath }) {
     const candidates = parseSrcset(srcset);
     const out = [];
@@ -1388,7 +1815,7 @@ export class AssetPipeline {
    */
   validateFinalPage(document, serializedHtml, { doc }) {
     const sourceFile = doc.relPath;
-    const attrNames = ['href', 'src', 'action', 'poster', 'data'];
+    const attrNames = ['href', 'src', 'action', 'formaction', 'poster', 'data'];
 
     // Single pass: reject wp-admin chrome and validate every URL-bearing attribute in the final DOM
     walkElements(document, (node) => {
@@ -1459,24 +1886,31 @@ export class AssetPipeline {
               (getAttr(node, 'type') ?? '').toLowerCase().trim() === 'application/rss+xml'));
         const isAllowedSiteUrlLink =
           isManagedHeadLink && isConfiguredSiteUrl(trimmed, this.config?.siteUrl);
+        const isAllowedExternalProfileLink =
+          tag === 'link' &&
+          attrName === 'href' &&
+          isExternal &&
+          relTokens.length === 1 &&
+          relTokens[0] === 'profile';
 
         // Only reject backend endpoints on non-external URLs (or managed siteUrl links) so external
         // hyperlinks like https://example.com/wp-json/ stay valid.
-        if ((!isExternal || isAllowedSiteUrlLink) && BACKEND_ENDPOINT_RE.test(splitUrlParts(trimmed).pathPart)) {
+        if ((!isExternal || isAllowedSiteUrlLink) && hasDisallowedBackendEndpoint(trimmed)) {
           throw new BuildError(
             `Forbidden WordPress backend endpoint "${trimmed}" in "${sourceFile}".`,
             {
               stage: 'validate',
               path: sourceFile,
               target: trimmed,
-              hint: 'Remove references to /wp-admin, /wp-json, xmlrpc.php, or wp-login.php.',
+              hint: 'Remove references to /wp-admin, /wp-json, ?rest_route=, admin-ajax.php, wp-comments-post.php, xmlrpc.php, or wp-login.php.',
             },
           );
         }
 
-        // External runtime dependencies are forbidden on non-hyperlink tags (except managed siteUrl head links)
+        // External runtime dependencies are forbidden on non-hyperlink tags (except managed siteUrl head links
+        // and exact external rel="profile" metadata links such as https://gmpg.org/xfn/11).
         const isHyperlink = (tag === 'a' || tag === 'area') && attrName === 'href';
-        if (!isHyperlink && !isAllowedSiteUrlLink && isExternal) {
+        if (!isHyperlink && !isAllowedSiteUrlLink && !isAllowedExternalProfileLink && isExternal) {
           throw new BuildError(
             `External runtime dependency "${trimmed}" on <${tag}> in "${sourceFile}".`,
             {
@@ -1538,14 +1972,14 @@ export class AssetPipeline {
               },
             );
           }
-          if (BACKEND_ENDPOINT_RE.test(splitUrlParts(contentVal).pathPart)) {
+          if (hasDisallowedBackendEndpoint(contentVal)) {
             throw new BuildError(
               `Forbidden WordPress backend endpoint "${contentVal}" in "${sourceFile}".`,
               {
                 stage: 'validate',
                 path: sourceFile,
                 target: contentVal,
-                hint: 'Remove references to /wp-admin, /wp-json, xmlrpc.php, or wp-login.php.',
+                hint: 'Remove references to /wp-admin, /wp-json, ?rest_route=, admin-ajax.php, wp-comments-post.php, xmlrpc.php, or wp-login.php.',
               },
             );
           }
@@ -1635,6 +2069,126 @@ export class AssetPipeline {
               hint: 'Static output must never contain Gutendocs edit session tokens or internal endpoints.',
             },
           );
+        }
+        if (tag === 'script' && (getAttr(node, 'type') ?? '').trim().toLowerCase() === 'importmap') {
+          let parsedMap;
+          try {
+            parsedMap = JSON.parse(text);
+          } catch (err) {
+            throw new BuildError(
+              `Malformed JSON in <script type="importmap"> of "${sourceFile}": ${err.message}`,
+              {
+                stage: 'validate',
+                path: sourceFile,
+                target: '<script type="importmap">',
+                hint: 'Fix the JSON syntax inside <script type="importmap">.',
+                cause: err,
+              },
+            );
+          }
+          if (!isPlainObject(parsedMap)) {
+            throw new BuildError(
+              `Invalid <script type="importmap"> root value in "${sourceFile}": expected a JSON object.`,
+              {
+                stage: 'validate',
+                path: sourceFile,
+                target: '<script type="importmap">',
+              },
+            );
+          }
+          const validateImportMapEntryUrl = (rawVal) => {
+            if (typeof rawVal !== 'string' || rawVal.trim().length === 0) {
+              throw new BuildError(
+                `Invalid import map URL "${String(rawVal ?? '')}" in "${sourceFile}".`,
+                { stage: 'validate', path: sourceFile, target: String(rawVal ?? '') },
+              );
+            }
+            const trimmedVal = rawVal.trim();
+            if (/^data:/i.test(trimmedVal)) return;
+            if (isSameOriginUrl(trimmedVal, this.playgroundOrigin) || LOOPBACK_URL_RE.test(trimmedVal)) {
+              throw new BuildError(
+                `Leaked local Playground/session URL "${trimmedVal}" in <script type="importmap"> of "${sourceFile}".`,
+                { stage: 'validate', path: sourceFile, target: trimmedVal },
+              );
+            }
+            if (LEAKED_SESSION_TOKEN_RE.test(trimmedVal)) {
+              throw new BuildError(
+                `Leaked Gutendocs session token in <script type="importmap"> of "${sourceFile}".`,
+                { stage: 'validate', path: sourceFile, target: trimmedVal },
+              );
+            }
+            if (EXTERNAL_HTTP_RE.test(trimmedVal)) {
+              throw new BuildError(
+                `External runtime dependency "${trimmedVal}" in <script type="importmap"> of "${sourceFile}".`,
+                { stage: 'validate', path: sourceFile, target: trimmedVal },
+              );
+            }
+            if (hasDisallowedBackendEndpoint(trimmedVal)) {
+              throw new BuildError(
+                `Forbidden WordPress backend endpoint "${trimmedVal}" in <script type="importmap"> of "${sourceFile}".`,
+                { stage: 'validate', path: sourceFile, target: trimmedVal },
+              );
+            }
+            if (!trimmedVal.startsWith('./') && !trimmedVal.startsWith('../')) {
+              throw new BuildError(
+                `Invalid relative import map URL "${trimmedVal}" in "${sourceFile}": must start with "./" or "../".`,
+                {
+                  stage: 'validate',
+                  path: sourceFile,
+                  target: trimmedVal,
+                  hint: 'Browsers require relative import map URLs to begin with "./" or "../".',
+                },
+              );
+            }
+          };
+          if (Object.prototype.hasOwnProperty.call(parsedMap, 'imports')) {
+            if (!isPlainObject(parsedMap.imports)) {
+              throw new BuildError(
+                `Invalid "imports" field in <script type="importmap"> of "${sourceFile}": expected an object.`,
+                { stage: 'validate', path: sourceFile, target: 'importmap.imports' },
+              );
+            }
+            for (const targetUrl of Object.values(parsedMap.imports)) {
+              validateImportMapEntryUrl(targetUrl);
+            }
+          }
+          if (Object.prototype.hasOwnProperty.call(parsedMap, 'scopes')) {
+            if (!isPlainObject(parsedMap.scopes)) {
+              throw new BuildError(
+                `Invalid "scopes" field in <script type="importmap"> of "${sourceFile}": expected an object.`,
+                { stage: 'validate', path: sourceFile, target: 'importmap.scopes' },
+              );
+            }
+            for (const [scopeKey, scopeMap] of Object.entries(parsedMap.scopes)) {
+              validateImportMapEntryUrl(scopeKey);
+              if (!isPlainObject(scopeMap)) {
+                throw new BuildError(
+                  `Invalid scope entry "${scopeKey}" in <script type="importmap"> of "${sourceFile}": expected an object.`,
+                  { stage: 'validate', path: sourceFile, target: scopeKey },
+                );
+              }
+              for (const targetUrl of Object.values(scopeMap)) {
+                validateImportMapEntryUrl(targetUrl);
+              }
+            }
+          }
+          if (Object.prototype.hasOwnProperty.call(parsedMap, 'integrity')) {
+            if (!isPlainObject(parsedMap.integrity)) {
+              throw new BuildError(
+                `Invalid "integrity" field in <script type="importmap"> of "${sourceFile}": expected an object.`,
+                { stage: 'validate', path: sourceFile, target: 'importmap.integrity' },
+              );
+            }
+            for (const [integrityKey, integrityHash] of Object.entries(parsedMap.integrity)) {
+              validateImportMapEntryUrl(integrityKey);
+              if (typeof integrityHash !== 'string' || integrityHash.trim().length === 0) {
+                throw new BuildError(
+                  `Invalid integrity hash for "${integrityKey}" in <script type="importmap"> of "${sourceFile}".`,
+                  { stage: 'validate', path: sourceFile, target: integrityKey },
+                );
+              }
+            }
+          }
         }
         if (tag === 'style') {
           for (const ref of scanCssReferences(text)) {

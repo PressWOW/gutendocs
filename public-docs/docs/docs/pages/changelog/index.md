@@ -23,6 +23,10 @@ These changes are available from the [source repository](https://github.com/Pres
 - Publish searchable static HTML to a local folder or transfer it to your host with rsync or SFTP.
 - `gutendocs edit`, `gutendocs build`, and `gutendocs deploy` show live terminal progress (suppressible with `-q` / `--quiet`), and every subcommand accepts `--help` / `-h`.
 - After the first run, `gutendocs edit` and `gutendocs build` reuse a clean WordPress installation from the local cache, and each run starts with fresh isolated state and reads your current Markdown files. Set `GUTENDOCS_DISABLE_WP_BASELINE=1` to skip the cached copy.
+- Select a stock WordPress core theme directly with the `theme` slug in `gutendocs.json`, for example `"twentytwentyfive"`, or override it with a project copy in your themes folder. Pin the `wordpress` version or commit the theme for a reproducible build.
+- Build pages with classic PHP, hybrid, and child themes as well as block themes. WordPress 7.2 import map and module preload assets bundle into the static output, the build strips the pingback link, and the XFN profile link is kept.
+- The extension and configuration guides now describe which themes and plugins work in the static build, what resets between sessions, and which static alternatives replace search, forms, comments, and login pages.
+- The build now rejects local links, forms, and assets that point to WordPress backend endpoints, including `wp-comments-post.php`, `admin-ajax.php`, `?rest_route=`, and `formaction` targets, instead of publishing pages that fail on a static host.
 - Create a custom block with one metadata file: put the Markdown mapping in `block.json` under `gutendocs`, with only `block.json` and `editor.js` required. Gutendocs finds `editor.js`, `style.css`, and `view.js` in the block folder automatically when they are present and undeclared. See [Extending Gutendocs](../extending/index.md).
 
 ### Changed
@@ -35,4 +39,5 @@ These changes are available from the [source repository](https://github.com/Pres
 - Opening a page in Gutenberg loads the latest Markdown file without restarting `gutendocs edit`. Clean open pages refresh automatically after external file edits, unsaved edits trigger a reload-or-overwrite warning, and admin lists show a refresh notice for new files.
 - The editor recognizes the built-in documentation blocks and warns about conflicting edits during network sessions.
 - Custom block output appears on the built page.
+- Theme and plugin problems report earlier and name the cause. A themes folder entry without a valid `style.css`, a missing theme or parent theme, a missing plugin dependency, and a plugin that fails during activation all stop the run before rendering starts.
 - Search results exclude matches from code copy buttons and redirect pages. You can close search and return to your place with the keyboard.

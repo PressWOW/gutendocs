@@ -1120,3 +1120,65 @@ test(
     }
   },
 );
+
+test('docs: extending and configuration cite WordPress 7.2 and do not require user themes to be PHP-free', () => {
+  const docs = SITES[1];
+  const extending = readFileSync(path.join(docs.root, 'docs', 'pages', 'extending', 'index.md'), 'utf8');
+  const configuration = readFileSync(path.join(docs.root, 'docs', 'pages', 'configuration', 'index.md'), 'utf8');
+  const changelog = readFileSync(path.join(docs.root, 'docs', 'pages', 'changelog', 'index.md'), 'utf8');
+  const staleThemeRequirement = /pure block theme \(zero PHP\)|(?:user|your own|custom) themes? (?:must|need|needs|required)[^.]*\b(?:pure[- ]block|PHP-free|zero PHP|no PHP)\b|themes? (?:must|need|needs) to be (?:pure[- ]block|PHP-free)/i;
+  for (const [name, content] of [['extending', extending], ['configuration', configuration]]) {
+    assert.match(content, /WordPress\s+7\.2/, `${name}: must cite verified WordPress 7.2`);
+    assert.doesNotMatch(content, staleThemeRequirement, `${name}: must not require user themes to be pure-block or PHP-free`);
+  }
+  assert.match(extending, /Only two parts of Gutendocs are PHP-free/, 'extending must scope PHP-free rule to bundled theme and blocks/');
+  assert.match(extending, /can use PHP/i, 'extending must allow PHP in user themes and plugins');
+  assert.match(extending, /does not need to be (?:a )?pure block theme/i, 'extending must state user themes need not be pure block');
+  assert.match(extending, /twentytwentyfive/, 'extending must document stock theme selection');
+  assert.match(configuration, /twentytwentyfive/, 'configuration must document stock theme selection');
+  assert.match(configuration, /Only the bundled theme must be PHP-free/, 'configuration must scope PHP-free rule to bundled theme');
+  assert.match(configuration, /fails at discovery, before WordPress starts/, 'configuration must place malformed themes folder failure at discovery');
+  assert.match(configuration, /fail during WordPress bootstrap preflight/, 'configuration must place missing theme and parent failures at bootstrap preflight');
+  assert.ok(changelog.includes('## Unreleased'), 'changelog must keep Unreleased section');
+  for (const phrase of ['twentytwentyfive', 'classic PHP', 'wp-comments-post.php', 'admin-ajax.php', 'formaction']) {
+    assert.ok(changelog.includes(phrase), `changelog Unreleased must mention ${phrase}`);
+  }
+  assert.doesNotMatch(changelog, /\bGD-\d+\b/, 'changelog must not leak internal ticket IDs');
+});
+
+test('assertCleanBuiltHtmlAndLinks allows documented endpoint names in code spans while rejecting real links, forms, and session URLs', () => {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), 'gd34-clean-html-'));
+  const makePage = (body) =>
+    `<!doctype html><html lang="en"><head><title>Test</title></head><body><main id="gd-main-content"><h1>Test</h1>${body}</main></body></html>`;
+  try {
+    writeFileSync(
+      path.join(workDir, 'index.html'),
+      makePage(
+        '<p>Rejected: <code>/wp-admin/</code>, <code>/wp-json/</code>, <code>xmlrpc.php</code>, <code>wp-login.php</code>.</p>',
+      ),
+      'utf8',
+    );
+    assert.doesNotThrow(() => assertCleanBuiltHtmlAndLinks(workDir, 'fixture'));
+
+    for (const [label, snippet, expectedRe] of [
+      ['wp-admin anchor', '<a href="/wp-admin/">Admin</a>', /outside code blocks/i],
+      ['wp-json form', '<form action="/wp-json/demo"><button type="submit">Go</button></form>', /outside code blocks/i],
+      ['wp-admin image', '<img src="/wp-admin/img.png" alt="bad">', /outside code blocks/i],
+      ['wp-admin script', '<script src="/wp-admin/x.js"></script>', /outside code blocks/i],
+      ['non-code body text', '<p>See /wp-admin/ directly</p>', /outside code blocks/i],
+      ['loopback 127.0.0.1 code span', '<code>http://127.0.0.1:8080/</code>', /leaked session\/WP URL in index\.html/i],
+      ['loopback localhost code span', '<code>http://localhost:8080/</code>', /leaked session\/WP URL in index\.html/i],
+      ['session token code span', '<code>?gutendocs_login=secret</code>', /leaked session\/WP URL in index\.html/i],
+      ['gutendocs-media code span', '<code>/wp-content/gutendocs-media/pic.png</code>', /leaked session\/WP URL in index\.html/i],
+    ]) {
+      writeFileSync(path.join(workDir, 'index.html'), makePage(snippet), 'utf8');
+      assert.throws(
+        () => assertCleanBuiltHtmlAndLinks(workDir, 'fixture'),
+        expectedRe,
+        `Expected ${label} to be rejected`,
+      );
+    }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

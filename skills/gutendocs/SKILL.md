@@ -38,9 +38,9 @@ docs/pages/<slug>.md       Pages; the pages folder is omitted from URLs
 docs/posts/<slug>.md       Posts; URLs keep the posts folder
 docs/<folder>/<slug>.md    Custom post types configured in gutendocs.json
 docs/pages/guide/diagram.png  Example asset - keep assets next to the page that uses them
-plugins/                   WordPress plugin folders
-themes/                    Project block themes
-blocks/                    Project Gutendocs blocks, one folder per slug
+plugins/                   WordPress plugin folders (may contain PHP)
+themes/                    Project WordPress themes (block, classic PHP, hybrid, or child)
+blocks/                    Project Gutendocs blocks, one folder per slug (no PHP)
 deploy-plugins/            Project deploy adapters, one folder per slug
 dist/                      Build output - gitignore it, never edit it
 .gutendocs/                Runtime and recovery state - gitignore it, never publish it
@@ -119,7 +119,7 @@ Config rules, enforced by validation before anything runs:
 - `version` must be `1` and `title` a nonblank string. Unknown top-level keys and duplicate JSON keys at any depth are rejected.
 - `siteUrl` (optional) is an absolute `http://` or `https://` deployment URL with an optional subpath prefix (for example `https://example.org/manual/`), normalized with a trailing slash. Credentials, query strings, fragments, backslashes, dot segments, and loopback hosts (`localhost`, `127.x`, `::1`, `0.0.0.0`) are rejected. Omit `siteUrl` for local-only builds; URL-dependent head tags, `sitemap.xml`, RSS feeds, discovery links, and the `robots.txt` `Sitemap:` line are skipped cleanly with one note (never leaking `localhost`).
 - `wordpress` is `"latest"` (default) or an exact stable release such as `"6.8"` or `"6.8.1"`.
-- `theme` is a lowercase slug under the themes directory. Default: `"gutendocs"`, the bundled pure-block theme (no PHP).
+- `theme` is a lowercase slug for either a project theme under `paths.themes` or an installed stock WordPress core theme (for example `"twentytwentyfive"`). Default: `"gutendocs"`, the bundled PHP-free block theme. A matching project `themes/<slug>/style.css` takes precedence over bundled or stock themes, and a malformed `themes/<slug>` folder fails fast at discovery before WordPress starts instead of falling back. User themes may contain PHP. Pin `"wordpress"` to an exact release or commit the theme under `themes/<slug>/` for reproducibility.
 - `paths` accepts only `docs`, `plugins`, `themes`, `blocks`, and `output`. Each value is a nonblank relative directory inside the project root using forward slashes. Omitted keys keep the defaults shown above. Absolute paths, `..` segments, `.`, symlink escapes, overlaps with `.git/` or `.gutendocs/`, collisions between path keys, and an output directory that overlaps any input directory (including `deploy-plugins/`) are rejected.
 - `postTypes` registers custom content types only, mapping a docs folder slug to `{ "type", "label", "hierarchical" }`. `type` is a unique WordPress post type key starting with a lowercase letter or digit (at most 20 lowercase letters, digits, underscores, or hyphens, and not a reserved WordPress core type); `label` is nonblank; `hierarchical` is optional and defaults to `false`. Built-in folder slugs `pages`, `page`, `posts`, and `post` cannot be redefined. Files for the example above live in `docs/guides/`.
 - `defaults` (optional) sets site-wide defaults for `seo` (`title`, `description`, `noindex`, `image`) and `feed` (boolean).
@@ -301,7 +301,7 @@ Run `gutendocs build`.
 
 ## Static build outputs
 
-`gutendocs build` generates HTML `<head>` metadata and discovery files from the resolved config and frontmatter after theme rendering (keeping themes PHP-free):
+`gutendocs build` generates HTML `<head>` metadata and discovery files from the resolved config and frontmatter after theme rendering (so themes do not need to emit SEO or discovery tags themselves):
 
 - `<head>` tags: replaces conflicting managed tags and emits escaped `<title>`, optional `<meta name="description">`, `<meta name="robots">` (`index,follow` or `noindex,follow`), OpenGraph (`og:title`, optional `og:description`, `og:type` as `article` for `posts` and `website` elsewhere), and Twitter card (`twitter:card`, `twitter:title`, optional `twitter:description`).
 - Social image fallback: entry `seo.image` -> entry `featuredImage` -> `contentTypes[folder].seo.image` -> `defaults.seo.image`. When `siteUrl` is set and an image resolves, the build exports the asset, emits absolute `og:image` and `twitter:image`, and sets `twitter:card` to `summary_large_image`; otherwise it uses `summary`.
@@ -376,11 +376,24 @@ Minimal one-file mapped block (`blocks/hint/block.json` and `blocks/hint/editor.
 
 ### Themes: themes/<slug>/
 
-A theme is a WordPress block theme folder (`style.css`, `theme.json`, `templates/`, `parts/`). Select it with the `theme` slug in `gutendocs.json`. Omit `theme` to use the bundled `gutendocs` theme, which contains no PHP.
+Theme compatibility is verified on WordPress `7.2`. Only the bundled `gutendocs` theme and lightweight `blocks/<slug>/` blocks are PHP-free; user themes (`themes/<slug>/` or installed stock themes) may contain PHP and execute inside WordPress during `gutendocs edit` and `gutendocs build`.
 
-### WordPress plugins: plugins/
+- Supported theme types: block themes, installed stock WordPress core themes (selectable directly by slug such as `"theme": "twentytwentyfive"`), classic PHP themes, hybrid themes (`theme.json` + PHP templates + `parts/*.html`), and child themes whose `Template:` header points to a sibling folder in `themes/` or a stock WordPress parent.
+- Precedence and reproducibility: a project `themes/<slug>/style.css` takes precedence over a bundled or stock theme of the same slug. A malformed `themes/<slug>` folder fails fast at discovery before WordPress starts, while a missing stock theme or missing child parent `Template:` fails at WordPress bootstrap preflight. When relying on a stock core theme, pin `"wordpress"` in `gutendocs.json` or commit the theme into `themes/<slug>/`. Omit `theme` to use the bundled `gutendocs` theme.
+- Slots and content containers: `data-gutendocs` slots (`sidebar`, `toc`, `prev-next`, `search`) are optional. Heading IDs and ToC inspect `.gd-prose`, `.wp-block-post-content`, `.entry-content`, `<article>`, or `<main>` (not `data-pagefind-body`). Pagefind scopes indexing to `data-pagefind-body`, `article.gd-article`, a non-nested `<article>`, or `<main>` (not `.entry-content`), and ignores `<header>`, `<nav>`, `<aside>`, and `<footer>` outside that body container. `<div>`-only templates without those containers skip automatic heading ID stamping and index the full `<body>`.
+- Head tags and script modules: classic `<link rel="pingback">` tags are stripped, `<link rel="profile" href="https://gmpg.org/xfn/11">` is preserved, and WordPress `7.2` `<script type="importmap">` and `<link rel="modulepreload">` script modules bundle locally.
+- Stock post templates: unmodified stock templates (for example `twentytwentyfive` `single.html`) can emit author, category, or comment links that fail static build validation. Override `single.html` in a thin child theme or a project copy under `themes/<slug>/`.
 
-One WordPress plugin folder per plugin, with a standard WordPress plugin header. Plugins are staged and activated in the editor and build sessions. Treat project code as trusted.
+### WordPress plugins: plugins/<slug>/
+
+Plugin compatibility is verified on WordPress `7.2`. Plugins may contain PHP and execute inside WordPress during `gutendocs edit` and `gutendocs build`; treat project code as trusted.
+
+- Structure, dependencies, and activation: place each plugin in `plugins/<slug>/` with one top-level PHP file declaring a `Plugin Name:` header within the first `8192` bytes. `Requires Plugins:` headers set topological activation order. Discovery fails fast on missing or ambiguous headers, missing dependencies, or dependency cycles, and activation reports `WP_Error`, `\Throwable`, and fatal or exit failures clearly.
+- Editor-controls plugins: `enqueue_block_editor_assets`, `add_menu_page`, and `add_options_page` work in `gutendocs edit` without leaking into `dist/`.
+- Build-time rendering plugins: `add_shortcode`, dynamic PHP blocks (`render_callback` or `render.php`), `the_content` and `render_block` filters, and enqueued local CSS/JS render into static HTML, bundle local assets, and work with heading IDs, ToC, and Pagefind.
+- Live-backend limitations: the deployed static site has no WordPress PHP runtime or database. Local or site URLs targeting `/wp-admin/`, `admin-ajax.php`, `/wp-json/`, `?rest_route=`, `wp-login.php`, `xmlrpc.php`, or `wp-comments-post.php` (across links, forms, `formaction`, `src`, `poster`, and `data`) and external `<form action="https://...">` submissions are rejected at build time; ordinary external hyperlinks remain allowed. Client-side JS calling `fetch('/wp-json/...')` or `admin-ajax.php` passes build validation and returns HTTP `404` after static deployment.
+- Persistence across restarts: each session starts from a disposable database. Only repository files (`docs/`, `gutendocs.json`, `themes/`, `plugins/`, `blocks/`, and staged media saved with documents) survive restarts. Database-only settings (`wp_options`, Customizer `theme_mods`, Site Editor DB overrides, WordPress menus, and widgets) reset every session.
+- Static alternatives: use Pagefind (`data-gutendocs="search"`) for search, link to a hosted form (`<a href="https://...">`) instead of `<form action="https://...">`, use external discussions for comments, enforce access control at the static host or edge, and commit files instead of relying on database settings.
 
 ### Deploy targets and deploy-plugins/<slug>/index.mjs
 

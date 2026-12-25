@@ -291,16 +291,22 @@ function gutendocs_filter_canonical_permalink( string $permalink, $post ): strin
 }
 
 /**
+ * Return the configured private IPC directory path.
+ */
+function gutendocs_ipc_dir(): string {
+	$config = gutendocs_bridge_config();
+	return isset( $config['ipcDir'] ) ? rtrim( (string) $config['ipcDir'], '/' ) : '/gutendocs-ipc';
+}
+
+/**
  * Write a lightweight bootstrap phase marker atomically to `/gutendocs-ipc/bootstrap-phase.json`
  * so Node can report observable PHP bootstrap vs document import boundaries.
  *
  * @param string $phase Phase identifier ('bootstrap' or 'import').
  */
 function gutendocs_write_bootstrap_phase( string $phase ): void {
-	$config  = gutendocs_bridge_config();
-	$ipc_dir = isset( $config['ipcDir'] ) ? rtrim( (string) $config['ipcDir'], '/' ) : '/gutendocs-ipc';
 	gutendocs_write_atomic_json(
-		$ipc_dir . '/bootstrap-phase.json',
+		gutendocs_ipc_dir() . '/bootstrap-phase.json',
 		array(
 			'phase' => $phase,
 		)
@@ -313,9 +319,293 @@ function gutendocs_write_bootstrap_phase( string $phase ): void {
  * @param array<string, mixed> $status Status payload.
  */
 function gutendocs_write_bootstrap_status( array $status ): void {
-	$config  = gutendocs_bridge_config();
-	$ipc_dir = isset( $config['ipcDir'] ) ? rtrim( (string) $config['ipcDir'], '/' ) : '/gutendocs-ipc';
-	gutendocs_write_atomic_json( $ipc_dir . '/bootstrap-status.json', $status );
+	gutendocs_write_atomic_json( gutendocs_ipc_dir() . '/bootstrap-status.json', $status );
+}
+
+/**
+ * Check whether a failure status has already been recorded in `/gutendocs-ipc/bootstrap-status.json`.
+ */
+function gutendocs_has_failed_bootstrap_status(): bool {
+	$status_path = gutendocs_ipc_dir() . '/bootstrap-status.json';
+	if ( ! is_file( $status_path ) || ! is_readable( $status_path ) ) {
+		return false;
+	}
+	$raw = file_get_contents( $status_path );
+	if ( ! is_string( $raw ) ) {
+		return false;
+	}
+	$decoded = json_decode( $raw, true );
+	return is_array( $decoded ) && isset( $decoded['ok'] ) && false === $decoded['ok'];
+}
+
+/**
+ * Write a separate in-flight activation marker (`/gutendocs-ipc/bootstrap-activating.json`).
+ * Never writes a provisional error to `bootstrap-status.json` while activation is running cleanly.
+ *
+ * @param string $stage  'plugins' or 'themes'.
+ * @param string $target Plugin or theme slug currently being activated.
+ */
+function gutendocs_write_bootstrap_activating( string $stage, string $target ): void {
+	gutendocs_write_atomic_json(
+		gutendocs_ipc_dir() . '/bootstrap-activating.json',
+		array(
+			'stage'  => $stage,
+			'target' => $target,
+		)
+	);
+}
+
+/**
+ * Remove the in-flight activation marker once activation finishes or records a final failure.
+ */
+function gutendocs_clear_bootstrap_activating(): void {
+	$path = gutendocs_ipc_dir() . '/bootstrap-activating.json';
+	if ( is_file( $path ) ) {
+		@unlink( $path );
+	}
+}
+
+/**
+ * Persist bootstrap failure state in WordPress options and publish a structured failure status
+ * so subsequent bootstrap/import steps cannot overwrite the error.
+ *
+ * @param string      $stage  Failure stage ('plugins', 'themes', 'postTypes', 'import').
+ * @param string      $error  Human-readable failure message.
+ * @param string      $hint   Actionable remedy.
+ * @param string|null $target Optional failing plugin or theme slug.
+ */
+function gutendocs_fail_bootstrap( string $stage, string $error, string $hint = '', ?string $target = null ): void {
+	$GLOBALS['gutendocs_activating_target'] = null;
+	try {
+		if ( function_exists( 'update_option' ) ) {
+			update_option( 'gutendocs_bootstrap_failed', 1 );
+		}
+	} catch ( \Throwable $ignored ) {
+		// Best-effort DB flag; bootstrap-status.json remains authoritative.
+	}
+
+	$payload = array(
+		'ok'    => false,
+		'stage' => $stage,
+		'error' => $error,
+	);
+	if ( '' !== $hint ) {
+		$payload['hint'] = $hint;
+	}
+	if ( null !== $target && '' !== $target ) {
+		$payload['target'] = $target;
+	}
+
+	gutendocs_write_bootstrap_status( $payload );
+	gutendocs_clear_bootstrap_activating();
+}
+
+/**
+ * Register a scoped shutdown guard once per PHP request so uncatchable fatal errors or abrupt
+ * `exit`/`die`/`wp_die()` calls during plugin or theme activation publish a structured failure
+ * naming the active target rather than failing silently.
+ */
+function gutendocs_register_bootstrap_shutdown_guard(): void {
+	static $registered = false;
+	if ( $registered ) {
+		return;
+	}
+	$registered = true;
+
+	register_shutdown_function(
+		static function (): void {
+			$active = $GLOBALS['gutendocs_activating_target'] ?? null;
+			if ( ! is_array( $active ) || empty( $active['stage'] ) || empty( $active['target'] ) ) {
+				return;
+			}
+			$GLOBALS['gutendocs_activating_target'] = null;
+			$stage  = (string) $active['stage'];
+			$target = (string) $active['target'];
+			$label  = 'themes' === $stage ? 'theme' : 'plugin';
+
+			$last_error  = error_get_last();
+			$fatal_types = array( E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR );
+			if ( is_array( $last_error ) && isset( $last_error['type'] ) && in_array( (int) $last_error['type'], $fatal_types, true ) ) {
+				$message = sprintf(
+					'Fatal error while activating %s "%s": %s in %s on line %d',
+					$label,
+					$target,
+					(string) ( $last_error['message'] ?? 'Unknown fatal error' ),
+					basename( (string) ( $last_error['file'] ?? '' ) ),
+					(int) ( $last_error['line'] ?? 0 )
+				);
+			} else {
+				$message = sprintf(
+					'Failed to activate %s "%s": PHP terminated abruptly during activation (exit/die).',
+					$label,
+					$target
+				);
+			}
+
+			gutendocs_fail_bootstrap(
+				$stage,
+				$message,
+				sprintf( 'Inspect %s "%s" for fatal errors, wp_die(), or abrupt exit calls during activation.', $label, $target ),
+				$target
+			);
+		}
+	);
+}
+
+/**
+ * Preflight a theme slug before calling `switch_theme()` (which can `wp_die()`).
+ * Verifies existence, `WP_Theme::errors()` (including missing child-theme parent `Template`),
+ * and `validate_theme_requirements()` when available.
+ *
+ * @param string $target_theme Theme directory slug.
+ * @return array{error: string, hint: string}|null Null when valid, or structured error/hint pair.
+ */
+function gutendocs_preflight_theme( string $target_theme ): ?array {
+	$theme  = wp_get_theme( $target_theme );
+	$errors = $theme->errors();
+
+	if ( is_wp_error( $errors ) ) {
+		$codes    = $errors->get_error_codes();
+		$messages = implode( ' ', array_map( 'wp_strip_all_tags', $errors->get_error_messages() ) );
+
+		if ( in_array( 'theme_parent_invalid', $codes, true ) ) {
+			$parent_template = trim( (string) $theme->get( 'Template' ) );
+			if ( '' === $parent_template ) {
+				$parent_template = trim( (string) $theme->get_template() );
+			}
+			if ( '' !== $parent_template && $parent_template !== $target_theme ) {
+				return array(
+					'error' => sprintf(
+						'Child theme "%s" requires missing parent theme "%s" (Template: %s): %s',
+						$target_theme,
+						$parent_template,
+						$parent_template,
+						$messages
+					),
+					'hint'  => sprintf(
+						'Add parent theme "%s" (with a valid style.css) to your configured themes directory, or use a WordPress version that includes "%s".',
+						$parent_template,
+						$parent_template
+					),
+				);
+			}
+			return array(
+				'error' => sprintf( 'Theme "%s" has an invalid or missing parent Template: %s', $target_theme, $messages ),
+				'hint'  => sprintf( 'Check the "Template:" header in "%s/style.css" and ensure the parent theme is installed.', $target_theme ),
+			);
+		}
+
+		if ( in_array( 'theme_not_found', $codes, true ) || ! $theme->exists() ) {
+			return array(
+				'error' => sprintf(
+					'Theme "%s" was not found in your project themes directory or in the active WordPress installation.',
+					$target_theme
+				),
+				'hint'  => sprintf(
+					'Add "%s/style.css" inside your configured themes directory, or set "theme" in gutendocs.json to "gutendocs" or an available WordPress theme slug.',
+					$target_theme
+				),
+			);
+		}
+
+		return array(
+			'error' => sprintf( 'Theme "%s" is invalid: %s', $target_theme, $messages ),
+			'hint'  => sprintf( 'Fix the reported theme error in "%s" (for example, ensure style.css and required templates are valid).', $target_theme ),
+		);
+	}
+
+	if ( ! $theme->exists() ) {
+		return array(
+			'error' => sprintf(
+				'Theme "%s" was not found in your project themes directory or in the active WordPress installation.',
+				$target_theme
+			),
+			'hint'  => sprintf(
+				'Add "%s/style.css" inside your configured themes directory, or set "theme" in gutendocs.json to "gutendocs" or an available WordPress theme slug.',
+				$target_theme
+			),
+		);
+	}
+
+	if ( ! function_exists( 'validate_theme_requirements' ) && file_exists( ABSPATH . 'wp-admin/includes/theme.php' ) ) {
+		require_once ABSPATH . 'wp-admin/includes/theme.php';
+	}
+	if ( function_exists( 'validate_theme_requirements' ) ) {
+		$requirements = validate_theme_requirements( $target_theme );
+		if ( is_wp_error( $requirements ) ) {
+			$req_messages = implode( ' ', array_map( 'wp_strip_all_tags', $requirements->get_error_messages() ) );
+			return array(
+				'error' => sprintf(
+					'Theme "%s" does not meet WordPress or PHP requirements: %s',
+					$target_theme,
+					$req_messages
+				),
+				'hint'  => sprintf(
+					'Update "wordpress" in gutendocs.json or update the compatibility headers in theme "%s".',
+					$target_theme
+				),
+			);
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Preflight and activate the target theme with failure reporting (no silent fallback).
+ *
+ * @param string $target_theme Theme slug to activate.
+ * @return bool True if theme is active, false if failure was recorded.
+ */
+function gutendocs_activate_target_theme( string $target_theme ): bool {
+	$preflight_error = gutendocs_preflight_theme( $target_theme );
+	if ( null !== $preflight_error ) {
+		gutendocs_fail_bootstrap(
+			'themes',
+			$preflight_error['error'],
+			$preflight_error['hint'],
+			$target_theme
+		);
+		return false;
+	}
+
+	gutendocs_register_bootstrap_shutdown_guard();
+	$GLOBALS['gutendocs_activating_target'] = array(
+		'stage'  => 'themes',
+		'target' => $target_theme,
+	);
+	gutendocs_write_bootstrap_activating( 'themes', $target_theme );
+
+	try {
+		switch_theme( $target_theme );
+	} catch ( \Throwable $e ) {
+		gutendocs_fail_bootstrap(
+			'themes',
+			sprintf( 'Failed to activate theme "%s": %s', $target_theme, $e->getMessage() ),
+			sprintf( 'Inspect theme "%s" for activation errors.', $target_theme ),
+			$target_theme
+		);
+		return false;
+	}
+
+	$GLOBALS['gutendocs_activating_target'] = null;
+	gutendocs_clear_bootstrap_activating();
+
+	if ( get_stylesheet() !== $target_theme ) {
+		gutendocs_fail_bootstrap(
+			'themes',
+			sprintf(
+				'Failed to activate theme "%s" (active theme is "%s").',
+				$target_theme,
+				get_stylesheet()
+			),
+			sprintf( 'Ensure theme "%s" is installed with a valid style.css and meets WordPress requirements.', $target_theme ),
+			$target_theme
+		);
+		return false;
+	}
+
+	return true;
 }
 
 /**
@@ -324,9 +614,14 @@ function gutendocs_write_bootstrap_status( array $status ): void {
  * every active plugin loaded through plugins_loaded and init, catching any CPT conflicts accurately.
  */
 function gutendocs_bootstrap_activate(): void {
+	if ( get_option( 'gutendocs_bootstrap_failed', 0 ) || gutendocs_has_failed_bootstrap_status() ) {
+		return;
+	}
+
 	$config = gutendocs_bridge_config();
 	$GLOBALS['gutendocs_importing'] = true;
 	gutendocs_write_bootstrap_phase( 'bootstrap' );
+	gutendocs_register_bootstrap_shutdown_guard();
 
 	try {
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
@@ -338,20 +633,42 @@ function gutendocs_bootstrap_activate(): void {
 			if ( '' === $plugin_file ) {
 				continue;
 			}
-			$activation = activate_plugin( $plugin_file, '', false, false );
+
+			$GLOBALS['gutendocs_activating_target'] = array(
+				'stage'  => 'plugins',
+				'target' => $plugin_slug,
+			);
+			gutendocs_write_bootstrap_activating( 'plugins', $plugin_slug );
+
+			try {
+				$activation = activate_plugin( $plugin_file, '', false, false );
+			} catch ( \Throwable $e ) {
+				gutendocs_fail_bootstrap(
+					'plugins',
+					sprintf(
+						'Failed to activate plugin "%s": %s',
+						$plugin_slug,
+						$e->getMessage()
+					),
+					sprintf( 'Inspect plugin "%s" for activation errors or missing dependencies.', $plugin_slug ),
+					$plugin_slug
+				);
+				return;
+			}
+
+			$GLOBALS['gutendocs_activating_target'] = null;
+			gutendocs_clear_bootstrap_activating();
+
 			if ( is_wp_error( $activation ) ) {
-				update_option( 'gutendocs_bootstrap_failed', 1 );
-				gutendocs_write_bootstrap_status(
-					array(
-						'ok'    => false,
-						'stage' => 'plugins',
-						'error' => sprintf(
-							'Failed to activate plugin "%s": %s',
-							$plugin_slug,
-							$activation->get_error_message()
-						),
-						'hint'  => sprintf( 'Inspect plugin "%s" for activation errors or missing dependencies.', $plugin_slug ),
-					)
+				gutendocs_fail_bootstrap(
+					'plugins',
+					sprintf(
+						'Failed to activate plugin "%s": %s',
+						$plugin_slug,
+						$activation->get_error_message()
+					),
+					sprintf( 'Inspect plugin "%s" for activation errors or missing dependencies.', $plugin_slug ),
+					$plugin_slug
 				);
 				return;
 			}
@@ -361,24 +678,12 @@ function gutendocs_bootstrap_activate(): void {
 		update_option( 'gutendocs_activated_plugins', $activated_plugins );
 
 		$target_theme = (string) ( $config['theme'] ?? 'gutendocs' );
-		switch_theme( $target_theme );
-		if ( get_stylesheet() !== $target_theme ) {
-			update_option( 'gutendocs_bootstrap_failed', 1 );
-			gutendocs_write_bootstrap_status(
-				array(
-					'ok'    => false,
-					'stage' => 'themes',
-					'error' => sprintf(
-						'Failed to activate theme "%s" (active theme is "%s").',
-						$target_theme,
-						get_stylesheet()
-					),
-					'hint'  => 'Ensure the theme folder contains a valid style.css file.',
-				)
-			);
+		if ( ! gutendocs_activate_target_theme( $target_theme ) ) {
 			return;
 		}
 	} finally {
+		$GLOBALS['gutendocs_activating_target'] = null;
+		gutendocs_clear_bootstrap_activating();
 		$GLOBALS['gutendocs_importing'] = false;
 	}
 }
@@ -393,7 +698,7 @@ function gutendocs_bootstrap_activate(): void {
  * 5. Publishes verified bootstrap status to Node.
  */
 function gutendocs_bootstrap_import(): void {
-	if ( get_option( 'gutendocs_bootstrap_failed', 0 ) ) {
+	if ( get_option( 'gutendocs_bootstrap_failed', 0 ) || gutendocs_has_failed_bootstrap_status() ) {
 		return;
 	}
 
@@ -438,22 +743,9 @@ function gutendocs_bootstrap_import(): void {
 		// 2. Verify active theme
 		$target_theme = (string) ( $config['theme'] ?? 'gutendocs' );
 		if ( get_stylesheet() !== $target_theme ) {
-			switch_theme( $target_theme );
-		}
-		if ( get_stylesheet() !== $target_theme ) {
-			gutendocs_write_bootstrap_status(
-				array(
-					'ok'    => false,
-					'stage' => 'themes',
-					'error' => sprintf(
-						'Failed to activate theme "%s" (active theme is "%s").',
-						$target_theme,
-						get_stylesheet()
-					),
-					'hint'  => 'Ensure the theme folder contains a valid style.css file.',
-				)
-			);
-			return;
+			if ( ! gutendocs_activate_target_theme( $target_theme ) ) {
+				return;
+			}
 		}
 
 		// 3. Configure site title and canonical permalinks:
@@ -643,6 +935,7 @@ function gutendocs_bootstrap_import(): void {
 				'protocolVersion'  => 1,
 				'wordpressVersion' => get_bloginfo( 'version' ),
 				'theme'            => get_stylesheet(),
+				'template'         => get_template(),
 				'activatedPlugins' => $activated_plugins,
 				'importedCount'    => count( $key_to_id ),
 				'homePostId'       => (int) get_option( 'gutendocs_home_post_id', 0 ),

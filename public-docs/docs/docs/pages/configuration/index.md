@@ -33,10 +33,10 @@ The config format is `version: 1` for these settings. Existing projects without 
 
 ::::tabs
 :::tab {"label":"wordpress"}
-Set `wordpress` to `"latest"` (the default) to use the current stable WordPress release, or pin an exact release such as `"6.8.1"`. Apart from `"latest"`, only exact stable version numbers are accepted, never branch names like `nightly`. WordPress is fetched when you edit or build; it isn’t stored in your project.
+Set `wordpress` to `"latest"` (the default) to use the current stable WordPress release, or pin an exact release such as `"7.2"`. Apart from `"latest"`, only exact stable version numbers are accepted, never branch names like `nightly`. WordPress is fetched when you edit or build; it isn’t stored in your project. Theme and plugin compatibility on this site was verified on WordPress 7.2. Stock WordPress core themes are part of the WordPress release, so pin `wordpress` when you select a stock theme by slug, or commit the theme under your themes folder.
 :::
 :::tab {"label":"theme"}
-Set `theme` to the slug of a folder inside your themes folder. The slug `"gutendocs"` selects the bundled theme, a pure block theme: `style.css`, `theme.json`, `templates/`, and `parts/`, with no PHP.
+Set `theme` to a theme slug. `"gutendocs"` uses `themes/gutendocs/` when present and otherwise the bundled theme, which is a pure block theme with `style.css`, `theme.json`, `templates/`, and `parts/` and no PHP. Any other slug uses the folder with that name inside your themes folder when it has a valid `style.css`, and otherwise the stock WordPress core theme with that slug from the active WordPress release, for example `"twentytwentyfive"`. Your own theme can be a block, classic, hybrid, or child theme and can use PHP. Only the bundled theme must be PHP-free. A themes folder entry without a valid `style.css` fails at discovery, before WordPress starts. A missing stock theme slug and a child theme with a missing `Template:` parent fail during WordPress bootstrap preflight. See [Extending Gutendocs](../extending/index.md) for the full selection rules and compatibility notes, verified on WordPress 7.2.
 :::
 :::tab {"label":"paths"}
 Use `paths` to move the standard folders. Each key you omit keeps its default, so `{ "paths": { "docs": "content" } }` moves only the content folder.
@@ -49,7 +49,7 @@ Use `paths` to move the standard folders. Each key you omit keeps its default, s
 | --- | --- | --- |
 | `paths.docs` | `docs` | Markdown type folders (`pages/`, `posts/`) and their assets. |
 | `paths.plugins` | `plugins` | WordPress plugins to install and activate for edit and build. |
-| `paths.themes` | `themes` | Block themes. The active one is selected by `theme`. |
+| `paths.themes` | `themes` | WordPress themes. The active one is selected by `theme`. |
 | `paths.blocks` | `blocks` | Lightweight Gutendocs block plugins. See [Extending Gutendocs](../extending/index.md). |
 | `paths.output` | `dist` | Static build output and the input for `gutendocs deploy`. |
 

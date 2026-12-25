@@ -236,13 +236,16 @@ function stageDocAssets(docsDir, stagedMediaDir) {
  * Only when `plugins.length === 0` AND this check passes is the single-request activate+import
  * Blueprint fast path allowed.
  */
-function evaluateSingleRequestBootstrap({ plugins, themeDiscovery, bundledThemeDir }) {
+export function evaluateSingleRequestBootstrap({ plugins, themeDiscovery, bundledThemeDir }) {
   if (Array.isArray(plugins) && plugins.length > 0) {
     return { enabled: false, reason: 'plugins_present' };
   }
   const active = themeDiscovery?.activeTheme;
   if (!active) {
     return { enabled: false, reason: 'no_active_theme' };
+  }
+  if (active.slug !== 'gutendocs') {
+    return { enabled: false, reason: 'non_bundled_theme' };
   }
   if (active.isBundledFallback) {
     return { enabled: false, reason: 'bundled_fallback_theme' };
@@ -436,6 +439,112 @@ function writeAtomicJson(targetPath, payload) {
   const tmpPath = `${targetPath}.${randomBytes(4).toString('hex')}.tmp`;
   writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
   renameSync(tmpPath, targetPath);
+}
+
+/**
+ * Register explicitly active stock WordPress core themes (the active theme and/or its parent
+ * `Template` for child themes) in `assetRoots.themes` when `coreWpRoot` is available and no
+ * project/bundled theme of the same slug is already registered.
+ *
+ * Preserves gateway containment: unregistered stock themes stay excluded and project themes
+ * always shadow stock themes of the same slug.
+ *
+ * @param {{ coreWpRoot?: string|null, themes?: Record<string, string>|null }} assetRoots
+ * @param {Array<string|null|undefined>} slugs
+ */
+export function registerStockThemeAssetRoots(assetRoots, slugs) {
+  if (!assetRoots?.coreWpRoot || !assetRoots?.themes || !Array.isArray(slugs)) {
+    return;
+  }
+  const stockThemesBase = path.join(assetRoots.coreWpRoot, 'wp-content', 'themes');
+  let realStockThemesBase;
+  try {
+    realStockThemesBase = realpathSync(stockThemesBase);
+  } catch {
+    return;
+  }
+
+  for (const slug of slugs) {
+    if (
+      typeof slug !== 'string' ||
+      slug.length === 0 ||
+      slug.startsWith('.') ||
+      !/^[a-z0-9._-]+$/i.test(slug)
+    ) {
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(assetRoots.themes, slug)) {
+      continue;
+    }
+    const candidateDir = path.join(realStockThemesBase, slug);
+    try {
+      const st = lstatSync(candidateDir);
+      if (!st.isDirectory() || st.isSymbolicLink()) {
+        continue;
+      }
+      const realCandidate = realpathSync(candidateDir);
+      if (!realCandidate.startsWith(`${realStockThemesBase}${path.sep}`)) {
+        continue;
+      }
+      assetRoots.themes[slug] = realCandidate;
+    } catch {
+      // Missing or inaccessible stock theme folder -> let gateway fall back to proxy
+    }
+  }
+}
+
+/**
+ * Inspect IPC failure artifacts (`bootstrap-status.json` first, then in-flight
+ * `bootstrap-activating.json`) before falling back to a generic child exit or timeout error.
+ *
+ * @param {string} ipcDir
+ * @param {{ kind: 'exit'|'timeout', detail: string }} context
+ * @returns {PlaygroundRuntimeError | null}
+ */
+export function readBootstrapFailureFromIpc(ipcDir, { kind, detail }) {
+  const statusPath = path.join(ipcDir, 'bootstrap-status.json');
+  if (existsSync(statusPath)) {
+    try {
+      const status = JSON.parse(readFileSync(statusPath, 'utf8'));
+      if (status && status.ok === false) {
+        return new PlaygroundRuntimeError(
+          status.error || 'WordPress bridge bootstrap failed.',
+          {
+            stage: status.stage || 'bootstrap',
+            hint: status.hint || 'Review plugin headers, custom post types, and document frontmatter.',
+          },
+        );
+      }
+    } catch {
+      // Ignore unreadable/partial JSON and check activating marker below
+    }
+  }
+
+  const activatingPath = path.join(ipcDir, 'bootstrap-activating.json');
+  if (existsSync(activatingPath)) {
+    try {
+      const marker = JSON.parse(readFileSync(activatingPath, 'utf8'));
+      const stage = marker?.stage === 'themes' ? 'themes' : marker?.stage === 'plugins' ? 'plugins' : null;
+      const target = typeof marker?.target === 'string' && marker.target.trim().length > 0
+        ? marker.target.trim()
+        : null;
+      if (stage && target) {
+        const label = stage === 'themes' ? 'theme' : 'plugin';
+        const message =
+          kind === 'timeout'
+            ? `Timed out while activating ${label} "${target}" (${detail}).`
+            : `Failed to activate ${label} "${target}": WordPress exited unexpectedly during ${label} activation (${detail}).`;
+        return new PlaygroundRuntimeError(message, {
+          stage,
+          hint: `Inspect ${label} "${target}" for fatal errors, wp_die(), infinite loops, or abrupt exit calls during activation.`,
+        });
+      }
+    } catch {
+      // Ignore malformed marker
+    }
+  }
+
+  return null;
 }
 
 function buildBootstrapBlueprintSteps({
@@ -1491,13 +1600,20 @@ export async function startPlaygroundSession({
 
       if (exitedEarly) {
         downloadObserver?.stop();
-        const wasDownloading = Boolean(
-          downloadObserver?.wasDownloading() && !observedBridgePhase && !bootstrapStatus,
-        );
         const exitDetail =
           exitedEarly.signal !== null && exitedEarly.signal !== undefined
             ? `signal ${exitedEarly.signal}`
             : `exit code ${exitedEarly.code}`;
+        const structuredFailure = readBootstrapFailureFromIpc(ipcDir, {
+          kind: 'exit',
+          detail: exitDetail,
+        });
+        if (structuredFailure) {
+          throw structuredFailure;
+        }
+        const wasDownloading = Boolean(
+          downloadObserver?.wasDownloading() && !observedBridgePhase && !bootstrapStatus,
+        );
         const hint = wasDownloading
           ? buildDownloadRetryHint(effectiveRetryCommand, cacheDir, wpVersionInfo.resolved)
           : `Retry "${effectiveRetryCommand}".`;
@@ -1837,6 +1953,13 @@ export async function startPlaygroundSession({
     if (!bootstrapStatus || !healthVerified) {
       downloadObserver?.stop();
       const timeoutLabel = formatTimeoutDuration(startupTimeoutMs);
+      const structuredFailure = readBootstrapFailureFromIpc(ipcDir, {
+        kind: 'timeout',
+        detail: timeoutLabel,
+      });
+      if (structuredFailure) {
+        throw structuredFailure;
+      }
       const timedOutDownloading = Boolean(
         downloadObserver?.wasDownloading() && !observedBridgePhase && !bootstrapStatus,
       );
@@ -1887,6 +2010,13 @@ export async function startPlaygroundSession({
         { stage: 'bootstrap' },
       );
     }
+
+    // Register active stock theme (and stock parent theme of a child theme) in assetRoots.themes
+    // so the authenticated edit gateway serves their static assets directly without shadowing project themes.
+    registerStockThemeAssetRoots(assetRoots, [
+      themeDiscovery.activeTheme.slug,
+      bootstrapStatus.template,
+    ]);
 
     const resolvedVersion = bootstrapStatus.wordpressVersion || wpVersionInfo.resolved;
     const readyLabel =

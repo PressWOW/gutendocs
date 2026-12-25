@@ -12,6 +12,8 @@ export const TIER2_LPT_ORDER = Object.freeze([
   'tests/playground/writer-preview-parity.e2e.test.js',
   'tests/build/blocks-theme.e2e.test.js',
   'tests/playground/live-integration.test.js',
+  'tests/theme/theme-compat.e2e.test.js',
+  'tests/playground/plugin-compat.e2e.test.js',
   'tests/cli/e2e-check-preview.test.js',
   'tests/build/gd14-metadata-discovery.e2e.test.js',
   'tests/playground/gd14-live-e2e.test.js',
@@ -151,6 +153,7 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/blocks/custom-block-browser.e2e.test.js': 'editor-browser',
   'tests/playground/wp-baseline.e2e.test.js': 'playground-runtime',
   'tests/playground/live-integration.test.js': 'playground-runtime',
+  'tests/playground/plugin-compat.e2e.test.js': 'playground-runtime',
   'tests/playground/gd14-live-e2e.test.js': 'playground-runtime',
   'tests/build/e2e.test.js': 'static-build',
   'tests/playground/writer-preview-parity.e2e.test.js': 'static-build',
@@ -165,6 +168,7 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/skill/skill-build.e2e.test.js': 'skill-and-theme',
   'tests/skill/skill.test.js': 'skill-and-theme',
   'tests/theme/theme-live.e2e.test.js': 'skill-and-theme',
+  'tests/theme/theme-compat.e2e.test.js': 'skill-and-theme',
   'tests/theme/theme.test.js': 'skill-and-theme',
   'tests/blocks/code-copy-browser.test.js': 'reader-browser',
 });
@@ -1147,6 +1151,8 @@ function matchManifestRule(file) {
           'tests/cli/e2e-check-preview.test.js',
           'tests/skill/skill-build.e2e.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
+          'tests/theme/theme-compat.e2e.test.js',
+          'tests/playground/plugin-compat.e2e.test.js',
         ]);
       },
     };
@@ -1163,6 +1169,8 @@ function matchManifestRule(file) {
           'tests/playground/live-integration.test.js',
           'tests/playground/writer-preview-browser.test.js',
           'tests/cli/e2e-check-preview.test.js',
+          'tests/theme/theme-compat.e2e.test.js',
+          'tests/playground/plugin-compat.e2e.test.js',
         ]);
       },
     };
@@ -1458,6 +1466,8 @@ function matchManifestRule(file) {
           'tests/public-docs/marketing-build.e2e.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/skill/skill-build.e2e.test.js',
+          'tests/theme/theme-compat.e2e.test.js',
+          'tests/playground/plugin-compat.e2e.test.js',
         ]);
         addProgressCliTests(selected, classified.allSet);
       },
@@ -1523,6 +1533,8 @@ function matchManifestRule(file) {
           for (const f of getTier1ByPrefix(classified, 'tests/cli/')) selected.add(f);
           addResolved(selected, classified.allSet, [
             'tests/playground/live-integration.test.js',
+            'tests/theme/theme-compat.e2e.test.js',
+            'tests/playground/plugin-compat.e2e.test.js',
             'tests/playground/gd14-live-e2e.test.js',
             'tests/playground/editor-browser.test.js',
             'tests/playground/gd29-refresh-browser.test.js',

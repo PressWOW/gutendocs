@@ -11,14 +11,26 @@ Gutendocs has four extension points. Project code is trusted code: Gutendocs run
 | --- | --- | --- |
 | `plugins/` | WordPress plugins | Anything that needs PHP, WordPress hooks, or server-side behavior during edit and build. |
 | `deploy-plugins/` | Deploy adapters | Publishing somewhere the built-in `folder`, `rsync`, and `sftp` adapters do not reach. |
-| `themes/` | Block themes | Your own layout, typography, and styling instead of the bundled theme. |
+| `themes/` | WordPress themes | Your own layout, typography, and styling instead of the bundled theme. Block, classic, hybrid, and child themes are supported. |
 | `blocks/` | Lightweight Gutendocs block plugins | A custom block with its own editor and front-end assets. Put the Markdown mapping and static HTML settings in `block.json` under `gutendocs`, or use a block-local `gutendocs.json` sidecar instead. |
 
 If you moved the standard folders with `paths` in `gutendocs.json`, `plugins/`, `themes/`, and `blocks/` move with them. `deploy-plugins/` always stays in the project root.
 
+## What runs where
+
+Only two parts of Gutendocs are PHP-free by design. The bundled `gutendocs` theme in the Gutendocs package is a pure block theme with no PHP, and a lightweight block in `blocks/<slug>/` has no PHP (`block.json`, `editor.js`, and optional `style.css`, `view.js`, or a block-local `gutendocs.json` sidecar).
+
+Your own themes and plugins are different. A theme in `themes/<slug>/`, an installed stock WordPress theme, and a plugin in `plugins/<slug>/` can use PHP. That PHP runs inside WordPress during `gutendocs edit` and `gutendocs build`. The deployed static site has no WordPress PHP runtime and no database, so anything that needs a live backend at read time needs a static alternative. See the plugin and theme sections below.
+
+Compatibility on this page was verified on WordPress 7.2.
+
 ## WordPress plugins
 
-Folders in `plugins/` are discovered by their WordPress plugin headers, then installed and activated in dependency order for both `gutendocs edit` and `gutendocs build`. Each plugin subfolder must contain exactly one top-level `.php` file with a `Plugin Name:` header. A `Requires Plugins:` header lists sibling plugin folder slugs that must load first. Missing dependencies and activation errors stop the run and report the plugin name.
+Folders in `plugins/` are discovered by their WordPress plugin headers, then installed and activated in dependency order for both `gutendocs edit` and `gutendocs build`. A plugin folder must contain a single top-level PHP file with a `Plugin Name:` header in the first 8192 UTF-8 bytes of the file. Loose PHP files in the root of `plugins/` are ignored. A `Requires Plugins:` header lists sibling plugin folder slugs that must load first.
+
+Discovery failures happen before WordPress starts, and the error names the plugin. Discovery fails when a header is missing or ambiguous, when two folder slugs collide under case-insensitive comparison, when a `Requires Plugins:` dependency is missing, or when dependencies form a cycle. Activation failures happen later, when WordPress activates plugins during bootstrap. An activation that returns `WP_Error`, throws an uncaught `\Throwable`, causes a fatal error, or ends with `exit` or `die` stops bootstrap cleanly and names the plugin.
+
+`Requires Plugins:` controls activation order only. Dependencies activate first, in a fixed topological order. On later requests WordPress sorts `active_plugins` alphabetically, so plugin file load order is not the dependency order. Coordinate between plugins with the standard `plugins_loaded` and `init` hooks instead of relying on file load order.
 
 This minimal plugin needs no build step and adds a line at the end of every page:
 
@@ -40,6 +52,28 @@ add_filter( 'the_content', function ( $content ) {
 ```
 
 You can use any WordPress hook that runs while a page renders, including `the_content` and `render_block` filters. Readers of the static site never run this code, so a feature that needs a live backend at read time needs a static fallback in the exported HTML.
+
+### Which plugins work
+
+Editor plugins work in `gutendocs edit`. Code on `enqueue_block_editor_assets` and wp-admin pages added with `add_menu_page` or `add_options_page` stay available in the editor. Gutendocs removes default admin screens that do not apply to a documentation project, and editor plugin output does not enter `dist/`.
+
+Build plugins run while pages render at build time. Shortcodes added with `add_shortcode`, dynamic blocks registered with `register_block_type` and a `render_callback` or `render.php`, `the_content` and `render_block` filters, and enqueued local CSS and JavaScript all produce static output. Local assets bundle into `dist/assets/`, and relative `url()` references in CSS resolve to bundled files. Rendered plugin content gets heading IDs and a table of contents entry on the same rules as theme content, and Pagefind indexes it.
+
+Plugins that need a live backend at read time do not work on the static site. The build rejects local and site URLs that point to a WordPress backend in HTML forms, links, buttons, and `formaction` targets, and in `src`, `poster`, and `data` attributes. The rejected endpoints are `/wp-admin/`, `admin-ajax.php`, `/wp-json/`, `?rest_route=`, `wp-login.php`, `xmlrpc.php`, and `wp-comments-post.php`. A hyperlink to the same path on an external site, such as `https://example.com/wp-json/`, is allowed. The build also rejects a form with an external action such as `<form action="https://...">`, because the static site must not depend on an external runtime. Client-side JavaScript that calls `fetch('/wp-json/...')` or `fetch('/wp-admin/admin-ajax.php')` passes the build, because the build does not run that code, and then returns HTTP 404 on a static host. Check plugin JavaScript for backend calls before you deploy.
+
+### What persists between sessions
+
+Gutendocs uses an ephemeral SQLite database that resets at the start of every session. Committed files persist: `docs/`, `gutendocs.json`, `themes/`, `plugins/`, `blocks/`, and media saved in `docs/`. Database state does not persist: `wp_options`, Customizer `theme_mods`, Site Editor database overrides stored as `wp_template` and `wp_global_styles`, WordPress nav menus, widgets, and edits made to staged copies inside a session. Put settings, menus, and widget content in committed files instead, for example in `theme.json`, PHP templates, `functions.php`, plugin code, or `gutendocs.json`.
+
+### Static alternatives
+
+| Server feature | Static alternative |
+| --- | --- |
+| Site search | Pagefind with `data-gutendocs="search"` |
+| Contact or signup form | A link to a hosted form, for example `<a href="https://...">`. An external `<form action="https://...">` is rejected by design. |
+| Comments | A link to an external discussion space, for example GitHub Discussions or a forum |
+| Login or restricted pages | Access control at the static host or edge, for example Cloudflare Access, an SSO proxy, or Basic Auth |
+| Database settings, menus, and widgets | The same content in committed files: `theme.json`, PHP templates, `functions.php`, plugin code, `gutendocs.json`, or `docs/` |
 
 ## Deploy plugins
 
@@ -85,7 +119,19 @@ Use deploy plugins for cloud targets. An adapter moves finished files and cannot
 
 ## Themes
 
-The active theme is the `theme` slug in `gutendocs.json`, resolved inside your themes folder. Use a pure block theme (zero PHP):
+The active theme is the `theme` slug in `gutendocs.json`. Your theme does not need to be a pure block theme and does not need to be PHP-free. Only the bundled `gutendocs` theme has that property. Standard themes can use PHP, and that PHP runs during `gutendocs edit` and `gutendocs build`. The deployed static site has no PHP runtime.
+
+Compatibility in this section was verified on WordPress 7.2, with and without the optional `data-gutendocs` and `data-pagefind-*` slots described below.
+
+### How Gutendocs selects a theme
+
+Gutendocs resolves the `"theme"` value in this order:
+
+1. `"gutendocs"` uses `themes/gutendocs/` when that folder is present. When it is absent, Gutendocs uses the bundled theme.
+2. Any other slug uses `<paths.themes>/<slug>/` when that folder has a valid `style.css`. The project copy always wins over a stock theme with the same slug. A folder at `<paths.themes>/<slug>` without a valid `style.css` fails before WordPress starts, with an error that names the folder.
+3. When no project folder matches, Gutendocs activates the stock WordPress core theme with that slug when the active WordPress release installs it, for example `"twentytwentyfive"`. Gutendocs downloads nothing and does not fall back silently. A missing theme fails at preflight. A child theme whose `Template:` parent is missing also fails at preflight.
+
+Stock core themes depend on the WordPress release, so a stock slug that exists in one release may not exist in another. Pin `"wordpress"` in `gutendocs.json` for a reproducible build, or commit the theme under `themes/<slug>/`. See [Configuration](../configuration/index.md).
 
 ```text title="themes/mytheme"
 themes/mytheme/
@@ -95,7 +141,29 @@ themes/mytheme/
   parts/
 ```
 
-Start from the bundled theme’s structure and change what readers see: layout, type, and color. Templates define fixed slots in the built pages. Add these attributes so Gutendocs can fill each slot:
+### Which themes work
+
+Stock and custom block themes work in edit and build for pages. Local `.woff2` fonts and small stylesheets inlined with `wp_style_add_data(..., 'path', ...)` bundle into `dist/assets/`. WordPress 7.2 writes Interactivity API modules as `<script type="importmap">` with `<link rel="modulepreload">`, and Gutendocs bundles that output into `dist/assets/` through its static asset pipeline.
+
+One restriction applies to stock post templates. The unmodified Twenty Twenty-Five `single.html` writes author and category archive links and comments markup, and those links fail static build validation. Override `single.html` in a thin child theme or in a project copy of the theme, remove the archive and comment patterns, and add Gutendocs slots only if you want them.
+
+Classic PHP themes work in edit and build. A classic theme has `style.css`, `index.php`, `header.php`, `footer.php`, `page.php`, `single.php`, and `functions.php`. `wp_head()` and `wp_footer()` run, `add_theme_support('title-tag')` produces one managed `<title>`, and `the_post_thumbnail()` produces responsive `srcset` output. Gutendocs enables `post-thumbnails` even when the theme omits that support. Enqueued CSS, JavaScript, and sub-assets bundle, and links from `wp_list_pages()` and `wp_nav_menu()` point to managed routes. `wp_nav_menu()` falls back to page links when no database menu is assigned, because database nav menus reset at the start of every session. The build strips `<link rel="pingback">` and keeps `<link rel="profile" href="https://gmpg.org/xfn/11">`. WordPress forms from `get_search_form()` and `comment_form()` fail static build validation. Note that `comment_form()` renders on posts, where comments default to open, and not on pages, where they default to closed. Use the static alternatives in the plugin section for search and comments.
+
+Hybrid themes work in edit and build. A hybrid theme combines `theme.json`, PHP templates, and block template parts in `block-template-parts` or `parts/*.html`. `theme.json` global styles and enqueued PHP assets bundle together, and `data-gutendocs` slots work inside `parts/*.html`.
+
+Child themes work with both kinds of parent. Put the parent beside the child in `themes/<parent>/`, or name an installed stock parent such as `twentytwentyfive` in the `Template:` header. Parent and child assets load in edit and bundle in build, and child template overrides win over parent templates.
+
+### Reuse an existing website theme
+
+1. Copy the theme into `themes/<slug>/`, or create a thin child theme there with the existing theme as its `Template:` parent. Set `"theme"` to that slug in `gutendocs.json`.
+2. Run `gutendocs build`. The build reports static incompatibilities in templates and enqueued assets.
+3. Remove archive, author, and category links, WordPress search and comment forms, and external CDN assets from the theme templates and functions. Replace search with Pagefind and forms or comments with links to external services, as described in the static alternatives table.
+4. Add semantic wrappers and, only where you want the matching control, the `data-gutendocs` slots below. Wrap the article content in `<article>` or `<main>` so heading IDs, the table of contents, and Pagefind all target the page text. The two mechanisms use different wrappers, as the next section explains, so a `<div>` with only an `.entry-content` class still needs an explicit `data-pagefind-body` for Pagefind.
+5. Keep changes in the committed theme files. Customizer settings, Site Editor database edits, menus, and widgets reset between sessions, so move that configuration into `theme.json`, templates, `parts/*.html`, or `functions.php`.
+
+### Slots and content wrappers
+
+Templates define fixed slots in the built pages. Add these attributes so Gutendocs can fill each slot:
 
 | Slot | Markup |
 | --- | --- |
@@ -107,7 +175,13 @@ Start from the bundled theme’s structure and change what readers see: layout, 
 | Pagefind content | `data-pagefind-body` on the element that holds the page text Pagefind should index. |
 | Pagefind exclusion | `data-pagefind-ignore` on elements Pagefind should skip, such as repeated headers and footers. |
 
-A template that omits a slot does not get that control filled; nothing breaks.
+A template that omits a slot does not get that control filled; nothing breaks. The `sidebar`, `toc`, `prev-next`, and `search` slots are all optional.
+
+Heading IDs and the table of contents are separate from Pagefind content scoping, and they look for different wrappers. Heading IDs and the table of contents target the first matching wrapper: `.gd-prose`, `.wp-block-post-content`, `.entry-content`, `<article>`, or `<main>`. They do not use `data-pagefind-body`. Pagefind scopes indexed content to the first match in this order: an explicit `data-pagefind-body`, `article.gd-article`, a non-nested `<article>`, or `<main>`. Pagefind does not use `.entry-content`, `.wp-block-post-content`, or `.gd-prose`. Outside the article or body target, Pagefind also skips `<header>`, `<nav>`, `<aside>`, and `<footer>`, and it skips any element with `data-pagefind-ignore`.
+
+Wrap article content in `<article>` or `<main>` when you want both mechanisms to work without extra markers. Use `.entry-content` for heading IDs and the table of contents plus an explicit `data-pagefind-body` for Pagefind when the template has no `<article>` or `<main>`.
+
+A template with only `<div>` wrappers and none of the wrappers above gets no automatic heading IDs and no table of contents extraction, and Pagefind indexes the full `<body>` apart from landmarks outside the target. Add a semantic `<main>` or `<article>`, or add `.entry-content` plus an explicit `data-pagefind-body`, to fix that.
 
 ## Lightweight block plugins
 

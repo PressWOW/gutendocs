@@ -89,6 +89,7 @@ const POST_SPLIT_TESTS = [
   'tests/playground/ids-plugins-ipc.test.js',
   'tests/playground/live-integration.test.js',
   'tests/playground/live-refresh-unit.test.js',
+  'tests/playground/plugin-compat.e2e.test.js',
   'tests/playground/rename-impact.test.js',
   'tests/playground/wp-baseline.e2e.test.js',
   'tests/playground/writer-preview-browser.test.js',
@@ -101,6 +102,7 @@ const POST_SPLIT_TESTS = [
   'tests/runner/select-tests.test.js',
   'tests/skill/skill-build.e2e.test.js',
   'tests/skill/skill.test.js',
+  'tests/theme/theme-compat.e2e.test.js',
   'tests/theme/theme-live.e2e.test.js',
   'tests/theme/theme.test.js',
   'tests/wp-bridge/bridge.test.js',
@@ -328,6 +330,8 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(cliBuild.tier2, [
     'tests/build/e2e.test.js',
     'tests/build/blocks-theme.e2e.test.js',
+    'tests/theme/theme-compat.e2e.test.js',
+    'tests/playground/plugin-compat.e2e.test.js',
     'tests/cli/e2e-check-preview.test.js',
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/skill/skill-build.e2e.test.js',
@@ -339,6 +343,8 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(cliEdit.tier2, [
     'tests/playground/writer-preview-browser.test.js',
     'tests/playground/live-integration.test.js',
+    'tests/theme/theme-compat.e2e.test.js',
+    'tests/playground/plugin-compat.e2e.test.js',
     'tests/cli/e2e-check-preview.test.js',
   ]);
 
@@ -411,6 +417,8 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/build/e2e.test.js',
     'tests/playground/writer-preview-parity.e2e.test.js',
     'tests/build/blocks-theme.e2e.test.js',
+    'tests/theme/theme-compat.e2e.test.js',
+    'tests/playground/plugin-compat.e2e.test.js',
     'tests/cli/e2e-check-preview.test.js',
     'tests/build/gd14-metadata-discovery.e2e.test.js',
     'tests/blocks/local-e2e.test.js',
@@ -428,6 +436,8 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/playground/editor-browser.test.js',
     'tests/playground/writer-preview-browser.test.js',
     'tests/playground/live-integration.test.js',
+    'tests/theme/theme-compat.e2e.test.js',
+    'tests/playground/plugin-compat.e2e.test.js',
     'tests/cli/e2e-check-preview.test.js',
     'tests/playground/gd14-live-e2e.test.js',
   ]);
@@ -443,6 +453,8 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/build/e2e.test.js',
     'tests/build/blocks-theme.e2e.test.js',
     'tests/playground/live-integration.test.js',
+    'tests/theme/theme-compat.e2e.test.js',
+    'tests/playground/plugin-compat.e2e.test.js',
     'tests/cli/e2e-check-preview.test.js',
     'tests/build/gd14-metadata-discovery.e2e.test.js',
     'tests/playground/gd14-live-e2e.test.js',
@@ -473,6 +485,8 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.equal(gwSel.mode, 'select');
   assert.ok(gwSel.tier1.includes('tests/playground/baseline-unit.test.js'));
   assert.ok(gwSel.tier1.includes('tests/playground/gateway-static.test.js'));
+  assert.ok(gwSel.tier2.includes('tests/theme/theme-compat.e2e.test.js'));
+  assert.ok(gwSel.tier2.includes('tests/playground/plugin-compat.e2e.test.js'));
   assert.ok(gwSel.tier1.includes('tests/playground/writer-preview-unit.test.js'));
   assert.ok(gwSel.tier1.includes('tests/playground/writer-preview-http.test.js'));
   assert.ok(gwSel.tier2.includes('tests/playground/writer-preview-browser.test.js'));
@@ -641,6 +655,19 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   ]) {
     assert.ok(deployHelperSel.selected.includes(t), `missing ${t}`);
   }
+
+  // compat-fixtures helper -> theme-compat and plugin-compat E2E only
+  const compatFixtureSel = selectTests({
+    repoRoot: REPO_ROOT,
+    mode: 'select',
+    changedFiles: ['tests/helpers/compat-fixtures.js'],
+    allTests: realTests,
+    importGraph: realGraph,
+  });
+  assert.equal(compatFixtureSel.mode, 'select');
+  assert.ok(compatFixtureSel.tier2.includes('tests/theme/theme-compat.e2e.test.js'));
+  assert.ok(compatFixtureSel.tier2.includes('tests/playground/plugin-compat.e2e.test.js'));
+  assert.ok(!compatFixtureSel.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
 
   // theme fixture -> theme, code-copy-browser, build/unit, build/redirects
   const themeFixtureSel = selectTests({
@@ -1938,6 +1965,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   assert.ok(clientSel.tier1.includes('tests/theme/theme.test.js'));
   assert.deepEqual(clientSel.tier2, [
     'tests/build/e2e.test.js',
+    'tests/theme/theme-compat.e2e.test.js',
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/public-docs/marketing-build.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
@@ -1967,9 +1995,11 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
 
   // 11. Reconciled GD-35 coverage and sibling forward compatibility (GD-34, GD-42) via addResolved
   const withSiblings = [
-    ...realTests,
-    'tests/theme/theme-compat.e2e.test.js',
-    'tests/installer/website-ui.test.js',
+    ...new Set([
+      ...realTests,
+      'tests/theme/theme-compat.e2e.test.js',
+      'tests/installer/website-ui.test.js',
+    ]),
   ];
   assert.ok(
     sel(['src/build/client.js'], withSiblings, realGraph).tier2.includes(

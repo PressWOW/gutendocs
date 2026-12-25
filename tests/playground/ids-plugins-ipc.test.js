@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import {
   existsSync,
   mkdirSync,
@@ -8,6 +9,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -32,6 +34,7 @@ import {
   fallbackContentAdapter,
   FileIpcServer,
   loadContentAdapter,
+  parsePluginHeaders,
   PlaygroundRuntimeError,
   POST_ID_MAX,
   POST_ID_MIN,
@@ -40,8 +43,14 @@ import {
   rewritePlaygroundLocationHeader,
   scanProjectDocuments,
   sha256Hex,
+  startPlaygroundSession,
   WordPressVersionError,
 } from '../../src/playground/index.js';
+import {
+  evaluateSingleRequestBootstrap,
+  readBootstrapFailureFromIpc,
+  registerStockThemeAssetRoots,
+} from '../../src/playground/runner.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -157,33 +166,217 @@ test('discoverPlugins resolves deterministic topological dependency order and ca
       () => discoverPlugins(pluginsDir),
       (err) => err instanceof ExtensionDiscoveryError && /Ambiguous plugin "alpha"/.test(err.message),
     );
+    rmSync(path.join(pluginsDir, 'alpha', 'second.php'));
+
+    // Circular Requires Plugins dependency
+    mkdirSync(path.join(pluginsDir, 'cycle-a'), { recursive: true });
+    mkdirSync(path.join(pluginsDir, 'cycle-b'), { recursive: true });
+    writeFileSync(
+      path.join(pluginsDir, 'cycle-a', 'cycle-a.php'),
+      '<?php\n/*\n * Plugin Name: Cycle A\n * Requires Plugins: cycle-b\n */\n',
+    );
+    writeFileSync(
+      path.join(pluginsDir, 'cycle-b', 'cycle-b.php'),
+      '<?php\n/*\n * Plugin Name: Cycle B\n * Requires Plugins: cycle-a\n */\n',
+    );
+    assert.throws(
+      () => discoverPlugins(pluginsDir),
+      (err) =>
+        err instanceof ExtensionDiscoveryError &&
+        err.stage === 'plugins' &&
+        /Circular plugin dependency/i.test(err.message) &&
+        /cycle-a/.test(err.message) &&
+        /cycle-b/.test(err.message),
+    );
+    rmSync(path.join(pluginsDir, 'cycle-a'), { recursive: true, force: true });
+    rmSync(path.join(pluginsDir, 'cycle-b'), { recursive: true, force: true });
+
+    // Missing Plugin Name header
+    mkdirSync(path.join(pluginsDir, 'no-header'), { recursive: true });
+    writeFileSync(
+      path.join(pluginsDir, 'no-header', 'index.php'),
+      '<?php\n// Just PHP code without a WordPress Plugin Name header.\n',
+    );
+    assert.throws(
+      () => discoverPlugins(pluginsDir),
+      (err) =>
+        err instanceof ExtensionDiscoveryError &&
+        err.stage === 'plugins' &&
+        /no-header/.test(err.message) &&
+        /Plugin Name:/i.test(err.message),
+    );
+    rmSync(path.join(pluginsDir, 'no-header'), { recursive: true, force: true });
+
+    // Case-insensitive plugin slug collision (when filesystem allows distinct casing)
+    const upperDir = path.join(pluginsDir, 'Alpha');
+    mkdirSync(upperDir, { recursive: true });
+    const dirNames = readdirSync(pluginsDir);
+    if (dirNames.includes('alpha') && dirNames.includes('Alpha')) {
+      writeFileSync(
+        path.join(upperDir, 'alpha-upper.php'),
+        '<?php\n/*\n * Plugin Name: Upper Alpha\n */\n',
+      );
+      assert.throws(
+        () => discoverPlugins(pluginsDir),
+        (err) =>
+          err instanceof ExtensionDiscoveryError &&
+          err.stage === 'plugins' &&
+          /case-insensitive collision/i.test(err.message),
+      );
+      rmSync(upperDir, { recursive: true, force: true });
+    }
   });
 });
 
-test('discoverBlocks is removed from src/playground while discoverThemes and canonical src/blocks discovery work', () => {
+test('parsePluginHeaders and discoverPlugins enforce exact 8192-byte header boundary including multi-byte UTF-8', () => {
+  const header = '/*\n * Plugin Name: Boundary Plugin\n * Requires Plugins: base-lib\n */\n';
+  const prefixWithin = `<?php\n// ${'a'.repeat(8192 - Buffer.byteLength('<?php\n// \n') - Buffer.byteLength(header))}\n`;
+  const exactWithin = `${prefixWithin}${header}`;
+  assert.equal(Buffer.byteLength(exactWithin, 'utf8'), 8192);
+  const parsedWithin = parsePluginHeaders(exactWithin);
+  assert.equal(parsedWithin.pluginName, 'Boundary Plugin');
+  assert.deepEqual(parsedWithin.requiresPlugins, ['base-lib']);
+
+  // ASCII padding pushing Plugin Name past 8192 bytes -> ignored
+  const pastAscii = `<?php\n// ${'a'.repeat(8192)}\n${header}`;
+  assert.equal(parsePluginHeaders(pastAscii).pluginName, null);
+
+  // Multi-byte UTF-8 padding: 2800 '€' chars = 2800 JS chars (< 8192) but 8400 UTF-8 bytes (> 8192)
+  const utf8Pad = '€'.repeat(2800);
+  assert.ok(utf8Pad.length < 8192, 'UTF-16 character length must be < 8192');
+  assert.ok(Buffer.byteLength(utf8Pad, 'utf8') > 8192, 'UTF-8 byte length must be > 8192');
+  const pastUtf8 = `<?php\n// ${utf8Pad}\n${header}`;
+  assert.equal(
+    parsePluginHeaders(pastUtf8).pluginName,
+    null,
+    'Plugin Name past 8192 UTF-8 bytes must not be detected even when JS string length < 8192',
+  );
+
+  // Also verify discoverPlugins reads strictly 8192 bytes from disk
+  withTempDir((dir) => {
+    const pluginsDir = path.join(dir, 'plugins');
+    mkdirSync(path.join(pluginsDir, 'utf8-late'), { recursive: true });
+    writeFileSync(path.join(pluginsDir, 'utf8-late', 'main.php'), pastUtf8, 'utf8');
+    assert.throws(
+      () => discoverPlugins(pluginsDir),
+      (err) => err instanceof ExtensionDiscoveryError && /utf8-late/.test(err.message),
+    );
+
+    // Fits within 8192 bytes even with multi-byte UTF-8 comment before header
+    const utf8Short = `<?php\n// ${'€'.repeat(1000)}\n/*\n * Plugin Name: UTF8 OK\n */\n`;
+    assert.ok(Buffer.byteLength(utf8Short, 'utf8') < 8192);
+    writeFileSync(path.join(pluginsDir, 'utf8-late', 'main.php'), utf8Short, 'utf8');
+    const found = discoverPlugins(pluginsDir);
+    assert.equal(found.length, 1);
+    assert.equal(found[0].name, 'UTF8 OK');
+  });
+});
+
+test('discoverBlocks is removed from src/playground while discoverThemes (stock, override, malformed fail-fast) and canonical src/blocks discovery work', () => {
   assert.equal(Object.hasOwn(pluginsModule, 'discoverBlocks'), false);
   assert.equal(Object.hasOwn(playgroundModule, 'discoverBlocks'), false);
-
   withTempDir((dir) => {
     const themesDir = path.join(dir, 'themes');
+    const bundledDir = path.join(dir, 'bundled-gutendocs');
     mkdirSync(path.join(themesDir, 'my-theme'), { recursive: true });
     writeFileSync(path.join(themesDir, 'my-theme', 'style.css'), '/* Theme Name: My Theme */\n');
+    mkdirSync(bundledDir, { recursive: true });
+    writeFileSync(path.join(bundledDir, 'style.css'), '/* Theme Name: Gutendocs */\n');
 
+    // 1. Local project theme resolves with dirPath
     const themeRes = discoverThemes({
       projectThemesDir: themesDir,
-      bundledThemeDir: path.join(dir, 'no-bundled'),
+      bundledThemeDir: bundledDir,
       selectedTheme: 'my-theme',
     });
-    assert.equal(themeRes.activeTheme.slug, 'my-theme');
+    assert.deepEqual(themeRes.activeTheme, {
+      slug: 'my-theme',
+      dirPath: path.join(themesDir, 'my-theme'),
+      isBundledFallback: false,
+    });
+    assert.deepEqual(
+      themeRes.themes.map((t) => t.slug),
+      ['gutendocs', 'my-theme'],
+    );
 
+    // 2. Nonlocal stock theme slug returns dirPath: null, isBundledFallback: false, and does not pollute themes[]
+    const stockRes = discoverThemes({
+      projectThemesDir: themesDir,
+      bundledThemeDir: bundledDir,
+      selectedTheme: 'twentytwentyfive',
+    });
+    assert.deepEqual(stockRes.activeTheme, {
+      slug: 'twentytwentyfive',
+      dirPath: null,
+      isBundledFallback: false,
+    });
+    assert.deepEqual(
+      stockRes.themes.map((t) => t.slug),
+      ['gutendocs', 'my-theme'],
+    );
+
+    // 3. Project copy in <paths.themes>/<slug>/style.css ALWAYS wins over stock theme of the same slug
+    mkdirSync(path.join(themesDir, 'twentytwentyfive'), { recursive: true });
+    writeFileSync(
+      path.join(themesDir, 'twentytwentyfive', 'style.css'),
+      '/* Theme Name: Project Twenty Twenty-Five */\n',
+    );
+    const overrideRes = discoverThemes({
+      projectThemesDir: themesDir,
+      bundledThemeDir: bundledDir,
+      selectedTheme: 'twentytwentyfive',
+    });
+    assert.deepEqual(overrideRes.activeTheme, {
+      slug: 'twentytwentyfive',
+      dirPath: path.join(themesDir, 'twentytwentyfive'),
+      isBundledFallback: false,
+    });
+    assert.ok(overrideRes.themes.some((t) => t.slug === 'twentytwentyfive'));
+
+    // 4. Malformed project folder without style.css fails fast (never silently falls through to stock theme)
+    rmSync(path.join(themesDir, 'twentytwentyfive', 'style.css'));
     assert.throws(
       () =>
         discoverThemes({
           projectThemesDir: themesDir,
-          bundledThemeDir: path.join(dir, 'no-bundled'),
-          selectedTheme: 'missing-theme',
+          bundledThemeDir: bundledDir,
+          selectedTheme: 'twentytwentyfive',
         }),
-      ExtensionDiscoveryError,
+      (err) =>
+        err instanceof ExtensionDiscoveryError &&
+        err.stage === 'themes' &&
+        err.target === 'twentytwentyfive' &&
+        /style\.css/i.test(err.message),
+    );
+
+    // Malformed non-directory entry at <paths.themes>/<slug> also fails fast
+    writeFileSync(path.join(themesDir, 'twentytwentyfour'), 'not a directory\n');
+    assert.throws(
+      () =>
+        discoverThemes({
+          projectThemesDir: themesDir,
+          bundledThemeDir: bundledDir,
+          selectedTheme: 'twentytwentyfour',
+        }),
+      (err) =>
+        err instanceof ExtensionDiscoveryError &&
+        err.stage === 'themes' &&
+        err.target === 'twentytwentyfour',
+    );
+
+    // Malformed project themes/gutendocs without style.css also fails fast instead of falling back to bundled
+    mkdirSync(path.join(themesDir, 'gutendocs'), { recursive: true });
+    assert.throws(
+      () =>
+        discoverThemes({
+          projectThemesDir: themesDir,
+          bundledThemeDir: bundledDir,
+          selectedTheme: 'gutendocs',
+        }),
+      (err) =>
+        err instanceof ExtensionDiscoveryError &&
+        err.stage === 'themes' &&
+        err.target === 'gutendocs',
     );
 
     const blocksDir = path.join(dir, 'blocks');
@@ -211,6 +404,175 @@ test('discoverBlocks is removed from src/playground while discoverThemes and can
       /plugins\//,
     );
   });
+});
+
+test('runner disables singleRequestBootstrap for stock/custom themes and plugins, registers active stock/parent theme assetRoots safely, and prefers structured plugin failure on early exit or timeout', async () => {
+  withTempDir((dir) => {
+    const bundledDir = path.join(dir, 'bundled-theme');
+    const customDir = path.join(dir, 'project-themes', 'custom');
+    mkdirSync(bundledDir, { recursive: true });
+    mkdirSync(customDir, { recursive: true });
+    writeFileSync(path.join(bundledDir, 'style.css'), '/* Theme Name: Gutendocs */\n');
+    writeFileSync(path.join(customDir, 'style.css'), '/* Theme Name: Custom */\n');
+
+    // Bundled PHP-free theme + zero plugins => singleRequestBootstrap enabled
+    assert.equal(
+      evaluateSingleRequestBootstrap({
+        plugins: [],
+        themeDiscovery: { activeTheme: { slug: 'gutendocs', dirPath: bundledDir, isBundledFallback: false } },
+        bundledThemeDir: bundledDir,
+      }).enabled,
+      true,
+    );
+
+    // Stock theme (dirPath: null) => disabled
+    const stockEval = evaluateSingleRequestBootstrap({
+      plugins: [],
+      themeDiscovery: { activeTheme: { slug: 'twentytwentyfive', dirPath: null, isBundledFallback: false } },
+      bundledThemeDir: bundledDir,
+    });
+    assert.equal(stockEval.enabled, false);
+    assert.equal(stockEval.reason, 'non_bundled_theme');
+
+    // Custom project theme => disabled
+    assert.equal(
+      evaluateSingleRequestBootstrap({
+        plugins: [],
+        themeDiscovery: { activeTheme: { slug: 'custom', dirPath: customDir, isBundledFallback: false } },
+        bundledThemeDir: bundledDir,
+      }).enabled,
+      false,
+    );
+
+    // Plugins present => disabled
+    assert.equal(
+      evaluateSingleRequestBootstrap({
+        plugins: [{ slug: 'demo' }],
+        themeDiscovery: { activeTheme: { slug: 'gutendocs', dirPath: bundledDir, isBundledFallback: false } },
+        bundledThemeDir: bundledDir,
+      }).enabled,
+      false,
+    );
+
+    // registerStockThemeAssetRoots adds active stock theme & stock parent without shadowing project themes or leaking symlinks
+    const coreWpRoot = path.join(dir, 'wp-core');
+    const stockTtf = path.join(coreWpRoot, 'wp-content', 'themes', 'twentytwentyfive');
+    const stockUnused = path.join(coreWpRoot, 'wp-content', 'themes', 'twentytwentyfour');
+    const stockShadowed = path.join(coreWpRoot, 'wp-content', 'themes', 'ipsum');
+    const outsideDir = path.join(dir, 'outside');
+    mkdirSync(stockTtf, { recursive: true });
+    mkdirSync(stockUnused, { recursive: true });
+    mkdirSync(stockShadowed, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const stockHidden = path.join(coreWpRoot, 'wp-content', 'themes', '.hidden-theme');
+    mkdirSync(stockHidden, { recursive: true });
+    symlinkSync(outsideDir, path.join(coreWpRoot, 'wp-content', 'themes', 'linked-theme'));
+
+    const projectIpsum = path.join(dir, 'stage', 'themes', 'ipsum');
+    const assetRoots = {
+      coreWpRoot,
+      themes: Object.assign(Object.create(null), {
+        ipsum: projectIpsum,
+      }),
+    };
+    registerStockThemeAssetRoots(assetRoots, [
+      'ipsum',
+      'twentytwentyfive',
+      '.hidden-theme',
+      'linked-theme',
+      '../outside',
+      'missing-theme',
+    ]);
+    assert.equal(assetRoots.themes.ipsum, projectIpsum, 'project theme must never be overwritten by stock theme');
+    assert.equal(assetRoots.themes.twentytwentyfive, stockTtf);
+    assert.equal(assetRoots.themes.twentytwentyfour, undefined, 'inactive stock theme must stay unregistered');
+    assert.equal(assetRoots.themes['.hidden-theme'], undefined, 'dot-prefixed theme slug must be rejected');
+    assert.equal(assetRoots.themes['linked-theme'], undefined, 'symlinked theme dir must be rejected');
+    assert.equal(assetRoots.themes['../outside'], undefined);
+
+    // readBootstrapFailureFromIpc prefers bootstrap-status.json over activating marker, and uses activating marker when fatal/exit left no status
+    const ipcDir = path.join(dir, 'ipc');
+    mkdirSync(ipcDir, { recursive: true });
+    writeFileSync(
+      path.join(ipcDir, 'bootstrap-activating.json'),
+      JSON.stringify({ stage: 'plugins', target: 'bad-plugin' }),
+    );
+    const fromExitMarker = readBootstrapFailureFromIpc(ipcDir, { kind: 'exit', detail: 'exit code 255' });
+    assert.ok(fromExitMarker instanceof PlaygroundRuntimeError);
+    assert.equal(fromExitMarker.stage, 'plugins');
+    assert.match(fromExitMarker.message, /bad-plugin/);
+    assert.match(fromExitMarker.message, /exit code 255/);
+
+    const fromTimeoutMarker = readBootstrapFailureFromIpc(ipcDir, { kind: 'timeout', detail: '5s' });
+    assert.ok(fromTimeoutMarker instanceof PlaygroundRuntimeError);
+    assert.equal(fromTimeoutMarker.stage, 'plugins');
+    assert.match(fromTimeoutMarker.message, /Timed out while activating plugin "bad-plugin"/);
+
+    // Structured bootstrap-status.json wins over activating marker
+    writeFileSync(
+      path.join(ipcDir, 'bootstrap-status.json'),
+      JSON.stringify({
+        ok: false,
+        stage: 'plugins',
+        error: 'Fatal error while activating plugin "bad-plugin": Call to undefined function nope()',
+        hint: 'Inspect plugin "bad-plugin".',
+      }),
+    );
+    const fromStatus = readBootstrapFailureFromIpc(ipcDir, { kind: 'exit', detail: 'exit code 255' });
+    assert.ok(fromStatus instanceof PlaygroundRuntimeError);
+    assert.equal(fromStatus.stage, 'plugins');
+    assert.match(fromStatus.message, /Call to undefined function nope\(\)/);
+  });
+
+  // End-to-end offline runner check with mock spawnImpl: early child exit prefers structured IPC failure over generic exit error
+  const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-runner-exit-'));
+  try {
+    mkdirSync(path.join(workDir, 'docs', 'pages'), { recursive: true });
+    writeFileSync(path.join(workDir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHi\n');
+    const cfg = validateConfig({ version: 1, title: 'Exit Test', wordpress: '6.9.1' }, { projectRoot: workDir });
+
+    const mockSpawn = (_cmd, args) => {
+      const ipcMountIdx = args.indexOf('/gutendocs-ipc');
+      const mountedIpcDir = ipcMountIdx > 0 ? args[ipcMountIdx - 1] : null;
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.exitCode = null;
+      proc.signalCode = null;
+      proc.kill = () => {};
+      setTimeout(() => {
+        if (mountedIpcDir) {
+          writeFileSync(
+            path.join(mountedIpcDir, 'bootstrap-activating.json'),
+            JSON.stringify({ stage: 'plugins', target: 'crashy-plugin' }),
+          );
+        }
+        proc.exitCode = 1;
+        proc.emit('exit', 1, null);
+        proc.emit('close', 1, null);
+      }, 20);
+      return proc;
+    };
+
+    await assert.rejects(
+      () =>
+        startPlaygroundSession({
+          config: cfg,
+          mode: 'build',
+          disableBaseline: true,
+          playgroundCliPath: '/fake/wp-playground.js',
+          spawnImpl: mockSpawn,
+          startupTimeoutMs: 5000,
+          pollIntervalMs: 10,
+        }),
+      (err) =>
+        err instanceof PlaygroundRuntimeError &&
+        err.stage === 'plugins' &&
+        /crashy-plugin/.test(err.message),
+    );
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
 });
 
 test('DocumentStore enforces byte-preserving no-op, two-tab conflict races, rename collisions, journal recovery, delete recovery, and media staging', async () => {

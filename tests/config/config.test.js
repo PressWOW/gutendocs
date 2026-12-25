@@ -147,6 +147,23 @@ test('rejects unknown keys, invalid types, unsupported versions, and reserved na
       () => validateConfig({ version: 1, title: 'Docs', paths: { extra: 'foo' } }, { projectRoot: dir }),
       (err) => err instanceof ConfigError && err.key === 'paths.extra',
     );
+    for (const badTheme of ['Bad Theme!', '../escape', 'UPPERCASE', '.hidden', '', '   ', 'foo/bar']) {
+      assert.throws(
+        () => validateConfig({ version: 1, title: 'Docs', theme: badTheme }, { projectRoot: dir }),
+        (err) =>
+          err instanceof ConfigError &&
+          err.key === 'theme' &&
+          /stock WordPress theme/i.test(err.hint),
+        `Expected invalid theme ${JSON.stringify(badTheme)} to be rejected`,
+      );
+    }
+    for (const validTheme of ['twentytwentyfive', 'twentytwentyfour', 'my-custom-theme-2']) {
+      const stockThemeCfg = validateConfig(
+        { version: 1, title: 'Docs', theme: validTheme },
+        { projectRoot: dir },
+      );
+      assert.equal(stockThemeCfg.theme, validTheme);
+    }
 
     // Reserved folder names & WP post types
     for (const reserved of ['pages', 'page', 'posts', 'post']) {

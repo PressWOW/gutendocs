@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { startEditGateway } from '../../src/playground/index.js';
+import { registerStockThemeAssetRoots } from '../../src/playground/runner.js';
 
 function createFixtureRoots(rootDir) {
   const coreWpRoot = path.join(rootDir, 'wordpress');
@@ -317,6 +318,143 @@ test('startEditGateway direct static asset serving enforces auth, security bound
   } finally {
     await gateway1.stop();
     if (gateway2) await gateway2.stop();
+    await new Promise((resolve) => mockUpstream.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('startEditGateway serves registered active stock theme and child-theme stock parent assets cleanly while keeping inactive stock themes and shadowed project themes isolated', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gd34-gw-stock-theme-'));
+  const upstreamHits = [];
+
+  const mockUpstream = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    if (req.method === 'POST' && url.searchParams.get('gutendocs_internal_login') === '1') {
+      res.setHeader('Set-Cookie', 'wordpress_logged_in_test=abc; Path=/; HttpOnly');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, editUrl: '/wp-admin/post.php?post=100001&action=edit' }));
+      return;
+    }
+    upstreamHits.push(url.pathname);
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(`proxied:${url.pathname}`);
+  });
+
+  await new Promise((resolve) => mockUpstream.listen(0, '127.0.0.1', resolve));
+  const upstreamPort = mockUpstream.address().port;
+
+  const coreWpRoot = path.join(dir, 'wordpress');
+  const childThemeDir = path.join(dir, 'stage', 'themes', 'my-child');
+  const outsideDir = path.join(dir, 'outside');
+  mkdirSync(path.join(coreWpRoot, 'wp-content', 'themes', 'twentytwentyfive', 'assets'), { recursive: true });
+  mkdirSync(path.join(coreWpRoot, 'wp-content', 'themes', 'twentytwentyfour'), { recursive: true });
+  mkdirSync(childThemeDir, { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
+
+  writeFileSync(
+    path.join(coreWpRoot, 'wp-content', 'themes', 'twentytwentyfive', 'style.css'),
+    '/* stock twentytwentyfive parent */',
+  );
+  writeFileSync(
+    path.join(coreWpRoot, 'wp-content', 'themes', 'twentytwentyfive', 'assets', 'font.woff2'),
+    'FAKE-WOFF2',
+  );
+  writeFileSync(path.join(outsideDir, 'secret.css'), '/* OUTSIDE SECRET */');
+  symlinkSync(
+    path.join(outsideDir, 'secret.css'),
+    path.join(coreWpRoot, 'wp-content', 'themes', 'twentytwentyfive', 'escaped-file.css'),
+  );
+  symlinkSync(
+    outsideDir,
+    path.join(coreWpRoot, 'wp-content', 'themes', 'twentytwentyfive', 'escaped-dir'),
+  );
+  writeFileSync(
+    path.join(coreWpRoot, 'wp-content', 'themes', 'twentytwentyfour', 'style.css'),
+    '/* inactive stock twentytwentyfour */',
+  );
+  writeFileSync(path.join(childThemeDir, 'style.css'), '/* child theme css */');
+
+  const assetRoots = {
+    coreWpRoot,
+    bridgeAssetsDir: null,
+    blocksDir: null,
+    mediaDir: null,
+    themes: Object.assign(Object.create(null), {
+      'my-child': childThemeDir,
+    }),
+    plugins: Object.create(null),
+  };
+  registerStockThemeAssetRoots(assetRoots, ['my-child', 'twentytwentyfive']);
+
+  const gateway = await startEditGateway({
+    session: {
+      mode: 'edit',
+      loginSecret: 'login-sec-stock',
+      proxySecret: 'proxy-sec-stock',
+      playgroundPort: upstreamPort,
+      playgroundOrigin: `http://127.0.0.1:${upstreamPort}`,
+      homePostId: 100001,
+      assetRoots,
+    },
+    host: '127.0.0.1',
+    port: 0,
+  });
+
+  try {
+    // Unauthenticated request to a registered stock theme asset MUST fail with 401
+    const unauthStock = await fetch(`${gateway.localOrigin}/wp-content/themes/twentytwentyfive/style.css`);
+    assert.equal(unauthStock.status, 401);
+
+    const { token } = gateway.issueLaunchUrl();
+    const loginRes = await fetch(`${gateway.localOrigin}/_gutendocs/session`, {
+      method: 'POST',
+      headers: { Origin: gateway.localOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = (loginRes.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ');
+
+    // Child theme asset + active stock parent theme assets serve directly with 200 (zero upstream hits)
+    const childCss = await fetch(`${gateway.localOrigin}/wp-content/themes/my-child/style.css`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(childCss.status, 200);
+    assert.equal(await childCss.text(), '/* child theme css */');
+
+    const parentCss = await fetch(`${gateway.localOrigin}/wp-content/themes/twentytwentyfive/style.css`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(parentCss.status, 200);
+    assert.equal(await parentCss.text(), '/* stock twentytwentyfive parent */');
+
+    const parentFont = await fetch(`${gateway.localOrigin}/wp-content/themes/twentytwentyfive/assets/font.woff2`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(parentFont.status, 200);
+    assert.equal(parentFont.headers.get('content-type'), 'font/woff2');
+    assert.equal(await parentFont.text(), 'FAKE-WOFF2');
+    assert.equal(upstreamHits.length, 0);
+
+    // Traversal and symlinks escaping registered stock theme root are blocked with 403 and never served
+    for (const unsafePath of [
+      '/wp-content/themes/twentytwentyfive/../twentytwentyfour/style.css',
+      '/wp-content/themes/twentytwentyfive/escaped-file.css',
+      '/wp-content/themes/twentytwentyfive/escaped-dir/secret.css',
+    ]) {
+      const blocked = await rawHttpGet(gateway.port, unsafePath, { Cookie: cookie });
+      assert.equal(blocked.status, 403, `Expected 403 for unsafe stock theme path ${unsafePath}`);
+      assert.doesNotMatch(blocked.body, /OUTSIDE SECRET/);
+    }
+
+    // Inactive unregistered stock theme proxies cleanly instead of serving directly from coreWpRoot
+    const inactive = await fetch(`${gateway.localOrigin}/wp-content/themes/twentytwentyfour/style.css`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(inactive.status, 200);
+    assert.equal(await inactive.text(), 'proxied:/wp-content/themes/twentytwentyfour/style.css');
+    assert.deepEqual(upstreamHits, ['/wp-content/themes/twentytwentyfour/style.css']);
+  } finally {
+    await gateway.stop();
     await new Promise((resolve) => mockUpstream.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }

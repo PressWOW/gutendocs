@@ -1,6 +1,45 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  statSync,
+} from 'node:fs';
 import path from 'node:path';
 import { compareUtf8Bytes } from './ids.js';
+
+const PLUGIN_HEADER_MAX_BYTES = 8192;
+
+function isRegularFile(filePath) {
+  if (!existsSync(filePath)) {
+    return false;
+  }
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function readFileHeadBytes(filePath, maxBytes = PLUGIN_HEADER_MAX_BYTES) {
+  const buf = Buffer.allocUnsafe(maxBytes);
+  const fd = openSync(filePath, 'r');
+  try {
+    let offset = 0;
+    while (offset < maxBytes) {
+      const bytesRead = readSync(fd, buf, offset, maxBytes - offset, offset);
+      if (bytesRead <= 0) {
+        break;
+      }
+      offset += bytesRead;
+    }
+    return buf.subarray(0, offset);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export class ExtensionDiscoveryError extends Error {
   constructor(message, { stage = 'extensions', target = null, path: filePath = null, hint = null } = {}) {
@@ -14,13 +53,19 @@ export class ExtensionDiscoveryError extends Error {
 }
 
 /**
- * Parse standard WordPress plugin headers from the first 8 KiB of a PHP file.
+ * Parse standard WordPress plugin headers from the first 8 KiB (8192 bytes) of a PHP file.
  *
- * @param {string} phpContent
+ * @param {string | Buffer} phpContent
  * @returns {{ pluginName: string|null, requiresPlugins: string[], version: string|null }}
  */
 export function parsePluginHeaders(phpContent) {
-  const head = phpContent.slice(0, 8192).replace(/\r\n?/g, '\n');
+  const rawBuf = Buffer.isBuffer(phpContent)
+    ? phpContent.subarray(0, PLUGIN_HEADER_MAX_BYTES)
+    : Buffer.from(
+        String(phpContent ?? '').slice(0, PLUGIN_HEADER_MAX_BYTES),
+        'utf8',
+      ).subarray(0, PLUGIN_HEADER_MAX_BYTES);
+  const head = rawBuf.toString('utf8').replace(/\r\n?/g, '\n');
   const nameMatch = head.match(/^[ \t/*#@]*Plugin Name:[ \t]*(.+)$/mi);
   const pluginName = nameMatch ? nameMatch[1].replace(/\s*\*\/.*$/, '').trim() : null;
   if (!pluginName) {
@@ -73,7 +118,7 @@ export function discoverPlugins(pluginsDir) {
     const matches = [];
     for (const file of files) {
       const fullPath = path.join(entryPath, file.name);
-      const content = readFileSync(fullPath, 'utf8');
+      const content = readFileHeadBytes(fullPath, PLUGIN_HEADER_MAX_BYTES);
       const headers = parsePluginHeaders(content);
       if (headers.pluginName) {
         matches.push({
@@ -198,7 +243,10 @@ export function discoverPlugins(pluginsDir) {
 }
 
 /**
- * Discover available block themes from the project's configured themes directory and bundled theme.
+ * Discover available local themes from the project's configured themes directory and bundled theme.
+ * Supports selecting a stock WordPress core theme by slug when no matching project copy exists,
+ * while ensuring project copies always win and malformed `<projectThemesDir>/<selectedTheme>`
+ * entries fail fast before Playground starts.
  *
  * @param {{ projectThemesDir: string, bundledThemeDir: string, selectedTheme: string }} options
  * @returns {{ activeTheme: { slug: string, dirPath: string|null, isBundledFallback: boolean }, themes: Array<{ slug: string, dirPath: string }> }}
@@ -207,11 +255,11 @@ export function discoverThemes({ projectThemesDir, bundledThemeDir, selectedThem
   const themes = new Map();
 
   // Bundled default theme (`gutendocs`)
-  if (bundledThemeDir && existsSync(path.join(bundledThemeDir, 'style.css'))) {
+  if (bundledThemeDir && isRegularFile(path.join(bundledThemeDir, 'style.css'))) {
     themes.set('gutendocs', { slug: 'gutendocs', dirPath: bundledThemeDir });
   }
 
-  // Project themes in configured paths.themes
+  // Project themes in configured paths.themes (always override bundled/stock themes of the same slug)
   if (projectThemesDir && existsSync(projectThemesDir)) {
     const entries = readdirSync(projectThemesDir, { withFileTypes: true })
       .filter((e) => !e.name.startsWith('.') && e.isDirectory())
@@ -219,11 +267,32 @@ export function discoverThemes({ projectThemesDir, bundledThemeDir, selectedThem
 
     for (const entry of entries) {
       const dirPath = path.join(projectThemesDir, entry.name);
-      if (!existsSync(path.join(dirPath, 'style.css'))) {
+      if (!isRegularFile(path.join(dirPath, 'style.css'))) {
         continue;
       }
-      // Reject PHP files inside Gutendocs project block themes? Wait: WP custom themes might be pure block themes.
       themes.set(entry.name, { slug: entry.name, dirPath });
+    }
+
+    // Fail fast if <paths.themes>/<selectedTheme> exists on disk without a valid style.css
+    // so a malformed project folder or non-directory entry never falls through silently.
+    if (typeof selectedTheme === 'string' && selectedTheme.length > 0) {
+      const selectedProjectPath = path.join(projectThemesDir, selectedTheme);
+      const selectedEntryStat = lstatSync(selectedProjectPath, { throwIfNoEntry: false });
+      if (selectedEntryStat) {
+        const hasValidStyleCss =
+          selectedEntryStat.isDirectory() && isRegularFile(path.join(selectedProjectPath, 'style.css'));
+        if (!hasValidStyleCss) {
+          throw new ExtensionDiscoveryError(
+            `Project theme "${selectedTheme}" at "${selectedProjectPath}" is missing a valid style.css file.`,
+            {
+              stage: 'themes',
+              target: selectedTheme,
+              path: selectedProjectPath,
+              hint: `Add a valid "${selectedTheme}/style.css" inside your themes directory, or remove "${selectedProjectPath}" if you intended to use a stock WordPress theme.`,
+            },
+          );
+        }
+      }
     }
   }
 
@@ -239,15 +308,12 @@ export function discoverThemes({ projectThemesDir, bundledThemeDir, selectedThem
 
   const chosen = themes.get(selectedTheme);
   if (!chosen) {
-    throw new ExtensionDiscoveryError(
-      `Configured theme "${selectedTheme}" was not found in "${projectThemesDir}".`,
-      {
-        stage: 'themes',
-        target: selectedTheme,
-        path: projectThemesDir,
-        hint: `Create "${selectedTheme}/style.css" inside your themes directory or set "theme": "gutendocs" in gutendocs.json.`,
-      },
-    );
+    // Nonlocal theme selection (e.g. a stock WordPress core theme such as "twentytwentyfive").
+    // WordPress preflights existence, parent Template, and requirements before switch_theme().
+    return {
+      activeTheme: { slug: selectedTheme, dirPath: null, isBundledFallback: false },
+      themes: [...themes.values()],
+    };
   }
 
   return {

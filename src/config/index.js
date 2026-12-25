@@ -1105,7 +1105,7 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
           path: resolvedConfigPath,
           line: loc.line,
           column: loc.column,
-          hint: 'Use "gutendocs" or a lowercase theme folder slug inside your configured themes directory.',
+          hint: 'Use "gutendocs", a lowercase theme folder slug inside your configured themes directory, or a stock WordPress theme slug (such as "twentytwentyfive").',
         },
       );
     }

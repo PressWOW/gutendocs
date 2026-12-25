@@ -428,9 +428,9 @@ export function assertCleanBuiltHtmlAndLinks(distDir, siteName, { requireSearchD
   );
 
   const leakRe =
-    /(?:127\.0\.0\.1|localhost:\d+|\/wp-admin|\/wp-json|xmlrpc\.php|wp-login\.php|playground\.wordpress\.net|gutendocs_login|x-gutendocs-(?:internal|login|proxy)-secret)/i;
+    /(?:127\.0\.0\.1|localhost:\d+|\/wp-admin|\/wp-json|xmlrpc\.php|wp-login\.php|wp-content\/gutendocs-media|playground\.wordpress\.net|gutendocs_login|x-gutendocs-(?:internal|login|proxy)-secret)/i;
   const codeLeakRe =
-    /(?:127\.0\.0\.1:\d+|localhost:\d+|\/wp-admin|\/wp-json|xmlrpc\.php|wp-login\.php|playground\.wordpress\.net|gutendocs_login|x-gutendocs-(?:internal|login|proxy)-secret)/i;
+    /(?:127\.0\.0\.1:\d+|localhost:\d+|wp-content\/gutendocs-media|playground\.wordpress\.net|gutendocs_login|x-gutendocs-(?:internal|login|proxy)-secret)/i;
   const stripCodeBodies = (html) =>
     html
       .replace(/(<pre\b[^>]*>)[\s\S]*?(<\/pre>)/gi, '$1$2')
