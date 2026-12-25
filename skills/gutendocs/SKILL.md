@@ -1,6 +1,6 @@
 ---
 name: gutendocs
-description: Author, edit, extend, build, and prepare releases for documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg-saved block markup), frontmatter, aliases, redirects, SEO metadata, featured images, social cards, sitemap.xml, robots.txt, RSS feeds, built-in documentation blocks, custom blocks, themes, plugins, or gutendocs.json, or when running gutendocs init, edit, check, build, preview, or deploy.
+description: Author, edit, extend, build, and prepare releases for documentation in a Gutendocs project. Use when installing, updating, or removing the Gutendocs CLI, editing Gutendocs Markdown pages or posts (including Gutenberg-saved block markup), frontmatter, aliases, redirects, SEO metadata, featured images, social cards, sitemap.xml, robots.txt, RSS feeds, built-in documentation blocks, custom blocks, themes, plugins, or gutendocs.json, or when running gutendocs init, edit, check, build, preview, or deploy.
 ---
 
 # Gutendocs
@@ -434,7 +434,48 @@ gutendocs deploy [target] [--dry-run] [--skip-build] [--delete] [-q|--quiet]
 - Progress output and `-q` / `--quiet`: `edit`, `build`, and `deploy` emit bounded plain-mode progress milestones to `stderr` in non-TTY and agent runs, keeping `stdout` reserved for summaries and results. Pass `-q` or `--quiet` on those three commands to suppress progress on `stderr` while preserving warnings, errors, exit codes, and `stdout`. `init`, `check`, and `preview` do not accept `-q` or `--quiet`.
 - Release preparation: run `gutendocs build`, then `gutendocs deploy [target] --dry-run --skip-build`, and stop. Run a live `gutendocs deploy [target] --skip-build` (or `gutendocs deploy [target]`) only when the user expressly asks to publish.
 
+### Installing, updating, and removing the CLI
+
+Gutendocs is not published as a stable npm package yet. The website installer downloads and executes a first-party install script that installs the current GitHub `main` snapshot from `PressWOW/gutendocs`. State that clearly before running it, because it executes downloaded code.
+
+Prerequisites: Node.js `>=24.18.0`, npm `>=11.16.0` as a compatible pair (for example, npm 12.2.x excludes Node.js 25), Git on `PATH` with anonymous HTTPS access (check `url.*.insteadOf` if HTTPS is rewritten to SSH), and a user-writable global npm prefix on `PATH`. No PHP, database, or WordPress install is needed. On Bun-only hosts, install Node.js `>=24.18.0` first (WordPress Playground and PHP-WASM require Node.js). If the global npm prefix is unwritable, use a user-local prefix in the home directory only with explicit user consent before editing user npm config or shell profiles, never use `sudo`, and verify `gutendocs --version` in a fresh terminal rather than relying on session-only overrides.
+
+macOS and Linux (`bash` or `zsh`; the script runs Bash):
+
+```sh
+curl -fsSL https://gutendocs.com/install.sh | bash
+```
+
+[View script](https://gutendocs.com/install.sh). To inspect before running, download once in an empty directory, read it, and execute that same file without refetching:
+
+```sh
+curl -fsS -o install.sh https://gutendocs.com/install.sh
+less install.sh
+bash ./install.sh
+```
+
+Direct npm fallback (same public `main` snapshot, no website script or kept checkout):
+
+```sh
+npm install -g --allow-git=root github:PressWOW/gutendocs
+```
+
+`--allow-git=root` applies to that invocation only (required on npm 12 to avoid `EALLOWGIT`, accepted on npm 11.16.0+). Never change global npm `allow-git` or `allow-scripts` settings, and never use `sudo`. Blocked-script warnings on npm 12 (`ssh2`, optional `cpu-features` and `fs-ext-extra-prebuilt`) are expected and do not need script approval.
+
+Windows (**Verification pending**): native Windows verification is still pending, so do not advertise or run a copyable PowerShell one-liner. Install Node.js `>=24.18.0`, a compatible npm `>=11.16.0`, and Git for Windows manually, add the global npm prefix to the user `Path`, and check `node -v`, `npm -v`, `git --version`, and `gutendocs --version` in a fresh terminal. Default PowerShell execution policy may block local scripts; do not change or weaken that policy to work around it. Unverified platforms (Windows x64/arm64, macOS x64 Intel, Linux arm64, Linux musl) stay labelled unverified until run.
+
+Verify the install in a fresh terminal with `gutendocs --version` and `gutendocs --help`. A website or direct GitHub install prints `0.0.0 (github PressWOW/gutendocs#<sha>)` (a linked local checkout prints `0.0.0 (checkout <sha>)`). Record `<sha>` before updating or rolling back. Next step after verified setup: `gutendocs init my-docs`.
+
+Pin, update, rollback, and removal:
+
+- Pin or roll back with a full 40-hex public SHA: export `GUTENDOCS_COMMIT=<40-hex-sha>` before running `curl -fsSL https://gutendocs.com/install.sh | bash`, or run `npm install -g --allow-git=root "github:PressWOW/gutendocs#<sha>"`. Values that are not 40 hex characters are rejected.
+- Rerunning for the same SHA verifies the CLI in place. Replacing a different SHA requires stopping running sessions first and explicit confirmation; for unattended replacement, also export `GUTENDOCS_REPLACE_SHA=<old-40-hex-sha>` matching the verified installed SHA (otherwise the run stops without changing the install).
+- Update to current `main` by rerunning the website installer or direct npm command, then confirm `gutendocs --version` in a fresh terminal. On an interrupted or failed install, never assume success; check `gutendocs --version` in a fresh terminal and reinstall the recorded SHA if missing or mismatched.
+- Remove with `npm uninstall -g @presswow/gutendocs` (also run this before switching between a local source checkout and a standalone install). Upgrading, rolling back, rerunning, and uninstalling touch only the CLI installation and leave existing projects and any customized `.agents/skills/gutendocs/SKILL.md` untouched.
+
 ## Pitfalls
+
+- Do not weaken global npm `allow-git` or `allow-scripts` settings, use `sudo`, change PowerShell execution policy, or recommend unverified platform installer commands.
 
 - Do not fabricate commands, subcommands, flags, options, exit codes, config options, or sample outputs for the product you are documenting, and do not put editorial questions, TODOs, placeholder notes, or links to unfinished or draft pages where a normal `gutendocs build` would publish them. If essential facts are missing, ask the user and leave published content untouched; create a `status: draft` page (unlinked from published pages) only if the user explicitly asks for a draft.
 - Do not treat a passing `gutendocs check` as proof that page content is factually accurate. `gutendocs check` validates configuration, frontmatter, links, heading anchors, assets, and round-trip integrity, not whether documented product claims, commands, flags, or outputs are true.

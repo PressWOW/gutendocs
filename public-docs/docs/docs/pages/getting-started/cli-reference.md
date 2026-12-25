@@ -10,33 +10,62 @@ Use these options for custom server settings, draft builds, and publishing. For 
 
 ## Requirements
 
-You need Node.js, npm, and Git. `package.json` declares Node.js `>= 24.18.0` and npm `>= 11.16.0`. Git must be on `PATH` with HTTPS access, and the global npm prefix must be user-writable and on `PATH`. You do not need PHP, a database, or a WordPress installation.
+You need Node.js, npm, and Git. `package.json` declares Node.js `>=24.18.0` and npm `>=11.16.0`. Git must be on `PATH` with HTTPS support, and the global npm prefix must be user-writable and on `PATH`. You do not need PHP, a database, or a WordPress installation.
 
-The declared versions are the minimum. Gutendocs was tested on Linux x64 (glibc 2.39, Git 2.43.0) with these pairs:
+The declared versions are the minimum. Verified configurations:
 
-- Node.js 24.18.0 and npm 11.16.0
-- Node.js 26.15.1 and npm 11.21.3
-- Node.js 26.15.1 and npm 12.2.3
+- Linux x64: Ubuntu 24.04.5 LTS (glibc 2.39), bash 5.2.21, Node.js 26.15.1, npm 12.2.3, Git 2.43.0.
+- macOS arm64 (Apple Silicon): macOS 26.6.2, stock /bin/bash 3.2.57 and /bin/zsh 5.9, Node.js 24.20.0, npm 11.19.0, Git 2.54.0.
 
-Use a Node.js version that the chosen npm supports. For example, npm 12.2.3 does not support Node.js 25.
+Use a compatible Node.js and npm pair. Use a Node.js version that the chosen npm supports. For example, npm 12.2.3 permits Node.js 24.18.0 and later in the 24 range and Node.js 26 and later, and excludes Node.js 25. Run `node -v` and `npm -v` and check the pair before you install.
 
-macOS, Windows, and Linux musl have not been tested yet. Pagefind has prebuilt binaries for macOS, Linux, and Windows on `x64` and `arm64`, and for FreeBSD on `x64`. It has no prebuilt binary for `linux-arm`, `linuxmusl`, or `win32-ia32`.
+If only Bun is installed, install Node.js first. Gutendocs uses WordPress Playground and PHP-WASM, which require Node.js `>=24.18.0`. Bun alone cannot run this install.
+
+If the global npm prefix is not writable, use a user-local prefix in your home directory instead of `sudo`. The installer lists the proposed prefix, npm user config, and shell profile or user `Path` changes, explains how to undo them, and asks for your explicit consent before changing them. After that setup, open a fresh terminal and run `gutendocs --version` there. Do not treat a result from the install terminal as fresh-terminal proof.
+
+macOS x64 (Intel), Linux arm64, Linux musl, and Windows x64/arm64 remain unverified. Pagefind has prebuilt binaries for macOS, Linux, and Windows on `x64` and `arm64`, and for FreeBSD on `x64`. It has no prebuilt binary for `linux-arm`, `linuxmusl`, or `win32-ia32`. A prebuilt binary alone does not prove the full install works.
+
+### Windows status
+
+**Verification pending**
+
+Native Windows verification is still pending. There is no copyable Windows one-liner yet. Install Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair and Git for Windows manually, add the global npm prefix to the user `Path`, and verify `node -v`, `npm -v`, `git --version`, and `gutendocs --version` in a fresh terminal. The default PowerShell execution policy may block local scripts. Do not change that policy to work around it.
 
 ## Install, upgrade, and source fallback
 
-Gutendocs is not published on npm yet. Install the current public source from GitHub in one command:
+Gutendocs is source-available. It is not published as a stable npm package yet.
+
+Before you run the website command, read this source statement: the command downloads and executes a first-party install script, and the script installs the current GitHub `main` snapshot. It does not install a stable npm release.
+
+On macOS and Linux, in `bash` or `zsh` (the script runs Bash), run:
 
 ```sh title="install.sh"
+curl -fsSL https://gutendocs.com/install.sh | bash
+```
+
+[View script](https://gutendocs.com/install.sh)
+
+To inspect the script before you run it, download it once in an empty directory and run that same file. Do not fetch it again between review and execution:
+
+```sh title="inspect-install.sh"
+curl -fsS -o install.sh https://gutendocs.com/install.sh
+less install.sh
+bash ./install.sh
+```
+
+The direct npm fallback installs the same public source without the website script:
+
+```sh title="install-direct.sh"
 npm install -g --allow-git=root github:PressWOW/gutendocs
 ```
 
-The command installs the moving `main` branch. It is not a stable release, and you do not need to keep a source checkout.
+You do not need to keep a source checkout for either install.
 
-`--allow-git=root` applies only to this command. npm 12 needs it for a direct Git install and otherwise fails with `EALLOWGIT`. npm 11.16.0 and later accept the flag. Do not change the global npm `allow-git` or `allow-scripts` settings.
+`--allow-git=root` applies only to this invocation. npm 12 needs it for a direct Git install and otherwise fails with `EALLOWGIT`. npm 11.16.0 and later accept the flag. Do not change the global npm `allow-git` or `allow-scripts` settings. Do not use `sudo`.
 
 On npm 12, the install blocks install scripts for `ssh2` and the optional `cpu-features` and `fs-ext-extra-prebuilt` packages, and it may warn about the deprecated `@octokit/webhooks-types` package. SFTP deploys, builds, and search work with the scripts blocked. You do not need to approve the scripts.
 
-If your Git config rewrites HTTPS URLs to SSH with `url.*.insteadOf`, the anonymous HTTPS install can fail. Check that rewrite if the install fails.
+If your Git config rewrites HTTPS URLs to SSH with `url.*.insteadOf`, the anonymous HTTPS install can fail. Check that rewrite if the install fails, and check that Git can reach GitHub over HTTPS without credentials.
 
 Record the installed version before you upgrade or roll back:
 
@@ -46,20 +75,35 @@ gutendocs --version
 
 `gutendocs --version` and `gutendocs -v` print one line. A standalone public GitHub install prints `0.0.0 (github PressWOW/gutendocs#<sha>)` with the installed public commit. A CLI linked to a local checkout prints `0.0.0 (checkout <sha>)`. A packaged release prints its version, for example `1.0.0`.
 
-Upgrade to the current `main` branch by running the install command again, then check the version:
+### Pin, rerun, update, and rollback
+
+To pin the website installer to a recorded public commit, export the full 40-character SHA before you run it:
+
+```sh title="pin-install.sh"
+export GUTENDOCS_COMMIT=<40-hex-sha>
+curl -fsSL https://gutendocs.com/install.sh | bash
+```
+
+For the direct npm fallback, add the same SHA to the source:
+
+```sh title="pin-or-rollback.sh"
+npm install -g --allow-git=root "github:PressWOW/gutendocs#<sha>"
+```
+
+Replace `<sha>` and `<40-hex-sha>` with the full SHA that `gutendocs --version` printed for the install you want. The installer rejects a value that is not a full 40-character SHA.
+
+Running the installer again for the same SHA is a safe rerun. It verifies the installed CLI and leaves the working install in place. If the SHA differs, stop any running Gutendocs session first. The installer shows the old and new SHA and asks for explicit consent before it replaces the install, and it keeps the previous working version until the new install verifies. For an unattended replacement, export `GUTENDOCS_REPLACE_SHA=<old-40-hex-sha>` with the verified old SHA. Without that match, the unattended run stops.
+
+Upgrade to the current `main` snapshot by running the website installer or the direct npm install again, then check the version in a fresh terminal:
 
 ```sh title="upgrade.sh"
 npm install -g --allow-git=root github:PressWOW/gutendocs
 gutendocs --version
 ```
 
-To pin an install or roll back to a recorded public commit, add the full commit SHA:
+Roll back by exporting the saved public SHA as `GUTENDOCS_COMMIT` and running the website installer again, or by running the pinned direct npm command above. After any install, update, or rollback, the verified receipt is `0.0.0 (github PressWOW/gutendocs#<sha>)` and the next step is `gutendocs init my-docs`.
 
-```sh title="pin-or-rollback.sh"
-npm install -g --allow-git=root "github:PressWOW/gutendocs#<sha>"
-```
-
-Replace `<sha>` with the full SHA that `gutendocs --version` printed for the install you want.
+If a download or install is interrupted, do not assume the install succeeded. Run `gutendocs --version` in a fresh terminal. If it prints the previous SHA, the previous install still works and you can retry. If the command is missing or prints a different SHA, reinstall the recorded SHA with the pin commands above before you continue.
 
 Uninstall Gutendocs with:
 

@@ -12,6 +12,7 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Added
 
+- Install Gutendocs from the website on macOS and Linux with one command that downloads a first-party install script for the current public source, with a script link, an inspect-before-run flow, and a direct npm fallback. Windows shows Verification pending with manual prerequisites instead of a copyable command. Check the installed revision with `gutendocs --version`, then start with `gutendocs init my-docs`.
 - Readers can link directly to a section and copy complete commands from plain code blocks.
 - Install Gutendocs in one command from the public GitHub repository without keeping a source checkout. `gutendocs --version` prints the installed public commit, and you can upgrade, roll back to a recorded commit, or uninstall and reinstall without changing project files or a customized agent skill.
 - Write in the WordPress block editor or edit the same Markdown files directly. New projects include a [guide for coding agents](../agent-skill/index.md).

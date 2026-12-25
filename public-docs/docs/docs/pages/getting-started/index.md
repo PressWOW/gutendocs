@@ -9,26 +9,87 @@ If you only have a browser and someone else runs the project, go to [If you only
 
 ## Install the CLI
 
-Gutendocs is not published on npm yet. Install the current public source from [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs) in one command:
+Gutendocs is source-available. It is not published as a stable npm package yet, and it is not OSI-approved open source.
+
+### macOS and Linux
+
+The website installer downloads and runs a first-party install script. The script installs the current GitHub `main` snapshot from [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs). Read that statement before you run the command, because the command executes downloaded code.
+
+In `bash` or `zsh` (the script runs Bash), run:
 
 ```sh title="install.sh"
+curl -fsSL https://gutendocs.com/install.sh | bash
+```
+
+[View script](https://gutendocs.com/install.sh)
+
+To inspect the script before you run it, use one download in an empty directory. Do not download it again between reading and running it:
+
+```sh title="inspect-install.sh"
+curl -fsS -o install.sh https://gutendocs.com/install.sh
+less install.sh
+bash ./install.sh
+```
+
+### Direct npm install
+
+If you prefer not to run the website script, install the same public source directly:
+
+```sh title="install-direct.sh"
 npm install -g --allow-git=root github:PressWOW/gutendocs
 ```
 
-The command installs the moving `main` branch. It is not a stable release, and you do not need to keep a source checkout.
+`--allow-git=root` applies only to this invocation. Do not change the global npm `allow-git` or `allow-scripts` settings, and do not use `sudo`. On npm 12, blocked-script warnings during the install are expected and you do not need to approve the scripts. See [CLI reference](cli-reference.md#install-upgrade-and-source-fallback) for the warning details.
 
-You need Node.js, npm, and Git. `package.json` declares Node.js `>= 24.18.0` and npm `>= 11.16.0`. Git must be on `PATH` with HTTPS access, and the global npm prefix must be user-writable and on `PATH`. You do not need PHP, a database, or a WordPress installation.
+### Prerequisites
 
-The declared versions are the minimum. Gutendocs was tested on Linux x64 (glibc 2.39, Git 2.43.0) with Node.js 24.18.0 and npm 11.16.0, Node.js 26.15.1 and npm 11.21.3, and Node.js 26.15.1 and npm 12.2.3. macOS, Windows, and Linux musl have not been tested yet. [CLI reference](cli-reference.md#requirements) lists the platform limits and the npm and Node.js pairing.
+You need Node.js `>=24.18.0`, npm `>=11.16.0`, and Git. You do not need PHP, a database, or a WordPress installation.
 
-`--allow-git=root` applies only to this command, so you do not need to change any global npm settings. On npm 12, blocked-script warnings during the install are expected and you do not need to approve the scripts. See [CLI reference](cli-reference.md#install-upgrade-and-source-fallback) for the full warning details, `url.*.insteadOf` troubleshooting, platform limits, version output, upgrade, rollback, uninstall, and the contributor checkout fallback.
+- Use a Node.js version that the chosen npm supports. The versions must form a compatible pair. For example, npm 12.2.x supports Node.js 24 and 26 in part, and excludes Node.js 25. Check `node -v` and `npm -v` before you install.
+- Git must be on `PATH` with HTTPS support. If the install fails, check whether a Git `url.*.insteadOf` setting rewrites HTTPS addresses to SSH. The public install must work without GitHub credentials.
+- The global npm prefix must be user-writable, and its executable directory must be on `PATH`. If the prefix is not writable, the installer can propose a user-local prefix in your home directory. It explains the proposed npm and shell profile changes and asks for your explicit consent before changing them. Open a fresh terminal afterward and run `gutendocs --version` there. A version that works only in the install terminal does not prove the fresh-terminal setup.
+- If only Bun is installed, install Node.js first. Gutendocs uses WordPress Playground and PHP-WASM, which require Node.js `>=24.18.0`. Bun alone cannot run this install.
 
-Check the install and record the installed commit:
+Verified configurations:
+
+- Linux x64: Ubuntu 24.04.5 LTS (glibc 2.39), bash 5.2.21, Node.js 26.15.1, npm 12.2.3, Git 2.43.0.
+- macOS arm64 (Apple Silicon): macOS 26.6.2, stock /bin/bash 3.2.57 and /bin/zsh 5.9, Node.js 24.20.0, npm 11.19.0, Git 2.54.0.
+
+macOS x64 (Intel), Linux arm64, Linux musl, and Windows x64/arm64 remain unverified. [CLI reference](cli-reference.md#requirements) lists the platform limits.
+
+### Windows
+
+**Verification pending**
+
+Native Windows verification is still pending, so there is no copyable Windows one-liner yet. Install the prerequisites manually first: Node.js `>=24.18.0`, npm `>=11.16.0` as a compatible pair, and Git for Windows. Add the global npm prefix to the user `Path`, then open a fresh terminal and check `node -v`, `npm -v`, `git --version`, and `gutendocs --version`. The default PowerShell execution policy may block local scripts. Do not change that policy to work around it. Use the direct npm install above from a terminal where the prerequisites are on `Path` only after you accept that Windows is unverified.
+
+### Check the install
 
 ```sh title="check-install.sh"
 gutendocs --version
 gutendocs --help
 ```
+
+A website or direct install prints `0.0.0 (github PressWOW/gutendocs#<sha>)`. The `<sha>` part is the installed public commit. Record it before you update or roll back. The next step is `gutendocs init my-docs` under [Create a project](#create-a-project).
+
+### Pin, update, rerun, and remove
+
+To install a recorded commit, export its full 40-character SHA before the installer runs:
+
+```sh title="pin-install.sh"
+export GUTENDOCS_COMMIT=<40-hex-sha>
+curl -fsSL https://gutendocs.com/install.sh | bash
+```
+
+Replace `<40-hex-sha>` with the full SHA from `gutendocs --version`. Running the installer again for the same SHA verifies the install and leaves the working CLI in place. For a different SHA, the installer shows the old and new SHA and asks before it replaces the install. For an unattended replacement, also export `GUTENDOCS_REPLACE_SHA=<old-40-hex-sha>` with the currently installed SHA. Roll back by exporting the saved SHA as `GUTENDOCS_COMMIT` and running the installer again.
+
+To update to the current `main` snapshot, run the website installer or the direct npm install again, then run `gutendocs --version` in a fresh terminal. To remove Gutendocs, run:
+
+```sh title="uninstall.sh"
+npm uninstall -g @presswow/gutendocs
+```
+
+Update, rollback, rerun, and removal change only the CLI installation. They leave your projects and a customized `.agents/skills/gutendocs/SKILL.md` untouched. [CLI reference](cli-reference.md#install-upgrade-and-source-fallback) has the recovery steps for failed or interrupted installs.
 
 ## Create a project
 

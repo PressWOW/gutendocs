@@ -8,7 +8,7 @@ seo:
 
 Writers edit pages in Gutenberg, the WordPress block editor. Developers and coding agents edit the same local Markdown files directly. The team publishes the result as searchable static HTML anywhere, without a running WordPress server.
 
-[Get started](https://docs.gutendocs.com/getting-started/)
+[Get started](https://docs.gutendocs.com/getting-started/) [Install](#install)
 
 ## One page, changed in both editors
 
@@ -25,6 +25,40 @@ A developer or coding agent changes one line in the same file to `Create an empt
 The [Getting started tutorial](https://docs.gutendocs.com/getting-started/) gives the full steps for this change.
 
 ![Diagram with three stacked boxes: a writer in the Gutenberg editor at the top, the shared Markdown file in the middle, and a developer or AI agent in a text editor at the bottom. Both sides edit the same file.](workflow.svg)
+
+## Install
+
+The install command downloads and runs a first-party script that installs the current public source from GitHub `main` (not a stable npm release yet).
+
+:::install-option {"slug":"macos","title":"macOS"}
+Requires Node.js `>=24.18.0`, npm `>=11.16.0`, and Git. Verified on Apple Silicon (arm64); Intel (x64) is unverified.
+
+```sh title="bash / zsh"
+curl -fsSL https://gutendocs.com/install.sh | bash
+```
+
+[View script](https://gutendocs.com/install.sh) or [inspect before running](https://docs.gutendocs.com/getting-started/#macos-and-linux).
+:::
+
+:::install-option {"slug":"linux","title":"Linux"}
+Requires Node.js `>=24.18.0`, npm `>=11.16.0`, and Git. Verified on glibc x64; arm64 and musl are unverified.
+
+```sh title="bash / zsh"
+curl -fsSL https://gutendocs.com/install.sh | bash
+```
+
+[View script](https://gutendocs.com/install.sh) or [inspect before running](https://docs.gutendocs.com/getting-started/#macos-and-linux).
+:::
+
+:::install-option {"slug":"windows","title":"Windows"}
+**Verification pending** (PowerShell). Native Windows verification is not complete yet, so no one-line installer command is published here.
+
+See [Windows prerequisites and status](https://docs.gutendocs.com/getting-started/#windows) for manual setup requirements.
+:::
+
+Need direct npm install, inspection steps, or full compatibility details? See [Getting started](https://docs.gutendocs.com/getting-started/) and the [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/).
+
+If you already have an editor link, you do not need to install anything; see [If you only have a browser](https://docs.gutendocs.com/getting-started/#if-you-only-have-a-browser).
 
 ## See it in use
 

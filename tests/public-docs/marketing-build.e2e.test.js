@@ -19,6 +19,7 @@ import {
 import {
   assertCleanBuiltHtmlAndLinks,
   assertPageHeadSeo,
+  collectPageCss,
   createBufferStream,
   createNodeShim,
   createSmokePeerStubServer,
@@ -170,16 +171,114 @@ test(
         readFileSync(path.join(distDir, 'licensing', 'index.html'), 'utf8'),
       );
 
-      // Stage 1 keeps marketing home free of unpromoted installer commands/one-liners
+      // Hero CTA paragraph includes both Get started and #install jump link reaching <h2 id="install">
+      const heroInstallLinks = findElements(
+        homeAst,
+        (n) => n.tagName === 'a' && getAttr(n, 'href') === '#install',
+      );
+      assert.ok(
+        heroInstallLinks.some((a) => textContent(a).trim() === 'Install'),
+        'dist/index.html must include [Install](#install) jump link',
+      );
+      assert.ok(
+        findElements(homeAst, (n) => n.tagName === 'h2' && getAttr(n, 'id') === 'install').length === 1,
+        'dist/index.html must expose <h2 id="install"> target for #install jump link',
+      );
+      assert.equal(
+        homeHtml.includes('--allow-git=root'),
+        false,
+        'dist/index.html must not repeat raw --allow-git=root npm command on marketing home',
+      );
+
+      // All three OS choices render visible with zero hidden / aria-hidden="true" and Windows gate holds
+      const installSections = findElements(
+        homeAst,
+        (n) => n.tagName === 'section' && hasClass(n, 'gd-install-option'),
+      );
+      assert.deepEqual(
+        installSections.map((s) => getAttr(s, 'data-os')),
+        ['macos', 'linux', 'windows'],
+        'marketing home must render macOS, Linux, and Windows install options in order',
+      );
+      for (const section of installSections) {
+        for (const el of [section, ...findElements(section, () => true)]) {
+          assert.equal(hasAttr(el, 'hidden'), false, `static dist/index.html must not set hidden on <${el.tagName}>`);
+          assert.notEqual(
+            getAttr(el, 'aria-hidden'),
+            'true',
+            `static dist/index.html must not set aria-hidden="true" on <${el.tagName}>`,
+          );
+        }
+      }
       assert.equal(
         PS_ONE_LINER_RE.test(homeHtml),
         false,
         'dist/index.html must not advertise an unverified PowerShell one-liner',
       );
+      assert.match(
+        textContent(installSections[2]),
+        /Verification pending/i,
+        'Windows install option in dist/index.html must plainly show verification-pending status',
+      );
+
+      // Adjacent <section class="... gd-install-option"> siblings with zero intervening element nodes
+      for (let i = 1; i < installSections.length; i += 1) {
+        const prev = installSections[i - 1];
+        const curr = installSections[i];
+        assert.equal(curr.parentNode, prev.parentNode, 'install-option sections must share the same parentNode');
+        const siblings = prev.parentNode.childNodes;
+        const a = siblings.indexOf(prev);
+        const b = siblings.indexOf(curr);
+        assert.ok(a >= 0 && b > a, 'install-option sections must appear in DOM sibling order');
+        const intermediateElements = siblings.slice(a + 1, b).filter((n) => Boolean(n.tagName));
+        assert.deepEqual(
+          intermediateElements.map((n) => n.tagName),
+          [],
+          'install-option sections must have zero intermediate element nodes between them',
+        );
+      }
+
+      // Verbatim command, shell label, View script link, and copy control inside both macOS and Linux sections
+      for (const [label, section] of [['macos', installSections[0]], ['linux', installSections[1]]]) {
+        const codeEls = findElements(section, (n) => n.tagName === 'code');
+        assert.ok(
+          codeEls.some((el) => textContent(el) === 'curl -fsSL https://gutendocs.com/install.sh | bash'),
+          `${label}: dist/index.html must contain verbatim <code>curl -fsSL https://gutendocs.com/install.sh | bash</code>`,
+        );
+        const sectionText = textContent(section);
+        assert.ok(sectionText.includes('bash / zsh'), `${label}: dist/index.html must include bash / zsh shell label`);
+        const viewLink = findElements(
+          section,
+          (n) => n.tagName === 'a' && getAttr(n, 'href') === 'https://gutendocs.com/install.sh',
+        );
+        assert.ok(
+          viewLink.some((a) => textContent(a).trim() === 'View script'),
+          `${label}: dist/index.html must link "View script" to https://gutendocs.com/install.sh`,
+        );
+        assert.ok(
+          findElements(section, (n) => hasAttr(n, 'data-gd-copy')).length >= 1,
+          `${label}: dist/index.html must include [data-gd-copy] control`,
+        );
+      }
+
+      // install-option/style.css and install-option/view.js must ship locally and be wired in dist/index.html
+      const homeCss = collectPageCss(distDir, 'index.html', homeAst);
+      assert.match(homeCss, /\.gd-install-tabs__list\b/, 'dist/index.html CSS must include install-option tablist styles');
+      assert.match(homeCss, /\.gd-install-option\[hidden\]\s*\{[^}]*display:\s*none/s, 'dist/index.html CSS must hide inactive install-option panels');
+      const localHomeScripts = findElements(homeAst, (n) => n.tagName === 'script' && hasAttr(n, 'src'))
+        .map((n) => getAttr(n, 'src'))
+        .filter((src) => src && !/^https?:/i.test(src));
+      const hasInstallViewScript = localHomeScripts.some((src) => {
+        const scriptPath = path.resolve(distDir, src);
+        const relFromDist = path.relative(distDir, scriptPath).split(path.sep).join('/');
+        if (!/^assets\/[^/]+\.js$/.test(relFromDist) || !existsSync(scriptPath)) return false;
+        const js = readFileSync(scriptPath, 'utf8');
+        return js.includes('data-gd-install-tablist') && js.includes('gd-install-tab-');
+      });
       assert.equal(
-        /gutendocs\.com\/install\.(?:sh|ps1)/i.test(homeHtml),
-        false,
-        'Stage 1 dist/index.html must not promote website installer URLs yet',
+        hasInstallViewScript,
+        true,
+        'install-option/view.js must ship in dist/assets/ and be linked from dist/index.html',
       );
 
       // GD-14 <head> SEO, canonical, social card PNG, and absence of RSS discovery links

@@ -11,17 +11,56 @@ Writers edit pages visually in Gutenberg, the WordPress block editor. Developers
 
 ## Install
 
-Gutendocs is not published on npm yet. Install the current public source from GitHub in one command. The command installs the moving `main` branch, so it is not a stable release, and you do not need to keep a source checkout:
+Gutendocs is source-available. It is not published as a stable npm package yet.
+
+### macOS and Linux
+
+The website installer downloads and runs a first-party install script. The script installs the current GitHub `main` snapshot. It does not install a stable npm release. Read that before you run the command, because the command executes downloaded code.
+
+In `bash` or `zsh` (the script runs Bash), run:
+
+```sh
+curl -fsSL https://gutendocs.com/install.sh | bash
+```
+
+[View script](https://gutendocs.com/install.sh)
+
+To inspect the script before you run it, download it once in an empty directory and run that same file. Do not fetch it again between review and execution:
+
+```sh
+curl -fsS -o install.sh https://gutendocs.com/install.sh
+less install.sh
+bash ./install.sh
+```
+
+The direct npm fallback installs the same public source without the website script, and you do not need to keep a source checkout:
 
 ```sh
 npm install -g --allow-git=root github:PressWOW/gutendocs
 ```
 
-You need Node.js, npm, and Git. `package.json` declares Node.js `>= 24.18.0` and npm `>= 11.16.0`. Git must be on `PATH` with HTTPS access, and the global npm prefix must be user-writable and on `PATH`. You do not need PHP, a database, or a WordPress installation.
+### Windows
 
-The declared versions are the minimum. Gutendocs was tested on Linux x64 (glibc 2.39, Git 2.43.0) with Node.js 24.18.0 and npm 11.16.0, Node.js 26.15.1 and npm 11.21.3, and Node.js 26.15.1 and npm 12.2.3. macOS, Windows, and Linux musl have not been tested yet.
+**Verification pending**
 
-`--allow-git=root` applies only to this command. npm 12 needs it for a direct Git install and otherwise fails with `EALLOWGIT`. npm 11.16.0 and later accept the flag. Do not change the global npm `allow-git` or `allow-scripts` settings. On npm 12, the install blocks install scripts for `ssh2` and the optional `cpu-features` and `fs-ext-extra-prebuilt` packages, and it may warn about the deprecated `@octokit/webhooks-types` package. SFTP deploys, builds, and search work with the scripts blocked.
+Native Windows verification is still pending, so there is no copyable Windows one-liner yet. Install Node.js `>=24.18.0`, npm `>=11.16.0` as a compatible pair, and Git for Windows manually. Add the global npm prefix to the user `Path`, then check `node -v`, `npm -v`, `git --version`, and `gutendocs --version` in a fresh terminal. The default PowerShell execution policy may block local scripts. Do not change that policy to work around it.
+
+### Prerequisites and limits
+
+You need Node.js, npm, and Git. `package.json` declares Node.js `>=24.18.0` and npm `>=11.16.0`. Use a compatible pair: for example, npm 12.2.x excludes Node.js 25. Git must be on `PATH` with HTTPS support. If the install fails, check whether a Git `url.*.insteadOf` setting rewrites HTTPS addresses to SSH. The global npm prefix must be user-writable and on `PATH`. You do not need PHP, a database, or a WordPress installation.
+
+If the prefix is not writable, use a user-local prefix in your home directory. The installer explains the proposed npm and shell profile changes and asks for your explicit consent before changing them. Open a fresh terminal afterward and run `gutendocs --version` there.
+
+If only Bun is installed, install Node.js first. WordPress Playground and PHP-WASM require Node.js `>=24.18.0`. Bun alone cannot run this install.
+
+The declared versions are the minimum. Verified configurations:
+
+- Linux x64: Ubuntu 24.04.5 LTS (glibc 2.39), bash 5.2.21, Node.js 26.15.1, npm 12.2.3, Git 2.43.0.
+- macOS arm64 (Apple Silicon): macOS 26.6.2, stock /bin/bash 3.2.57 and /bin/zsh 5.9, Node.js 24.20.0, npm 11.19.0, Git 2.54.0.
+
+macOS x64 (Intel), Linux arm64, Linux musl, and Windows x64/arm64 remain unverified.
+
+`--allow-git=root` applies only to this invocation. npm 12 needs it for a direct Git install and otherwise fails with `EALLOWGIT`. npm 11.16.0 and later accept the flag. Do not change the global npm `allow-git` or `allow-scripts` settings, and do not use `sudo`. On npm 12, the install blocks install scripts for `ssh2` and the optional `cpu-features` and `fs-ext-extra-prebuilt` packages, and it may warn about the deprecated `@octokit/webhooks-types` package. SFTP deploys, builds, and search work with the scripts blocked.
 
 Check the install:
 
@@ -30,9 +69,9 @@ gutendocs --version
 gutendocs --help
 ```
 
-A standalone public GitHub install prints `0.0.0 (github PressWOW/gutendocs#<sha>)` for `gutendocs --version`. A CLI installed from a local checkout prints `0.0.0 (checkout <sha>)`. A packaged release prints its version.
+A standalone public GitHub install prints `0.0.0 (github PressWOW/gutendocs#<sha>)` for `gutendocs --version`. A CLI installed from a local checkout prints `0.0.0 (checkout <sha>)`. A packaged release prints its version. The next step is `gutendocs init my-docs`.
 
-Upgrade by running the install command again and checking `gutendocs --version`. Roll back to a recorded public commit with `npm install -g --allow-git=root "github:PressWOW/gutendocs#<sha>"`. Uninstall with `npm uninstall -g @presswow/gutendocs`, then reinstall for a clean install. Upgrading, rolling back, and uninstalling do not modify project files or a customized `.agents/skills/gutendocs/SKILL.md`.
+To pin or roll back, export `GUTENDOCS_COMMIT=<40-hex-sha>` with a recorded full SHA before you run the website installer, or use `npm install -g --allow-git=root "github:PressWOW/gutendocs#<sha>"` for the direct install. Running the installer again for the same SHA verifies the install and leaves it in place. For a different SHA in an unattended run, also export `GUTENDOCS_REPLACE_SHA=<old-40-hex-sha>`. Uninstall with `npm uninstall -g @presswow/gutendocs`, then reinstall for a clean install. Upgrading, rolling back, and uninstalling do not modify project files or a customized `.agents/skills/gutendocs/SKILL.md`.
 
 ### Source checkout for contributors
 

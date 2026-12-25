@@ -13,6 +13,28 @@ Writers edit pages visually in Gutenberg, the WordPress block editor. Developers
 
 `gutendocs init` uses whichever Gutendocs CLI version is installed. It never overwrites an existing skill file, so re-running `init` adds the file if it is missing and leaves a customized file as it is.
 
+## Install the CLI before you use the skill
+
+Install Gutendocs first. Gutendocs is source-available and is not published as a stable npm package yet. On macOS and Linux, the website installer downloads and runs a first-party install script that installs the current GitHub `main` snapshot:
+
+```sh title="install.sh"
+curl -fsSL https://gutendocs.com/install.sh | bash
+```
+
+[View script](https://gutendocs.com/install.sh), or inspect one download in an empty directory before you run it. Do not fetch it again between review and execution:
+
+```sh title="inspect-install.sh"
+curl -fsS -o install.sh https://gutendocs.com/install.sh
+less install.sh
+bash ./install.sh
+```
+
+The direct npm fallback is `npm install -g --allow-git=root github:PressWOW/gutendocs`. The `--allow-git=root` flag applies only to that invocation. Do not change global npm settings and do not use `sudo`. You need Node.js `>=24.18.0`, npm `>=11.16.0` as a compatible pair, and Git on `PATH` with HTTPS support. If only Bun is installed, install Node.js first, because WordPress Playground and PHP-WASM require Node.js `>=24.18.0`.
+
+Windows is **Verification pending**. There is no copyable Windows one-liner yet. Install the Node.js, npm, and Git for Windows prerequisites manually, add the global npm prefix to the user `Path`, and verify the tools in a fresh terminal. Windows x64, Windows arm64, macOS x64 (Intel), Linux arm64, and Linux musl are unverified until they are run.
+
+After you install, run `gutendocs --version`. A public install prints `0.0.0 (github PressWOW/gutendocs#<sha>)`. Record that SHA before an update or rollback. To pin or roll back, export `GUTENDOCS_COMMIT=<40-hex-sha>` before the website installer, or run `npm install -g --allow-git=root "github:PressWOW/gutendocs#<sha>"`. Remove the CLI with `npm uninstall -g @presswow/gutendocs`. Install, update, rollback, and removal leave projects and a customized `.agents/skills/gutendocs/SKILL.md` untouched. Full setup and recovery steps are in [Getting started](../getting-started/index.md) and [CLI reference](../getting-started/cli-reference.md).
+
 ## Copyable prompt for a starter project
 
 Use this prompt on a fresh project created with `gutendocs init my-docs`. No visual edit is needed first. Open your coding agent in the project root and give it this prompt:

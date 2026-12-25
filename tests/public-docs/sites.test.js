@@ -311,6 +311,7 @@ test('marketing: links to docs site and public source repository', () => {
   assert.doesNotMatch(home, /\bgutendocs init\b/i, 'marketing home must not duplicate gutendocs init steps');
   assert.doesNotMatch(home, /\bgutendocs deploy\b/i, 'marketing home must not duplicate gutendocs deploy steps');
   assert.doesNotMatch(home, /--allow-git=root/i, 'marketing home must not repeat raw --allow-git=root npm install command');
+  assert.ok(home.includes('[Install](#install)'), 'marketing home must link directly to #install from hero CTA row');
   assert.doesNotMatch(home, /\btwo minutes\b/i, 'marketing home must not promise a "two minutes" setup time');
 
   const workflowSvg = readFileSync(path.join(marketing.root, 'docs', 'pages', 'workflow.svg'), 'utf8');
@@ -692,8 +693,10 @@ test('marketing: site-local zero-PHP landing theme is valid, synced, accessible,
   assert.match(styleCss, /\.gd-landing-prose\s+\.wp-block-table\s+thead\s*\{[^}]*border-bottom:\s*2px solid var\(--wp--preset--color--border\)/);
   assert.match(styleCss, /\.has-fixed-layout\s*\{[^}]*table-layout:\s*auto/);
   assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+p:nth-of-type\(2\)\s+a\s*\{/);
+  assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+p:nth-of-type\(2\)\s+a:nth-of-type\(2\)\s*\{/);
   assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+blockquote\s+p:nth-of-type\(2\)\s+a/);
   assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+\.wp-block-gutendocs-callout\s+p:nth-of-type\(2\)\s+a/);
+  assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+\.gd-install-option\s+p:nth-of-type\(2\)\s+a:nth-of-type\(2\)/);
   const bodyRule = styleCss.match(/\nbody\s*\{([^}]*)\}/)?.[1] ?? '';
   assert.doesNotMatch(bodyRule, /background-color|font-family|font-size|\bcolor:/);
 
