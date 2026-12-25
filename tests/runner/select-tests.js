@@ -8,27 +8,17 @@ export const TIER1_LPT_ORDER = Object.freeze([
   'tests/runner/continue-retry.test.js',
   'tests/installer/install-sh.test.js',
   'tests/installer/delivery.test.js',
-  'tests/playground/baseline-unit.test.js',
-  'tests/deploy/sftp-adapter.test.js',
   'tests/cli/distribution.test.js',
 ]);
 
 export const TIER2_LPT_ORDER = Object.freeze([
-  'tests/playground/wp-baseline-concurrency.e2e.test.js',
-  'tests/playground/wp-baseline-parity.e2e.test.js',
-  'tests/playground/wp-baseline-recovery.e2e.test.js',
-  'tests/playground/wp-baseline-isolation.e2e.test.js',
   'tests/theme/theme-compat-classic.e2e.test.js',
   'tests/theme/theme-compat-block.e2e.test.js',
   'tests/public-docs/docs-build.e2e.test.js',
   'tests/playground/plugin-compat.e2e.test.js',
   'tests/playground/live-integration.test.js',
-  'tests/playground/wp-baseline-cold.e2e.test.js',
   'tests/playground/gd14-live-e2e.test.js',
   'tests/blocks/local-e2e.test.js',
-  'tests/playground/writer-preview-parity-errors.e2e.test.js',
-  'tests/playground/writer-preview-parity-root.e2e.test.js',
-  'tests/playground/writer-preview-parity-subpath.e2e.test.js',
   'tests/cli/e2e-check-preview.test.js',
   'tests/build/blocks-theme.e2e.test.js',
   'tests/build/gd14-metadata-discovery.e2e.test.js',
@@ -39,12 +29,10 @@ export const TIER2_LPT_ORDER = Object.freeze([
 ]);
 
 export const TIER3_LPT_ORDER = Object.freeze([
-  'tests/playground/writer-preview-browser-handoff.test.js',
   'tests/playground/editor-browser.test.js',
   'tests/playground/gd29-refresh-handoff-browser.test.js',
   'tests/playground/gd29-admin-network-browser.test.js',
   'tests/playground/gd29-dirty-guards-browser.test.js',
-  'tests/playground/writer-preview-browser-network-draft.test.js',
   'tests/blocks/custom-block-browser.e2e.test.js',
   'tests/blocks/code-copy-browser.test.js',
 ]);
@@ -52,25 +40,6 @@ export const TIER3_LPT_ORDER = Object.freeze([
 const THEME_COMPAT_TESTS = Object.freeze([
   'tests/theme/theme-compat-block.e2e.test.js',
   'tests/theme/theme-compat-classic.e2e.test.js',
-]);
-
-const WP_BASELINE_TESTS = Object.freeze([
-  'tests/playground/wp-baseline-cold.e2e.test.js',
-  'tests/playground/wp-baseline-concurrency.e2e.test.js',
-  'tests/playground/wp-baseline-isolation.e2e.test.js',
-  'tests/playground/wp-baseline-parity.e2e.test.js',
-  'tests/playground/wp-baseline-recovery.e2e.test.js',
-]);
-
-const WRITER_PREVIEW_PARITY_TESTS = Object.freeze([
-  'tests/playground/writer-preview-parity-errors.e2e.test.js',
-  'tests/playground/writer-preview-parity-root.e2e.test.js',
-  'tests/playground/writer-preview-parity-subpath.e2e.test.js',
-]);
-
-const WRITER_PREVIEW_BROWSER_TESTS = Object.freeze([
-  'tests/playground/writer-preview-browser-handoff.test.js',
-  'tests/playground/writer-preview-browser-network-draft.test.js',
 ]);
 
 const GD29_REFRESH_BROWSER_TESTS = Object.freeze([
@@ -106,18 +75,6 @@ export const SPLIT_E2E_PAIRS = Object.freeze([
   Object.freeze({
     legacy: 'tests/theme/theme-compat.e2e.test.js',
     e2e: THEME_COMPAT_TESTS,
-  }),
-  Object.freeze({
-    legacy: 'tests/playground/wp-baseline.e2e.test.js',
-    e2e: WP_BASELINE_TESTS,
-  }),
-  Object.freeze({
-    legacy: 'tests/playground/writer-preview-parity.e2e.test.js',
-    e2e: WRITER_PREVIEW_PARITY_TESTS,
-  }),
-  Object.freeze({
-    legacy: 'tests/playground/writer-preview-browser.test.js',
-    e2e: WRITER_PREVIEW_BROWSER_TESTS,
   }),
   Object.freeze({
     legacy: 'tests/playground/gd29-refresh-browser.test.js',
@@ -162,48 +119,29 @@ const INFRA_FULL_FILES = new Set([
 
 const PLAYGROUND_NARROW_FILES = new Set([
   'src/playground/documents.js',
-  'src/playground/live-documents.js',
-  'src/playground/gateway.js',
   'src/playground/ipc.js',
 ]);
 
-const WRITER_PREVIEW_NARROW_FILES = new Set([
-  'src/playground/writer-preview.js',
-  'src/playground/writer-preview-worker.js',
-  'src/playground/writer-preview-inputs.js',
-  'src/playground/writer-preview-http.js',
-  'src/playground/writer-preview-client.js',
-]);
-
-const WRITER_PREVIEW_BRIDGE_FILES = new Set([
-  'src/wp-bridge/includes/writer-preview.php',
-  'src/wp-bridge/assets/writer-preview.js',
-]);
-
 const WP_BRIDGE_NARROW_PHP = new Set([
-  'src/wp-bridge/includes/admin-cleanup.php',
   'src/wp-bridge/includes/auth.php',
   'src/wp-bridge/includes/document-metadata.php',
   'src/wp-bridge/includes/ipc.php',
   'src/wp-bridge/includes/reconcile.php',
-  'src/wp-bridge/includes/rename-impact.php',
+  'src/wp-bridge/includes/site-editor.php',
   'src/wp-bridge/includes/sync.php',
 ]);
 
 const PLAYGROUND_BOOTSTRAP_FULL_FILES = new Set([
-  'src/playground/baseline.js',
+  'src/playground/wp-install.js',
   'src/playground/runner.js',
   'src/playground/wp-version.js',
   'src/playground/plugins.js',
   'src/playground/loopback-guard.js',
-  'src/playground/fallback-content.js',
   'src/playground/ids.js',
   'src/playground/index.js',
-  'src/wp-bridge/baseline-capture.php',
   'src/wp-bridge/gutendocs-bridge.php',
   'src/wp-bridge/health-probe.php',
   'src/wp-bridge/includes/import.php',
-  'src/wp-bridge/LICENSE',
   'src/wp-bridge/README.md',
 ]);
 
@@ -228,22 +166,12 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/gd29-admin-network-browser.test.js': 'editor-browser',
   'tests/playground/gd29-dirty-guards-browser.test.js': 'editor-browser',
   'tests/playground/editor-browser.test.js': 'editor-browser',
-  'tests/playground/writer-preview-browser-handoff.test.js': 'editor-browser',
-  'tests/playground/writer-preview-browser-network-draft.test.js': 'editor-browser',
   'tests/blocks/custom-block-browser.e2e.test.js': 'editor-browser',
   'tests/blocks/code-copy-browser.test.js': 'reader-browser',
-  'tests/playground/wp-baseline-cold.e2e.test.js': 'playground-runtime',
-  'tests/playground/wp-baseline-concurrency.e2e.test.js': 'playground-runtime',
-  'tests/playground/wp-baseline-isolation.e2e.test.js': 'playground-runtime',
-  'tests/playground/wp-baseline-parity.e2e.test.js': 'playground-runtime',
-  'tests/playground/wp-baseline-recovery.e2e.test.js': 'playground-runtime',
   'tests/playground/live-integration.test.js': 'playground-runtime',
   'tests/playground/plugin-compat.e2e.test.js': 'playground-runtime',
   'tests/playground/gd14-live-e2e.test.js': 'playground-runtime',
   'tests/build/e2e.test.js': 'static-build',
-  'tests/playground/writer-preview-parity-errors.e2e.test.js': 'static-build',
-  'tests/playground/writer-preview-parity-root.e2e.test.js': 'static-build',
-  'tests/playground/writer-preview-parity-subpath.e2e.test.js': 'static-build',
   'tests/build/blocks-theme.e2e.test.js': 'static-build',
   'tests/build/gd14-metadata-discovery.e2e.test.js': 'static-build',
   'tests/build/gd14-metadata-discovery.test.js': 'static-build',
@@ -1277,7 +1205,6 @@ function matchManifestRule(file) {
           'tests/cli/preview.test.js',
           'tests/cli/cli.test.js',
           'tests/cli/help.test.js',
-          'tests/playground/writer-preview-http.test.js',
           'tests/cli/e2e-check-preview.test.js',
         ]);
       },
@@ -1313,7 +1240,6 @@ function matchManifestRule(file) {
         for (const f of getTier1ByPrefix(classified, 'tests/playground/')) selected.add(f);
         addResolved(selected, classified.allSet, [
           'tests/playground/live-integration.test.js',
-          ...WRITER_PREVIEW_BROWSER_TESTS,
           'tests/cli/e2e-check-preview.test.js',
           ...THEME_COMPAT_TESTS,
           'tests/playground/plugin-compat.e2e.test.js',
@@ -1604,8 +1530,6 @@ function matchManifestRule(file) {
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
           'tests/cli/e2e-check-preview.test.js',
-          ...WRITER_PREVIEW_PARITY_TESTS,
-          'tests/playground/writer-preview-browser-handoff.test.js',
         ]);
       },
     };
@@ -1617,14 +1541,10 @@ function matchManifestRule(file) {
       isolatedFromRevs: true,
       apply(selected, classified) {
         for (const f of getTier1ByPrefix(classified, 'tests/build/')) selected.add(f);
-        addFastTarget(selected, classified, 'tests/playground/baseline-unit.test.js');
         addResolved(selected, classified.allSet, [
           'tests/build/blocks-theme.e2e.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
-          'tests/playground/writer-preview-parity-root.e2e.test.js',
-          'tests/playground/writer-preview-parity-subpath.e2e.test.js',
-          'tests/playground/wp-baseline-parity.e2e.test.js',
         ]);
       },
     };
@@ -1665,9 +1585,6 @@ function matchManifestRule(file) {
           'tests/build/e2e.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
-          ...WRITER_PREVIEW_PARITY_TESTS,
-          'tests/playground/writer-preview-browser-handoff.test.js',
-          'tests/playground/wp-baseline-parity.e2e.test.js',
         ]);
       },
     };
@@ -1686,16 +1603,14 @@ function matchManifestRule(file) {
           'tests/build/e2e.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
-          'tests/playground/writer-preview-parity-root.e2e.test.js',
-          'tests/playground/writer-preview-parity-subpath.e2e.test.js',
         ]);
       },
     };
   }
-  if (file === 'src/build/toc.js' || file === 'src/build/navigation.js') {
+  if (file === 'src/build/toc.js') {
     return {
       kind: 'ruled',
-      reason: `Table-of-contents/navigation module (${file})`,
+      reason: `Table-of-contents module (${file})`,
       isolatedFromRevs: true,
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/build/unit.test.js');
@@ -1705,9 +1620,6 @@ function matchManifestRule(file) {
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
           ...THEME_COMPAT_TESTS,
-          'tests/playground/writer-preview-parity-root.e2e.test.js',
-          'tests/playground/writer-preview-parity-subpath.e2e.test.js',
-          'tests/playground/writer-preview-browser-handoff.test.js',
         ]);
       },
     };
@@ -1722,10 +1634,8 @@ function matchManifestRule(file) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
         addResolved(selected, classified.allSet, [
-          'tests/deploy/redirects.test.js',
           'tests/cli/preview.test.js',
           'tests/build/e2e.test.js',
-          ...WRITER_PREVIEW_PARITY_TESTS,
           'tests/build/blocks-theme.e2e.test.js',
           'tests/build/gd14-metadata-discovery.e2e.test.js',
           'tests/blocks/local-e2e.test.js',
@@ -1743,46 +1653,6 @@ function matchManifestRule(file) {
 
   // 11. Playground & WP bridge (narrow allowlist vs shared bootstrap FULL)
   if (file.startsWith('src/playground/') || file.startsWith('src/wp-bridge/')) {
-    if (WRITER_PREVIEW_NARROW_FILES.has(file)) {
-      return {
-        kind: 'ruled',
-        reason: `Saved-page writer preview module (${file})`,
-        isolatedFromRevs: true,
-        apply(selected, classified) {
-          addResolved(selected, classified.allSet, [
-            'tests/playground/writer-preview-unit.test.js',
-            'tests/playground/writer-preview-http.test.js',
-            'tests/playground/gateway-static.test.js',
-            'tests/playground/live-refresh-unit.test.js',
-            'tests/wp-bridge/writer-preview.test.js',
-            'tests/cli/cli.test.js',
-            'tests/cli/preview.test.js',
-            ...WRITER_PREVIEW_PARITY_TESTS,
-            ...WRITER_PREVIEW_BROWSER_TESTS,
-          ]);
-        },
-      };
-    }
-    if (WRITER_PREVIEW_BRIDGE_FILES.has(file)) {
-      return {
-        kind: 'ruled',
-        reason: `Writer preview WordPress bridge module (${file})`,
-        isolatedFromRevs: true,
-        apply(selected, classified) {
-          for (const f of classified.all) {
-            if (f.startsWith('tests/wp-bridge/') && f.endsWith('.test.js')) selected.add(f);
-          }
-          addResolved(selected, classified.allSet, [
-            'tests/playground/writer-preview-unit.test.js',
-            'tests/playground/writer-preview-http.test.js',
-            ...GD29_REFRESH_BROWSER_TESTS,
-            'tests/playground/editor-browser.test.js',
-            ...WRITER_PREVIEW_BROWSER_TESTS,
-            'tests/playground/live-integration.test.js',
-          ]);
-        },
-      };
-    }
     if (
       PLAYGROUND_NARROW_FILES.has(file) ||
       file.startsWith('src/wp-bridge/assets/') ||
@@ -1805,12 +1675,8 @@ function matchManifestRule(file) {
             'tests/playground/gd14-live-e2e.test.js',
             'tests/playground/editor-browser.test.js',
             ...GD29_REFRESH_BROWSER_TESTS,
-            ...WRITER_PREVIEW_BROWSER_TESTS,
             'tests/cli/e2e-check-preview.test.js',
           ]);
-          if (file === 'src/playground/gateway.js') {
-            addResolved(selected, classified.allSet, WRITER_PREVIEW_PARITY_TESTS);
-          }
           if (file === 'src/wp-bridge/includes/document-metadata.php') {
             addResolved(selected, classified.allSet, [
               'tests/build/gd14-metadata-discovery.e2e.test.js',
@@ -1867,9 +1733,6 @@ function matchManifestRule(file) {
           'tests/blocks/local-e2e.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
-          'tests/playground/writer-preview-parity-root.e2e.test.js',
-          'tests/playground/writer-preview-parity-subpath.e2e.test.js',
-          'tests/playground/writer-preview-browser-handoff.test.js',
         ]);
       },
     };
@@ -1919,12 +1782,6 @@ function shouldStopRevEdgeForRuledFile(changedFile, edgeTarget) {
   if (BARREL_FILES.has(edgeTarget)) return true;
   if (changedFile === 'src/cli/help.js' && edgeTarget.startsWith('src/cli/commands/')) return true;
   if (PLAYGROUND_NARROW_FILES.has(changedFile) && edgeTarget === 'src/playground/runner.js') {
-    return true;
-  }
-  if (
-    WRITER_PREVIEW_NARROW_FILES.has(changedFile) &&
-    (edgeTarget === 'src/playground/gateway.js' || edgeTarget === 'src/cli/commands/edit.js')
-  ) {
     return true;
   }
   if (
@@ -2305,7 +2162,10 @@ export function selectTests({
       // Unruled file: trace static ESM reverse deps for src/ JS files; otherwise FULL fallback.
       if (file.startsWith('src/') && /\.(?:js|mjs)$/.test(file)) {
         const { reachedTests, reachedSrc } = collectReverseImporters(file, graph, {
-          stopPredicate: (target) => BARREL_FILES.has(target) || target === 'src/cli/commands/preview.js',
+          stopPredicate: (target) =>
+            BARREL_FILES.has(target) ||
+            target === 'src/cli/commands/preview.js' ||
+            target === 'src/cli/commands/edit.js',
         });
         let appliedAny = false;
         for (const t of reachedTests) {

@@ -1,116 +1,48 @@
-import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../../config/index.js';
+import { deploy, resolveDeployTarget } from '../../deploy/index.js';
 import { COMMAND_HELP_TEXT, hasHelpFlag } from '../help.js';
 import { runBuildCommand } from './build.js';
 
-function createAbortError(cause) {
-  const err = new Error('Deployment aborted.', cause ? { cause } : undefined);
-  err.name = 'AbortError';
-  err.code = 'ABORT_ERR';
-  err.stage = 'deploy';
-  return err;
+const DEPLOY_USAGE = 'Usage: gutendocs deploy [target|path] [--dry-run] [--skip-build] [--no-delete] [-q|--quiet]';
+
+function abortError(cause) {
+  return Object.assign(new Error('Deployment aborted.', cause ? { cause } : undefined), {
+    name: 'AbortError',
+    code: 'ABORT_ERR',
+    stage: 'deploy',
+  });
 }
 
 export function parseDeployArgs(args) {
-  let target = 'default';
+  let target = null;
   let targetSpecified = false;
   let dryRun = false;
   let skipBuild = false;
   let deleteFiles = false;
+  let noDelete = false;
   let quiet = false;
 
   for (const arg of args) {
-    if (arg === '--dry-run') {
-      dryRun = true;
-    } else if (arg === '--skip-build') {
-      skipBuild = true;
-    } else if (arg === '--delete') {
-      deleteFiles = true;
-    } else if (arg === '-q' || arg === '--quiet') {
-      quiet = true;
-    } else if (arg.startsWith('-')) {
-      const err = new Error(`Unknown option for "deploy": ${arg}`);
-      err.stage = 'cli';
-      err.hint = 'Usage: gutendocs deploy [target] [--dry-run] [--skip-build] [--delete] [-q|--quiet]';
-      throw err;
+    if (arg === '--dry-run') dryRun = true;
+    else if (arg === '--skip-build') skipBuild = true;
+    else if (arg === '--delete') deleteFiles = true;
+    else if (arg === '--no-delete') noDelete = true;
+    else if (arg === '-q' || arg === '--quiet') quiet = true;
+    else if (arg.startsWith('-')) {
+      throw Object.assign(new Error(`Unknown option for "deploy": ${arg}`), { stage: 'cli', hint: DEPLOY_USAGE });
     } else if (!targetSpecified) {
       target = arg;
       targetSpecified = true;
     } else {
-      const err = new Error(`Unexpected extra argument for "deploy": ${arg}`);
-      err.stage = 'cli';
-      err.hint = 'Usage: gutendocs deploy [target] [--dry-run] [--skip-build] [--delete] [-q|--quiet]';
-      throw err;
+      throw Object.assign(new Error(`Unexpected extra argument for "deploy": ${arg}`), {
+        stage: 'cli',
+        hint: DEPLOY_USAGE,
+      });
     }
   }
-
-  return { target, dryRun, skipBuild, delete: deleteFiles, quiet };
+  return { target, dryRun, skipBuild, delete: deleteFiles, noDelete, quiet };
 }
 
-async function resolveDefaultDeployHandler() {
-  const deployIndexUrl = new URL('../../deploy/index.js', import.meta.url);
-  if (existsSync(fileURLToPath(deployIndexUrl))) {
-    const mod = await import(deployIndexUrl.href);
-    if (typeof mod.deploy === 'function') {
-      return async ({
-        config,
-        target,
-        dryRun,
-        skipBuild,
-        delete: deleteFlag,
-        stdout,
-        stderr,
-        progress = null,
-        signal = undefined,
-      }) => {
-        const retryCommand = target && target !== 'default' ? `gutendocs deploy ${target}` : 'gutendocs deploy';
-        const summary = await mod.deploy({
-          projectRoot: config.projectRoot,
-          config,
-          paths: config.paths,
-          target,
-          dryRun,
-          skipBuild,
-          delete: deleteFlag,
-          progress,
-          signal,
-          build: async ({ signal: buildSignal }) => {
-            await runBuildCommand({
-              args: [],
-              cwd: config.projectRoot,
-              config,
-              stdout,
-              stderr,
-              progress,
-              signal: buildSignal ?? signal,
-              emitHeading: false,
-              retryCommand,
-            });
-          },
-          log: (message) => {
-            if (message) stdout.write(`${message}\n`);
-          },
-        });
-        const modeLabel = dryRun ? 'Dry-run deploy' : 'Deployed';
-        stdout.write(
-          `${modeLabel} target "${summary.target}" (${summary.plugin}): ${summary.fileCount} files\n`,
-        );
-        return summary;
-      };
-    }
-    const fn = mod.runDeploy ?? mod.deploySite ?? mod.default;
-    if (typeof fn === 'function') {
-      return fn;
-    }
-  }
-  return null;
-}
-
-/**
- * Execute `gutendocs deploy [target] [--dry-run] [--skip-build] [--delete] [-q|--quiet]`.
- * Validates `gutendocs.json`, resolved `paths`, and target existence before calling the deploy pipeline.
- */
 export async function runDeployCommand({
   args = [],
   cwd = process.cwd(),
@@ -124,64 +56,77 @@ export async function runDeployCommand({
     stdout.write(COMMAND_HELP_TEXT.deploy);
     return null;
   }
+
   const parsed = parseDeployArgs(args);
   const config = loadConfig(cwd);
+  progress?.heading?.({ command: 'deploy', title: config.title, target: parsed.target, dryRun: parsed.dryRun });
+  if (signal?.aborted) throw abortError(signal.reason);
 
-  progress?.heading?.({
-    command: 'deploy',
-    title: config.title,
-    target: parsed.target,
-    dryRun: parsed.dryRun,
-  });
-
-  if (signal?.aborted) {
-    throw createAbortError(signal.reason);
+  if (deployHandler) {
+    if (parsed.delete) {
+      throw Object.assign(
+        new Error('The `--delete` flag has been retired because deployment now performs a complete fresh replacement by default.'),
+        {
+          code: 'DELETE_FLAG_RETIRED',
+          stage: 'validate',
+          hint: 'Remove `--delete` for full replacement, or pass `--no-delete` (folder/rsync only) to retain destination-only files.',
+        },
+      );
+    }
+    progress?.start?.('target', 'Validating target');
+    const resolved = await resolveDeployTarget({
+      projectRoot: config.projectRoot, config, paths: config.paths, target: parsed.target,
+    });
+    if (signal?.aborted) throw abortError(signal.reason);
+    const result = await deployHandler({
+      config,
+      target: resolved.target,
+      targetConfig: { plugin: resolved.plugin, options: resolved.options },
+      resolved,
+      dryRun: parsed.dryRun,
+      skipBuild: parsed.skipBuild,
+      noDelete: parsed.noDelete,
+      stdout,
+      stderr,
+      progress,
+      signal,
+    });
+    progress?.done?.();
+    return result;
   }
 
-  progress?.start?.('target', 'Validating target');
-
-  const targetConfig = Object.prototype.hasOwnProperty.call(config.deploy, parsed.target)
-    ? config.deploy[parsed.target]
-    : null;
-  if (!targetConfig) {
-    const available = Object.keys(config.deploy);
-    const err = new Error(`Deploy target "${parsed.target}" is not defined in gutendocs.json.`);
-    err.stage = 'deploy';
-    err.target = parsed.target;
-    err.path = config.configPath;
-    err.hint =
-      available.length > 0
-        ? `Available targets: ${available.join(', ')}.`
-        : 'Add a "deploy" target to gutendocs.json before running "gutendocs deploy".';
-    throw err;
-  }
-
-  const handler = deployHandler ?? (await resolveDefaultDeployHandler());
-  if (!handler) {
-    const err = new Error('Deploy pipeline (src/deploy/index.js) is not installed yet.');
-    err.stage = 'deploy';
-    err.target = parsed.target;
-    err.hint = 'Ensure the GD-10 deploy module is present before running "gutendocs deploy".';
-    throw err;
-  }
-
-  if (signal?.aborted) {
-    throw createAbortError(signal.reason);
-  }
-
-  const result = await handler({
+  const retryCommand = parsed.target ? `gutendocs deploy ${parsed.target}` : 'gutendocs deploy';
+  const summary = await deploy({
+    projectRoot: config.projectRoot,
     config,
+    paths: config.paths,
     target: parsed.target,
-    targetConfig,
     dryRun: parsed.dryRun,
     skipBuild: parsed.skipBuild,
     delete: parsed.delete,
-    stdout,
-    stderr,
+    noDelete: parsed.noDelete,
     progress,
     signal,
+    build: async ({ signal: buildSignal }) => {
+      await runBuildCommand({
+        args: [],
+        cwd: config.projectRoot,
+        config,
+        stdout,
+        stderr,
+        progress,
+        signal: buildSignal ?? signal,
+        emitHeading: false,
+        retryCommand,
+      });
+    },
+    log: (message) => {
+      if (message) stdout.write(`${message}\n`);
+    },
   });
 
+  const verb = parsed.dryRun ? 'Dry-run deploy' : 'Deployed';
+  stdout.write(`${verb} target "${summary.target}" (${summary.plugin}): ${summary.fileCount} files\n`);
   progress?.done?.();
-  return result;
+  return summary;
 }

@@ -88,7 +88,7 @@ test(
           name: 'archive',
           urlPath: '/?cat=1',
           status: 200,
-          slots: ['search', 'sidebar'],
+          slots: ['search'],
           redirect: 'follow',
           expectTextRe: /\bUncategorized\b|Sample Post/i,
           assertFinalUrl(rawUrl) {
@@ -112,7 +112,7 @@ test(
           name: '404',
           urlPath: '/?p=999999',
           status: 404,
-          slots: ['search', 'sidebar'],
+          slots: ['search'],
         },
       ];
 
@@ -159,6 +159,25 @@ test(
         assert.equal(findElements(doc, (n) => n.tagName === 'main').length, 1);
         assert.equal(findElements(doc, (n) => n.tagName === 'footer').length, 1);
         assert.equal(findElements(doc, (n) => n.tagName === 'h1').length, 1, `${route.name}: single <h1>`);
+
+        // Native sidebar landmark with accessible name and rendered WordPress navigation links
+        const sidebarAside = findElements(
+          doc,
+          (n) => n.tagName === 'aside' && getAttr(n, 'id') === 'gd-sidebar',
+        )[0];
+        assert.ok(sidebarAside, `${route.name}: missing native <aside id="gd-sidebar"> landmark`);
+        assert.ok(
+          (getAttr(sidebarAside, 'aria-label') || '').trim().length > 0,
+          `${route.name}: <aside id="gd-sidebar"> must have a non-empty aria-label`,
+        );
+        const sidebarLinks = findElements(
+          sidebarAside,
+          (n) => n.tagName === 'a' && Boolean(getAttr(n, 'href')),
+        );
+        assert.ok(
+          sidebarLinks.length >= 1,
+          `${route.name}: native sidebar must render at least one page navigation link`,
+        );
 
         // Expected data-gutendocs slots present in DOM
         for (const slot of route.slots) {

@@ -77,7 +77,6 @@ function assertCleanPublicTree(rootDir, expectedRevisionContent) {
 
   for (const required of [
     'LICENSE',
-    'src/wp-bridge/LICENSE',
     'README.md',
     'skills/gutendocs/SKILL.md',
     'src/cli/index.js',
@@ -88,6 +87,8 @@ function assertCleanPublicTree(rootDir, expectedRevisionContent) {
     const stat = lstatSync(full);
     assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, `expected non-empty regular file ${required}`);
   }
+  assert.match(readFileSync(path.join(rootDir, 'LICENSE'), 'utf8'), /CC0 1\.0 Universal/);
+  assert.equal(existsSync(path.join(rootDir, 'src', 'wp-bridge', 'LICENSE')), false);
   assert.ok((lstatSync(path.join(rootDir, 'src', 'cli', 'index.js')).mode & 0o111) !== 0);
 
   for (const forbidden of FORBIDDEN_ROOTS) {

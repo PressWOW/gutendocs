@@ -1,6 +1,6 @@
 # Gutendocs
 
-Gutendocs is a source-available static documentation generator built on Markdown, WordPress, and Gutenberg.
+Gutendocs is a static documentation generator built on Markdown, WordPress, and Gutenberg, dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`).
 
 Writers edit pages visually in Gutenberg, the WordPress block editor. Developers and coding agents edit the same Markdown files directly. When you save a page in Gutenberg, Gutendocs updates its Markdown file. Saving does not publish the page to your website. You publish the result as a searchable static site anywhere, without maintaining a WordPress server.
 
@@ -11,7 +11,7 @@ Writers edit pages visually in Gutenberg, the WordPress block editor. Developers
 
 ## Install
 
-Gutendocs is source-available. It is not published as a stable npm package yet. You need Node.js `>=24.18.0`, npm `>=11.16.0` as a compatible pair, and Git. You do not need PHP, a database, or a WordPress installation.
+Gutendocs is not published as a stable npm package yet. You need Node.js `>=24.18.0`, npm `>=11.16.0` as a compatible pair, and Git. You do not need PHP, a database, or a WordPress installation.
 
 On macOS and Linux, in `bash` or `zsh`, run:
 
@@ -91,7 +91,7 @@ To publish, add a deploy target in `gutendocs.json`. Start with a local folder t
 - `src/build/` - Static rendering, navigation, responsive images, and Pagefind integration.
 - `src/deploy/` - Deployment target resolution and adapters.
 - `src/theme/` - Minimal WordPress block theme (zero PHP).
-- `src/wp-bridge/` - Isolated PHP must-use plugin and WordPress hooks (`GPL-2.0-or-later`).
+- `src/wp-bridge/` - Isolated PHP must-use plugin and WordPress hooks.
 - `tests/` - Test suites.
 - `skills/gutendocs/` - Bundled agent skill for authoring docs and running Gutendocs.
 - `public-docs/marketing/` - `gutendocs.com` site, built with Gutendocs.
@@ -99,18 +99,6 @@ To publish, add a deploy target in `gutendocs.json`. Start with a local folder t
 
 ## License
 
-Gutendocs is source-available software, not OSI-approved open source.
+All Gutendocs-owned code, WordPress bridge files, bundled theme and blocks, agent skill, documentation, and assets are dedicated to the public domain under **CC0 1.0 Universal (`CC0-1.0`)**. See [LICENSE](LICENSE).
 
-The licensor is EVERYWOW AG (operating under the PressWOW brand), Albulastrasse 57, 8048 Zurich, Switzerland.
-
-All first-party code outside `src/wp-bridge/` is under the Business Source License 1.1 (BSL 1.1). See [LICENSE](LICENSE).
-
-Free use covers individuals using Gutendocs for personal or non-commercial projects and registered non-profit organizations. It also covers commercial organizations that, together with their affiliates under common control, have less than EUR 1,000,000 in annual revenue and fewer than 10 employees.
-
-Free use excludes offering Gutendocs to third parties as a hosted or managed documentation service competing with EVERYWOW AG’s products or services. All other production use needs a commercial license.
-
-Each release converts to Apache-2.0 three years after its first public release date, or on the fourth anniversary of its first publicly available distribution, whichever comes first.
-
-`src/wp-bridge/` is under the GNU General Public License version 2.0 or later (GPL-2.0-or-later). See [src/wp-bridge/LICENSE](src/wp-bridge/LICENSE).
-
-For a commercial Gutendocs license, contact [EVERYWOW AG](https://www.everywow.ch/en/contact-us/) (PressWOW).
+Third-party npm dependencies, WordPress Core, and WordPress Playground are fetched separately and remain under their own licenses (including `GPL-2.0-or-later` for WordPress and WordPress Playground). CC0 1.0 does not apply to third-party software.

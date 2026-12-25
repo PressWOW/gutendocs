@@ -45,7 +45,7 @@ A Gutendocs project has a `gutendocs.json` file and a `docs/` folder. Pages are 
 
 ![Diagram with three boxes connected by arrows: your project with gutendocs.json and docs on the left, gutendocs build in the middle, and the dist output folder on the right.](architecture.svg)
 
-This site is built with Gutendocs. The marketing site is at [gutendocs.com](https://gutendocs.com), and the source is at [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs). Gutendocs is source-available, not OSI-approved open source. See [Licensing](licensing/index.md) for the license terms.
+This site is built with Gutendocs. The marketing site is at [gutendocs.com](https://gutendocs.com), and the source is at [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs). Gutendocs-owned work is dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`). See [Licensing](licensing/index.md) for scope and third-party notices.
 
 [Changelog](changelog/index.md) lists recent additions and fixes.
 

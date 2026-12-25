@@ -615,16 +615,10 @@ test(
 );
 
 test(
-  'live build registers and builds a one-file mapped block identically across cold-capture and warm baseline staging paths',
-  {
-    skip: /^(1|true|yes)$/i.test(String(process.env.GUTENDOCS_DISABLE_WP_BASELINE ?? '').trim())
-      ? 'GUTENDOCS_DISABLE_WP_BASELINE is enabled'
-      : false,
-    timeout: 240_000,
-  },
+  'live build registers and builds a one-file mapped block identically across first install and warm .gutendocs/wordpress/core reuse',
+  { timeout: 240_000 },
   async () => {
-    const projectDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd35-baseline-proj-'));
-    const baselineCacheDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd35-baseline-cache-'));
+    const projectDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd50-wp-reuse-proj-'));
     try {
       const sharedEditorJs = `wp.blocks.registerBlockType('my-docs/clue', {
   edit: (props) => wp.element.createElement('aside', wp.blockEditor.useBlockProps({ className: 'my-clue' }), wp.element.createElement('strong', null, props.attributes.title || ''), wp.element.createElement(wp.blockEditor.InnerBlocks)),
@@ -634,16 +628,16 @@ test(
       const sharedViewJs = 'document.documentElement.dataset.gdClueViewLoaded = "1";\n';
       const pageMd = [
         '---',
-        'title: Baseline Parity',
+        'title: Warm Reuse Parity',
         '---',
         '',
-        ':::clue[Baseline Parity]',
-        'Verified across cold-capture and warm baseline staging.',
+        ':::clue[Warm Reuse Parity]',
+        'Verified across project-local WordPress first install and warm reuse.',
         ':::',
         '',
       ].join('\n');
 
-      writeProjectConfig(projectDir, 'Baseline Parity Docs');
+      writeProjectConfig(projectDir, 'Warm Reuse Parity Docs');
       const blockDir = path.join(projectDir, 'blocks', 'clue');
       mkdirSync(blockDir, { recursive: true });
       writeFileSync(
@@ -671,18 +665,17 @@ test(
       mkdirSync(path.join(projectDir, 'docs', 'pages'), { recursive: true });
       writeFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), pageMd);
 
-      const observedBaselineModes = [];
+      const observedInstalled = [];
       const startSession = async (opts) => {
-        const session = await startPlaygroundSession({
-          ...opts,
-          baselineCacheDir,
-          disableBaseline: false,
-        });
-        observedBaselineModes.push(session.baselineMode);
+        const session = await startPlaygroundSession(opts);
+        observedInstalled.push(Boolean(session.installed));
         return session;
       };
 
       const config = loadConfig(projectDir);
+      const wpVersionFile = path.join(projectDir, '.gutendocs', 'wordpress', 'core', 'wp-includes', 'version.php');
+      assert.equal(existsSync(wpVersionFile), false);
+
       const summary1 = await runBuild({
         config,
         startSession,
@@ -690,6 +683,8 @@ test(
         stderr: createBufferStream(),
       });
       assert.deepEqual(summary1.warnings, []);
+      assert.equal(existsSync(wpVersionFile), true, 'first build must populate .gutendocs/wordpress/core');
+      const versionInoAfterInstall = statSync(wpVersionFile).ino;
       const coldHtml = readFileSync(path.join(config.paths.output, 'index.html'), 'utf8');
       const coldAst = parse5.parse(coldHtml);
       const coldArticle = parse5.serialize(findElements(coldAst, (n) => n.tagName === 'article')[0]);
@@ -703,17 +698,21 @@ test(
         stderr: createBufferStream(),
       });
       assert.deepEqual(summary2.warnings, []);
+      assert.equal(
+        statSync(wpVersionFile).ino,
+        versionInoAfterInstall,
+        'warm build must reuse existing .gutendocs/wordpress/core without reinstalling',
+      );
       const warmHtml = readFileSync(path.join(config.paths.output, 'index.html'), 'utf8');
       const warmAst = parse5.parse(warmHtml);
       const warmArticle = parse5.serialize(findElements(warmAst, (n) => n.tagName === 'article')[0]);
       assertClueStyleAndViewLoaded(config.paths.output, 'index.html', warmAst);
 
-      assert.deepEqual(observedBaselineModes, ['cold-capture', 'warm']);
+      assert.deepEqual(observedInstalled, [true, false]);
       assert.equal(warmArticle, coldArticle);
       assert.equal(warmHtml, coldHtml);
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
-      rmSync(baselineCacheDir, { recursive: true, force: true });
     }
   },
 );

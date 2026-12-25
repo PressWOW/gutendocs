@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
   ConfigError,
   DEFAULT_PATHS,
+  deriveTitle,
   getContentTypes,
+  getSiteUrlBasePath,
   loadConfig,
+  resolveContainedRegularFile,
+  saveConfigOverrides,
   validateConfig,
 } from '../../src/config/index.js';
 
@@ -315,7 +319,7 @@ test('rejects __proto__ keys in JSON without mutating prototypes or bypassing un
   });
 });
 
-test('rejects case-folded collisions and output overlap in both directions (including deploy-plugins)', () => {
+test('rejects case-folded collisions and output overlap in both directions', () => {
   withTempDir((dir) => {
     // Case-folded collision
     assert.throws(
@@ -357,24 +361,6 @@ test('rejects case-folded collisions and output overlap in both directions (incl
       (err) => err instanceof ConfigError && err.key === 'paths.output',
     );
 
-    // Output overlapping deploy-plugins in both directions
-    assert.throws(
-      () =>
-        validateConfig(
-          { version: 1, title: 'Docs', paths: { output: 'deploy-plugins' } },
-          { projectRoot: dir },
-        ),
-      (err) => err instanceof ConfigError && err.key === 'paths.output',
-    );
-    assert.throws(
-      () =>
-        validateConfig(
-          { version: 1, title: 'Docs', paths: { output: 'deploy-plugins/out' } },
-          { projectRoot: dir },
-        ),
-      (err) => err instanceof ConfigError && err.key === 'paths.output',
-    );
-
     // Symlink inside project aliasing output to docs
     mkdirSync(path.join(dir, 'docs'), { recursive: true });
     symlinkSync(path.join(dir, 'docs'), path.join(dir, 'alias-out'));
@@ -385,6 +371,165 @@ test('rejects case-folded collisions and output overlap in both directions (incl
           { projectRoot: dir },
         ),
       (err) => err instanceof ConfigError && /collision|overlaps/i.test(err.message),
+    );
+  });
+});
+
+test('deriveTitle, on-demand loadConfig without gutendocs.json, and symlink rejection', () => {
+  assert.equal(deriveTitle('/tmp/my-cool_docs'), 'My Cool Docs');
+  assert.equal(deriveTitle('/'), 'Docs');
+
+  withTempDir((dir) => {
+    const projectDir = path.join(dir, 'sample-handbook');
+    mkdirSync(projectDir, { recursive: true });
+    const cfg = loadConfig(projectDir);
+    assert.equal(cfg.configExists, false);
+    assert.equal(cfg.version, 1);
+    assert.equal(cfg.title, 'Sample Handbook');
+    assert.equal(cfg.theme, 'gutendocs');
+    assert.equal(cfg.wordpress, 'latest');
+    assert.equal(existsSync(path.join(projectDir, 'gutendocs.json')), false);
+
+    // Reject symlink gutendocs.json
+    const outside = path.join(dir, 'external.json');
+    writeFileSync(outside, JSON.stringify({ version: 1, title: 'External' }), 'utf8');
+    symlinkSync(outside, path.join(projectDir, 'gutendocs.json'));
+    assert.throws(
+      () => loadConfig(projectDir),
+      (err) => err instanceof ConfigError && /symbolic link/i.test(err.message),
+    );
+  });
+});
+
+test('saveConfigOverrides handles no-op, minimal first create, nested merges, deletions, invalid input, and byte-identical untouched files', () => {
+  withTempDir((dir) => {
+    const projectDir = path.join(dir, 'my-site');
+    mkdirSync(projectDir, { recursive: true });
+    const configPath = path.join(projectDir, 'gutendocs.json');
+
+    // No-op on absent file creates nothing
+    const noop1 = saveConfigOverrides(projectDir, {});
+    assert.equal(noop1.configExists, false);
+    assert.equal(existsSync(configPath), false);
+
+    const noop2 = saveConfigOverrides(projectDir, {
+      title: 'My Site',
+      theme: 'gutendocs',
+      wordpress: 'latest',
+      paths: { docs: 'docs' },
+    });
+    assert.equal(noop2.configExists, false);
+    assert.equal(existsSync(configPath), false);
+
+    // Invalid input does not create file
+    assert.throws(() => saveConfigOverrides(projectDir, null), ConfigError);
+    assert.throws(() => saveConfigOverrides(projectDir, { unknownKey: true }), ConfigError);
+    assert.throws(() => saveConfigOverrides(projectDir, { paths: { docs: '../escape' } }), ConfigError);
+    assert.equal(existsSync(configPath), false);
+
+    // First creation writes only version, title, and non-default overrides
+    const created = saveConfigOverrides(projectDir, {
+      theme: 'twentytwentyfive',
+      wordpress: 'latest',
+      paths: { docs: 'content', output: 'dist' },
+    });
+    assert.equal(created.configExists, true);
+    assert.equal(created.theme, 'twentytwentyfive');
+    assert.equal(created.relativePaths.docs, 'content');
+    assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')), {
+      version: 1,
+      title: 'My Site',
+      theme: 'twentytwentyfive',
+      paths: { docs: 'content' },
+    });
+
+    // Byte-identical untouched file on no-op even with custom formatting
+    const customFormatted = '{\n    "version": 1,\n    "title": "My Site",\n    "theme": "twentytwentyfive",\n    "defaults": { "feed": false }\n}\n';
+    writeFileSync(configPath, customFormatted, 'utf8');
+    const unchanged = saveConfigOverrides(projectDir, { defaults: { feed: false } });
+    assert.equal(unchanged.configExists, true);
+    assert.equal(readFileSync(configPath, 'utf8'), customFormatted);
+
+    // Nested merge preserves untouched keys and undefined deletes optional leaves
+    const updated = saveConfigOverrides(projectDir, {
+      defaults: { seo: { noindex: true } },
+    });
+    assert.equal(updated.defaults.feed, false);
+    assert.equal(updated.defaults.seo.noindex, true);
+    assert.equal(updated.theme, 'twentytwentyfive');
+
+    const removed = saveConfigOverrides(projectDir, {
+      defaults: { seo: { noindex: undefined }, feed: undefined },
+    });
+    assert.deepEqual(removed.defaults, {});
+    const afterRemove = JSON.parse(readFileSync(configPath, 'utf8'));
+    assert.equal(afterRemove.defaults, undefined);
+    assert.equal(afterRemove.theme, 'twentytwentyfive');
+  });
+});
+
+test('getSiteUrlBasePath accepts config, URL, and safe direct slash prefixes while rejecting unsafe prefixes', () => {
+  assert.equal(getSiteUrlBasePath('/'), '/');
+  assert.equal(getSiteUrlBasePath(''), '/');
+  assert.equal(getSiteUrlBasePath('/manual'), '/manual/');
+  assert.equal(getSiteUrlBasePath('/a/b/'), '/a/b/');
+  assert.equal(getSiteUrlBasePath('https://example.org/docs'), '/docs/');
+  assert.equal(getSiteUrlBasePath({ siteUrl: '/sub' }), '/sub/');
+
+  for (const bad of [
+    '/a\\b',
+    '/a/../b',
+    '/a/./b',
+    '/a/%2f/b',
+    '/a/%5c/b',
+    '/a/%2e%2e/b',
+    '/a/%00/b',
+    '/.hidden',
+    '/a/.env',
+    '/a//b',
+    '/a?x=1',
+    '/a#top',
+    '/bad\nline',
+    123,
+  ]) {
+    assert.throws(() => getSiteUrlBasePath(bad), ConfigError, `Expected failure for ${JSON.stringify(bad)}`);
+  }
+});
+
+test('resolveContainedRegularFile validates containment, rejects symlinks/escapes/missing/non-regular/forbidden', () => {
+  withTempDir((dir) => {
+    const root = path.join(dir, 'docs');
+    const outside = path.join(dir, 'outside');
+    mkdirSync(path.join(root, 'assets'), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(path.join(root, 'assets', 'ok.png'), 'png');
+    writeFileSync(path.join(root, 'assets', 'secret.php'), '<?php');
+    writeFileSync(path.join(outside, 'leak.png'), 'leak');
+    symlinkSync(path.join(outside, 'leak.png'), path.join(root, 'assets', 'sym.png'));
+
+    const res = resolveContainedRegularFile(root, ['assets', 'ok.png'], { checkForbidden: true });
+    assert.equal(res.relPosix, 'assets/ok.png');
+    assert.equal(res.absPath, realpathSync(path.join(root, 'assets', 'ok.png')));
+
+    assert.throws(
+      () => resolveContainedRegularFile(root, ['assets', 'missing.png']),
+      (e) => e instanceof ConfigError && e.code === 'missing-asset',
+    );
+    assert.throws(
+      () => resolveContainedRegularFile(root, ['assets', 'sym.png']),
+      (e) => e instanceof ConfigError && e.code === 'unsafe-asset',
+    );
+    assert.throws(
+      () => resolveContainedRegularFile(root, ['..', 'outside', 'leak.png']),
+      (e) => e instanceof ConfigError && e.code === 'unsafe-asset',
+    );
+    assert.throws(
+      () => resolveContainedRegularFile(root, ['assets']),
+      (e) => e instanceof ConfigError && e.code === 'unsafe-asset',
+    );
+    assert.throws(
+      () => resolveContainedRegularFile(root, ['assets', 'secret.php'], { checkForbidden: true }),
+      (e) => e instanceof ConfigError && e.code === 'unsafe-asset',
     );
   });
 });

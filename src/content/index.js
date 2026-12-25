@@ -1,96 +1,41 @@
 import { isUtf8 } from 'node:buffer';
 import { posix } from 'node:path';
-import { equivalent, markup, rewrite } from './blocks.js';
-import {
-  DEFAULT_METADATA_REGISTRY,
-  fail,
-  frontmatter,
-  patchMetadata,
-  validateMetadata,
-} from './metadata.js';
+import { isDeepStrictEqual } from 'node:util';
+import { equivalent, escape, markup, rewrite } from './blocks.js';
+import { DEFAULT_METADATA_REGISTRY, fail, frontmatter, patchMetadata, validateMetadata } from './metadata.js';
 import { parseTree } from './mixed.js';
 import { patchBody, visitAligned } from './patch.js';
-import {
-  buildRegistryTrie,
-  deleteNestedLeaf,
-  getNestedLeaf,
-  hasOwn,
-  isPlainObject,
-  setNestedLeaf,
-} from './registry.js';
+import { buildRegistryTrie, deleteNestedLeaf, getNestedLeaf, hasOwn, isPlainObject, setNestedLeaf } from './registry.js';
 
 export {
-  createMetadataRegistry,
-  DEFAULT_METADATA_REGISTRY,
-  exportBootstrapMetadataSchema,
-  extractMetadataAssets,
-  frontmatter,
-  metadataLocation,
-  normalizeAliasRoute,
-  normalizeSlug,
-  normalizeStem,
-  patchMetadata,
-  selectOverrides,
-  validateMetadata,
-  validateMetadataDiagnostics,
+  createMetadataRegistry, DEFAULT_METADATA_REGISTRY, exportBootstrapMetadataSchema,
+  extractMetadataAssets, frontmatter, metadataLocation, normalizeAliasRoute,
+  normalizeSlug, normalizeStem, patchMetadata, selectOverrides,
+  validateMetadata, validateMetadataDiagnostics,
 } from './metadata.js';
 export { sortDiagnostics } from './registry.js';
 export { documentIdentity, validateTree } from './routes.js';
 export {
-  allocateDeterministicPostIds,
-  compareUtf8Bytes,
-  computeBasePostId,
-  computeCanonicalRoute,
-  computeRenamedStem,
-  POST_ID_MAX,
-  POST_ID_MIN,
-  POST_ID_RANGE,
-  stemToSlug,
-  validateStem,
+  allocateDeterministicPostIds, compareUtf8Bytes, computeBasePostId, computeCanonicalRoute,
+  computeRenamedStem, POST_ID_MAX, POST_ID_MIN, POST_ID_RANGE, stemToSlug, validateStem,
 } from './ids.js';
+export { compareDiagnostics, createDiagnostic, DIAGNOSTIC_CODES } from './diagnostics.js';
 export {
-  compareDiagnostics,
-  createDiagnostic,
-  DIAGNOSTIC_CODES,
-} from './diagnostics.js';
-export {
-  createHeadingIdAllocator,
-  extractHeadingsFromHtml,
-  extractHeadingsFromMarkdown,
-  resolveHeadingIds,
-  slugifyHeading,
+  createHeadingIdAllocator, extractHeadingsFromHtml, extractHeadingsFromMarkdown,
+  resolveHeadingIds, slugifyHeading,
 } from './headings.js';
+export { AliasError, normalizeAlias, validateAliases } from './aliases.js';
+export { DocumentStoreError, scanProjectDocuments, sha256Hex } from './discovery.js';
 export {
-  AliasError,
-  normalizeAlias,
-  validateAliases,
-} from './aliases.js';
-export {
-  DocumentStoreError,
-  scanProjectDocuments,
-  sha256Hex,
-} from './discovery.js';
-export {
-  buildContentGraph,
-  computeRenameImpact,
-  diagnoseRenderedLinks,
-  loadContentGraph,
-  renameImpact,
-  validateContentGraph,
+  buildContentGraph, diagnoseRenderedLinks,
+  loadContentGraph, parseSrcsetCandidates, validateContentGraph,
 } from './graph.js';
 
-/** Map directive slugs to names or {name, defaults?, validate?(attrs)} descriptors. */
 export function createDirectiveRegistry(entries = {}) {
   const registry = new Map();
-  for (const [slug, value] of entries instanceof Map || Array.isArray(entries)
-    ? entries
-    : Object.entries(entries)) {
+  for (const [slug, value] of entries instanceof Map || Array.isArray(entries) ? entries : Object.entries(entries)) {
     const mapping = typeof value === 'string' ? { name: value } : value;
-    if (
-      registry.has(slug) ||
-      !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) ||
-      !/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/.test(mapping?.name)
-    ) {
+    if (registry.has(slug) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || !/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/.test(mapping?.name)) {
       throw new TypeError('Invalid or duplicate directive mapping for ' + slug);
     }
     registry.set(slug, mapping);
@@ -100,10 +45,7 @@ export function createDirectiveRegistry(entries = {}) {
 
 function context(source, path, directives, fencedCode) {
   return {
-    source,
-    path,
-    directives,
-    fencedCode,
+    source, path, directives, fencedCode,
     error(offset, reason) {
       fail(path, source.slice(0, offset).split('\n').length, reason);
     },
@@ -112,8 +54,8 @@ function context(source, path, directives, fencedCode) {
 
 function spans(source, header, tree) {
   const bytes = new Uint32Array(source.length + 1);
-  let offset = 0,
-    size = 0;
+  let offset = 0;
+  let size = 0;
   for (const char of source) {
     offset += char.length;
     size += Buffer.byteLength(char);
@@ -140,27 +82,71 @@ function visit(node, callback) {
   }
 }
 
-/**
- * Parse a UTF-8 Buffer. Syntax errors carry path and line. Spans are half-open bytes.
- * resolveAssetUrl(relativeUrl, ownerPath, resolvedPath) returns a preview URL.
- * Treat the returned snapshot and original buffer as immutable until save.
- */
+function titleCaseSegment(seg, fallback) {
+  const cleaned = String(seg ?? '').replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return fallback;
+  return cleaned.split(' ').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+}
+
+function deriveFilenameTitle(filePath) {
+  if (!filePath || filePath === '<document>') return 'Untitled';
+  const norm = String(filePath).replace(/\\/g, '/').replace(/\.md$/i, '');
+  const base = posix.basename(norm);
+  if (base === 'index') {
+    const dir = posix.basename(posix.dirname(norm));
+    if (!dir || dir === '.' || dir === '/' || dir === 'pages') return 'Home';
+    return titleCaseSegment(dir, 'Home');
+  }
+  return titleCaseSegment(base, 'Untitled');
+}
+
+function extractHeadingPlainText(node) {
+  if (node.kind === 'markdown' && node.ast) {
+    const walk = (nodes) =>
+      (nodes ?? []).map((n) => {
+        if (n.type === 'text' || n.type === 'inlineCode') return n.value ?? '';
+        if (n.type === 'break') return ' ';
+        if (n.type === 'image' || n.type === 'imageReference') return n.alt ?? '';
+        if (n.type === 'html') return '';
+        return walk(n.children);
+      }).join('');
+    return walk(node.ast.children).replace(/\s+/g, ' ').trim();
+  }
+  return (node.parts ?? [])
+    .join('')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#(?:39|x27);/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function patchH1HeadingSource(source, node, newTitle, eol) {
+  const cleanTitle = String(newTitle).replace(/\r?\n/g, ' ').trim();
+  const raw = source.slice(node.start, node.end);
+  if (node.kind === 'markdown') {
+    const setext = /^([ \t]*)([\s\S]*?\r?\n)([ \t]*=+[ \t]*)$/.exec(raw);
+    if (setext) return `${setext[1]}${cleanTitle}${eol}${setext[3]}`;
+    const atx = /^([ \t]{0,3}#[ \t]+)(.*?)([ \t]+#+[ \t]*)?$/.exec(raw);
+    if (atx) return `${atx[1]}${cleanTitle}${atx[3] ?? ''}`;
+    return `# ${cleanTitle}`;
+  }
+  return raw.replace(/(<h1\b[^>]*>)([\s\S]*?)(<\/h1>)/i, (_, open, _inner, close) => `${open}${escape(cleanTitle)}${close}`);
+}
+
 export function parseDocument(buffer, options = {}) {
-  const {
-    path = '<document>',
-    resolveAssetUrl,
-    registry = DEFAULT_METADATA_REGISTRY,
-    collectDiagnostics = false,
-  } = options;
+  const { path = '<document>', resolveAssetUrl, registry = DEFAULT_METADATA_REGISTRY, collectDiagnostics = false } = options;
   if (!Buffer.isBuffer(buffer) || !isUtf8(buffer)) fail(path, 1, 'Expected a UTF-8 Buffer');
   const source = buffer.toString();
   const header = frontmatter(source, path, { registry, collectDiagnostics });
   const ctx = context(source, path, createDirectiveRegistry(options.directives), options.fencedCode);
   const urls = new Map();
-  if (resolveAssetUrl)
+  if (resolveAssetUrl) {
     ctx.preview = (url, attr) => {
-      if (!url || /^(?:[a-z][\w+.-]*:|[/?#])/i.test(url) || (attr === 'href' && !/\.md(?:[?#]|$)/i.test(url)))
-        return;
+      if (!url || /^(?:[a-z][\w+.-]*:|[/?#])/i.test(url) || (attr === 'href' && !/\.md(?:[?#]|$)/i.test(url))) return;
       const resolved = posix.join(posix.dirname(path), url.split(/[?#]/)[0]);
       const preview = resolveAssetUrl(url, path, resolved);
       if (preview && preview !== url) {
@@ -169,23 +155,41 @@ export function parseDocument(buffer, options = {}) {
       }
       return preview;
     };
-  const tree = header.fatal
-    ? { name: null, start: header.end, end: source.length, children: [] }
-    : parseTree(ctx, header.end);
-  const postContent = tree.children.map((child) => markup(child)).join('\n\n');
+  }
+  const tree = header.fatal ? { name: null, start: header.end, end: source.length, children: [] } : parseTree(ctx, header.end);
+
+  let titleOrigin = 'filename';
+  let titleRange = null;
+  let effectiveTitle;
+  if (typeof header.authored?.title === 'string' && header.authored.title.trim().length > 0) {
+    titleOrigin = 'frontmatter';
+    effectiveTitle = header.authored.title;
+  } else if (
+    !header.fatal &&
+    tree.children.length > 0 &&
+    tree.children[0].name === 'core/heading' &&
+    tree.children[0].attrs?.level === 1
+  ) {
+    const h1Text = extractHeadingPlainText(tree.children[0]);
+    if (h1Text) {
+      titleOrigin = 'h1';
+      titleRange = { start: tree.children[0].start, end: tree.children[0].end };
+      effectiveTitle = h1Text;
+    } else {
+      effectiveTitle = deriveFilenameTitle(path);
+    }
+  } else {
+    effectiveTitle = deriveFilenameTitle(path);
+  }
+
+  const metadata = { ...header.metadata, ...(effectiveTitle !== undefined ? { title: effectiveTitle } : {}) };
+  const editableChildren = titleOrigin === 'h1' ? tree.children.slice(1) : tree.children;
+  const postContent = editableChildren.map((child) => markup(child)).join('\n\n');
+
   return {
-    ...ctx,
-    buffer,
-    header,
-    metadata: header.metadata,
-    authored: header.authored,
-    lines: header.lines,
-    locations: header.locations,
-    tree,
-    urls,
-    postContent,
-    diagnostics: header.diagnostics,
-    spans: spans(source, header, tree),
+    ...ctx, buffer, header, metadata, authored: header.authored, titleOrigin, titleRange,
+    lines: header.lines, locations: header.locations, tree, urls, postContent,
+    diagnostics: header.diagnostics, spans: spans(source, header, tree),
     eol: source.includes('\r\n') ? '\r\n' : '\n',
   };
 }
@@ -198,9 +202,7 @@ function urlsIn(html) {
   return urls;
 }
 
-// Distinct relative paths may share one session URL. Preserve their spelling
-// by matching the original preview block and URL position within each fragment.
-function restoreUrls(doc, tree, submitted, editor, restore) {
+function restoreUrls(doc, previewTree, sourceTree, submitted, editor, restore) {
   const ambiguous = [...doc.urls.values()].includes(null);
   function restoreNode(node, preview, original) {
     node.parts = node.parts.map((part, i) => {
@@ -216,74 +218,41 @@ function restoreUrls(doc, tree, submitted, editor, restore) {
       });
     });
   }
-  if (ambiguous) visitAligned(doc.tree, tree, submitted, restoreNode);
+  if (ambiguous) visitAligned(previewTree, sourceTree, submitted, restoreNode);
   else visit(submitted, restoreNode);
 }
 
-/**
- * Partial nested leaf merge onto current authored metadata:
- * - Omitted leaf: unchanged
- * - Own property with `undefined`: removes leaf (or entire container's registered leaves)
- * - `null`: only valid for nullable fields (`parent`); preserved so validateMetadata enforces it
- * - `false`: explicit override
- * - Arrays: replace wholesale (`[]` is explicit)
- * - Never materializes omitted v1 defaults (`order: 0`, `status: 'publish'`)
- */
 function mergeAuthoredPatch(document, patch, registry) {
   const currentAuthored = document.authored ?? document.header?.authored ?? {};
   const nextAuthored = structuredClone(currentAuthored);
-  if (patch === undefined) {
-    return nextAuthored;
-  }
-  if (!isPlainObject(patch)) {
-    return patch;
-  }
+  if (patch === undefined) return nextAuthored;
+  if (!isPlainObject(patch)) return patch;
 
   const trie = buildRegistryTrie(registry);
-
   function applyNode(trieNode, patchObj, prefix) {
     for (const [seg, child] of trieNode.children) {
       if (!hasOwn(patchObj, seg)) continue;
       const fullPath = prefix ? `${prefix}.${seg}` : seg;
       const incoming = patchObj[seg];
-
       if (child.kind === 'container') {
         if (incoming === undefined) {
-          for (const field of registry.values()) {
-            if (field.path.startsWith(`${fullPath}.`)) {
-              deleteNestedLeaf(nextAuthored, field.path);
-            }
-          }
+          for (const field of registry.values()) if (field.path.startsWith(`${fullPath}.`)) deleteNestedLeaf(nextAuthored, field.path);
         } else if (!isPlainObject(incoming)) {
-          // Pass invalid container value through so validateMetadata reports it
           setNestedLeaf(nextAuthored, fullPath, incoming);
         } else {
           applyNode(child, incoming, fullPath);
         }
         continue;
       }
-
-      // Registered leaf
-      const field = child.field;
       if (incoming === undefined) {
         deleteNestedLeaf(nextAuthored, fullPath);
         continue;
       }
-
       const wasAuthored = getNestedLeaf(currentAuthored, fullPath).found;
-      if (
-        (fullPath === 'order' || fullPath === 'status') &&
-        !wasAuthored &&
-        incoming === field.defaultValue
-      ) {
-        // Keep omitted v1 default unmaterialized
-        continue;
-      }
-
+      if ((fullPath === 'order' || fullPath === 'status') && !wasAuthored && incoming === child.field.defaultValue) continue;
       setNestedLeaf(nextAuthored, fullPath, Array.isArray(incoming) ? [...incoming] : incoming);
     }
   }
-
   applyNode(trie, patch, '');
   return nextAuthored;
 }
@@ -292,42 +261,44 @@ function stableAuthoredSnapshot(authored, registry) {
   const out = {};
   for (const field of registry.values()) {
     const entry = getNestedLeaf(authored, field.path);
-    if (!entry.found || entry.value === undefined) continue;
-    setNestedLeaf(out, field.path, Array.isArray(entry.value) ? [...entry.value] : entry.value);
+    if (entry.found && entry.value !== undefined) {
+      setNestedLeaf(out, field.path, Array.isArray(entry.value) ? [...entry.value] : entry.value);
+    }
   }
   return out;
 }
 
-/**
- * Return the original Buffer for a no-op. Metadata is a partial nested leaf update.
- * restoreAssetUrl(editorUrl, ownerPath) can resolve new uploads or ambiguous URLs.
- * No disk operations take place, including on verification failure.
- */
 export function serializeDocument(document, options = {}) {
-  const { path, source, header } = document;
+  const { path, source, header, eol } = document;
   const { postContent = document.postContent, restoreAssetUrl } = options;
   const registry = header.registry ?? DEFAULT_METADATA_REGISTRY;
 
-  const mergedAuthored = mergeAuthoredPatch(document, options.metadata, registry);
-  const metadata = validateMetadata(
-    mergedAuthored,
-    path,
-    document.locations ?? document.lines,
-    registry,
-  );
+  let h1TitleNext = null;
+  let incomingMeta = options.metadata;
+  if (isPlainObject(incomingMeta) && hasOwn(incomingMeta, 'title')) {
+    if (document.titleOrigin === 'h1') {
+      if (incomingMeta.title !== undefined) {
+        if (typeof incomingMeta.title !== 'string' || !incomingMeta.title.trim()) {
+          fail(path, 1, 'Provide a nonblank string title', { key: 'title' });
+        }
+        if (incomingMeta.title !== document.metadata.title) h1TitleNext = incomingMeta.title;
+      }
+      const { title: _ignored, ...rest } = incomingMeta;
+      incomingMeta = rest;
+    } else if (document.titleOrigin === 'filename' && incomingMeta.title === document.metadata.title) {
+      const { title: _ignored, ...rest } = incomingMeta;
+      incomingMeta = rest;
+    }
+  }
 
-  // Sync all validated/normalized registered values onto nextAuthored while keeping sparse authored shape
+  const mergedAuthored = mergeAuthoredPatch(document, incomingMeta, registry);
+  const metadata = validateMetadata(mergedAuthored, path, document.locations ?? document.lines, registry);
   const nextAuthored = structuredClone(mergedAuthored);
   for (const field of registry.values()) {
-    const authoredEntry = getNestedLeaf(nextAuthored, field.path);
-    if (!authoredEntry.found || authoredEntry.value === undefined) continue;
-    const validatedEntry = getNestedLeaf(metadata, field.path);
-    if (validatedEntry.found && validatedEntry.value !== undefined) {
-      setNestedLeaf(
-        nextAuthored,
-        field.path,
-        Array.isArray(validatedEntry.value) ? [...validatedEntry.value] : validatedEntry.value,
-      );
+    const a = getNestedLeaf(nextAuthored, field.path);
+    const v = getNestedLeaf(metadata, field.path);
+    if (a.found && a.value !== undefined && v.found && v.value !== undefined) {
+      setNestedLeaf(nextAuthored, field.path, Array.isArray(v.value) ? [...v.value] : v.value);
     }
   }
 
@@ -339,29 +310,83 @@ export function serializeDocument(document, options = {}) {
       editor.error(node.start, 'Detach synced patterns and database references before saving');
     }
   });
-  const same = equivalent(document.tree.children, submitted.children);
+
+  const isH1Origin = document.titleOrigin === 'h1';
+  const bodyBaseTree = isH1Origin ? { ...document.tree, children: document.tree.children.slice(1) } : document.tree;
+  const sameBody = equivalent(bodyBaseTree.children, submitted.children);
   const front = patchMetadata(document, nextAuthored);
-  if (same && front === source.slice(0, header.end)) return document.buffer;
-  let body = source.slice(header.end);
-  if (!same) {
-    const tree = document.preview
-      ? parseTree(context(source, path, document.directives, document.fencedCode), header.end)
-      : document.tree;
-    if (document.preview || restoreAssetUrl) restoreUrls(document, tree, submitted, editor, restoreAssetUrl);
-    body = patchBody({ ...document, tree, directives }, submitted);
+  if (sameBody && h1TitleNext === null && front === source.slice(0, header.end)) return document.buffer;
+
+  let body;
+  if (isH1Origin) {
+    const h1Node = document.tree.children[0];
+    const beforeH1 = source.slice(header.end, h1Node.start);
+    const h1Text =
+      h1TitleNext !== null
+        ? patchH1HeadingSource(source, h1Node, h1TitleNext, eol)
+        : source.slice(h1Node.start, h1Node.end);
+    let afterH1;
+    if (sameBody) {
+      afterH1 = source.slice(h1Node.end);
+    } else if (submitted.children.length === 0) {
+      afterH1 = source.endsWith('\n') ? eol : '';
+    } else {
+      const fullTree = document.preview
+        ? parseTree(context(source, path, document.directives, document.fencedCode), header.end)
+        : document.tree;
+      const bodySourceTree = { ...fullTree, children: fullTree.children.slice(1) };
+      if (document.preview || restoreAssetUrl) {
+        restoreUrls(document, bodyBaseTree, bodySourceTree, submitted, editor, restoreAssetUrl);
+      }
+      if (bodyBaseTree.children.length === 0) {
+        const emptyBaseDoc = {
+          ...document,
+          header: { ...header, end: source.length },
+          tree: { ...bodySourceTree, children: [] },
+          directives,
+        };
+        const rendered = patchBody(emptyBaseDoc, submitted).replace(/^(?:\r?\n)+/, '');
+        const trailingEol = source.endsWith('\n') && !rendered.endsWith('\n') ? eol : '';
+        afterH1 = eol + eol + rendered + trailingEol;
+      } else {
+        afterH1 = patchBody(
+          { ...document, header: { ...header, end: h1Node.end }, tree: bodySourceTree, directives },
+          submitted,
+        );
+      }
+    }
+    body = beforeH1 + h1Text + afterH1;
+  } else {
+    body = source.slice(header.end);
+    if (!sameBody) {
+      const tree = document.preview ? parseTree(context(source, path, document.directives, document.fencedCode), header.end) : document.tree;
+      if (document.preview || restoreAssetUrl) restoreUrls(document, document.tree, tree, submitted, editor, restoreAssetUrl);
+      body = patchBody({ ...document, tree, directives }, submitted);
+    }
   }
-  const result = Buffer.from(front + body);
+
+  const combined = header.hasFrontmatter === false && front && body.startsWith('\uFEFF')
+    ? '\uFEFF' + front + body.slice(1)
+    : front + body;
+  const result = Buffer.from(combined);
   const checked = parseDocument(result, { path, directives, fencedCode: document.fencedCode, registry });
-  const expected =
-    same && document.preview
-      ? parseTree(context(source, path, directives, document.fencedCode), header.end)
-      : submitted;
+  const expectedTitle = h1TitleNext ?? (hasOwn(nextAuthored, 'title') ? metadata.title : document.metadata.title);
+  const expectedMeta = { ...metadata, title: expectedTitle };
+  const expectedChildren =
+    sameBody && document.preview
+      ? (() => {
+          const reparsed = parseTree(context(source, path, directives, document.fencedCode), header.end);
+          return isH1Origin ? reparsed.children.slice(1) : reparsed.children;
+        })()
+      : submitted.children;
+  const checkedEditable = checked.titleOrigin === 'h1' ? checked.tree.children.slice(1) : checked.tree.children;
   const expectedAuthored = stableAuthoredSnapshot(nextAuthored, registry);
   const checkedAuthored = stableAuthoredSnapshot(checked.authored, registry);
+
   if (
-    JSON.stringify(checked.metadata) !== JSON.stringify(metadata) ||
-    JSON.stringify(checkedAuthored) !== JSON.stringify(expectedAuthored) ||
-    !equivalent(checked.tree.children, expected.children)
+    !isDeepStrictEqual(checked.metadata, expectedMeta) ||
+    !isDeepStrictEqual(checkedAuthored, expectedAuthored) ||
+    !equivalent(checkedEditable, expectedChildren)
   ) {
     fail(
       path,

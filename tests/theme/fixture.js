@@ -6,7 +6,7 @@ import {
   applyPagefindMarkers,
   applySlotsAndPagefind,
   renderSearchSlotHtml,
-} from '../../src/build/slots.js';
+} from '../../src/build/html-utils.js';
 
 export { applyPagefindMarkers };
 
@@ -16,9 +16,7 @@ export const THEME_DIR = path.join(REPO_ROOT, 'src/theme');
 
 export const GUTENDOCS_SLOTS = Object.freeze([
   'search',
-  'sidebar',
   'toc',
-  'prev-next',
 ]);
 
 /**
@@ -103,6 +101,27 @@ function expandBlocks(markup, context) {
             ? 'is-layout-constrained wp-block-group-is-layout-constrained'
             : 'is-layout-flow wp-block-group-is-layout-flow';
       return `<${tag}${beforeClass}class="${classValue} ${layoutClass}"${afterClass}>`;
+    },
+  );
+
+  // Expand native WordPress core/navigation + core/page-list block.
+  output = output.replace(
+    /<!--\s*wp:navigation\s+(\{[\s\S]*?\})\s*-->[\s\S]*?<!--\s*\/wp:navigation\s*-->/g,
+    (_match, rawAttrs) => {
+      const attrs = JSON.parse(rawAttrs);
+      const classList = ['wp-block-navigation', attrs.className].filter(Boolean).join(' ');
+      return `<nav class="${escapeHtml(classList)}" aria-label="Navigation"><ul class="wp-block-page-list"><li class="wp-block-pages-list__item current-menu-item"><a href="/" aria-current="page">Home</a></li></ul></nav>`;
+    },
+  );
+
+  // Expand native core/post-navigation-link.
+  output = output.replace(
+    /<!--\s*wp:post-navigation-link\s+(\{[\s\S]*?\})\s*\/-->/g,
+    (_match, rawAttrs) => {
+      const attrs = JSON.parse(rawAttrs);
+      const type = attrs.type === 'previous' ? 'previous' : 'next';
+      const label = escapeHtml(attrs.label ?? (type === 'previous' ? 'Previous' : 'Next'));
+      return `<div class="post-navigation-link-${type} wp-block-post-navigation-link"><a href="/" rel="${type === 'previous' ? 'prev' : 'next'}">${label}</a></div>`;
     },
   );
 

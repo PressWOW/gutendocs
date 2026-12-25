@@ -14,10 +14,20 @@ import path from 'node:path';
 
 export const IPC_PROTOCOL_VERSION = 1;
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
-const ALLOWED_OPERATIONS = new Set(['ping', 'check', 'reconcile', 'impact', 'save', 'delete', 'result', 'media']);
-const MUTATION_CACHE_OPS = new Set(['ping', 'impact', 'save', 'delete', 'media']);
-const MAX_JSON_BYTES = 4 * 1024 * 1024; // 4 MiB for text/doc requests
-const MAX_MEDIA_BYTES = 20 * 1024 * 1024; // 20 MiB for base64 media staging
+const ALLOWED_OPERATIONS = new Set([
+  'ping',
+  'check',
+  'reconcile',
+  'save',
+  'delete',
+  'result',
+  'media',
+  'recover',
+  'save-theme',
+]);
+const MUTATION_CACHE_OPS = new Set(['ping', 'save', 'delete', 'media', 'recover', 'save-theme']);
+const MAX_JSON_BYTES = 4 * 1024 * 1024;
+const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_OUTCOME_CACHE = 2000;
 const MAX_READ_OUTCOME_CACHE = 16;
 
@@ -31,17 +41,12 @@ function writeAtomicJson(targetPath, payload) {
     try {
       unlinkSync(tmpPath);
     } catch {
-      // ignore temp cleanup errors
+      // ignore
     }
     throw err;
   }
 }
 
-/**
- * Private mounted file IPC server (inbox/outbox atomic temp-write + rename).
- * Watches the inbox directory with both fs.watch and a fast periodic rescan fallback,
- * validates envelopes, caches outcomes by requestId for retry/reconciliation, and publishes atomic replies.
- */
 export class FileIpcServer {
   constructor({ ipcDir, sessionId, handler, pollIntervalMs = 20 }) {
     this.ipcDir = ipcDir;
@@ -51,10 +56,10 @@ export class FileIpcServer {
     this.handler = handler;
     this.pollIntervalMs = pollIntervalMs;
 
-    this.outcomes = new Map(); // requestId -> reply object (mutations & lightweight ops)
-    this.readOutcomes = new Map(); // requestId -> bounded tiny cache for reconcile/document reads
-    this.inFlight = new Set(); // active request filenames
-    this.inFlightByRequestId = new Map(); // requestId -> Promise
+    this.outcomes = new Map();
+    this.readOutcomes = new Map();
+    this.inFlight = new Set();
+    this.inFlightByRequestId = new Map();
     this.activePromises = new Set();
     this.watcher = null;
     this.timer = null;
@@ -67,24 +72,17 @@ export class FileIpcServer {
 
     try {
       this.watcher = watch(this.inboxDir, () => {
-        if (!this.closed) {
-          this.scanInbox();
-        }
+        if (!this.closed) this.scanInbox();
       });
-      this.watcher.on('error', () => {
-        // Periodic rescan fallback keeps IPC working even if fs.watch errors
-      });
+      this.watcher.on('error', () => {});
     } catch {
-      // Fall back to periodic rescan alone
+      // Fall back to periodic rescan
     }
 
     this.timer = setInterval(() => {
-      if (!this.closed) {
-        this.scanInbox();
-      }
+      if (!this.closed) this.scanInbox();
     }, this.pollIntervalMs);
     this.timer.unref?.();
-
     this.scanInbox();
   }
 
@@ -108,23 +106,15 @@ export class FileIpcServer {
   }
 
   scanInbox() {
-    if (!existsSync(this.inboxDir)) {
-      return;
-    }
+    if (!existsSync(this.inboxDir)) return;
     let files;
     try {
       files = readdirSync(this.inboxDir);
     } catch {
       return;
     }
-
     for (const filename of files) {
-      if (!filename.endsWith('.json') || filename.startsWith('.')) {
-        continue;
-      }
-      if (this.inFlight.has(filename)) {
-        continue;
-      }
+      if (!filename.endsWith('.json') || filename.startsWith('.') || this.inFlight.has(filename)) continue;
       this.inFlight.add(filename);
       const promise = this._processRequestFile(filename).finally(() => {
         this.inFlight.delete(filename);
@@ -137,18 +127,13 @@ export class FileIpcServer {
   async _processRequestFile(filename) {
     const reqPath = path.join(this.inboxDir, filename);
     const fallbackRequestId = filename.slice(0, -'.json'.length);
-
     let stat;
     try {
       stat = statSync(reqPath);
     } catch {
       return;
     }
-
-    if (!stat.isFile()) {
-      return;
-    }
-
+    if (!stat.isFile()) return;
     if (stat.size > MAX_MEDIA_BYTES) {
       this._safeUnlink(reqPath);
       this._publishReply(fallbackRequestId, {
@@ -167,7 +152,6 @@ export class FileIpcServer {
     } catch {
       return;
     }
-
     this._safeUnlink(reqPath);
 
     let envelope;
@@ -201,7 +185,6 @@ export class FileIpcServer {
       return;
     }
 
-    // Handle outcome reconciliation (`result` operation)
     if (envelope.operation === 'result') {
       const targetId = envelope.payload?.targetRequestId;
       if (typeof targetId !== 'string' || !REQUEST_ID_RE.test(targetId)) {
@@ -214,45 +197,37 @@ export class FileIpcServer {
         });
         return;
       }
-      // If the target request is still finishing on Node, wait for its completion before reading outcomes
       const pending = this.inFlightByRequestId.get(targetId);
-      if (pending) {
-        await pending.catch(() => undefined);
-      }
+      if (pending) await pending.catch(() => undefined);
       const cached = this.outcomes.get(targetId) ?? this.readOutcomes.get(targetId);
-      if (cached) {
-        this._publishReply(replyId, {
-          ...cached,
-          requestId: replyId,
-          reconciledRequestId: targetId,
-        });
-      } else {
-        this._publishReply(replyId, {
-          version: IPC_PROTOCOL_VERSION,
-          requestId: replyId,
-          status: 'unknown',
-          currentHash: null,
-          reconciledRequestId: targetId,
-          message: `No completed outcome found for request "${targetId}".`,
-        });
-      }
+      this._publishReply(
+        replyId,
+        cached
+          ? { ...cached, requestId: replyId, reconciledRequestId: targetId }
+          : {
+              version: IPC_PROTOCOL_VERSION,
+              requestId: replyId,
+              status: 'unknown',
+              currentHash: null,
+              reconciledRequestId: targetId,
+              message: `No completed outcome found for request "${targetId}".`,
+            },
+      );
       return;
     }
 
-    // Replay cached outcome for duplicate requestId (idempotent retry)
     const existingOutcome = this.outcomes.get(replyId) ?? this.readOutcomes.get(replyId);
     if (existingOutcome) {
       this._publishReply(replyId, existingOutcome);
       return;
     }
 
-    // If an identical requestId is already in flight, wait for it and replay its outcome
     const existingInFlight = this.inFlightByRequestId.get(replyId);
     if (existingInFlight) {
       await existingInFlight.catch(() => undefined);
-      const completedOutcome = this.outcomes.get(replyId) ?? this.readOutcomes.get(replyId);
-      if (completedOutcome) {
-        this._publishReply(replyId, completedOutcome);
+      const completed = this.outcomes.get(replyId) ?? this.readOutcomes.get(replyId);
+      if (completed) {
+        this._publishReply(replyId, completed);
         return;
       }
     }
@@ -275,7 +250,6 @@ export class FileIpcServer {
           message: err?.message ?? 'Internal IPC handler error.',
         };
       }
-
       reply = {
         version: IPC_PROTOCOL_VERSION,
         requestId: replyId,
@@ -283,23 +257,13 @@ export class FileIpcServer {
         currentHash: result?.currentHash ?? null,
         ...result,
       };
-
-      // Cache mutation outcomes in the 2,000-entry FIFO so retries & result reconciliation stay exact;
-      // route all read operations (check/reconcile) to the tiny bounded cache so polling never evicts mutations.
-      if (MUTATION_CACHE_OPS.has(envelope.operation)) {
-        this.outcomes.set(replyId, reply);
-        while (this.outcomes.size > MAX_OUTCOME_CACHE) {
-          const oldestKey = this.outcomes.keys().next().value;
-          if (oldestKey === undefined) break;
-          this.outcomes.delete(oldestKey);
-        }
-      } else {
-        this.readOutcomes.set(replyId, reply);
-        while (this.readOutcomes.size > MAX_READ_OUTCOME_CACHE) {
-          const oldestKey = this.readOutcomes.keys().next().value;
-          if (oldestKey === undefined) break;
-          this.readOutcomes.delete(oldestKey);
-        }
+      const cache = MUTATION_CACHE_OPS.has(envelope.operation) ? this.outcomes : this.readOutcomes;
+      const limit = MUTATION_CACHE_OPS.has(envelope.operation) ? MAX_OUTCOME_CACHE : MAX_READ_OUTCOME_CACHE;
+      cache.set(replyId, reply);
+      while (cache.size > limit) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        cache.delete(oldest);
       }
     } finally {
       this.inFlightByRequestId.delete(replyId);
@@ -313,10 +277,7 @@ export class FileIpcServer {
       return { ok: false, message: 'IPC envelope must be a JSON object.' };
     }
     if (envelope.version !== IPC_PROTOCOL_VERSION) {
-      return {
-        ok: false,
-        message: `Unsupported IPC protocol version "${envelope.version}" (expected ${IPC_PROTOCOL_VERSION}).`,
-      };
+      return { ok: false, message: `Unsupported IPC protocol version "${envelope.version}".` };
     }
     if (envelope.session !== this.sessionId) {
       return { ok: false, message: 'IPC session mismatch.' };
@@ -334,12 +295,9 @@ export class FileIpcServer {
   }
 
   _publishReply(requestId, reply) {
-    if (!REQUEST_ID_RE.test(requestId)) {
-      return;
-    }
+    if (!REQUEST_ID_RE.test(requestId)) return;
     try {
-      const outPath = path.join(this.outboxDir, `${requestId}.json`);
-      writeAtomicJson(outPath, reply);
+      writeAtomicJson(path.join(this.outboxDir, `${requestId}.json`), reply);
     } catch {
       // Outbox may already be cleaned up on shutdown
     }

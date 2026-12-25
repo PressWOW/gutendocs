@@ -27,7 +27,7 @@ On Windows, install Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair
 
 ## Install, upgrade, and source fallback
 
-Gutendocs is source-available. It is not published as a stable npm package yet.
+Gutendocs is not published as a stable npm package yet. All Gutendocs-owned work is dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`).
 
 The website command downloads and runs a first-party install script. The script installs the current GitHub `main` snapshot. It does not install a stable npm release.
 

@@ -1,51 +1,25 @@
 ---
-# docs-goal: State free use, commercial terms, and conversion to Apache-2.0
+# docs-goal: Explain the CC0 1.0 Universal dedication and third-party license boundaries
 # docs-audience: Evaluators and organisations
 # docs-proficiency: beginner
-title: Licensing and commercial terms
+title: Licensing
 order: 70
 parent: help/index
 seo:
-  description: Who can use Gutendocs for free, who needs a commercial license, and when each release converts to Apache-2.0.
+  description: Gutendocs is dedicated to the public domain under CC0 1.0 Universal (CC0-1.0), with third-party software under its own licenses.
 feed: false
 ---
 
-Gutendocs is source-available, not OSI-approved open source. The license files in the repository are the binding texts:
+All Gutendocs-owned code, WordPress bridge files, bundled theme and blocks, agent skill, documentation, and assets are dedicated to the public domain under **CC0 1.0 Universal (`CC0-1.0`)**. The binding legal text is in the repository root:
 
-- [LICENSE](https://github.com/PressWOW/gutendocs/blob/main/LICENSE) (Business Source License 1.1)
-- [src/wp-bridge/LICENSE](https://github.com/PressWOW/gutendocs/blob/main/src/wp-bridge/LICENSE) (GPL-2.0-or-later)
+- [LICENSE](https://github.com/PressWOW/gutendocs/blob/main/LICENSE) (CC0 1.0 Universal)
 
-The licensor is EVERYWOW AG (operating under the PressWOW brand), Albulastrasse 57, 8048 Zurich, Switzerland. The marketing site is at [gutendocs.com](https://gutendocs.com), and the source is at [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs).
+You can copy, modify, distribute, and use Gutendocs for personal, non-profit, or commercial work without fees, thresholds, or permission.
 
-## The split
+## Scope and third-party software
 
-| Part | License | Where it lives |
-| --- | --- | --- |
-| CLI, Markdown converter, build pipeline, block and deployment systems, bundled theme, and agent skill | Business Source License 1.1 (BSL 1.1) | Repository root `LICENSE` |
-| PHP layer that talks to WordPress | GPL-2.0-or-later | `src/wp-bridge/LICENSE` |
+CC0 1.0 applies only to Gutendocs-owned work authored by EVERYWOW AG (PressWOW) and its contributors.
 
-The PHP layer is separate because it builds on WordPress, which is GPL-licensed. Everything you write with Gutendocs (your Markdown, images, custom blocks, and themes) is yours; the licenses above cover the Gutendocs software itself, not your documentation.
-
-## Free use
-
-Under the BSL 1.1 additional use grant, you may use Gutendocs in production at no charge if you are:
-
-- an individual using Gutendocs for personal or non-commercial projects,
-- a registered non-profit organization, or
-- a commercial organization that, together with its affiliates under common control, has less than EUR 1,000,000 in annual revenue and fewer than 10 employees.
-
-In all cases, free use doesn’t include offering Gutendocs to third parties as a hosted or managed documentation service competing with EVERYWOW AG products or services. Building and hosting your own documentation is the intended use.
-
-## Commercial licenses and support
-
-All other production use needs a commercial license. Paid plans can include support, prioritized bug fixes, and direct developer access. If you’re unsure which side of a threshold you fall on, ask before rolling Gutendocs out across a large organization.
-
-For a commercial Gutendocs license, contact [EVERYWOW AG](https://www.everywow.ch/en/contact-us/) (PressWOW).
-
-## Conversion to Apache-2.0
-
-Each Gutendocs release converts to Apache-2.0 three years after the version’s first public release date, or on the fourth anniversary of its first publicly available distribution, whichever comes first. A release you already use under BSL 1.1 keeps its original terms for you until that date and converts automatically when it arrives.
-
-:::note[Why source-available]
-The terms let small teams use Gutendocs without paying, let the project fund its own development through the organizations that get the most value from it, and still guarantee that every release becomes Apache-2.0 on a fixed date. The source stays readable the whole time.
-:::
+- **Third-party packages**: npm dependencies installed with Gutendocs remain under their own licenses and notices.
+- **WordPress and WordPress Playground**: Gutendocs never bundles WordPress Core. WordPress and `@wp-playground/cli` are fetched and run separately in an isolated subprocess under their respective licenses, including `GPL-2.0-or-later`.
+- **Your documentation**: Everything you write with Gutendocs (your Markdown, images, custom blocks, and themes) stays yours under whatever license you choose.

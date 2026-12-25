@@ -42,7 +42,6 @@
   const PROVENANCE_LABELS = {
     builtin: __('Built-in default', 'gutendocs'),
     defaults: __('Site defaults', 'gutendocs'),
-    contentTypes: __('Content type default', 'gutendocs'),
     entry: __('Overridden', 'gutendocs'),
   };
 

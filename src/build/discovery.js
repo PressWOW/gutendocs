@@ -271,7 +271,6 @@ export function planDiscovery(config, documents) {
           ct.folder === 'pages' ? '/' : `/${ct.folder}/`,
         );
         const folderDescription =
-          config.contentTypes?.[ct.folder]?.seo?.description ||
           config.defaults?.seo?.description ||
           folderTitle;
         const folderHref = joinSiteUrl(siteUrl, folderFeedPath);

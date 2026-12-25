@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -12,16 +13,13 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
 import { formatCliError, runCli } from '../../src/cli/index.js';
+import { sanitizeCliText } from '../../src/cli/progress.js';
 import { readPackageVersion, resolveCliVersion } from '../../src/cli/version.js';
-import { redactSecrets, startEditGateway } from '../../src/playground/gateway.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI_ENTRY = path.join(REPO_ROOT, 'src', 'cli', 'index.js');
@@ -394,7 +392,7 @@ test('resolveCliVersion resolves checkout, worktree, detached HEAD, missing git,
   }
 });
 
-test('gutendocs init scaffolds minimal gutendocs.json, starter docs, skill, and .gitignore without clobbering existing files', async () => {
+test('gutendocs init scaffolds starter docs, skill, and .gitignore without creating gutendocs.json or clobbering existing files', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-init-test-'));
   try {
     const projectDir = path.join(dir, 'my-docs');
@@ -405,24 +403,31 @@ test('gutendocs init scaffolds minimal gutendocs.json, starter docs, skill, and 
     assert.equal(code1, 0);
     assert.equal(err1.toString(), '');
 
-    // gutendocs.json contains ONLY version and title
-    const rawCfg = JSON.parse(readFileSync(path.join(projectDir, 'gutendocs.json'), 'utf8'));
-    assert.deepEqual(Object.keys(rawCfg).sort(), ['title', 'version']);
-    assert.equal(rawCfg.version, 1);
-    assert.equal(rawCfg.title, 'My Docs');
+    // Workflow 2: gutendocs.json is on-demand only — init must NOT create it
+    assert.equal(existsSync(path.join(projectDir, 'gutendocs.json')), false, 'init must not create gutendocs.json');
 
     // Starter docs with Markdown + callout, posts dir, skill, .gitignore
     const indexMd = readFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), 'utf8');
     assert.match(indexMd, /^---\ntitle: "My Docs"\n---/);
     assert.match(indexMd, /:::note\[/);
     assert.equal(statSync(path.join(projectDir, 'docs', 'posts')).isDirectory(), true);
-    assert.equal(existsSync(path.join(projectDir, '.agents', 'skills', 'gutendocs', 'SKILL.md')), true);
+    const skillPath = path.join(projectDir, '.agents', 'skills', 'gutendocs', 'SKILL.md');
+    const statePath = path.join(projectDir, '.gutendocs', 'skill-state.json');
+    assert.equal(existsSync(skillPath), true);
+    assert.equal(existsSync(statePath), true);
 
     const gitignore = readFileSync(path.join(projectDir, '.gitignore'), 'utf8');
     assert.match(gitignore, /^dist\/$/m);
     assert.match(gitignore, /^\.gutendocs\/$/m);
 
-    // Modify existing files and re-run init -> existing files must be preserved!
+    // Workflow 11: re-run init auto-refreshes an unchanged prior bundled skill
+    const bundledBytes = readFileSync(path.join(REPO_ROOT, 'skills', 'gutendocs', 'SKILL.md'));
+    const priorBytes = Buffer.from('# Prior bundled skill\n', 'utf8');
+    const priorSha = createHash('sha256').update(priorBytes).digest('hex');
+    writeFileSync(skillPath, priorBytes);
+    writeFileSync(statePath, JSON.stringify({ version: 1, sha256: priorSha }));
+
+    // Modify existing docs and .gitignore -> existing files must be preserved!
     writeFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), '---\ntitle: Custom\n---\n\nKeep me.\n');
     writeFileSync(path.join(projectDir, '.gitignore'), 'node_modules/\ndist/\n');
 
@@ -430,6 +435,9 @@ test('gutendocs init scaffolds minimal gutendocs.json, starter docs, skill, and 
     const err2 = createBufferStream();
     const code2 = await runCli(['init'], { cwd: projectDir, stdout: out2, stderr: err2 });
     assert.equal(code2, 0);
+    assert.equal(existsSync(path.join(projectDir, 'gutendocs.json')), false);
+    assert.deepEqual(readFileSync(skillPath), bundledBytes, 'unchanged prior bundled skill must auto-refresh');
+    assert.match(out2.toString(), /\.agents\/skills\/gutendocs\/SKILL\.md \(updated\)/);
     assert.match(
       readFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), 'utf8'),
       /Keep me\./,
@@ -438,6 +446,14 @@ test('gutendocs init scaffolds minimal gutendocs.json, starter docs, skill, and 
     assert.match(mergedGitignore, /^node_modules\/$/m);
     assert.match(mergedGitignore, /^dist\/$/m);
     assert.match(mergedGitignore, /^\.gutendocs\/$/m);
+
+    // Workflow 11: custom-edited skill is preserved verbatim on re-run
+    const customSkill = Buffer.from('# Team custom skill\n', 'utf8');
+    writeFileSync(skillPath, customSkill);
+    const out3 = createBufferStream();
+    assert.equal(await runCli(['init'], { cwd: projectDir, stdout: out3, stderr: createBufferStream() }), 0);
+    assert.deepEqual(readFileSync(skillPath), customSkill);
+    assert.match(out3.toString(), /Preserved:.*\.agents\/skills\/gutendocs\/SKILL\.md/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -451,7 +467,7 @@ test('gutendocs init preflights file/dir collisions before writing any files', a
         name: 'file blocking docs/',
         args: ['init'],
         setup: (p) => writeFileSync(path.join(p, 'docs'), 'blocking file', 'utf8'),
-        checkConfigAbsent: true,
+        checkIndexAbsent: true,
         checkGitignoreAbsent: true,
       },
       {
@@ -461,7 +477,7 @@ test('gutendocs init preflights file/dir collisions before writing any files', a
           mkdirSync(path.join(p, 'docs'), { recursive: true });
           writeFileSync(path.join(p, 'docs', 'pages'), 'blocking file', 'utf8');
         },
-        checkConfigAbsent: true,
+        checkIndexAbsent: true,
         checkGitignoreAbsent: true,
       },
       {
@@ -471,42 +487,35 @@ test('gutendocs init preflights file/dir collisions before writing any files', a
           mkdirSync(path.join(p, '.agents', 'skills'), { recursive: true });
           writeFileSync(path.join(p, '.agents', 'skills', 'gutendocs'), 'blocking file', 'utf8');
         },
-        checkConfigAbsent: true,
+        checkIndexAbsent: true,
         checkGitignoreAbsent: true,
       },
       {
         name: 'file blocking target root',
         args: ['init', 'blocking-file'],
         setup: (p) => writeFileSync(path.join(p, 'blocking-file'), 'blocking root', 'utf8'),
-        checkConfigAbsent: true,
-        checkGitignoreAbsent: true,
-      },
-      {
-        name: 'directory blocking gutendocs.json',
-        args: ['init'],
-        setup: (p) => mkdirSync(path.join(p, 'gutendocs.json'), { recursive: true }),
-        checkConfigAbsent: false,
+        checkIndexAbsent: true,
         checkGitignoreAbsent: true,
       },
       {
         name: 'directory blocking .gitignore',
         args: ['init'],
         setup: (p) => mkdirSync(path.join(p, '.gitignore'), { recursive: true }),
-        checkConfigAbsent: true,
+        checkIndexAbsent: true,
         checkGitignoreAbsent: false,
       },
       {
         name: 'directory blocking docs/pages/index.md',
         args: ['init'],
         setup: (p) => mkdirSync(path.join(p, 'docs', 'pages', 'index.md'), { recursive: true }),
-        checkConfigAbsent: true,
+        checkIndexAbsent: false,
         checkGitignoreAbsent: true,
       },
       {
         name: 'directory blocking .agents/skills/gutendocs/SKILL.md',
         args: ['init'],
         setup: (p) => mkdirSync(path.join(p, '.agents', 'skills', 'gutendocs', 'SKILL.md'), { recursive: true }),
-        checkConfigAbsent: true,
+        checkIndexAbsent: true,
         checkGitignoreAbsent: true,
       },
     ];
@@ -520,8 +529,9 @@ test('gutendocs init preflights file/dir collisions before writing any files', a
       const code = await runCli(tc.args, { cwd: dir, stdout: createBufferStream(), stderr: err });
       assert.equal(code, 1, `expected exit 1 for ${tc.name}`);
       assert.match(err.toString(), /Error \[init\]/, `expected init error for ${tc.name}`);
-      if (tc.checkConfigAbsent) {
-        assert.equal(existsSync(path.join(dir, 'gutendocs.json')), false, `must not write gutendocs.json on ${tc.name}`);
+      assert.equal(existsSync(path.join(dir, 'gutendocs.json')), false, `must not write gutendocs.json on ${tc.name}`);
+      if (tc.checkIndexAbsent) {
+        assert.equal(existsSync(path.join(dir, 'docs', 'pages', 'index.md')), false, `must not write index.md on ${tc.name}`);
       }
       if (tc.checkGitignoreAbsent) {
         assert.equal(existsSync(path.join(dir, '.gitignore')), false, `must not write .gitignore on ${tc.name}`);
@@ -542,7 +552,6 @@ test('gutendocs init rejects symlinked file targets, dangling symlinks, and syml
 
     // 1. Live symlinked file targets
     const fileCases = [
-      { rel: 'gutendocs.json', parents: [] },
       { rel: path.join('docs', 'pages', 'index.md'), parents: ['docs', path.join('docs', 'pages')] },
       {
         rel: path.join('.agents', 'skills', 'gutendocs', 'SKILL.md'),
@@ -564,15 +573,14 @@ test('gutendocs init rejects symlinked file targets, dangling symlinks, and syml
       assert.match(err.toString(), /Error \[init\]/);
       assert.match(err.toString(), /symbolic link/i);
       assert.equal(readFileSync(outsideFile, 'utf8'), 'DO NOT TOUCH\n');
-      if (fc.rel !== 'gutendocs.json') {
-        assert.equal(existsSync(path.join(proj, 'gutendocs.json')), false);
+      if (fc.rel !== '.gitignore') {
+        assert.equal(existsSync(path.join(proj, '.gitignore')), false);
       }
     }
 
     // 2. Dangling symlinks at file targets, scaffold dirs, and target directory
     const danglingTarget = path.join(root, 'never-created-target');
     const danglingCases = [
-      { args: ['init'], setup: (p) => symlinkSync(danglingTarget, path.join(p, 'gutendocs.json')) },
       { args: ['init'], setup: (p) => symlinkSync(danglingTarget, path.join(p, '.gitignore')) },
       { args: ['init'], setup: (p) => symlinkSync(danglingTarget, path.join(p, 'docs')) },
       {
@@ -620,7 +628,7 @@ test('gutendocs init rejects symlinked file targets, dangling symlinks, and syml
       assert.match(err.toString(), /Error \[init\]/);
       assert.match(err.toString(), /symbolic link/i);
       assert.equal(existsSync(danglingTarget), false, 'dangling symlink target must never be created');
-      assert.equal(existsSync(path.join(proj, 'gutendocs.json')), false);
+      assert.equal(existsSync(path.join(proj, 'docs', 'pages', 'index.md')), false);
     }
 
     // 3. Symlinked ancestor and leaf directories (docs, docs/pages, docs/posts, .agents, .agents/skills, .agents/skills/gutendocs, targetDir, relative intermediate)
@@ -676,10 +684,10 @@ test('gutendocs init rejects symlinked file targets, dangling symlinks, and syml
       assert.equal(code, 1, `expected failure for symlinked dir case ${idx}`);
       assert.match(err.toString(), /Error \[init\]/);
       assert.match(err.toString(), /symbolic link/i);
-      assert.equal(existsSync(path.join(outsideDir, 'gutendocs.json')), false);
+      assert.equal(existsSync(path.join(outsideDir, '.gitignore')), false);
       assert.equal(existsSync(path.join(outsideDir, 'pages')), false);
       assert.equal(existsSync(path.join(outsideDir, 'gutendocs')), false);
-      assert.equal(existsSync(path.join(proj, 'gutendocs.json')), false);
+      assert.equal(existsSync(path.join(proj, '.gitignore')), false);
     }
 
     // Parent-relative traversal through a sibling symlink
@@ -706,7 +714,7 @@ test('gutendocs init rejects symlinked file targets, dangling symlinks, and syml
       const cwdCode = await runCli(args, { cwd: symlinkedCwd, stdout: createBufferStream(), stderr: cwdErr });
       assert.equal(cwdCode, 1);
       assert.match(cwdErr.toString(), /symbolic link/i);
-      assert.equal(existsSync(path.join(outsideDir, 'gutendocs.json')), false);
+      assert.equal(existsSync(path.join(outsideDir, '.gitignore')), false);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -861,20 +869,17 @@ test('edit, build, and deploy all consume the exact same resolved optional paths
           editPaths = config.paths;
           return {
             mode: 'edit',
+            playgroundOrigin: 'http://127.0.0.1:4321',
+            networkOrigin: 'http://dev-1:4321',
+            playgroundPort: 4321,
             wordpressVersion: '6.9.1',
             importedCount: 1,
-            loginSecret: 'secret',
+            keyToPostId: {},
+            warnings: [],
+            exitPromise: new Promise(() => {}),
             stop: async () => {},
           };
         },
-        startGateway: async () => ({
-          issueLaunchLinks: () => ({
-            localUrl: 'http://127.0.0.1:4321/_gutendocs/launch#tok_local',
-            networkUrl: 'http://dev-1:4321/_gutendocs/launch#tok_net',
-            browserUrl: 'http://127.0.0.1:4321/_gutendocs/launch#tok_browser',
-          }),
-          stop: async () => {},
-        }),
       },
     });
     assert.equal(editCode, 0, editErr.toString());
@@ -914,152 +919,83 @@ test('edit, build, and deploy all consume the exact same resolved optional paths
   }
 });
 
-test('explicit busy --port fails clearly with actionable error', async () => {
-  const blocker = net.createServer();
-  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
-  const busyPort = blocker.address().port;
-
-  try {
-    const fakeSession = {
-      mode: 'edit',
-      loginSecret: 'a'.repeat(64),
-      playgroundPort: 9999,
-      playgroundOrigin: 'http://127.0.0.1:9999',
-      homePostId: 100001,
-    };
-
-    await assert.rejects(
-      () => startEditGateway({ session: fakeSession, host: '127.0.0.1', port: busyPort }),
-      (err) => err.stage === 'gateway' && /already in use/i.test(err.message) && /--port/i.test(err.hint),
-    );
-  } finally {
-    await new Promise((resolve) => blocker.close(resolve));
-  }
-});
-
-test('redactSecrets and formatCliError never leak launch tokens or cookies', () => {
+test('sanitizeCliText and formatCliError never leak launch tokens or cookies', () => {
   const leaked =
     'Failed opening http://127.0.0.1:4321/_gutendocs/launch#abcdefghijklmnopqrstuvwxyz123456 with gutendocs_gateway_session=supersecretcookie';
-  const redacted = redactSecrets(leaked);
+  const redacted = sanitizeCliText(leaked);
   assert.doesNotMatch(redacted, /abcdefghijklmnopqrstuvwxyz123456/);
   assert.doesNotMatch(redacted, /supersecretcookie/);
   assert.match(redacted, /#\[REDACTED\]/);
   assert.match(redacted, /gutendocs_gateway_session=\[REDACTED\]/);
 
   const err = new Error(leaked);
-  err.stage = 'gateway';
+  err.stage = 'playground';
   err.hint = 'Use a fresh link';
   const formatted = formatCliError(err);
   assert.doesNotMatch(formatted, /abcdefghijklmnopqrstuvwxyz123456/);
   assert.doesNotMatch(formatted, /supersecretcookie/);
-  assert.match(formatted, /Error \[gateway\]/);
+  assert.match(formatted, /Error \[playground\]/);
   assert.match(formatted, /Fix: Use a fresh link/);
 });
 
-test('gateway isolates loginSecret from proxied requests, enforces Host port, blocks PHP parse_str query variants, and strips content-encoding', async () => {
-  const seenHeaders = [];
-  const upstream = http.createServer((req, res) => {
-    seenHeaders.push({ url: req.url, headers: { ...req.headers } });
-    if (req.url === '/?gutendocs_internal_login=1' && req.method === 'POST') {
-      assert.equal(req.headers['x-gutendocs-login-secret'], 'login-secret-only');
-      res.writeHead(200, {
-        'Content-Type': 'application/json',
-        'Set-Cookie': 'wordpress_logged_in_test=1; Path=/',
-      });
-      res.end(JSON.stringify({ ok: true, editUrl: '/wp-admin/post.php?post=100001&action=edit' }));
-      return;
-    }
-    const gz = gzipSync(Buffer.from('Hello compressed upstream'));
-    res.writeHead(200, {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'Content-Encoding': 'gzip',
-      'Content-Length': String(gz.length),
-    });
-    res.end(gz);
-  });
-
-  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
-  const upstreamPort = upstream.address().port;
-
-  const gateway = await startEditGateway({
-    session: {
-      mode: 'edit',
-      loginSecret: 'login-secret-only',
-      proxySecret: 'proxy-secret-only',
-      playgroundPort: upstreamPort,
-      playgroundOrigin: `http://127.0.0.1:${upstreamPort}`,
-      homePostId: 100001,
-    },
-    host: '127.0.0.1',
-    port: 0,
-  });
-
+test('gutendocs deploy supports direct folder path without gutendocs.json and sole-target inference', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-cli-deploy-direct-'));
+  const projectDir = path.join(dir, 'project');
+  const directDest = path.join(dir, 'published-out');
+  const soleDest = path.join(dir, 'prod-out');
   try {
-    const origin = gateway.localOrigin;
+    const outDir = path.join(projectDir, 'dist');
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(path.join(outDir, 'index.html'), '<h1>Direct Deploy</h1>\n', 'utf8');
 
-    // 1. Omitted Host port on non-80 gateway port must be rejected with 403
-    const omittedPortStatus = await new Promise((resolve, reject) => {
-      const req = http.request(
+    const { createBuildManifest } = await import('../../src/deploy/index.js');
+    await createBuildManifest({
+      projectRoot: projectDir,
+      outputDir: outDir,
+      wordpressVersion: '6.9.1',
+      preview: false,
+    });
+
+    // 1. Direct folder path works with zero gutendocs.json
+    const outDirect = createBufferStream();
+    const errDirect = createBufferStream();
+    const codeDirect = await runCli(['deploy', '../published-out', '--skip-build'], {
+      cwd: projectDir,
+      stdout: outDirect,
+      stderr: errDirect,
+    });
+    assert.equal(codeDirect, 0, errDirect.toString());
+    assert.match(outDirect.toString(), /Deployed target "[^"]*published-out" \(folder\): 1 files/);
+    assert.equal(readFileSync(path.join(directDest, 'index.html'), 'utf8'), '<h1>Direct Deploy</h1>\n');
+
+    // 2. Sole configured target is inferred automatically when target is omitted
+    writeFileSync(
+      path.join(projectDir, 'gutendocs.json'),
+      JSON.stringify(
         {
-          host: '127.0.0.1',
-          port: gateway.port,
-          path: '/_gutendocs/launch',
-          method: 'GET',
-          headers: { Host: '127.0.0.1' },
+          version: 1,
+          title: 'Sole Target',
+          deploy: {
+            production: { plugin: 'folder', options: { path: '../prod-out' } },
+          },
         },
-        (res) => {
-          res.resume();
-          resolve(res.statusCode);
-        },
-      );
-      req.on('error', reject);
-      req.end();
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const outSole = createBufferStream();
+    const errSole = createBufferStream();
+    const codeSole = await runCli(['deploy', '--skip-build'], {
+      cwd: projectDir,
+      stdout: outSole,
+      stderr: errSole,
     });
-    assert.equal(omittedPortStatus, 403);
-
-    // 2. Complete valid login handshake
-    const { token } = gateway.issueLaunchUrl(origin);
-    const loginRes = await fetch(`${origin}/_gutendocs/session`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: origin },
-      body: JSON.stringify({ token }),
-    });
-    assert.equal(loginRes.status, 200);
-    const gwCookie = (loginRes.headers.getSetCookie?.() ?? [])
-      .map((c) => c.split(';')[0])
-      .join('; ');
-
-    // 3. PHP parse_str mangled query keys must be blocked with 403
-    for (const bypassPath of [
-      '/?gutendocs.internal_login=1',
-      '/?gutendocs%20internal_login=1',
-      '/?gutendocs[internal_login]=1',
-      '/?gutendocs.health=1',
-    ]) {
-      const bypassRes = await fetch(`${origin}${bypassPath}`, {
-        headers: { Cookie: gwCookie },
-      });
-      assert.equal(bypassRes.status, 403, `Expected 403 for ${bypassPath}`);
-    }
-
-    // 4. Normal proxied request MUST NOT carry loginSecret and MUST strip content-encoding
-    const proxiedRes = await fetch(`${origin}/normal-page`, {
-      headers: {
-        Cookie: gwCookie,
-        'X-Gutendocs-Login-Secret': 'forged',
-      },
-    });
-    assert.equal(proxiedRes.status, 200);
-    assert.equal(proxiedRes.headers.get('content-encoding'), null);
-    assert.equal(await proxiedRes.text(), 'Hello compressed upstream');
-
-    const normalCall = seenHeaders.find((h) => h.url === '/normal-page');
-    assert.ok(normalCall);
-    assert.equal(normalCall.headers['x-gutendocs-login-secret'], undefined);
-    assert.equal(normalCall.headers['x-gutendocs-proxy-secret'], 'proxy-secret-only');
+    assert.equal(codeSole, 0, errSole.toString());
+    assert.match(outSole.toString(), /Deployed target "production" \(folder\): 1 files/);
+    assert.equal(readFileSync(path.join(soleDest, 'index.html'), 'utf8'), '<h1>Direct Deploy</h1>\n');
   } finally {
-    await gateway.stop();
-    await new Promise((resolve) => upstream.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1168,6 +1104,30 @@ test('gutendocs deploy without --skip-build invokes the default build callback b
     });
     assert.equal(codeSkip, 0, errSkip.toString());
     assert.equal(readFileSync(path.join(destDir, 'index.html'), 'utf8'), '<h1>Prebuilt</h1>\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('gutendocs deploy rejects retired --delete flag before build or transfer with migration guidance', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-cli-deploy-delete-'));
+  try {
+    const projectDir = path.join(dir, 'project');
+    const destDir = path.join(dir, 'published-out');
+    mkdirSync(path.join(projectDir, 'docs', 'pages'), { recursive: true });
+    writeFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHi.\n', 'utf8');
+
+    const out = createBufferStream();
+    const err = createBufferStream();
+    const code = await runCli(['deploy', '../published-out', '--delete'], {
+      cwd: projectDir,
+      stdout: out,
+      stderr: err,
+    });
+    assert.equal(code, 1);
+    assert.match(err.toString(), /--delete.*retired/i);
+    assert.match(err.toString(), /--no-delete/);
+    assert.equal(existsSync(destDir), false, 'rejected --delete must not create or touch destination');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

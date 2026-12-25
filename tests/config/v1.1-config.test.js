@@ -18,7 +18,6 @@ import {
   stripSiteUrlPrefix,
   validateConfig,
 } from '../../src/config/index.js';
-import { resolveDeployTarget } from '../../src/deploy/index.js';
 
 function withTempDir(fn) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-v11-cfg-'));
@@ -183,14 +182,6 @@ test('getReservedOutputPaths reserves all discovery outputs even when disabled a
       '    "seo": {',
       '      "image": "assets/default.png"',
       '    }',
-      '  },',
-      '  "contentTypes": {',
-      '    "posts": {',
-      '      "seo": { "image": "assets/posts.jpg" }',
-      '    },',
-      '    "guides": {',
-      '      "seo": { "image": "assets/guides.webp" }',
-      '    }',
       '  }',
       '}',
       '',
@@ -215,11 +206,7 @@ test('getReservedOutputPaths reserves all discovery outputs even when disabled a
     const assets = extractConfigAssets(cfg);
     assert.deepEqual(
       assets.map(({ field, rawPath, line }) => ({ field, rawPath, line })),
-      [
-        { field: 'defaults.seo.image', rawPath: 'assets/default.png', line: 11 },
-        { field: 'contentTypes.guides.seo.image', rawPath: 'assets/guides.webp', line: 19 },
-        { field: 'contentTypes.posts.seo.image', rawPath: 'assets/posts.jpg', line: 16 },
-      ],
+      [{ field: 'defaults.seo.image', rawPath: 'assets/default.png', line: 11 }],
     );
     for (const asset of assets) {
       assert.ok(asset.column > 1);
@@ -329,7 +316,7 @@ test('resolveMetadataAsset accepts regular images inside docs and distinguishes 
   });
 });
 
-test('config hierarchy validates defaults, contentTypes, sitemap, robots, and deploy.redirects with strict rejections', async () => {
+test('config hierarchy validates defaults, sitemap, robots, and deploy.redirects while rejecting retired contentTypes with migration guidance', async () => {
   await withTempDir(async (dir) => {
     const valid = validateConfig(
       {
@@ -347,11 +334,6 @@ test('config hierarchy validates defaults, contentTypes, sitemap, robots, and de
             image: 'assets/social.jpg',
           },
           feed: false,
-        },
-        contentTypes: {
-          pages: { seo: { description: 'Pages desc' } },
-          posts: { feed: true },
-          guides: { feed: true, seo: { noindex: true, image: 'assets/guides.jpg' } },
         },
         sitemap: true,
         robots: { rules: ['User-agent: *', 'Disallow: /private/'] },
@@ -371,30 +353,19 @@ test('config hierarchy validates defaults, contentTypes, sitemap, robots, and de
     assert.equal(valid.deploy['html-target'].redirects, 'html');
     assert.equal(valid.deploy['auto-target'].redirects, 'auto');
 
-    const resolvedHtaccess = await resolveDeployTarget({
-      projectRoot: dir,
-      config: valid,
-      paths: valid.paths,
-      target: 'htaccess-target',
-    });
-    assert.equal(resolvedHtaccess.redirects, 'htaccess');
-
-    await assert.rejects(
-      () =>
-        resolveDeployTarget({
-          projectRoot: dir,
-          config: {
-            version: 1,
-            title: 'Bad',
-            deploy: { live: { plugin: 'folder', redirects: 'nginx', options: { path: '../out' } } },
-          },
-          target: 'live',
-        }),
-      (err) => err.code === 'INVALID_TARGET',
-    );
-
     assert.equal(validateConfig({ version: 1, title: 'Docs', sitemap: false }, { projectRoot: dir }).sitemap, false);
     assert.equal(validateConfig({ version: 1, title: 'Docs', robots: false }, { projectRoot: dir }).robots, false);
+
+    // Retired contentTypes emits clear migration guidance while postTypes remains valid
+    assert.throws(
+      () => validateConfig({ version: 1, title: 'D', contentTypes: { pages: { feed: true } } }, { projectRoot: dir }),
+      (err) =>
+        err instanceof ConfigError &&
+        err.key === 'contentTypes' &&
+        /retired/i.test(err.message) &&
+        /defaults/i.test(err.hint) &&
+        /postTypes/i.test(err.hint),
+    );
 
     // Reject unknown keys, explicit nulls, out-of-scope entry fields, invalid robots, invalid seo text
     const badConfigs = [
@@ -417,15 +388,14 @@ test('config hierarchy validates defaults, contentTypes, sitemap, robots, and de
       [{ version: 1, title: 'D', defaults: { seo: { image: null } } }, 'config-invalid'],
       [{ version: 1, title: 'D', defaults: { feed: null } }, 'config-invalid'],
       [{ version: 1, title: 'D', contentTypes: null }, 'config-invalid'],
-      [{ version: 1, title: 'D', contentTypes: { pages: null } }, 'config-invalid'],
       [{ version: 1, title: 'D', sitemap: null }, 'config-invalid'],
       [{ version: 1, title: 'D', robots: null }, 'config-invalid'],
       [{ version: 1, title: 'D', robots: { rules: null } }, 'config-invalid'],
       [{ version: 1, title: 'D', deploy: { live: { plugin: 'folder', redirects: null, options: { path: '../x' } } } }, 'config-invalid'],
-      // Entry-only fields out of scope in defaults & contentTypes
-      ...['featuredImage', 'aliases', 'title', 'order', 'status', 'parent'].flatMap((field) => [
-        [{ version: 1, title: 'D', defaults: { [field]: 'x' } }, 'config-invalid'],
-        [{ version: 1, title: 'D', contentTypes: { pages: { [field]: 'x' } } }, 'config-invalid'],
+      // Entry-only fields out of scope in defaults
+      ...['featuredImage', 'aliases', 'title', 'order', 'status', 'parent'].map((field) => [
+        { version: 1, title: 'D', defaults: { [field]: 'x' } },
+        'config-invalid',
       ]),
       // Invalid robots rules
       [{ version: 1, title: 'D', robots: { rules: [] } }, 'config-invalid'],
@@ -477,7 +447,7 @@ test('config hierarchy validates defaults, contentTypes, sitemap, robots, and de
   });
 });
 
-test('resolveEntryMetadata inherits leaf-by-leaf, lets false override true, keeps authored sparse, and follows 4-tier socialImage order', async () => {
+test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> entry), lets false override true, keeps authored sparse, and follows 3-tier socialImage order', async () => {
   await withTempDir((dir) => {
     const cfg = validateConfig(
       {
@@ -493,22 +463,13 @@ test('resolveEntryMetadata inherits leaf-by-leaf, lets false override true, keep
             noindex: true,
             image: 'assets/global.png',
           },
-          feed: false,
-        },
-        contentTypes: {
-          guides: {
-            seo: {
-              description: 'Guides Desc',
-              image: 'assets/guides.png',
-            },
-            feed: true,
-          },
+          feed: true,
         },
       },
       { projectRoot: dir },
     );
 
-    // Built-in fallbacks when no defaults or contentTypes exist
+    // Built-in fallbacks when no defaults exist
     const bareCfg = validateConfig(
       {
         version: 1,
@@ -546,8 +507,8 @@ test('resolveEntryMetadata inherits leaf-by-leaf, lets false override true, keep
     assert.deepEqual(guideMerged.authored, { title: 'Install', seo: { noindex: false }, feed: false });
     assert.equal(guideMerged.effective.seo.title, 'Global Title');
     assert.equal(guideMerged.provenance['seo.title'], 'defaults');
-    assert.equal(guideMerged.effective.seo.description, 'Guides Desc');
-    assert.equal(guideMerged.provenance['seo.description'], 'contentTypes');
+    assert.equal(guideMerged.effective.seo.description, 'Global Desc');
+    assert.equal(guideMerged.provenance['seo.description'], 'defaults');
     assert.equal(guideMerged.effective.seo.noindex, false);
     assert.equal(guideMerged.provenance['seo.noindex'], 'entry');
     assert.equal(guideMerged.inherited.seo.noindex, true);
@@ -555,7 +516,7 @@ test('resolveEntryMetadata inherits leaf-by-leaf, lets false override true, keep
     assert.equal(guideMerged.provenance.feed, 'entry');
     assert.equal(guideMerged.inherited.feed, true);
 
-    // 4-tier socialImage fallback chain
+    // 3-tier socialImage fallback chain (entry seo.image -> entry featuredImage -> defaults.seo.image)
     const tier1 = resolveEntryMetadata(
       cfg,
       'guides',
@@ -582,29 +543,21 @@ test('resolveEntryMetadata inherits leaf-by-leaf, lets false override true, keep
       docsRelativePath: 'guides/assets/feat.png',
     });
 
-    const tier3 = resolveEntryMetadata(cfg, 'guides', { title: 'T3' }, { entryPath: 'guides/t3.md' });
+    const tier3 = resolveEntryMetadata(cfg, 'pages', { title: 'T3' }, { entryPath: 'pages/t3.md' });
     assert.deepEqual(tier3.socialImage, {
-      field: 'seo.image',
-      source: 'contentTypes',
-      rawPath: 'assets/guides.png',
-      docsRelativePath: 'assets/guides.png',
-    });
-
-    const tier4 = resolveEntryMetadata(cfg, 'pages', { title: 'T4' }, { entryPath: 'pages/t4.md' });
-    assert.deepEqual(tier4.socialImage, {
       field: 'seo.image',
       source: 'defaults',
       rawPath: 'assets/global.png',
       docsRelativePath: 'assets/global.png',
     });
 
-    // contentTypes.posts.feed = false overrides built-in true for posts
+    // defaults.feed = false overrides built-in true for posts
     const postOptOutCfg = validateConfig(
-      { version: 1, title: 'D', contentTypes: { posts: { feed: false } } },
+      { version: 1, title: 'D', defaults: { feed: false } },
       { projectRoot: dir },
     );
     const postOptOut = resolveEntryMetadata(postOptOutCfg, 'posts', { title: 'Post' }, { entryPath: 'posts/a.md' });
     assert.equal(postOptOut.effective.feed, false);
-    assert.equal(postOptOut.provenance.feed, 'contentTypes');
+    assert.equal(postOptOut.provenance.feed, 'defaults');
   });
 });

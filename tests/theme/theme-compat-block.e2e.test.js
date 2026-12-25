@@ -3,15 +3,17 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import path from 'node:path';
 import test from 'node:test';
 import * as parse5 from 'parse5';
+import { discoverBlocks } from '../../src/blocks/index.js';
 import { BuildError, resolveSearchResultUrl, runBuild } from '../../src/build/index.js';
 import { findElements, getAttr, getTextContent, hasAttr } from '../../src/build/html-utils.js';
 import { loadConfig } from '../../src/config/index.js';
-import { startEditGateway, startPlaygroundSession } from '../../src/playground/index.js';
+import * as content from '../../src/content/index.js';
+import { scanProjectDocuments, startPlaygroundSession } from '../../src/playground/index.js';
 import {
   assertHtmlAssetLink,
   assertPopulatedGutendocsSlots,
   assertWordPressVersionConsistency,
-  authenticateEditSession,
+  collectCookieJar,
   createBufferStream,
   createReusableBuildSession,
   formatCookieHeader,
@@ -34,6 +36,49 @@ function assertEditorStylesheetLink(editorHtml, filenameRe) {
     return filenameRe.test(getAttr(node, 'href') || '');
   });
   assert.ok(found.length >= 1, `Expected editor <link rel="stylesheet"> matching ${filenameRe}`);
+}
+
+async function startDirectEditSession(config) {
+  const blockRegistry = discoverBlocks({ blocks: config.paths.blocks });
+  const { documents } = scanProjectDocuments(config, content, {
+    includeDrafts: true,
+    parseOptions: { directives: blockRegistry.directives, fencedCode: blockRegistry.fencedCode },
+    collectErrors: false,
+  });
+  return startPlaygroundSession({
+    config,
+    documents,
+    blockRegistry,
+    mode: 'edit',
+    host: '127.0.0.1',
+    port: 0,
+  });
+}
+
+async function openDirectEditSession(session, postId) {
+  const origin = session.playgroundOrigin;
+  const editorRes = await fetch(`${origin}/wp-admin/post.php?post=${postId}&action=edit`, {
+    redirect: 'manual',
+  });
+  assert.equal(editorRes.status, 200, `Expected block editor for post ${postId} to return HTTP 200`);
+  const cookieJar = collectCookieJar(new Map(), editorRes);
+  const editorHtml = await editorRes.text();
+  const nonceMatch =
+    editorHtml.match(/wpApiSettings\s*=\s*\{[^}]*"nonce"\s*:\s*"([a-f0-9]+)"/i) ||
+    editorHtml.match(/createNonceMiddleware\(\s*"([a-f0-9]+)"\s*\)/i);
+  assert.ok(nonceMatch, 'Expected WP REST nonce in block editor HTML');
+  const restNonce = nonceMatch[1];
+  return {
+    origin,
+    cookieJar,
+    restNonce,
+    editorHtml,
+    authHeaders: {
+      Cookie: formatCookieHeader(cookieJar),
+      Origin: origin,
+      'X-WP-Nonce': restNonce,
+    },
+  };
 }
 
 function atomicCopyFileSync(src, dest) {
@@ -86,41 +131,38 @@ test(
 
       const config = loadConfig(dir);
       let session = null;
-      let gateway = null;
       let sessionVersion = null;
       try {
-        session = await startPlaygroundSession({ config, mode: 'edit', includeDrafts: true });
+        session = await startDirectEditSession(config);
         sessionVersion = session.wordpressVersion;
         assert.equal(session.theme, 'twentytwentyfive');
 
-        gateway = await startEditGateway({ session, host: '127.0.0.1', port: 0 });
         const homeId = session.keyToPostId['pages/index'];
-        const { cookieJar, authHeaders } = await authenticateEditSession(gateway, homeId);
+        const { origin, cookieJar, authHeaders } = await openDirectEditSession(session, homeId);
 
         const stockCss = await fetchFirstOk(
-          gateway.localOrigin,
+          origin,
           [
             '/wp-content/themes/twentytwentyfive/style.min.css',
             '/wp-content/themes/twentytwentyfive/style.css',
           ],
           formatCookieHeader(cookieJar),
         );
-        assert.ok(stockCss, 'Expected stock twentytwentyfive stylesheet to return HTTP 200 via gateway');
+        assert.ok(stockCss, 'Expected stock twentytwentyfive stylesheet to return HTTP 200');
 
-        const homeEditRes = await fetch(`${gateway.localOrigin}/wp-json/wp/v2/pages/${homeId}?context=edit`, {
+        const homeEditRes = await fetch(`${origin}/wp-json/wp/v2/pages/${homeId}?context=edit`, {
           headers: authHeaders,
         });
         assert.equal(homeEditRes.status, 200);
         const homeEdit = await homeEditRes.json();
         assert.ok(homeEdit.featured_media > 0, 'Expected Featured Image attachment on pages/index');
 
-        const saveRes = await fetch(`${gateway.localOrigin}/wp-json/wp/v2/pages/${homeId}`, {
+        const saveRes = await fetch(`${origin}/wp-json/wp/v2/pages/${homeId}`, {
           method: 'POST',
           headers: {
             ...authHeaders,
             'Content-Type': 'application/json',
             'X-Gutendocs-Key': 'pages/index',
-            'X-Gutendocs-Source-Generation': homeEdit.gutendocs.sourceGeneration,
             'X-Gutendocs-Base-Hash': homeEdit.gutendocs.baseHash,
           },
           body: JSON.stringify({
@@ -132,7 +174,6 @@ test(
         assert.equal(saveRes.status, 200);
         assert.match(readFileSync(path.join(dir, 'docs', 'pages', 'index.md'), 'utf8'), /Home Edited Stock/);
       } finally {
-        if (gateway) await gateway.stop().catch(() => {});
         if (session) await session.stop().catch(() => {});
       }
 
@@ -369,7 +410,7 @@ test(
             withSlots: true,
             withFunctions: true,
           });
-          const mountedThemeDir = reusable.assetRoots.themes['std-block'];
+          const mountedThemeDir = path.join(config.paths.themes, 'std-block');
           for (const rel of [
             path.join('parts', 'header.html'),
             path.join('parts', 'footer.html'),
@@ -465,36 +506,33 @@ test(
 
       const config = loadConfig(dir);
       let session = null;
-      let gateway = null;
       let sessionVersion = null;
       try {
-        session = await startPlaygroundSession({ config, mode: 'edit', includeDrafts: true });
+        session = await startDirectEditSession(config);
         sessionVersion = session.wordpressVersion;
         assert.equal(session.theme, 'ttf-child');
 
-        gateway = await startEditGateway({ session, host: '127.0.0.1', port: 0 });
         const homeId = session.keyToPostId['pages/index'];
-        const { cookieJar, editorHtml } = await authenticateEditSession(gateway, homeId);
+        const { origin, cookieJar, editorHtml } = await openDirectEditSession(session, homeId);
         const cookieHeader = formatCookieHeader(cookieJar);
         assertEditorStylesheetLink(editorHtml, /ttf-child\/assets\/child\.css/);
 
         const childCssRes = await fetch(
-          `${gateway.localOrigin}/wp-content/themes/ttf-child/assets/child.css`,
+          `${origin}/wp-content/themes/ttf-child/assets/child.css`,
           { headers: { Cookie: cookieHeader } },
         );
         assert.equal(childCssRes.status, 200, 'Expected child theme asset to return HTTP 200');
 
         const parentCss = await fetchFirstOk(
-          gateway.localOrigin,
+          origin,
           [
             '/wp-content/themes/twentytwentyfive/style.min.css',
             '/wp-content/themes/twentytwentyfive/style.css',
           ],
           cookieHeader,
         );
-        assert.ok(parentCss, 'Expected stock parent twentytwentyfive stylesheet to return HTTP 200 via gateway');
+        assert.ok(parentCss, 'Expected stock parent twentytwentyfive stylesheet to return HTTP 200');
       } finally {
-        if (gateway) await gateway.stop().catch(() => {});
         if (session) await session.stop().catch(() => {});
       }
 

@@ -92,14 +92,15 @@ test('skill frontmatter follows the Agent Skills format', () => {
   assert.ok(!/^name:\s*["']/m.test(match[1]), 'name should be a plain scalar');
 });
 
-test('skill obeys policy and leak guardrails (no llms.txt twins, open-source mislabeling, internal host, or ticket IDs)', () => {
+test('skill obeys policy and leak guardrails (no llms.txt twins, CC0-1.0 notice, no internal host or ticket IDs)', () => {
   for (const line of skill.split('\n')) {
     if (/llms(-full)?\.txt|\.md` output twins/.test(line)) {
       assert.match(line, /do not|never/i, `excluded output may only appear as a prohibition: ${line}`);
     }
   }
-  assert.match(skill, /source-available/);
-  assert.doesNotMatch(skill, /Gutendocs is (an? )?open[- ]source/i);
+  assert.match(skill, /CC0 1\.0 Universal/);
+  assert.match(skill, /CC0-1\.0/);
+  assert.doesNotMatch(skill, /Business Source License 1\.1|\bBSL 1\.1\b|source-available/i);
   assert.doesNotMatch(skill, /"host":\s*"hetzner"/i, 'skill must not contain project-specific hetzner host placeholders');
   assert.doesNotMatch(skill, /\bGD-\d+\b/, 'SKILL.md must not contain internal ticket IDs');
 });

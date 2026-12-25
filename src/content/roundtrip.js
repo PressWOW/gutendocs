@@ -30,9 +30,7 @@ function cleanErrorReason(err, file) {
   return raw;
 }
 
-function findFirstDivergentLine(doc, reparsed) {
-  const originalChildren = doc?.tree?.children ?? [];
-  const reparsedChildren = reparsed?.tree?.children ?? [];
+function findFirstDivergentLine(doc, originalChildren, reparsedChildren) {
   const sharedLen = Math.min(originalChildren.length, reparsedChildren.length);
   for (let i = 0; i < sharedLen; i += 1) {
     if (!equivalent([originalChildren[i]], [reparsedChildren[i]])) {
@@ -145,20 +143,30 @@ export function verifyDocumentRoundTrip(doc, options = {}) {
   let inverseErrorMessage = null;
   let isUnsupportedRefFailure = false;
 
+  const isH1Origin = doc.titleOrigin === 'h1';
+  const expectedBodyChildren = isH1Origin ? doc.tree.children.slice(1) : doc.tree.children;
+
   // 1. Real inverse semantic round-trip check (forces inverse Markdown/directive regeneration)
   try {
-    const emptyHeaderBuf = Buffer.from(doc.source.slice(0, doc.header.end), 'utf8');
+    const baselineSlice = isH1Origin
+      ? doc.source.slice(0, doc.titleRange.end) + doc.eol
+      : doc.source.slice(0, doc.header.end);
+    const emptyHeaderBuf = Buffer.from(baselineSlice, 'utf8');
     const emptyBaseline = parseFn(emptyHeaderBuf, parseOpts);
     const regenerated = serializeFn(emptyBaseline, { postContent: doc.postContent });
     const reparsed = parseFn(regenerated, parseOpts);
+    const reparsedBody =
+      reparsed.titleOrigin === 'h1' ? reparsed.tree.children.slice(1) : reparsed.tree.children;
 
-    const treeMatches = equivalent(doc.tree.children, reparsed.tree.children);
+    const treeMatches = equivalent(expectedBodyChildren, reparsedBody);
     const expectedAuthored = doc.authored ?? doc.metadata;
     const actualAuthored = reparsed.authored ?? reparsed.metadata;
     const metadataMatches = isDeepStrictEqual(expectedAuthored, actualAuthored);
 
     if (!treeMatches || !metadataMatches) {
-      const line = !treeMatches ? findFirstDivergentLine(doc, reparsed) : 1;
+      const line = !treeMatches
+        ? findFirstDivergentLine(doc, expectedBodyChildren, reparsedBody)
+        : 1;
       diagnostics.push({
         severity: 'error',
         code: 'roundtrip-mismatch',

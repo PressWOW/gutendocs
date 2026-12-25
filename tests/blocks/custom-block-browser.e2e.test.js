@@ -14,12 +14,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import * as parse5 from 'parse5';
+import { discoverBlocks } from '../../src/blocks/index.js';
 import { runBuild } from '../../src/build/index.js';
 import { findElements, getAttr, hasAttr } from '../../src/build/html-utils.js';
 import { loadConfig } from '../../src/config/index.js';
-import { startEditGateway, startPlaygroundSession } from '../../src/playground/index.js';
+import * as content from '../../src/content/index.js';
+import { scanProjectDocuments, startPlaygroundSession } from '../../src/playground/index.js';
 import {
-  authenticateBrowserContext,
   connectSharedOrLaunchChromium,
   createBrowserContext,
   dismissWelcomeGuide,
@@ -470,7 +471,6 @@ describe(
   () => {
     let projectDir = null;
     let session = null;
-    let gateway = null;
     let browser = null;
 
     before(
@@ -478,8 +478,20 @@ describe(
         assert.ok(CHROME_BINARY, 'Chromium binary is required in CI');
         projectDir = createProjectFixture();
         const config = loadConfig(projectDir);
-        session = await startPlaygroundSession({ config, mode: 'edit', includeDrafts: true });
-        gateway = await startEditGateway({ session, host: '0.0.0.0', port: 0 });
+        const blockRegistry = discoverBlocks({ blocks: config.paths.blocks });
+        const { documents } = scanProjectDocuments(config, content, {
+          includeDrafts: true,
+          parseOptions: { directives: blockRegistry.directives, fencedCode: blockRegistry.fencedCode },
+          collectErrors: false,
+        });
+        session = await startPlaygroundSession({
+          config,
+          documents,
+          blockRegistry,
+          mode: 'edit',
+          host: '127.0.0.1',
+          port: 0,
+        });
         browser = await connectSharedOrLaunchChromium({
           prefix: 'gd-custom-block-chrome-',
         });
@@ -490,7 +502,6 @@ describe(
     after(
       async () => {
         if (browser) await browser.close().catch(() => {});
-        if (gateway) await gateway.stop().catch(() => {});
         if (session) await session.stop().catch(() => {});
         if (projectDir) rmSync(projectDir, { recursive: true, force: true });
       },
@@ -507,8 +518,7 @@ describe(
         const page = await openBrowserPage(browser.cdp);
 
         try {
-          const launch = gateway.issueLaunchUrl(gateway.localOrigin);
-          await page.navigate(launch.url);
+          await page.navigate(`${session.playgroundOrigin}/wp-admin/post.php?post=${postId}&action=edit`);
           await page.waitForEditorReady(postId);
 
           assert.deepEqual(page.pageErrors, []);
@@ -603,11 +613,7 @@ describe(
         const postId = session.keyToPostId['pages/overrides'];
         const page = await openBrowserPage(browser.cdp);
         try {
-          await authenticateBrowserContext(
-            page.page,
-            gateway.issueLaunchUrl(gateway.localOrigin),
-          );
-          await page.navigate(`${gateway.localOrigin}/wp-admin/post.php?post=${postId}&action=edit`);
+          await page.navigate(`${session.playgroundOrigin}/wp-admin/post.php?post=${postId}&action=edit`);
           await page.waitForEditorReady(postId);
 
           assert.deepEqual(page.pageErrors, []);
@@ -639,11 +645,7 @@ describe(
         const postId = session.keyToPostId['pages/markup-only'];
         const page = await openBrowserPage(browser.cdp);
         try {
-          await authenticateBrowserContext(
-            page.page,
-            gateway.issueLaunchUrl(gateway.localOrigin),
-          );
-          await page.navigate(`${gateway.localOrigin}/wp-admin/post.php?post=${postId}&action=edit`);
+          await page.navigate(`${session.playgroundOrigin}/wp-admin/post.php?post=${postId}&action=edit`);
           await page.waitForEditorReady(postId);
           assert.deepEqual(unexpectedHttpErrors(page.responses), []);
 

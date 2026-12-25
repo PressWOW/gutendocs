@@ -2,10 +2,10 @@
 /**
  * Gutendocs WordPress Bridge (Must-Use Plugin)
  *
- * License: GPL-2.0-or-later
- * License URI: https://www.gnu.org/licenses/gpl-2.0.html
+ * License: CC0-1.0
+ * SPDX-License-Identifier: CC0-1.0
  *
- * Isolated GPL WordPress integration for Gutendocs. Communicates with the
+ * Isolated CC0-1.0 WordPress integration for Gutendocs. Communicates with the
  * Node.js Gutendocs runtime exclusively across the private mounted file IPC
  * directory outside the webroot.
  */
@@ -13,39 +13,20 @@
 defined( 'ABSPATH' ) || exit;
 
 define( 'GUTENDOCS_BRIDGE_DIR', __DIR__ );
-define( 'GUTENDOCS_BRIDGE_URL', WPMU_PLUGIN_URL . '/gutendocs-bridge' );
 if ( ! defined( 'GUTENDOCS_IPC_CONFIG_PATH' ) ) {
 	define( 'GUTENDOCS_IPC_CONFIG_PATH', '/gutendocs-ipc/bridge-config.json' );
 }
 
-/**
- * Return an origin-safe URL for a bridge asset, resolved dynamically at call time so
- * forwarded local and network gateway origins are always respected.
- *
- * @param string $path Optional relative path inside the bridge directory.
- * @return string
- */
 function gutendocs_bridge_url( string $path = '' ): string {
 	$trimmed = ltrim( $path, '/' );
-	if ( defined( 'WPMU_PLUGIN_URL' ) ) {
-		$base = rtrim( (string) WPMU_PLUGIN_URL, '/' ) . '/gutendocs-bridge';
-	} elseif ( function_exists( 'content_url' ) ) {
-		$base = rtrim( (string) content_url( 'mu-plugins/gutendocs-bridge' ), '/' );
-	} else {
-		$base = '/wp-content/mu-plugins/gutendocs-bridge';
-	}
-
-	$url = '' !== $trimmed ? $base . '/' . $trimmed : $base;
-	return function_exists( 'gutendocs_rewrite_origin_url' )
-		? (string) gutendocs_rewrite_origin_url( $url )
-		: $url;
+	$base    = defined( 'WPMU_PLUGIN_URL' )
+		? rtrim( (string) WPMU_PLUGIN_URL, '/' ) . '/gutendocs-bridge'
+		: ( function_exists( 'content_url' )
+			? rtrim( (string) content_url( 'mu-plugins/gutendocs-bridge' ), '/' )
+			: '/wp-content/mu-plugins/gutendocs-bridge' );
+	return '' !== $trimmed ? $base . '/' . $trimmed : $base;
 }
 
-/**
- * Load and cache the per-run bridge configuration written by Node outside the webroot.
- *
- * @return array<string, mixed>
- */
 function gutendocs_bridge_config(): array {
 	static $config = null;
 	if ( is_array( $config ) ) {
@@ -55,113 +36,211 @@ function gutendocs_bridge_config(): array {
 		$config = array();
 		return $config;
 	}
-	$raw = file_get_contents( GUTENDOCS_IPC_CONFIG_PATH );
-	if ( ! is_string( $raw ) ) {
-		$config = array();
-		return $config;
-	}
-	$decoded = json_decode( $raw, true );
+	$raw     = file_get_contents( GUTENDOCS_IPC_CONFIG_PATH );
+	$decoded = is_string( $raw ) ? json_decode( $raw, true ) : null;
 	$config  = is_array( $decoded ) ? $decoded : array();
 	return $config;
 }
 
-/**
- * Return the active Gutendocs session mode ('edit' or 'build').
- */
 function gutendocs_bridge_mode(): string {
 	$config = gutendocs_bridge_config();
 	return isset( $config['mode'] ) && is_string( $config['mode'] ) ? $config['mode'] : 'build';
 }
 
-/**
- * Check whether the bridge is currently importing or rolling back content under the import guard.
- */
 function gutendocs_is_importing(): bool {
 	return ! empty( $GLOBALS['gutendocs_importing'] );
+}
+
+function gutendocs_valid_document_statuses(): array {
+	return array( 'publish', 'draft', 'private', 'pending', 'future' );
+}
+
+function gutendocs_normalize_post_status( $raw ): string {
+	$status = is_string( $raw ) ? trim( $raw ) : '';
+	return in_array( $status, gutendocs_valid_document_statuses(), true ) ? $status : 'publish';
 }
 
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/ipc.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/auth.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/import.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/document-metadata.php';
-require_once GUTENDOCS_BRIDGE_DIR . '/includes/admin-cleanup.php';
-require_once GUTENDOCS_BRIDGE_DIR . '/includes/sync.php';
-require_once GUTENDOCS_BRIDGE_DIR . '/includes/rename-impact.php';
 
-// Register custom post types AFTER third-party plugins (default priority 10) so CPT conflicts are caught cleanly.
 add_action( 'init', 'gutendocs_register_content_types', 99 );
 add_action( 'init', 'gutendocs_register_blocks', 20 );
-
-// Disable WordPress fuzzy 404-to-301 permalink guessing so missing routes return a real 404.
 add_filter( 'do_redirect_guess_404_permalink', '__return_false' );
+add_filter( 'page_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
+add_filter( 'post_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
+add_filter( 'post_type_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
 
-// Return a real 404 when a non-empty frontend path matches no WordPress rewrite rule;
-// in read-only build mode, resolve frozen canonical Gutendocs routes directly regardless of post_parent hierarchy.
-if ( 'build' === gutendocs_bridge_mode() ) {
-	add_filter( 'page_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
-	add_filter( 'post_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
-	add_filter( 'post_type_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
+function gutendocs_find_active_edit_post_by_route( string $request_route ): ?WP_Post {
+	$found = get_posts(
+		array(
+			'post_type'        => gutendocs_managed_post_types(),
+			'post_status'      => gutendocs_valid_document_statuses(),
+			'meta_key'         => '_gutendocs_route',
+			'meta_value'       => $request_route,
+			'posts_per_page'   => 1,
+			'suppress_filters' => true,
+		)
+	);
+	if ( ! empty( $found ) && $found[0] instanceof WP_Post && ! get_post_meta( $found[0]->ID, '_gutendocs_deleted', true ) ) {
+		return $found[0];
+	}
+	return null;
+}
 
-	add_action(
-		'parse_request',
-		static function ( WP $wp ): void {
-			if ( is_admin() || '' === $wp->request ) {
+function gutendocs_guess_post_type_for_route( string $request_route ): string {
+	$trimmed = trim( $request_route, '/' );
+	$first   = '' !== $trimmed ? explode( '/', $trimmed )[0] : '';
+	$config  = gutendocs_bridge_config();
+	foreach ( (array) ( $config['contentTypes'] ?? array() ) as $ct ) {
+		$folder = isset( $ct['folder'] ) ? trim( (string) $ct['folder'], '/' ) : '';
+		$type   = isset( $ct['type'] ) ? (string) $ct['type'] : '';
+		if ( '' !== $first && '' !== $folder && '' !== $type && $first === $folder ) {
+			return $type;
+		}
+	}
+	return 'page';
+}
+
+function gutendocs_is_reconcilable_frontend_request( WP $wp ): bool {
+	if ( is_admin() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || wp_doing_ajax() || wp_doing_cron() ) {
+		return false;
+	}
+	$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
+	if ( 'GET' !== $method && 'HEAD' !== $method ) {
+		return false;
+	}
+	if ( ! empty( $wp->query_vars['rest_route'] ) || ! empty( $wp->query_vars['feed'] ) ) {
+		return false;
+	}
+	$req = ltrim( (string) $wp->request, '/' );
+	if ( 'wp-json' === $req || 0 === strpos( $req, 'wp-json/' ) ) {
+		return false;
+	}
+	if ( '' !== $req && preg_match( '/\.[a-z0-9]{1,8}$/i', $req ) ) {
+		return false;
+	}
+	return true;
+}
+
+// Resolve canonical Gutendocs routes directly in both build (published-only) and edit (active-theme View) modes.
+add_action(
+	'parse_request',
+	static function ( WP $wp ): void {
+		if ( is_admin() || ! empty( $wp->query_vars['rest_route'] ) ) {
+			return;
+		}
+		$is_edit = 'edit' === gutendocs_bridge_mode();
+
+		if ( '' === $wp->request ) {
+			if ( ! $is_edit || ! gutendocs_is_reconcilable_frontend_request( $wp ) ) {
 				return;
 			}
-			$route_map     = get_option( 'gutendocs_route_map', array() );
-			$request_route = gutendocs_normalize_route( (string) $wp->request );
+			$requested_id = (int) ( $wp->query_vars['page_id'] ?? $wp->query_vars['p'] ?? 0 );
+			if ( $requested_id > 0 && function_exists( 'gutendocs_refresh_single_post_from_disk' ) ) {
+				gutendocs_refresh_single_post_from_disk( $requested_id );
+				return;
+			}
+			$home_id = (int) get_option( 'page_on_front', 0 );
+			if ( $home_id > 0 && function_exists( 'gutendocs_refresh_single_post_from_disk' ) ) {
+				$ref = gutendocs_refresh_single_post_from_disk( $home_id );
+				if ( 'missing' === ( $ref['status'] ?? '' ) && function_exists( 'gutendocs_reconcile_post_type_from_disk' ) ) {
+					gutendocs_reconcile_post_type_from_disk( 'page' );
+				}
+			} elseif ( function_exists( 'gutendocs_reconcile_post_type_from_disk' ) ) {
+				gutendocs_reconcile_post_type_from_disk( 'page' );
+			}
+			return;
+		}
+
+		$request_route = gutendocs_normalize_route( (string) $wp->request );
+		$post_id       = 0;
+		$post_type     = 'page';
+
+		if ( ! $is_edit ) {
+			$route_map = get_option( 'gutendocs_route_map', array() );
 			if ( is_array( $route_map ) && isset( $route_map[ $request_route ] ) ) {
 				$entry     = $route_map[ $request_route ];
 				$post_id   = isset( $entry['id'] ) ? (int) $entry['id'] : 0;
 				$post_type = isset( $entry['type'] ) ? (string) $entry['type'] : 'page';
-				if ( $post_id > 0 ) {
-					$wp->query_vars = 'page' === $post_type
-						? array( 'page_id' => $post_id )
-						: array( 'p' => $post_id, 'post_type' => $post_type );
-					$wp->matched_rule = 'gutendocs_canonical_route';
-					$GLOBALS['gutendocs_matched_canonical_route'] = $request_route;
-					return;
+			}
+		} else {
+			$can_reconcile = gutendocs_is_reconcilable_frontend_request( $wp );
+			$matched       = gutendocs_find_active_edit_post_by_route( $request_route );
+			if ( $can_reconcile && $matched instanceof WP_Post && function_exists( 'gutendocs_refresh_single_post_from_disk' ) ) {
+				$ref = gutendocs_refresh_single_post_from_disk( (int) $matched->ID );
+				if ( 'missing' === ( $ref['status'] ?? '' ) ) {
+					$matched = null;
 				}
 			}
-			if ( '' === $wp->matched_rule ) {
-				$wp->query_vars = array( 'error' => '404' );
+			if ( $can_reconcile && null === $matched && function_exists( 'gutendocs_reconcile_post_type_from_disk' ) ) {
+				gutendocs_reconcile_post_type_from_disk( gutendocs_guess_post_type_for_route( $request_route ) );
+				$matched = gutendocs_find_active_edit_post_by_route( $request_route );
 			}
-		},
-		1
-	);
+			if ( $matched instanceof WP_Post ) {
+				$post_id   = (int) $matched->ID;
+				$post_type = (string) $matched->post_type;
+			}
+		}
 
-	add_filter(
-		'redirect_canonical',
-		static function ( $redirect_url ) {
-			if ( ! empty( $GLOBALS['gutendocs_matched_canonical_route'] ) ) {
-				return false;
-			}
-			return $redirect_url;
-		},
-		10,
-		1
-	);
-} else {
-	add_action(
-		'parse_request',
-		static function ( WP $wp ): void {
-			if ( ! is_admin() && '' !== $wp->request && '' === $wp->matched_rule ) {
-				$wp->query_vars = array( 'error' => '404' );
-			}
-		},
-		1
-	);
-}
+		if ( $post_id > 0 ) {
+			$wp->query_vars = 'page' === $post_type
+				? array( 'page_id' => $post_id )
+				: array( 'p' => $post_id, 'post_type' => $post_type );
+			$wp->matched_rule                             = 'gutendocs_canonical_route';
+			$GLOBALS['gutendocs_matched_canonical_route'] = $request_route;
+			return;
+		}
+		if ( '' === $wp->matched_rule ) {
+			$wp->query_vars = array( 'error' => '404' );
+		}
+	},
+	1
+);
 
-// Register internal health probe and (in edit mode only) one-time internal login & origin forwarding.
+add_filter(
+	'redirect_canonical',
+	static function ( $redirect_url ) {
+		return ! empty( $GLOBALS['gutendocs_matched_canonical_route'] ) ? false : $redirect_url;
+	},
+	10,
+	1
+);
+
 gutendocs_register_auth_hooks();
 gutendocs_register_document_metadata_hooks();
 
-// Edit-mode-only hooks: admin decluttering, write-through sync/conflict guards, and static writer preview.
 if ( 'edit' === gutendocs_bridge_mode() ) {
-	require_once GUTENDOCS_BRIDGE_DIR . '/includes/writer-preview.php';
-	gutendocs_register_admin_cleanup_hooks();
+	// Native local View: include saved publish/draft/private/pending/future entries in frontend main query (exclude trash).
+	add_action(
+		'pre_get_posts',
+		static function ( WP_Query $query ): void {
+			if ( is_admin() || ! $query->is_main_query() ) {
+				return;
+			}
+			$query->set( 'post_status', gutendocs_valid_document_statuses() );
+		},
+		10
+	);
+
+	// Never let WP cron promote a scheduled (future) Markdown entry automatically.
+	remove_action( 'publish_future_post', 'check_and_publish_future_post' );
+	add_filter(
+		'pre_schedule_event',
+		static function ( $pre, $event ) {
+			if ( is_object( $event ) && isset( $event->hook ) && 'publish_future_post' === $event->hook ) {
+				return false;
+			}
+			return $pre;
+		},
+		10,
+		2
+	);
+
+	require_once GUTENDOCS_BRIDGE_DIR . '/includes/reconcile.php';
+	require_once GUTENDOCS_BRIDGE_DIR . '/includes/sync.php';
+	require_once GUTENDOCS_BRIDGE_DIR . '/includes/site-editor.php';
 	gutendocs_register_sync_hooks();
-	gutendocs_register_rename_impact_hooks();
-	gutendocs_register_writer_preview_hooks();
+	gutendocs_register_site_editor_hooks();
 }

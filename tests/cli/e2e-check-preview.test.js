@@ -14,12 +14,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { discoverBlocks } from '../../src/blocks/index.js';
 import { runPreviewCommand } from '../../src/cli/commands/preview.js';
 import { runCli } from '../../src/cli/index.js';
 import { loadConfig } from '../../src/config/index.js';
+import * as content from '../../src/content/index.js';
 import {
   computeBasePostId,
-  startEditGateway,
+  scanProjectDocuments,
   startPlaygroundSession,
 } from '../../src/playground/index.js';
 
@@ -228,41 +230,34 @@ test(
       assert.equal(passErr.toString(), '');
       assert.equal(passOut.toString(), 'Checked 3 documents. 0 errors, 0 warnings.\n');
 
-      // 3. Run the same fixture through `gutendocs edit` (Playground + Gateway + Gutenberg REST save round-trip)
+      // 3. Run the same fixture through `gutendocs edit` (direct Playground + Gutenberg REST save round-trip)
       const config = loadConfig(dir);
+      const blockRegistry = discoverBlocks({ blocks: config.paths.blocks });
+      const { documents } = scanProjectDocuments(config, content, {
+        includeDrafts: true,
+        parseOptions: { directives: blockRegistry.directives, fencedCode: blockRegistry.fencedCode },
+        collectErrors: false,
+      });
       let session = null;
-      let gateway = null;
       try {
         session = await startPlaygroundSession({
           config,
+          documents,
+          blockRegistry,
           mode: 'edit',
-          includeDrafts: true,
-        });
-        assert.equal(session.importedCount, 3);
-        const homeId = computeBasePostId('page', 'index');
-        assert.equal(session.homePostId, homeId);
-
-        gateway = await startEditGateway({
-          session,
           host: '127.0.0.1',
           port: 0,
         });
-        const origin = gateway.localOrigin;
-        const { token } = gateway.issueLaunchUrl(origin);
-        const loginRes = await fetch(`${origin}/_gutendocs/session`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Origin: origin },
-          body: JSON.stringify({ token }),
-        });
-        assert.equal(loginRes.status, 200);
-        const loginJson = await loginRes.json();
-        const cookieJar = collectCookieJar(new Map(), loginRes);
+        assert.equal(session.importedCount, 3);
+        const homeId = computeBasePostId('page', 'index');
+        assert.equal(session.keyToPostId['pages/index'], homeId);
 
-        const editorRes = await fetch(`${origin}${loginJson.redirect}`, {
+        const origin = session.playgroundOrigin;
+        const editorRes = await fetch(`${origin}/wp-admin/post.php?post=${homeId}&action=edit`, {
           redirect: 'manual',
-          headers: { Cookie: formatCookieHeader(cookieJar) },
         });
         assert.equal(editorRes.status, 200);
+        const cookieJar = collectCookieJar(new Map(), editorRes);
         const editorHtml = await editorRes.text();
         const nonceMatch =
           editorHtml.match(/wpApiSettings\s*=\s*\{[^}]*"nonce"\s*:\s*"([a-f0-9]+)"/i) ||
@@ -295,7 +290,6 @@ test(
             'Content-Type': 'application/json',
             'X-WP-Nonce': restNonce,
             'X-Gutendocs-Key': statusJson.key,
-            'X-Gutendocs-Source-Generation': statusJson.sourceGeneration,
             'X-Gutendocs-Base-Hash': baseHash,
           },
           body: JSON.stringify({ content: editedContent }),
@@ -304,7 +298,6 @@ test(
         const savedJson = await saveRes.json();
         assert.notEqual(savedJson.gutendocs?.baseHash, baseHash);
       } finally {
-        if (gateway) await gateway.stop();
         if (session) await session.stop();
       }
 
@@ -413,12 +406,13 @@ test(
       const draftPrevOut = createBufferStream();
       const draftPrevErr = createBufferStream();
       const draftSession = await runPreviewCommand({
-        args: ['--host', '127.0.0.1', '--no-open'],
+        args: ['--host', '127.0.0.1', '--no-open', '--include-drafts'],
         cwd: dir,
         stdout: draftPrevOut,
         stderr: draftPrevErr,
         waitForSignal: false,
       });
+      assert.equal(draftSession.rebuilt, false, 'preview --include-drafts should reuse matching draft build');
       const draftPort = draftSession.preview.port;
       try {
         const draftWarnLines = draftPrevErr.toString().trim().split('\n').filter(Boolean);

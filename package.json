@@ -1,7 +1,7 @@
 {
   "name": "@presswow/gutendocs",
   "version": "0.0.0",
-  "description": "Source-available static documentation generator built on Markdown, WordPress, and Gutenberg",
+  "description": "Static documentation generator built on Markdown, WordPress, and Gutenberg",
   "type": "module",
   "author": {
     "name": "EVERYWOW AG (PressWOW)",
@@ -23,7 +23,7 @@
     "wordpress",
     "pagefind"
   ],
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "CC0-1.0",
   "publishConfig": {
     "access": "public"
   },
@@ -56,7 +56,6 @@
     "pagefind": "1.6.0",
     "parse5": "8.1.1",
     "sharp": "0.35.6",
-    "ssh2": "1.17.0",
     "yaml": "2.9.1"
   },
   "devDependencies": {

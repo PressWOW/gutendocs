@@ -14,7 +14,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { discoverBlocks } from '../../src/blocks/index.js';
 import { runCli } from '../../src/cli/index.js';
 import { loadConfig } from '../../src/config/index.js';
 import {
@@ -25,7 +24,6 @@ import {
   formatDiagnosticLine,
   sortDiagnostics,
 } from '../../src/content/check.js';
-import { parseDocument } from '../../src/content/index.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -144,10 +142,24 @@ test('gutendocs check runs with zero disk writes, zero network calls, zero WordP
   });
 });
 
-test('malformed gutendocs.json stops discovery cleanly with config-invalid, paths-invalid, and GD-14 ConfigError.diagnostics', async () => {
-  // Missing, broken JSON, duplicate key, unknown top-level key
+test('absent gutendocs.json checks with in-memory defaults, while malformed or symlink gutendocs.json stops discovery cleanly', async () => {
+  // Absent gutendocs.json works in memory without creating a file
+  await withTempDir(async (dir) => {
+    writeProjectFiles(dir, {
+      'docs/pages/index.md': '# Welcome\n\nPlain Markdown without frontmatter.\n',
+    });
+    const before = snapshotTree(dir);
+    const out = createBufferStream();
+    const err = createBufferStream();
+    const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
+    assert.equal(code, 0, err.toString());
+    assert.equal(err.toString(), '');
+    assert.equal(out.toString(), 'Checked 1 document. 0 errors, 0 warnings.\n');
+    assert.deepEqual(snapshotTree(dir), before, 'absent gutendocs.json must not be created by check');
+  });
+
+  // Broken JSON, duplicate key, unknown top-level key
   const configCases = [
-    { name: 'missing config', content: null, pattern: /^gutendocs\.json:1:1: error \[config-invalid\]/ },
     { name: 'invalid JSON', content: '{broken', pattern: /^gutendocs\.json:1:2: error \[config-invalid\]/ },
     {
       name: 'duplicate JSON key',
@@ -307,7 +319,7 @@ test('invalid block manifest or PHP file inside blocks/ emits block-registry-inv
   }
 });
 
-test('multi-file fallback collects all independent errors in deterministic UTF-8 order and honors formatting contracts', async () => {
+test('multi-file check collects all independent errors in deterministic UTF-8 order and returns graph + blockRegistry', async () => {
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
       'gutendocs.json': JSON.stringify({ version: 1, title: 'Multi Error Site' }),
@@ -315,7 +327,7 @@ test('multi-file fallback collects all independent errors in deterministic UTF-8
       'docs/pages/BadName.md': '---\ntitle: Bad Name\n---\n\nBody.\n',
       'docs/pages/dup.md': '---\ntitle: Dup File\n---\n\nBody.\n',
       'docs/pages/dup/index.md': '---\ntitle: Dup Index\n---\n\nBody.\n',
-      'docs/pages/bad-meta.md': '---\norder: 1\n---\n\nMissing title.\n',
+      'docs/pages/bad-meta.md': '---\norder: "not-an-int"\n---\n\nBad metadata.\n',
       'docs/pages/orphan.md': '---\ntitle: Orphan\nparent: nope\n---\n\nBody.\n',
       'docs/pages/cyc-a.md': '---\ntitle: Cycle A\nparent: cyc-b\n---\n\nBody.\n',
       'docs/pages/cyc-b.md': '---\ntitle: Cycle B\nparent: cyc-a\n---\n\nBody.\n',
@@ -390,19 +402,11 @@ test('multi-file fallback collects all independent errors in deterministic UTF-8
 
     assert.match(out1.toString(), /^Checked \d+ documents\. \d+ errors, 0 warnings\.\n$/);
 
-    // Explicit pre-GD-15 fallback path (graphApi: {}) also collects all 11 files cleanly
-    const fbOut = createBufferStream();
-    const fbErr = createBufferStream();
-    const fbCode = await runCli(['check'], {
-      cwd: dir,
-      stdout: fbOut,
-      stderr: fbErr,
-      checkDeps: { graphApi: {} },
-    });
-    assert.equal(fbCode, 1);
-    assert.match(fbOut.toString(), /^Checked 11 documents\. \d+ errors, 0 warnings\.\n$/);
-    assert.match(fbErr.toString(), /docs\/pages\/BadName\.md:1:1: error \[route-conflict\]/);
-    assert.match(fbErr.toString(), /docs\/pages\/bad-utf8\.md:1:1: error \[document-read\]/);
+    const projectRes = await checkProject(loadConfig(dir));
+    assert.equal(projectRes.ok, false);
+    assert.equal(projectRes.exitCode, 1);
+    assert.ok(projectRes.graph && Array.isArray(projectRes.graph.documents));
+    assert.ok(projectRes.blockRegistry && projectRes.blockRegistry.blocks instanceof Map);
   });
 
   // Direct formatting/sorting contract tests
@@ -439,358 +443,6 @@ test('multi-file fallback collects all independent errors in deterministic UTF-8
     formatCheckReport({ documentCount: 1, diagnostics: [sorted[1]] }),
     'docs/pages/a.md:2:1: error [alias-link] No target. Fix: Add one.\nChecked 1 document. 1 error, 0 warnings.\n',
   );
-});
-
-test('GD-15 shared content graph seam delegates once without double-reporting, handles warnings/errors/0-doc SEO assets, fails loudly when half-wired, and passes parsedDocument to round-trip', async () => {
-  await withTempDir(async (dir) => {
-    writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'Graph Seam' }),
-      'docs/pages/index.md': '---\ntitle: Home\n---\n\nHello.\n',
-    });
-    const config = loadConfig(dir);
-
-    // 1. Consumes validation.diagnostics ONCE (never double-reports graph.diagnostics) + full error matrix
-    const sharedDiag = {
-      severity: 'error',
-      code: 'broken-link',
-      file: 'docs/pages/index.md',
-      line: 5,
-      column: 1,
-      target: 'missing.md',
-      message: 'Missing target.',
-      fix: 'Fix the link.',
-    };
-    const matrixDiags = [
-      { severity: 'error', code: 'alias-dead-target', file: 'docs/pages/z.md', line: 3, column: 1, target: '/gone/', message: 'Dead target.', fix: 'Fix alias.' },
-      { severity: 'error', code: 'alias-collision', file: 'docs/pages/y.md', line: 2, column: 1, target: '/home/', message: 'Alias collides.', fix: 'Rename alias.' },
-      { severity: 'error', code: 'alias-chain', file: 'docs/pages/x.md', line: 2, column: 1, target: '/mid/', message: 'Alias chains.', fix: 'Target canonical.' },
-      { severity: 'error', code: 'alias-cycle', file: 'docs/pages/w.md', line: 2, column: 1, target: '/a/', message: 'Alias cycle.', fix: 'Break cycle.' },
-      { severity: 'error', code: 'missing-asset', file: 'docs/pages/m.md', line: 4, column: 1, target: './hero.png', message: 'Missing asset.', fix: 'Add hero.png.' },
-      { severity: 'error', code: 'broken-anchor', file: 'docs/pages/f.md', line: 6, column: 3, target: '/guide/#nope', message: 'Missing anchor.', fix: 'Use valid ID.' },
-      { severity: 'error', code: 'draft-link', file: 'docs/pages/d.md', line: 7, column: 2, target: '/draft/', message: 'Links to draft.', fix: 'Publish target.' },
-      sharedDiag,
-    ];
-    let buildCalls = 0;
-    let validateCalls = 0;
-    const matrixResult = await checkProject(config, {
-      graphApi: {
-        buildContentGraph: async (cfg, opts) => {
-          buildCalls += 1;
-          assert.equal(cfg, config);
-          assert.equal(opts.includeDrafts, true);
-          assert.equal(opts.collectErrors, true);
-          return { documents: [], diagnostics: [sharedDiag] };
-        },
-        validateContentGraph: async () => {
-          validateCalls += 1;
-          return { diagnostics: matrixDiags };
-        },
-      },
-    });
-    assert.equal(matrixResult.usedSharedGraph, true);
-    assert.equal(buildCalls, 1);
-    assert.equal(validateCalls, 1);
-    assert.equal(matrixResult.exitCode, 1);
-    assert.equal(matrixResult.diagnostics.length, matrixDiags.length, 'must not double-report graph.diagnostics');
-    for (const code of [
-      'broken-link',
-      'draft-link',
-      'broken-anchor',
-      'missing-asset',
-      'alias-cycle',
-      'alias-chain',
-      'alias-collision',
-      'alias-dead-target',
-    ]) {
-      assert.equal(matrixResult.diagnostics.filter((d) => d.code === code).length, 1, `expected single ${code}`);
-    }
-
-    // 2. Config-level SEO image error with 0 documents
-    const zeroDocOut = createBufferStream();
-    const zeroDocErr = createBufferStream();
-    const zeroDocCode = await runCli(['check'], {
-      cwd: dir,
-      stdout: zeroDocOut,
-      stderr: zeroDocErr,
-      checkDeps: {
-        graphApi: {
-          buildContentGraph: async () => ({ documents: [], diagnostics: [] }),
-          validateContentGraph: async () => ({
-            diagnostics: [
-              {
-                severity: 'error',
-                code: 'missing-asset',
-                file: 'gutendocs.json',
-                line: 1,
-                column: 1,
-                key: 'defaults.seo.image',
-                target: 'assets/social.png',
-                message: 'Configured SEO image not found.',
-                fix: 'Add docs/assets/social.png.',
-              },
-            ],
-          }),
-        },
-      },
-    });
-    assert.equal(zeroDocCode, 1);
-    assert.equal(zeroDocOut.toString(), 'Checked 0 documents. 1 error, 0 warnings.\n');
-    assert.match(zeroDocErr.toString(), /^gutendocs\.json:1:1: error \[missing-asset\] target="assets\/social\.png"/);
-
-    // 3. Warnings only (alias-link + unverified-dynamic-target) -> stderr output, exit 0
-    const warnOut = createBufferStream();
-    const warnErr = createBufferStream();
-    const warnCode = await runCli(['check'], {
-      cwd: dir,
-      stdout: warnOut,
-      stderr: warnErr,
-      checkDeps: {
-        graphApi: {
-          buildContentGraph: async () => ({ documents: [{ relPath: 'docs/pages/index.md' }], diagnostics: [] }),
-          validateContentGraph: async () => ({
-            diagnostics: [
-              {
-                severity: 'warning',
-                code: 'unverified-dynamic-target',
-                file: 'docs/pages/index.md',
-                line: 9,
-                column: 1,
-                target: '/plugin-route/',
-                message: 'Dynamic target cannot be verified without rendering.',
-                fix: 'Run gutendocs build.',
-              },
-              {
-                severity: 'warning',
-                code: 'alias-link',
-                file: 'docs/pages/index.md',
-                line: 4,
-                column: 1,
-                target: '/legacy/',
-                message: 'Link targets an alias.',
-                fix: 'Use /guide/install/.',
-              },
-            ],
-          }),
-        },
-      },
-    });
-    assert.equal(warnCode, 0);
-    assert.equal(warnOut.toString(), 'Checked 1 document. 0 errors, 2 warnings.\n');
-    const warnLines = warnErr.toString().trimEnd().split('\n');
-    assert.equal(warnLines.length, 2);
-    assert.match(warnLines[0], /^docs\/pages\/index\.md:4:1: warning \[alias-link\] target="\/legacy\/" .* Fix: Use \/guide\/install\/\.$/);
-    assert.match(warnLines[1], /^docs\/pages\/index\.md:9:1: warning \[unverified-dynamic-target\] target="\/plugin-route\/"/);
-
-    // 4. Half-wired graphApi fails explicitly instead of silently falling back
-    await assert.rejects(
-      () => checkProject(config, { graphApi: { buildContentGraph: async () => ({ documents: [] }) } }),
-      /Incomplete GD-15 content graph API/,
-    );
-    await assert.rejects(
-      () => checkProject(config, { graphApi: { validateContentGraph: async () => ({ diagnostics: [] }) } }),
-      /Incomplete GD-15 content graph API/,
-    );
-    const halfErr = createBufferStream();
-    const halfCode = await runCli(['check'], {
-      cwd: dir,
-      stdout: createBufferStream(),
-      stderr: halfErr,
-      checkDeps: { graphApi: { buildContentGraph: async () => ({ documents: [] }) } },
-    });
-    assert.equal(halfCode, 1);
-    assert.match(halfErr.toString(), /Incomplete GD-15 content graph API/);
-
-    // Throwing buildContentGraph propagates cleanly (no fallback)
-    await assert.rejects(
-      () =>
-        checkProject(config, {
-          graphApi: {
-            buildContentGraph: async () => {
-              throw new Error('Graph boom');
-            },
-            validateContentGraph: async () => ({ diagnostics: [] }),
-          },
-        }),
-      /Graph boom/,
-    );
-
-    // 5. Single snapshot read: valid parsedDocument goes straight to round-trip, blocked file is skipped
-    const registry = discoverBlocks(config.paths);
-    const parseOpts = { directives: registry.directives, fencedCode: registry.fencedCode };
-    const validParsed = parseDocument(Buffer.from('---\ntitle: Valid\n---\n\nClean body.\n'), {
-      path: 'docs/pages/valid.md',
-      ...parseOpts,
-    });
-    const brokenParsed = parseDocument(Buffer.from('---\ntitle: Broken\n---\n\nBody.\n'), {
-      path: 'docs/pages/broken.md',
-      ...parseOpts,
-    });
-    const syncedParsed = parseDocument(
-      Buffer.from('---\ntitle: Synced\n---\n\n<!-- wp:block {"ref":42} /-->\n'),
-      { path: 'docs/pages/synced.md', ...parseOpts },
-    );
-
-    const verifiedDocs = [];
-    const spyRes = await checkProject(config, {
-      graphApi: {
-        buildContentGraph: async () => ({
-          documents: [
-            { relPath: 'docs/pages/valid.md', parsedDocument: validParsed },
-            { relPath: 'docs/pages/broken.md', parsedDocument: brokenParsed },
-            { relPath: 'docs/pages/synced.md', parsedDocument: syncedParsed },
-          ],
-          diagnostics: [],
-        }),
-        validateContentGraph: async () => ({
-          diagnostics: [
-            {
-              severity: 'error',
-              code: 'parse-invalid',
-              file: 'docs/pages/broken.md',
-              line: 3,
-              column: 1,
-              message: 'Blocked parse error.',
-            },
-          ],
-        }),
-      },
-      roundTripVerifier: (doc, opts) => {
-        verifiedDocs.push({ doc, file: opts.file });
-        return [];
-      },
-    });
-    assert.equal(verifiedDocs.length, 2);
-    assert.strictEqual(verifiedDocs[0].doc, syncedParsed);
-    assert.equal(verifiedDocs[0].file, 'docs/pages/synced.md');
-    assert.strictEqual(verifiedDocs[1].doc, validParsed);
-    assert.equal(verifiedDocs[1].file, 'docs/pages/valid.md');
-    assert.equal(spyRes.documentCount, 3);
-
-    // Same graph with real round-trip verifier catches synced pattern inside graph.documents
-    // even when GD-15 supplies docs-relative relPath (pages/...) while diagnostics use project-relative docs/pages/...
-    const docsRelSynced = parseDocument(
-      Buffer.from('---\ntitle: Synced\n---\n\n<!-- wp:block {"ref":42} /-->\n'),
-      { path: '<document>', ...parseOpts },
-    );
-    const docsRelBroken = parseDocument(Buffer.from('---\ntitle: Broken\n---\n\nBody.\n'), {
-      path: '<document>',
-      ...parseOpts,
-    });
-    const docsRelVerified = [];
-    const docsRelRes = await checkProject(config, {
-      graphApi: {
-        buildContentGraph: async () => ({
-          documents: [
-            { relPath: 'pages/broken.md', parsedDocument: docsRelBroken },
-            { relPath: 'pages/synced.md', parsedDocument: docsRelSynced },
-          ],
-          diagnostics: [],
-        }),
-        validateContentGraph: async () => ({
-          diagnostics: [
-            {
-              severity: 'error',
-              code: 'metadata-invalid',
-              file: 'docs/pages/broken.md',
-              line: 2,
-              column: 1,
-              message: 'Bad metadata.',
-            },
-          ],
-        }),
-      },
-      roundTripVerifier: (doc, opts) => {
-        docsRelVerified.push(opts.file);
-        return [];
-      },
-    });
-    assert.deepEqual(docsRelVerified, ['docs/pages/synced.md']);
-    assert.equal(docsRelRes.exitCode, 1);
-
-    const realRtRes = await checkProject(config, {
-      graphApi: {
-        buildContentGraph: async () => ({
-          documents: [
-            { relPath: 'docs/pages/valid.md', parsedDocument: validParsed },
-            { relPath: 'docs/pages/synced.md', parsedDocument: syncedParsed },
-          ],
-          diagnostics: [],
-        }),
-        validateContentGraph: async () => ({ diagnostics: [] }),
-      },
-    });
-    assert.equal(realRtRes.exitCode, 1);
-    assert.ok(
-      realRtRes.diagnostics.some(
-        (d) => d.code === 'roundtrip-mismatch' && d.file === 'docs/pages/synced.md',
-      ),
-    );
-  });
-
-  // GD-14 fallback seams: validateMetadataDiagnostics(parsedDoc, config) signature + SyntaxError.diagnostics pass-through
-  await withTempDir(async (dir) => {
-    writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD14 Seams' }),
-      'docs/pages/ok.md': '---\ntitle: OK\n---\n\nValid body.\n',
-      'docs/pages/diag-err.md': '---\ntitle: Err\n---\n\nTrigger parse error.\n',
-    });
-    const config = loadConfig(dir);
-    const metaCalls = [];
-    const res = await checkProject(config, {
-      graphApi: {},
-      contentAdapter: {
-        ...await import('../../src/content/index.js'),
-        parseDocument: (buf, opts) => {
-          if (opts.path === 'docs/pages/diag-err.md') {
-            const err = new SyntaxError('Multiple metadata errors');
-            err.diagnostics = [
-              {
-                severity: 'error',
-                code: 'metadata-invalid',
-                line: 2,
-                column: 1,
-                key: 'seo.title',
-                target: 'seo.title',
-                message: 'seo.title must be nonblank.',
-                fix: 'Set a nonblank seo.title.',
-              },
-            ];
-            throw err;
-          }
-          return parseDocument(buf, opts);
-        },
-      },
-      metadataApi: {
-        validateMetadataDiagnostics: (doc, cfg) => {
-          metaCalls.push({ docPath: doc.path, cfg });
-          return [
-            {
-              severity: 'warning',
-              code: 'alias-link',
-              line: 3,
-              column: 1,
-              target: '/old/',
-              message: 'Metadata warning.',
-              fix: 'Use canonical.',
-            },
-          ];
-        },
-      },
-    });
-    assert.equal(metaCalls.length, 1);
-    assert.equal(metaCalls[0].docPath, 'docs/pages/ok.md');
-    assert.strictEqual(metaCalls[0].cfg, config, 'validateMetadataDiagnostics must receive (parsedDoc, config)');
-    assert.ok(
-      res.diagnostics.some(
-        (d) => d.file === 'docs/pages/diag-err.md' && d.code === 'metadata-invalid' && d.key === 'seo.title',
-      ),
-    );
-    assert.ok(
-      res.diagnostics.some(
-        (d) => d.file === 'docs/pages/ok.md' && d.severity === 'warning' && d.code === 'alias-link',
-      ),
-    );
-  });
 });
 
 test('gutendocs check CLI rejects unexpected flags/args and passes offline on both dogfooded public-docs sites', async () => {
@@ -1080,7 +732,7 @@ test('GD-21 mapped local block directive and Gutenberg block comment parity acro
     assert.doesNotMatch(err.toString(), /block-attrs-invalid/);
   });
 
-  // 6. GD-15 injected graphApi path runs the exact same local mapped block checks
+  // 6. Real checkProject returns graph, blockRegistry, and local mapped block diagnostics together
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
       'gutendocs.json': JSON.stringify({ version: 1, title: 'Clue Graph Path' }),
@@ -1088,31 +740,8 @@ test('GD-21 mapped local block directive and Gutenberg block comment parity acro
       'docs/pages/a.md': '---\ntitle: A\n---\n\n:::clue[Valid]\nUses default render.\n:::\n',
       'docs/pages/b.md': '---\ntitle: B\n---\n\n<!-- wp:my-docs/clue {} /-->\n',
     });
-    const config = loadConfig(dir);
-    const reg = discoverBlocks(config.paths);
-    const parseOpts = { directives: reg.directives, fencedCode: reg.fencedCode };
-    const docA = parseDocument(readFileSync(path.join(dir, 'docs/pages/a.md')), {
-      path: 'docs/pages/a.md',
-      ...parseOpts,
-    });
-    const docB = parseDocument(readFileSync(path.join(dir, 'docs/pages/b.md')), {
-      path: 'docs/pages/b.md',
-      ...parseOpts,
-    });
-
-    const res = await checkProject(config, {
-      graphApi: {
-        buildContentGraph: async () => ({
-          documents: [
-            { relPath: 'pages/b.md', parsedDocument: docB },
-            { relPath: 'pages/a.md', parsedDocument: docA },
-          ],
-          diagnostics: [],
-        }),
-        validateContentGraph: async () => ({ diagnostics: [] }),
-      },
-    });
-    assert.equal(res.usedSharedGraph, true);
+    const res = await checkProject(loadConfig(dir));
+    assert.ok(res.graph && res.blockRegistry);
     assert.equal(res.exitCode, 1);
     assert.equal(res.errorCount, 1);
     assert.equal(res.warningCount, 1);
@@ -1140,22 +769,17 @@ test('real merged GD-14 metadata, asset, and siteUrl integration in gutendocs ch
           },
           defaults: {
             seo: {
+              description: 'Product handbook',
               noindex: false,
               image: 'assets/social.png',
             },
-            feed: false,
-          },
-          contentTypes: {
-            pages: { seo: { description: 'Product handbook' } },
-            posts: { feed: true },
-            guides: { feed: true, seo: { image: 'assets/guides-social.jpg' } },
+            feed: true,
           },
         },
         null,
         2,
       ),
       'docs/assets/social.png': Buffer.from([0x89, 0x50, 0x4e, 0x47]),
-      'docs/assets/guides-social.jpg': Buffer.from([0xff, 0xd8, 0xff]),
       'docs/guides/assets/install.jpg': Buffer.from([0xff, 0xd8, 0xff]),
       'docs/pages/index.md': '---\ntitle: Home\n---\n\nInherits defaults without materializing them.\n',
       'docs/posts/release.md': '---\ntitle: Release Notes\nfeed: false\n---\n\nOverrides posts feed default.\n',
@@ -1267,7 +891,7 @@ test('real merged GD-14 metadata, asset, and siteUrl integration in gutendocs ch
     assert.match(errText, /docs\/pages\/combined-errors\.md:5:\d+: error \[missing-asset\] target="\.\/also-missing\.png"/);
   });
 
-  // 3. Config-level defaults.seo.image & contentTypes.pages.seo.image errors (even with 0 docs!)
+  // 3. Config-level defaults.seo.image errors (even with 0 docs!)
   await withTempDir(async (dir) => {
     const outsideImg = path.join(dir, 'outside-social.jpg');
     writeFileSync(outsideImg, Buffer.from([0xff, 0xd8, 0xff]));
@@ -1283,13 +907,6 @@ test('real merged GD-14 metadata, asset, and siteUrl integration in gutendocs ch
         '    "seo": {',
         '      "image": "assets/missing-default.png"',
         '    }',
-        '  },',
-        '  "contentTypes": {',
-        '    "pages": {',
-        '      "seo": {',
-        '        "image": "assets/linked-outside.jpg"',
-        '      }',
-        '    }',
         '  }',
         '}',
       ].join('\n'),
@@ -1299,11 +916,29 @@ test('real merged GD-14 metadata, asset, and siteUrl integration in gutendocs ch
     const err = createBufferStream();
     const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
     assert.equal(code, 1);
-    assert.equal(out.toString(), 'Checked 0 documents. 2 errors, 0 warnings.\n');
-    const lines = err.toString().trimEnd().split('\n');
-    assert.equal(lines.length, 2);
-    assert.match(lines[0], /^gutendocs\.json:6:\d+: error \[missing-asset\] target="assets\/missing-default\.png"/);
-    assert.match(lines[1], /^gutendocs\.json:12:\d+: error \[unsafe-asset\] target="assets\/linked-outside\.jpg"/);
+    assert.equal(out.toString(), 'Checked 0 documents. 1 error, 0 warnings.\n');
+    assert.match(err.toString(), /^gutendocs\.json:6:\d+: error \[missing-asset\] target="assets\/missing-default\.png"/);
+
+    // Symlinked defaults.seo.image -> unsafe-asset
+    writeProjectFiles(dir, {
+      'gutendocs.json': [
+        '{',
+        '  "version": 1,',
+        '  "title": "Bad Config Symlink",',
+        '  "defaults": {',
+        '    "seo": {',
+        '      "image": "assets/linked-outside.jpg"',
+        '    }',
+        '  }',
+        '}',
+      ].join('\n'),
+    });
+    const out2 = createBufferStream();
+    const err2 = createBufferStream();
+    const code2 = await runCli(['check'], { cwd: dir, stdout: out2, stderr: err2 });
+    assert.equal(code2, 1);
+    assert.equal(out2.toString(), 'Checked 0 documents. 1 error, 0 warnings.\n');
+    assert.match(err2.toString(), /^gutendocs\.json:6:\d+: error \[unsafe-asset\] target="assets\/linked-outside\.jpg"/);
   });
 
   // 4. Invalid siteUrl (loopback, query/fragment) stops discovery cleanly with config-invalid at exact line:col
@@ -1575,110 +1210,61 @@ test('GD-35 inline block.json diagnostics, conflicts, warning parity, and projec
     assert.doesNotMatch(errText, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   });
 
-  // 3. Inline default-render and saved-wrapper warnings cite block.json and gutendocs.render
-  //    across both shared-graph and fallback paths, with identical output.
-  {
-    const createFallbackGraphApi = () => {
-      let probeCount = 0;
-      const api = {};
-      Object.defineProperties(api, {
-        buildContentGraph: {
-          enumerable: true,
-          get() {
-            probeCount += 1;
-            return undefined;
-          },
-        },
-        validateContentGraph: {
-          enumerable: true,
-          get() {
-            probeCount += 1;
-            return undefined;
-          },
-        },
-      });
-      return { api, getProbeCount: () => probeCount };
-    };
+  // 3. Inline default-render, saved-wrapper warnings, and block-attrs-invalid cite block.json and gutendocs.render
+  await withTempDir(async (dir) => {
+    writeProjectFiles(dir, {
+      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Warnings' }),
+      ...inlineBlockFiles({
+        ...baseBlock,
+        gutendocs: { version: 1, directive: 'clue', required: ['title'] },
+      }),
+      'docs/pages/a.md': '---\ntitle: A\n---\n\n:::clue[First]\nBody.\n:::\n',
+      'docs/pages/b.md':
+        '---\ntitle: B\n---\n\n<!-- wp:my-docs/clue {"title":"Saved"} -->\n<aside class="raw">Saved</aside>\n<!-- /wp:my-docs/clue -->\n',
+    });
+    const out = createBufferStream();
+    const err = createBufferStream();
+    const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
+    assert.equal(code, 0, err.toString());
+    const errText = err.toString();
+    assert.match(errText, /warning \[block-default-render\].*block\.json.*gutendocs\.render/);
+    assert.match(errText, /warning \[block-saved-wrapper\].*block\.json.*gutendocs\.render/);
+    assert.doesNotMatch(errText, /gutendocs\.json/);
+  });
 
-    const warningsOutputs = new Map();
-    for (const modeLabel of ['shared graph', 'fallback']) {
-      await withTempDir(async (dir) => {
-        writeProjectFiles(dir, {
-          'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Warnings Parity' }),
-          ...inlineBlockFiles({
-            ...baseBlock,
-            gutendocs: { version: 1, directive: 'clue', required: ['title'] },
-          }),
-          'docs/pages/a.md': '---\ntitle: A\n---\n\n:::clue[First]\nBody.\n:::\n',
-          'docs/pages/b.md':
-            '---\ntitle: B\n---\n\n<!-- wp:my-docs/clue {"title":"Saved"} -->\n<aside class="raw">Saved</aside>\n<!-- /wp:my-docs/clue -->\n',
-        });
-        const probe = modeLabel === 'fallback' ? createFallbackGraphApi() : null;
-        const checkDeps = probe ? { graphApi: probe.api } : {};
-        const out = createBufferStream();
-        const err = createBufferStream();
-        const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err, checkDeps });
-        assert.equal(code, 0, `${modeLabel}: ${err.toString()}`);
-        if (probe) {
-          assert.ok(probe.getProbeCount() >= 2, `expected fallback graphApi probe >= 2, got ${probe.getProbeCount()}`);
-        }
-        const projectResult = await checkProject(loadConfig(dir), modeLabel === 'fallback' ? { graphApi: {} } : {});
-        assert.equal(projectResult.usedSharedGraph, modeLabel === 'shared graph', modeLabel);
-        const errText = err.toString();
-        assert.match(errText, /warning \[block-default-render\].*block\.json.*gutendocs\.render/);
-        assert.match(errText, /warning \[block-saved-wrapper\].*block\.json.*gutendocs\.render/);
-        assert.doesNotMatch(errText, /gutendocs\.json/);
-        warningsOutputs.set(modeLabel, { stdout: out.toString(), stderr: errText });
-      });
-    }
-    assert.deepEqual(warningsOutputs.get('fallback'), warningsOutputs.get('shared graph'));
-
-    // 3b. Inline block-attrs-invalid parity across shared-graph and fallback paths
-    const attrOutputs = new Map();
-    for (const modeLabel of ['shared graph', 'fallback']) {
-      await withTempDir(async (dir) => {
-        writeProjectFiles(dir, {
-          'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Attrs Parity' }),
-          ...inlineBlockFiles({
-            ...baseBlock,
-            gutendocs: { version: 1, directive: 'clue', required: ['title'], render: {} },
-          }),
-          'docs/pages/c.md':
-            '---\ntitle: C\n---\n\n<!-- wp:my-docs/clue {"title":"Ok","bogus":1} -->\nBody.\n<!-- /wp:my-docs/clue -->\n',
-          'docs/pages/d.md':
-            '---\ntitle: D\n---\n\n<!-- wp:my-docs/clue -->\nBody.\n<!-- /wp:my-docs/clue -->\n',
-        });
-        const probe = modeLabel === 'fallback' ? createFallbackGraphApi() : null;
-        const checkDeps = probe ? { graphApi: probe.api } : {};
-        const out = createBufferStream();
-        const err = createBufferStream();
-        const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err, checkDeps });
-        assert.equal(code, 1, `${modeLabel}: ${err.toString()}`);
-        if (probe) {
-          assert.ok(probe.getProbeCount() >= 2, `expected fallback graphApi probe >= 2, got ${probe.getProbeCount()}`);
-        }
-        const projectResult = await checkProject(loadConfig(dir), modeLabel === 'fallback' ? { graphApi: {} } : {});
-        assert.equal(projectResult.usedSharedGraph, modeLabel === 'shared graph', modeLabel);
-        const attrErrors = projectResult.errors.filter((d) => d.code === 'block-attrs-invalid');
-        assert.equal(attrErrors.length, 2, `${modeLabel}: ${JSON.stringify(projectResult.errors)}`);
-        const cErr = attrErrors.find((d) => d.file === 'docs/pages/c.md');
-        const dErr = attrErrors.find((d) => d.file === 'docs/pages/d.md');
-        assert.equal(cErr?.key, 'bogus', modeLabel);
-        assert.equal(cErr?.target, 'my-docs/clue', modeLabel);
-        assert.match(cErr?.fix ?? '', /blocks\/clue\/block\.json/, modeLabel);
-        assert.equal(dErr?.key, 'title', modeLabel);
-        assert.equal(dErr?.target, 'my-docs/clue', modeLabel);
-        assert.match(dErr?.fix ?? '', /blocks\/clue\/block\.json/, modeLabel);
-        const errText = err.toString();
-        assert.match(errText, /^docs\/pages\/c\.md:\d+:1: error \[block-attrs-invalid\] target="my-docs\/clue".*bogus.*blocks\/clue\/block\.json/m);
-        assert.match(errText, /^docs\/pages\/d\.md:\d+:1: error \[block-attrs-invalid\] target="my-docs\/clue".*title.*blocks\/clue\/block\.json/m);
-        assert.doesNotMatch(errText, /gutendocs\.json/);
-        assert.doesNotMatch(errText, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-        attrOutputs.set(modeLabel, { stdout: out.toString(), stderr: errText });
-      });
-    }
-    assert.deepEqual(attrOutputs.get('fallback'), attrOutputs.get('shared graph'));
-  }
+  await withTempDir(async (dir) => {
+    writeProjectFiles(dir, {
+      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Attrs' }),
+      ...inlineBlockFiles({
+        ...baseBlock,
+        gutendocs: { version: 1, directive: 'clue', required: ['title'], render: {} },
+      }),
+      'docs/pages/c.md':
+        '---\ntitle: C\n---\n\n<!-- wp:my-docs/clue {"title":"Ok","bogus":1} -->\nBody.\n<!-- /wp:my-docs/clue -->\n',
+      'docs/pages/d.md':
+        '---\ntitle: D\n---\n\n<!-- wp:my-docs/clue -->\nBody.\n<!-- /wp:my-docs/clue -->\n',
+    });
+    const out = createBufferStream();
+    const err = createBufferStream();
+    const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
+    assert.equal(code, 1, err.toString());
+    const projectResult = await checkProject(loadConfig(dir));
+    const attrErrors = projectResult.errors.filter((d) => d.code === 'block-attrs-invalid');
+    assert.equal(attrErrors.length, 2, JSON.stringify(projectResult.errors));
+    const cErr = attrErrors.find((d) => d.file === 'docs/pages/c.md');
+    const dErr = attrErrors.find((d) => d.file === 'docs/pages/d.md');
+    assert.equal(cErr?.key, 'bogus');
+    assert.equal(cErr?.target, 'my-docs/clue');
+    assert.match(cErr?.fix ?? '', /blocks\/clue\/block\.json/);
+    assert.equal(dErr?.key, 'title');
+    assert.equal(dErr?.target, 'my-docs/clue');
+    assert.match(dErr?.fix ?? '', /blocks\/clue\/block\.json/);
+    const errText = err.toString();
+    assert.match(errText, /^docs\/pages\/c\.md:\d+:1: error \[block-attrs-invalid\] target="my-docs\/clue".*bogus.*blocks\/clue\/block\.json/m);
+    assert.match(errText, /^docs\/pages\/d\.md:\d+:1: error \[block-attrs-invalid\] target="my-docs\/clue".*title.*blocks\/clue\/block\.json/m);
+    assert.doesNotMatch(errText, /gutendocs\.json/);
+    assert.doesNotMatch(errText, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  });
 
   // 4. Project directory containing spaces keeps exact clickable relative block path
   const spacedParent = mkdtempSync(path.join(os.tmpdir(), 'gd35 spaces project '));
@@ -1700,4 +1286,49 @@ test('GD-35 inline block.json diagnostics, conflicts, warning parity, and projec
   } finally {
     rmSync(spacedParent, { recursive: true, force: true });
   }
+});
+
+test('gutendocs check accepts intentional empty seo.description and seo.title overrides while rejecting whitespace-only strings', async () => {
+  await withTempDir(async (dir) => {
+    writeProjectFiles(dir, {
+      'gutendocs.json': JSON.stringify({
+        version: 1,
+        title: 'Override Check',
+        defaults: {
+          seo: {
+            title: 'Inherited Title',
+            description: 'Inherited description',
+          },
+        },
+      }),
+      'docs/pages/index.md': [
+        '---',
+        'title: Home',
+        'seo:',
+        '  title: ""',
+        '  description: ""',
+        '---',
+        '',
+        'Hello.',
+        '',
+      ].join('\n'),
+    });
+
+    const out = createBufferStream();
+    const err = createBufferStream();
+    const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
+    assert.equal(code, 0, err.toString());
+    assert.match(out.toString(), /Checked 1 document\. 0 errors, 0 warnings\./);
+
+    // Whitespace-only seo.description still fails cleanly
+    writeFileSync(
+      path.join(dir, 'docs', 'pages', 'index.md'),
+      '---\ntitle: Home\nseo:\n  description: "   "\n---\n\nHello.\n',
+      'utf8',
+    );
+    const errBad = createBufferStream();
+    const badCode = await runCli(['check'], { cwd: dir, stdout: createBufferStream(), stderr: errBad });
+    assert.equal(badCode, 1);
+    assert.match(errBad.toString(), /error \[metadata-invalid\].*seo\.description/);
+  });
 });

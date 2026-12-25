@@ -105,3 +105,16 @@ test('new directives use deterministic attributes and longer outer delimiters', 
     '\n<!-- /wp:gd/note -->\n<!-- /wp:gd/note -->';
   assert.equal(save(doc, nested), header + '::::note {"a":2,"z":1}\n:::note[Inner]\nHi\n:::\n::::\n');
 });
+
+test('inferred H1 body edits add/remove blocks cleanly without duplicating or altering H1 bytes', () => {
+  const h1Only = parseDocument(Buffer.from('# Title Only\n'), { path: 'docs/pages/only.md' });
+  assert.equal(h1Only.postContent, '');
+  const added = serializeDocument(h1Only, {
+    postContent: '<!-- wp:paragraph -->\n<p>Added paragraph.</p>\n<!-- /wp:paragraph -->',
+  });
+  assert.equal(added.toString(), '# Title Only\n\nAdded paragraph.\n');
+
+  const withBody = parseDocument(added, { path: 'docs/pages/only.md' });
+  const cleared = serializeDocument(withBody, { postContent: '' });
+  assert.equal(cleared.toString(), '# Title Only\n');
+});

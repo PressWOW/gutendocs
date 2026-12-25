@@ -13,11 +13,9 @@ export function parseBuildArgs(args) {
   let includeDrafts = false;
   let quiet = false;
   for (const arg of args) {
-    if (arg === '--include-drafts') {
-      includeDrafts = true;
-    } else if (arg === '-q' || arg === '--quiet') {
-      quiet = true;
-    } else {
+    if (arg === '--include-drafts') includeDrafts = true;
+    else if (arg === '-q' || arg === '--quiet') quiet = true;
+    else {
       const err = new Error(`Unknown option for "build": ${arg}`);
       err.stage = 'cli';
       err.hint = 'Usage: gutendocs build [--include-drafts] [-q|--quiet]';
@@ -27,11 +25,6 @@ export function parseBuildArgs(args) {
   return { includeDrafts, quiet };
 }
 
-/**
- * Execute `gutendocs build [--include-drafts] [-q|--quiet]`.
- * Resolves and validates `gutendocs.json` (including optional `paths`) before lazily importing
- * the static build pipeline.
- */
 export async function runBuildCommand({
   args = [],
   cwd = process.cwd(),
@@ -50,37 +43,14 @@ export async function runBuildCommand({
   }
   const { includeDrafts } = parseBuildArgs(args);
   const config = preloadedConfig ?? loadConfig(cwd);
-
-  if (emitHeading) {
-    progress?.heading?.({
-      command: 'build',
-      title: config.title,
-      includeDrafts,
-    });
-  }
-
-  if (signal?.aborted) {
-    throw createAbortError(signal.reason);
-  }
+  if (emitHeading) progress?.heading?.({ command: 'build', title: config.title, includeDrafts });
+  if (signal?.aborted) throw createAbortError(signal.reason);
 
   progress?.start?.('check', 'Checking project and content');
-
   const handler = buildHandler ?? (await import('../../build/index.js')).runBuild;
+  if (signal?.aborted) throw createAbortError(signal.reason);
 
-  if (signal?.aborted) {
-    throw createAbortError(signal.reason);
-  }
-
-  const result = await handler({
-    config,
-    includeDrafts,
-    stdout,
-    stderr,
-    progress,
-    signal,
-    retryCommand,
-  });
-
+  const result = await handler({ config, includeDrafts, stdout, stderr, progress, signal, retryCommand });
   progress?.done?.();
   return result;
 }

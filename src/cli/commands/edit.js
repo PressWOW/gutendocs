@@ -1,6 +1,15 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { discoverBlocks } from '../../blocks/index.js';
 import { loadConfig } from '../../config/index.js';
+import * as content from '../../content/index.js';
+import { checkPortAvailable, resolveListenerPolicy, startPlaygroundSession as defaultStartSession } from '../../playground/runner.js';
 import { openBrowserNonBlocking } from '../browser.js';
 import { COMMAND_HELP_TEXT, hasHelpFlag } from '../help.js';
+
+const EDIT_ADDRESS_FILE = 'edit-address.json';
+const PAGES_PATH = '/wp-admin/edit.php?post_type=page';
 
 function createAbortError(cause) {
   const err = new Error('Editor startup aborted.', cause ? { cause } : undefined);
@@ -10,11 +19,13 @@ function createAbortError(cause) {
   return err;
 }
 
-export function parseEditArgs(args) {
-  let host = '0.0.0.0';
+function parseEditArgsDetailed(args) {
+  let host = '127.0.0.1';
   let port = 0;
   let openBrowser = true;
   let quiet = false;
+  let hasExplicitHost = false;
+  let hasExplicitPort = false;
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -22,23 +33,16 @@ export function parseEditArgs(args) {
       openBrowser = false;
     } else if (arg === '-q' || arg === '--quiet') {
       quiet = true;
-    } else if (arg === '--host') {
-      const next = args[i + 1];
-      if (!next || next.startsWith('-')) {
+    } else if (arg === '--host' || arg.startsWith('--host=')) {
+      const value = arg === '--host' ? args[++i] : arg.slice('--host='.length);
+      if (!value || (arg === '--host' && value.startsWith('-'))) {
         const err = new Error('Missing value for --host.');
         err.stage = 'cli';
         err.hint = 'Usage: gutendocs edit [--host HOST] [--port N] [--no-open] [-q|--quiet]';
         throw err;
       }
-      host = next;
-      i += 1;
-    } else if (arg.startsWith('--host=')) {
-      host = arg.slice('--host='.length);
-      if (!host) {
-        const err = new Error('Empty value for --host.');
-        err.stage = 'cli';
-        throw err;
-      }
+      host = value;
+      hasExplicitHost = true;
     } else if (arg === '--port' || arg.startsWith('--port=')) {
       const rawPort = arg === '--port' ? args[++i] : arg.slice('--port='.length);
       if (!rawPort || !/^\d+$/.test(rawPort)) {
@@ -53,6 +57,7 @@ export function parseEditArgs(args) {
         err.stage = 'cli';
         throw err;
       }
+      hasExplicitPort = true;
     } else {
       const err = new Error(`Unknown option for "edit": ${arg}`);
       err.stage = 'cli';
@@ -61,7 +66,64 @@ export function parseEditArgs(args) {
     }
   }
 
+  return { host, port, openBrowser, quiet, hasExplicitHost, hasExplicitPort };
+}
+
+export function parseEditArgs(args) {
+  const { host, port, openBrowser, quiet } = parseEditArgsDetailed(args);
   return { host, port, openBrowser, quiet };
+}
+
+function isEmptyWorkspaceDir(dir) {
+  if (!existsSync(dir)) return false;
+  try {
+    const entries = readdirSync(dir);
+    return entries.every((name) => name === '.git');
+  } catch {
+    return false;
+  }
+}
+
+function safeStateFilePath(projectRoot) {
+  try {
+    const realRoot = realpathSync(projectRoot);
+    const stateDir = path.join(realRoot, '.gutendocs');
+    const dirStat = lstatSync(stateDir, { throwIfNoEntry: false });
+    if (dirStat && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) return null;
+    const filePath = path.join(stateDir, EDIT_ADDRESS_FILE);
+    const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
+    if (fileStat && (fileStat.isSymbolicLink() || !fileStat.isFile())) return null;
+    return { stateDir, filePath };
+  } catch {
+    return null;
+  }
+}
+
+export function readRememberedEditAddress(projectRoot, expectedAccessMode) {
+  const target = safeStateFilePath(projectRoot);
+  if (!target || !existsSync(target.filePath)) return null;
+  try {
+    const data = JSON.parse(readFileSync(target.filePath, 'utf8'));
+    if (!data || data.accessMode !== expectedAccessMode) return null;
+    if (!Number.isInteger(data.port) || data.port < 1 || data.port > 65535) return null;
+    if (typeof data.host !== 'string' || !data.host.trim()) return null;
+    return { host: data.host.trim(), port: data.port, accessMode: data.accessMode };
+  } catch {
+    return null;
+  }
+}
+
+export function writeRememberedEditAddress(projectRoot, { host, port, accessMode }) {
+  const target = safeStateFilePath(projectRoot);
+  if (!target) return;
+  try {
+    mkdirSync(target.stateDir, { recursive: true, mode: 0o700 });
+    const tmp = `${target.filePath}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ host, port, accessMode }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, target.filePath);
+  } catch {
+    // Non-fatal: failing to persist remembered port never blocks editing
+  }
 }
 
 /**
@@ -72,7 +134,6 @@ export async function runEditCommand({
   cwd = process.cwd(),
   stdout = process.stdout,
   startSession = null,
-  startGateway = null,
   openUrl = openBrowserNonBlocking,
   waitForSignal = true,
   progress = null,
@@ -83,78 +144,108 @@ export async function runEditCommand({
     stdout.write(COMMAND_HELP_TEXT.edit);
     return null;
   }
-  const { host, port, openBrowser } = parseEditArgs(args);
+
+  const parsed = parseEditArgsDetailed(args);
+  const { host, port, openBrowser, hasExplicitPort } = parsed;
+
+  // Workflow 1 & 11: auto-initialize empty folder via shared init scaffold, or refresh unchanged skill on existing project
+  const { initializeProject, refreshBundledSkill } = await import('./init.js');
+  const wasEmpty = isEmptyWorkspaceDir(cwd);
+  if (wasEmpty) {
+    initializeProject({ cwd, directory: '.' });
+  }
+
   const config = loadConfig(cwd);
-
-  progress?.heading?.({
-    command: 'edit',
-    title: config.title,
-  });
-
-  if (signal?.aborted) {
-    throw createAbortError(signal.reason);
+  if (!wasEmpty) {
+    refreshBundledSkill(config.projectRoot);
   }
 
-  progress?.start?.('check', 'Checking project and content');
+  progress?.heading?.({ command: 'edit', title: config.title });
+  if (signal?.aborted) throw createAbortError(signal.reason);
 
-  let resolveStartSession = startSession;
-  let resolveStartGateway = startGateway;
-  if (!resolveStartSession || !resolveStartGateway) {
-    const playgroundMod = await import('../../playground/index.js');
-    resolveStartSession = resolveStartSession ?? playgroundMod.startPlaygroundSession;
-    resolveStartGateway = resolveStartGateway ?? playgroundMod.startEditGateway;
+  // Workflow 4: resolve remembered local address within the current access mode (never widening access)
+  const accessMode = ['127.0.0.1', 'localhost', '::1'].includes(host.toLowerCase()) ? 'loopback' : 'private';
+  let desiredPort = port;
+  if (!hasExplicitPort) {
+    const remembered = readRememberedEditAddress(config.projectRoot, accessMode);
+    if (remembered) {
+      let listenHost = '127.0.0.1';
+      try {
+        listenHost = resolveListenerPolicy({ host, mode: 'edit' }).listenHost;
+      } catch {
+        // Let startSession surface the security error cleanly
+      }
+      if (await checkPortAvailable(remembered.port, listenHost)) {
+        desiredPort = remembered.port;
+      }
+    }
   }
 
-  if (signal?.aborted) {
-    throw createAbortError(signal.reason);
-  }
-
-  const session = await resolveStartSession({
-    config,
-    mode: 'edit',
+  progress?.start?.('check', 'Loading project and content');
+  const blockRegistry = discoverBlocks({ blocks: config.paths.blocks });
+  const parseOptions = {
+    directives: blockRegistry.directives,
+    fencedCode: blockRegistry.fencedCode,
+  };
+  const scanResult = content.scanProjectDocuments(config, content, {
     includeDrafts: true,
-    progress,
-    signal,
-    retryCommand: 'gutendocs edit',
+    parseOptions,
+    collectErrors: false,
   });
+  progress?.done?.();
+
+  if (signal?.aborted) throw createAbortError(signal.reason);
+
+  const launchSession = startSession ?? defaultStartSession;
+  let session;
+  try {
+    session = await launchSession({
+      config,
+      documents: scanResult.documents,
+      blockRegistry,
+      mode: 'edit',
+      host,
+      port: desiredPort,
+      progress,
+      signal,
+      retryCommand: 'gutendocs edit',
+    });
+  } catch (err) {
+    // If a remembered port raced and became busy, retry once on an ephemeral free port
+    if (!hasExplicitPort && desiredPort > 0 && (err?.code === 'EADDRINUSE' || /EADDRINUSE|address already in use/i.test(err?.message || ''))) {
+      session = await launchSession({
+        config,
+        documents: scanResult.documents,
+        blockRegistry,
+        mode: 'edit',
+        host,
+        port: 0,
+        progress,
+        signal,
+        retryCommand: 'gutendocs edit',
+      });
+    } else {
+      throw err;
+    }
+  }
 
   if (signal?.aborted) {
     await session.stop().catch(() => {});
     throw createAbortError(signal.reason);
   }
 
-  // No-op if runner already completed check/resolve/wordpress; closes check for injected mocks.
-  progress?.done?.();
-  progress?.start?.('gateway', 'Starting editor gateway');
+  writeRememberedEditAddress(config.projectRoot, {
+    host,
+    port: session.playgroundPort,
+    accessMode,
+  });
 
-  let gateway = null;
-  let writerPreview = null;
-  let links = null;
-  try {
-    if (session.store) {
-      const { createWriterPreview } = await import('../../playground/writer-preview.js');
-      writerPreview = createWriterPreview({ config, session });
-    }
-    gateway = await resolveStartGateway({
-      session,
-      writerPreview,
-      host,
-      port,
-      ...(session.assetRoots ? { assetRoots: session.assetRoots } : {}),
-    });
-    if (signal?.aborted) {
-      throw createAbortError(signal.reason);
-    }
-    links = gateway.issueLaunchLinks();
-  } catch (err) {
-    await stop().catch(() => {});
-    throw err;
-  }
+  const links = {
+    localUrl: `${session.playgroundOrigin}${PAGES_PATH}`,
+    networkUrl: session.networkOrigin ? `${session.networkOrigin}${PAGES_PATH}` : null,
+  };
 
-  progress?.done?.();
   progress?.finish?.();
-
-  // Hand off startup signal listeners before printing ready output and registering ready-state stop handler
   onReady?.();
 
   stdout.write(
@@ -166,19 +257,15 @@ export async function runEditCommand({
   }
 
   if (openBrowser) {
-    openUrl(links.browserUrl);
+    openUrl(links.localUrl);
   }
 
   async function stop() {
-    try {
-      await Promise.allSettled([gateway?.stop(), writerPreview?.stop()]);
-    } finally {
-      await session.stop();
-    }
+    await session.stop();
   }
 
   if (!waitForSignal) {
-    return { config, session, gateway, writerPreview, links, stop };
+    return { config, session, links, stop };
   }
 
   await new Promise((resolve) => {
@@ -196,5 +283,5 @@ export async function runEditCommand({
     session.exitPromise?.then(onSignal);
   });
 
-  return { config, session, gateway, writerPreview, links, stop };
+  return { config, session, links, stop };
 }

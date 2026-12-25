@@ -738,7 +738,7 @@ export async function createSmokePeerStubServer(siteKind) {
     siteKind === 'marketing'
       ? {
           '/': '<!doctype html><html><body>Gutendocs <a href="licensing/">Licensing</a><link rel="stylesheet" href="assets/a.css"></body></html>',
-          '/licensing/': '<!doctype html><html><body>Business Source License 1.1</body></html>',
+          '/licensing/': '<!doctype html><html><body>CC0 1.0 Universal</body></html>',
           '/assets/a.css': 'body{}',
           '/pagefind/pagefind.js': 'export {};',
           '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: 2 } } }),

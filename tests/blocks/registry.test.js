@@ -2004,3 +2004,42 @@ test('GD-35 PM Condition 4: migrated one-file block matches legacy two-file dire
   }).toString();
   assert.equal(edited, md.replace('Run the installer.', 'Run the updated installer.'));
 });
+
+test('GD-50 minimal project block with defaulted optional mapping fields exposes §7 Block shape and stages cleanly', (t) => {
+  const { root, blocks } = createTempBlocks(t);
+  const folder = addRawBlock(
+    blocks,
+    'callout-mini',
+    {
+      apiVersion: 3,
+      name: 'demo/callout-mini',
+      title: 'Mini Callout',
+      category: 'text',
+      attributes: { label: { type: 'string', default: 'Info' } },
+      gutendocs: { version: 1, directive: 'mini' },
+    },
+    {
+      'editor.js': DEFAULT_HINT_EDITOR,
+      'style.css': '.wp-block-demo-callout-mini { padding: 4px; }\n',
+    },
+  );
+  const reg = discoverBlocks({ blocks });
+  const blk = reg.blocks.get('demo/callout-mini');
+  assert.ok(blk);
+  assert.equal(blk.name, 'demo/callout-mini');
+  assert.equal(blk.slug, 'callout-mini');
+  assert.equal(blk.directory, folder);
+  assert.equal(blk.builtin, false);
+  assert.equal(blk.metadata.editorScript, 'file:./editor.js');
+  assert.equal(blk.metadata.style, 'file:./style.css');
+  assert.equal(Object.hasOwn(blk.metadata, 'gutendocs'), false);
+  assert.equal(blk.renderPlan.tag, 'div');
+  assert.equal(blk.renderPlan.classAttr, 'wp-block-demo-callout-mini');
+  assert.deepEqual({ ...blk.resolveAttributes({}).attrs }, { label: 'Info' });
+  assert.equal(reg.directives.get('mini').name, 'demo/callout-mini');
+
+  const doc = parseDocument(Buffer.from('---\ntitle: Mini\n---\n:::mini\nHello.\n:::\n'), { path: 'docs/pages/m.md', ...reg });
+  const { html } = renderWithWarnings(doc, reg, 'docs/pages/m.md');
+  assert.match(html, /<div class="wp-block-demo-callout-mini" data-label="Info">/);
+  assert.equal(serializeDocument(doc).toString('utf8'), '---\ntitle: Mini\n---\n:::mini\nHello.\n:::\n');
+});

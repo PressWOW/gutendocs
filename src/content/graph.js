@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
@@ -6,105 +6,38 @@ import { gfmTable } from 'micromark-extension-gfm-table';
 import * as parse5 from 'parse5';
 import { discoverBlocks, parseBlockRegistryError } from '../blocks/index.js';
 import {
+  ConfigError,
   extractConfigAssets,
-  getContentTypes,
+  findForbiddenArtifactReason,
   getReservedOutputPaths,
   joinSiteUrl,
+  resolveContainedRegularFile,
   stripSiteUrlPrefix,
 } from '../config/index.js';
-import { normalizeAliasRoute, validateAliases } from './aliases.js';
+import { validateAliases } from './aliases.js';
 import { createDiagnostic, DIAGNOSTIC_CODES, sortDiagnostics } from './diagnostics.js';
-import { scanProjectDocuments, sha256Hex } from './discovery.js';
+import { scanProjectDocuments } from './discovery.js';
 import { extractHeadingsFromMarkdown } from './headings.js';
-import { compareUtf8Bytes, computeCanonicalRoute, validateStem } from './ids.js';
+import { compareUtf8Bytes } from './ids.js';
 import { extractMetadataAssets, metadataLocation } from './metadata.js';
+import { validateLocalImagePathSyntax } from './registry.js';
 import { parseDocument, serializeDocument } from './index.js';
 
-const GFM_SYNTAX = {
-  extensions: [gfmTable()],
-  mdastExtensions: [gfmTableFromMarkdown()],
-};
-
+const GFM_SYNTAX = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const EXTERNAL_SCHEMES = new Set(['http:', 'https:', 'mailto:', 'tel:', 'sms:']);
 const SKIP_HTML_TAGS = new Set(['pre', 'code', 'script', 'style', 'textarea']);
-const SKIP_CODE_BLOCKS = new Set([
-  'core/code',
-  'core/preformatted',
-  'core/verse',
-  'gutendocs/code',
-]);
-
-const MEDIA_BLOCK_NAMES = new Set([
-  'core/image',
-  'core/cover',
-  'core/video',
-  'core/audio',
-  'core/media-text',
-  'core/gallery',
-]);
-
-const MEDIA_ATTR_KEYS = new Set([
-  'src',
-  'poster',
-  'mediaUrl',
-  'imageUrl',
-  'backgroundImage',
-  'iconUrl',
-]);
-
+const SKIP_CODE_BLOCKS = new Set(['core/code', 'core/preformatted', 'core/verse', 'gutendocs/code']);
+const MEDIA_BLOCK_NAMES = new Set(['core/image', 'core/cover', 'core/video', 'core/audio', 'core/media-text', 'core/gallery']);
+const MEDIA_ATTR_KEYS = new Set(['src', 'poster', 'mediaUrl', 'imageUrl', 'backgroundImage', 'iconUrl']);
 const LINK_ATTR_KEYS = new Set(['href', 'url']);
-
-const FORBIDDEN_FILENAMES = new Set([
-  'llms.txt',
-  'llms-full.txt',
-  '.env',
-  'bridge-config.json',
-  'blueprint.json',
-  'id_rsa',
-  'id_ed25519',
-  'id_ecdsa',
-]);
-
 const FORBIDDEN_EXTS = new Set(['.md', '.php', '.pem', '.key', '.p12', '.pfx']);
-
 const ASSET_HINT_EXTS = new Set([
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.avif',
-  '.svg',
-  '.ico',
-  '.pdf',
-  '.zip',
-  '.tar',
-  '.gz',
-  '.tgz',
-  '.csv',
-  '.json',
-  '.xml',
-  '.txt',
-  '.mp4',
-  '.webm',
-  '.mov',
-  '.mp3',
-  '.ogg',
-  '.wav',
-  '.woff',
-  '.woff2',
-  '.ttf',
-  '.otf',
-  '.css',
-  '.js',
-  '.mjs',
-  '.wasm',
-  '.docx',
-  '.xlsx',
-  '.pptx',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg', '.ico', '.pdf',
+  '.zip', '.tar', '.gz', '.tgz', '.csv', '.json', '.xml', '.txt', '.mp4',
+  '.webm', '.mov', '.mp3', '.ogg', '.wav', '.woff', '.woff2', '.ttf', '.otf',
+  '.css', '.js', '.mjs', '.wasm', '.docx', '.xlsx', '.pptx',
 ]);
-
 const BAD_PERCENT_RE = /%(?![0-9a-fA-F]{2})/;
 const ENCODED_SEP_RE = /%2f|%5c/i;
 const SKIP_TAG_OPEN_RE = /<(pre|code|script|style|textarea)\b[^>]*>/gi;
@@ -114,9 +47,7 @@ const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
 function buildLineStarts(source) {
   const starts = [0];
   for (let i = 0; i < source.length; i += 1) {
-    if (source.charCodeAt(i) === 10) {
-      starts.push(i + 1);
-    }
+    if (source.charCodeAt(i) === 10) starts.push(i + 1);
   }
   return starts;
 }
@@ -130,10 +61,7 @@ function offsetToLineCol(lineStarts, offset) {
     if (lineStarts[mid] <= clamped) lo = mid;
     else hi = mid - 1;
   }
-  return {
-    line: lo + 1,
-    column: clamped - lineStarts[lo] + 1,
-  };
+  return { line: lo + 1, column: clamped - lineStarts[lo] + 1 };
 }
 
 function splitUrlParts(rawUrl) {
@@ -142,32 +70,13 @@ function splitUrlParts(rawUrl) {
   const beforeHash = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
   const fragmentRaw = hashIdx === -1 ? null : trimmed.slice(hashIdx + 1);
   const queryIdx = beforeHash.indexOf('?');
-  const pathPart = queryIdx === -1 ? beforeHash : beforeHash.slice(0, queryIdx);
-  const query = queryIdx === -1 ? '' : beforeHash.slice(queryIdx);
-  const hash = hashIdx === -1 ? '' : trimmed.slice(hashIdx);
-  return { trimmed, pathPart, query, fragmentRaw, hash };
-}
-
-function findForbiddenAssetReason(relPosix) {
-  const cleaned = String(relPosix ?? '').replace(/\\/g, '/');
-  const segments = cleaned.split('/').filter(Boolean);
-  const basename = segments.at(-1) ?? '';
-  const lowerBase = basename.toLowerCase();
-
-  if (segments.some((seg) => seg.toLowerCase() === '.gutendocs' || seg.toLowerCase() === '.git')) {
-    return 'runtime state directory (.gutendocs/ or .git/) is forbidden';
-  }
-  if (FORBIDDEN_FILENAMES.has(lowerBase) || lowerBase.startsWith('.env.')) {
-    return `forbidden file "${basename}" must not be referenced as an asset`;
-  }
-  if (segments.some((seg) => seg.startsWith('.'))) {
-    return `hidden dotfile or dot-directory "${cleaned}" is forbidden`;
-  }
-  const ext = path.posix.extname(lowerBase);
-  if (FORBIDDEN_EXTS.has(ext)) {
-    return `file extension "${ext}" is forbidden as a static asset`;
-  }
-  return null;
+  return {
+    trimmed,
+    pathPart: queryIdx === -1 ? beforeHash : beforeHash.slice(0, queryIdx),
+    query: queryIdx === -1 ? '' : beforeHash.slice(queryIdx),
+    fragmentRaw,
+    hash: hashIdx === -1 ? '' : trimmed.slice(hashIdx),
+  };
 }
 
 function resolveRealDocsRoot(docsRoot) {
@@ -175,137 +84,65 @@ function resolveRealDocsRoot(docsRoot) {
   return existsSync(docsRoot) ? realpathSync(docsRoot) : path.resolve(docsRoot);
 }
 
-function resolveDocsAssetPath(rawPath, fromRelDir, docsRoot, preResolvedDocsRoot = null, assetCache = null) {
+function normalizeRelativeToDocs(rawPath, fromRelDir) {
   const cleaned = String(rawPath ?? '').replace(/\\/g, '/');
-  if (!cleaned || cleaned.includes('\0')) {
-    return { status: 'unsafe', reason: 'Empty or invalid asset path.', relDocsPath: null };
-  }
-
-  let relDocsPath;
-  if (cleaned.startsWith('/')) {
-    const segs = [];
-    for (const seg of cleaned.slice(1).split('/')) {
-      if (!seg || seg === '.') continue;
-      if (seg === '..') {
-        if (segs.length === 0) {
-          return {
-            status: 'unsafe',
-            reason: `Asset path "${rawPath}" escapes the docs directory.`,
-            relDocsPath: null,
-          };
-        }
-        segs.pop();
-      } else {
-        segs.push(seg);
-      }
+  if (!cleaned || cleaned.includes('\0')) return { ok: false, reason: 'Empty or invalid asset path.' };
+  const isRootRel = cleaned.startsWith('/');
+  const segs = isRootRel
+    ? []
+    : fromRelDir && fromRelDir !== '.'
+      ? fromRelDir.split('/').filter(Boolean)
+      : [];
+  for (const seg of (isRootRel ? cleaned.slice(1) : cleaned).split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (segs.length === 0) return { ok: false, reason: `Asset path "${rawPath}" escapes the docs directory.` };
+      segs.pop();
+    } else {
+      segs.push(seg);
     }
-    relDocsPath = segs.join('/');
-  } else {
-    const baseParts = fromRelDir && fromRelDir !== '.' ? fromRelDir.split('/').filter(Boolean) : [];
-    const segs = [...baseParts];
-    for (const seg of cleaned.split('/')) {
-      if (!seg || seg === '.') continue;
-      if (seg === '..') {
-        if (segs.length === 0) {
-          return {
-            status: 'unsafe',
-            reason: `Asset path "${rawPath}" escapes the docs directory.`,
-            relDocsPath: null,
-          };
-        }
-        segs.pop();
-      } else {
-        segs.push(seg);
-      }
-    }
-    relDocsPath = segs.join('/');
   }
+  const relDocsPath = segs.join('/');
+  if (!relDocsPath) return { ok: false, reason: `Asset path "${rawPath}" resolves to the docs root directory.` };
+  return { ok: true, relDocsPath };
+}
 
-  if (!relDocsPath) {
-    return { status: 'unsafe', reason: `Asset path "${rawPath}" resolves to the docs root directory.`, relDocsPath: null };
-  }
+function resolveDocsAssetPath(rawPath, fromRelDir, docsRoot, preResolvedDocsRoot = null, assetCache = null) {
+  const norm = normalizeRelativeToDocs(rawPath, fromRelDir);
+  if (!norm.ok) return { status: 'unsafe', reason: norm.reason, relDocsPath: null };
+  const { relDocsPath } = norm;
 
-  const forbidden = findForbiddenAssetReason(relDocsPath);
-  if (forbidden) {
-    return { status: 'unsafe', reason: forbidden, relDocsPath };
-  }
-
-  if (!docsRoot) {
-    return { status: 'missing', reason: `Asset "${relDocsPath}" could not be located.`, relDocsPath };
-  }
-
-  if (assetCache && assetCache.has(relDocsPath)) {
-    return assetCache.get(relDocsPath);
-  }
+  const forbidden = findForbiddenArtifactReason(relDocsPath);
+  if (forbidden) return { status: 'unsafe', reason: forbidden, relDocsPath };
+  if (!docsRoot) return { status: 'missing', reason: `Asset "${relDocsPath}" could not be located.`, relDocsPath };
+  if (assetCache?.has(relDocsPath)) return assetCache.get(relDocsPath);
 
   const realDocsRoot = preResolvedDocsRoot ?? resolveRealDocsRoot(docsRoot);
-  let cursor = realDocsRoot;
-  const parts = relDocsPath.split('/');
-  for (let i = 0; i < parts.length; i += 1) {
-    cursor = path.join(cursor, parts[i]);
-    const stat = lstatSync(cursor, { throwIfNoEntry: false });
-    if (!stat) {
-      const missingRes = {
-        status: 'missing',
-        reason: `Missing local asset "${relDocsPath}".`,
-        relDocsPath,
-      };
-      assetCache?.set(relDocsPath, missingRes);
-      return missingRes;
-    }
-    if (stat.isSymbolicLink()) {
-      const symRes = {
-        status: 'unsafe',
-        reason: `Asset "${relDocsPath}" traverses a symbolic link, which is not allowed.`,
-        relDocsPath,
-      };
-      assetCache?.set(relDocsPath, symRes);
-      return symRes;
-    }
-    if (i < parts.length - 1 && !stat.isDirectory()) {
-      const notDirRes = {
-        status: 'missing',
-        reason: `Missing local asset "${relDocsPath}".`,
-        relDocsPath,
-      };
-      assetCache?.set(relDocsPath, notDirRes);
-      return notDirRes;
-    }
-    if (i === parts.length - 1 && !stat.isFile()) {
-      const nonFileRes = {
-        status: 'unsafe',
-        reason: `Asset "${relDocsPath}" is not a regular file.`,
-        relDocsPath,
-      };
-      assetCache?.set(relDocsPath, nonFileRes);
-      return nonFileRes;
-    }
-  }
-
-  const realTarget = realpathSync(cursor);
-  const relFromRoot = path.relative(realDocsRoot, realTarget);
-  if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
-    const escRes = {
-      status: 'unsafe',
-      reason: `Asset "${relDocsPath}" escapes the docs directory.`,
+  let res;
+  try {
+    const { absPath } = resolveContainedRegularFile(realDocsRoot, relDocsPath.split('/'), {
+      label: `local asset "${relDocsPath}"`,
+      target: relDocsPath,
+      checkForbidden: true,
+    });
+    res = { status: 'ok', absPath, relDocsPath, record: { docsRelativePath: relDocsPath, absPath } };
+  } catch (err) {
+    const isMissing = err instanceof ConfigError && err.code === 'missing-asset';
+    res = {
+      status: isMissing ? 'missing' : 'unsafe',
+      reason: err?.message ?? `Invalid asset "${relDocsPath}".`,
       relDocsPath,
     };
-    assetCache?.set(relDocsPath, escRes);
-    return escRes;
   }
-
-  const okRes = { status: 'ok', absPath: realTarget, relDocsPath };
-  assetCache?.set(relDocsPath, okRes);
-  return okRes;
+  assetCache?.set(relDocsPath, res);
+  return res;
 }
 
 /**
- * Parse an HTML `srcset` attribute into candidate `{ url, offset }` entries.
- *
- * @param {string} value
- * @returns {Array<{ url: string, offset: number }>}
+ * Parse an HTML `srcset` attribute into ordered `{ url, offset }` spans in JS string units.
+ * Preserves commas inside `data:` or parameter URLs, whitespace/newlines, and `w`/`x` descriptors.
  */
-function parseSrcsetCandidates(value) {
+export function parseSrcsetCandidates(value) {
   const results = [];
   const text = String(value ?? '');
   let i = 0;
@@ -320,20 +157,13 @@ function parseSrcsetCandidates(value) {
     let urlEnd = i;
 
     if (text[urlEnd - 1] === ',') {
-      while (urlEnd > urlStart && text[urlEnd - 1] === ',') {
-        urlEnd -= 1;
-      }
-      if (urlEnd > urlStart) {
-        results.push({ url: text.slice(urlStart, urlEnd), offset: urlStart });
-      }
+      while (urlEnd > urlStart && text[urlEnd - 1] === ',') urlEnd -= 1;
+      if (urlEnd > urlStart) results.push({ url: text.slice(urlStart, urlEnd), offset: urlStart });
       continue;
     }
 
-    if (urlEnd > urlStart) {
-      results.push({ url: text.slice(urlStart, urlEnd), offset: urlStart });
-    }
+    if (urlEnd > urlStart) results.push({ url: text.slice(urlStart, urlEnd), offset: urlStart });
 
-    // Skip optional descriptor up to next comma (respecting parentheses)
     let parenDepth = 0;
     while (i < len) {
       const ch = text[i];
@@ -346,7 +176,6 @@ function parseSrcsetCandidates(value) {
       i += 1;
     }
   }
-
   return results;
 }
 
@@ -366,82 +195,44 @@ function extractHtmlReferences(html, baseOffset, addRef) {
   const fragment = parse5.parseFragment(html, { sourceCodeLocationInfo: true });
 
   function walk(node) {
-    if (!node) return;
-    if (node.nodeName === '#comment') return;
+    if (!node || node.nodeName === '#comment') return;
     if (node.tagName && SKIP_HTML_TAGS.has(node.tagName.toLowerCase())) return;
-
     if (node.tagName && Array.isArray(node.attrs)) {
       const tag = node.tagName.toLowerCase();
       for (const attr of node.attrs) {
         const name = attr.name.toLowerCase();
-        const attrLoc = node.sourceCodeLocation?.attrs?.[name];
-        const valueOffset = baseOffset + getAttrValueOffset(html, attrLoc);
+        const valueOffset = baseOffset + getAttrValueOffset(html, node.sourceCodeLocation?.attrs?.[name]);
 
         if (name === 'href') {
           if (tag === 'base') continue;
-          const isLinkStylesheetOrIcon =
+          const isMedia =
             tag === 'link' &&
             node.attrs.some(
               (a) =>
                 a.name.toLowerCase() === 'rel' &&
                 /\b(?:stylesheet|icon|preload|modulepreload|manifest|apple-touch-icon)\b/i.test(a.value),
             );
-          addRef({
-            rawTarget: attr.value,
-            offset: valueOffset,
-            isMedia: isLinkStylesheetOrIcon,
-            origin: 'html',
-          });
-        } else if (name === 'src' || name === 'poster') {
-          addRef({
-            rawTarget: attr.value,
-            offset: valueOffset,
-            isMedia: true,
-            origin: 'html',
-          });
-        } else if (name === 'data' && tag === 'object') {
-          addRef({
-            rawTarget: attr.value,
-            offset: valueOffset,
-            isMedia: true,
-            origin: 'html',
-          });
+          addRef({ rawTarget: attr.value, offset: valueOffset, isMedia, origin: 'html' });
+        } else if (name === 'src' || name === 'poster' || (name === 'data' && tag === 'object')) {
+          addRef({ rawTarget: attr.value, offset: valueOffset, isMedia: true, origin: 'html' });
         } else if (name === 'srcset') {
-          const candidates = parseSrcsetCandidates(attr.value);
-          for (const candidate of candidates) {
-            addRef({
-              rawTarget: candidate.url,
-              offset: valueOffset + candidate.offset,
-              isMedia: true,
-              origin: 'srcset',
-            });
+          for (const c of parseSrcsetCandidates(attr.value)) {
+            addRef({ rawTarget: c.url, offset: valueOffset + c.offset, isMedia: true, origin: 'srcset' });
           }
         }
       }
     }
-
     if (Array.isArray(node.childNodes)) {
-      for (const child of node.childNodes) {
-        walk(child);
-      }
+      for (const child of node.childNodes) walk(child);
     }
   }
 
   walk(fragment);
 }
 
-function findUrlOffsetInSlice(slice, url, fallback = 0) {
-  if (!url) return fallback;
-  const idx = slice.indexOf(url);
-  return idx >= 0 ? idx : fallback;
-}
-
 function extractMarkdownRegion(source, regionStart, regionEnd, addRef) {
   const region = source.slice(regionStart, regionEnd);
-  if (!region.trim()) return;
-  // Fast path: GFM_SYNTAX only enables tables, so any link, image, reference, definition,
-  // autolink, or raw HTML tag must contain "[" or "<".
-  if (!region.includes('[') && !region.includes('<')) return;
+  if (!region.trim() || (!region.includes('[') && !region.includes('<'))) return;
 
   const root = fromMarkdown(region, GFM_SYNTAX);
   const defs = new Map();
@@ -450,13 +241,10 @@ function extractMarkdownRegion(source, regionStart, regionEnd, addRef) {
   const linkRefIds = new Set();
 
   function preScan(node) {
-    if (!node) return;
-    if (node.type === 'code' || node.type === 'inlineCode') return;
+    if (!node || node.type === 'code' || node.type === 'inlineCode') return;
     if (node.type === 'definition') {
       allDefs.push(node);
-      if (!defs.has(node.identifier)) {
-        defs.set(node.identifier, node);
-      }
+      if (!defs.has(node.identifier)) defs.set(node.identifier, node);
     } else if (node.type === 'imageReference') {
       imageRefIds.add(node.identifier);
     } else if (node.type === 'linkReference') {
@@ -468,36 +256,29 @@ function extractMarkdownRegion(source, regionStart, regionEnd, addRef) {
   }
   preScan(root);
 
-  // Record every reference definition occurrence
   for (const def of allDefs) {
     const startOff = def.position.start.offset;
-    const endOff = def.position.end.offset;
-    const slice = region.slice(startOff, endOff);
-    const relOff = findUrlOffsetInSlice(slice, def.url, 0);
-    const isMedia = imageRefIds.has(def.identifier) && !linkRefIds.has(def.identifier);
+    const slice = region.slice(startOff, def.position.end.offset);
+    const relOff = def.url ? Math.max(0, slice.indexOf(def.url)) : 0;
     addRef({
       rawTarget: def.url,
       offset: regionStart + startOff + relOff,
-      isMedia,
+      isMedia: imageRefIds.has(def.identifier) && !linkRefIds.has(def.identifier),
       origin: 'definition',
     });
   }
 
   function walk(node) {
-    if (!node) return;
-    if (node.type === 'code' || node.type === 'inlineCode' || node.type === 'definition') return;
+    if (!node || node.type === 'code' || node.type === 'inlineCode' || node.type === 'definition') return;
 
     if (node.type === 'link' || node.type === 'image') {
       const startOff = node.position.start.offset;
-      const endOff = node.position.end.offset;
-      const slice = region.slice(startOff, endOff);
-      const parenIdx = slice.indexOf('](');
-      const searchFrom = parenIdx >= 0 ? parenIdx + 2 : 0;
+      const slice = region.slice(startOff, node.position.end.offset);
+      const searchFrom = slice.indexOf('](') >= 0 ? slice.indexOf('](') + 2 : 0;
       const urlIdx = node.url ? slice.indexOf(node.url, searchFrom) : -1;
-      const relOff = urlIdx >= 0 ? urlIdx : searchFrom;
       addRef({
         rawTarget: node.url ?? '',
-        offset: regionStart + startOff + relOff,
+        offset: regionStart + startOff + (urlIdx >= 0 ? urlIdx : searchFrom),
         isMedia: node.type === 'image',
         origin: node.type,
       });
@@ -525,20 +306,13 @@ function extractMarkdownRegion(source, regionStart, regionEnd, addRef) {
           const val = child.value ?? '';
           if (/^\s*<!--[\s\S]*-->\s*$/.test(val)) continue;
           const stripped = val.replace(HTML_COMMENT_RE, '');
-          const openMatches = stripped.match(SKIP_TAG_OPEN_RE) ?? [];
-          const closeMatches = stripped.match(SKIP_TAG_CLOSE_RE) ?? [];
-          if (skipDepth === 0 && openMatches.length === 0) {
-            walk(child);
-          } else if (skipDepth === 0 && openMatches.length > 0 && closeMatches.length >= openMatches.length) {
-            // Self-contained skipped tag block on one html node (e.g. `<code><a href="...">x</a></code>`)
-            // Let extractHtmlReferences skip inside <code>, while scanning anything outside.
-            walk(child);
-          }
-          skipDepth = Math.max(0, skipDepth + openMatches.length - closeMatches.length);
+          const opens = (stripped.match(SKIP_TAG_OPEN_RE) ?? []).length;
+          const closes = (stripped.match(SKIP_TAG_CLOSE_RE) ?? []).length;
+          if (skipDepth === 0 && (opens === 0 || closes >= opens)) walk(child);
+          skipDepth = Math.max(0, skipDepth + opens - closes);
           continue;
         }
-        if (skipDepth > 0) continue;
-        walk(child);
+        if (skipDepth === 0) walk(child);
       }
     }
   }
@@ -560,24 +334,14 @@ function extractBlockAttributes(node, source, addRef) {
     for (const [key, val] of Object.entries(obj)) {
       if (typeof val === 'string') {
         const isMediaKey = MEDIA_ATTR_KEYS.has(key);
-        const isLinkKey = LINK_ATTR_KEYS.has(key);
-        if (!isMediaKey && !isLinkKey) continue;
-        if (val.trim().length === 0) continue;
-
-        const isMedia = isMediaKey || (key === 'url' && isMediaBlock);
+        if ((!isMediaKey && !LINK_ATTR_KEYS.has(key)) || val.trim().length === 0) continue;
         const encoded = JSON.stringify(val);
         let relOff = openSlice.indexOf(encoded);
-        if (relOff >= 0) {
-          relOff += 1; // step past opening quote
-        } else {
-          const keyToken = `"${key}"`;
-          const keyIdx = openSlice.indexOf(keyToken);
-          relOff = keyIdx >= 0 ? keyIdx : 0;
-        }
+        relOff = relOff >= 0 ? relOff + 1 : Math.max(0, openSlice.indexOf(`"${key}"`));
         addRef({
           rawTarget: val,
           offset: node.start + relOff,
-          isMedia,
+          isMedia: isMediaKey || (key === 'url' && isMediaBlock),
           origin: 'block-attr',
         });
       } else if (val && typeof val === 'object') {
@@ -597,27 +361,17 @@ function collectRawDocumentReferences(doc) {
   const seenPos = new Set();
 
   function addRef({ rawTarget, offset, line, column, isMedia = false, origin = 'markdown', metaField = null }) {
-    const loc =
-      Number.isInteger(line) && Number.isInteger(column)
-        ? { line, column }
-        : offsetToLineCol(lineStarts, offset ?? 0);
+    const loc = Number.isInteger(line) && Number.isInteger(column)
+      ? { line, column }
+      : offsetToLineCol(lineStarts, offset ?? 0);
     const dedupeKey = `${loc.line}:${loc.column}:${origin}:${rawTarget}`;
     if (seenPos.has(dedupeKey)) return;
     seenPos.add(dedupeKey);
-    rawRefs.push({
-      rawTarget: String(rawTarget ?? ''),
-      line: loc.line,
-      column: loc.column,
-      isMedia,
-      origin,
-      metaField,
-    });
+    rawRefs.push({ rawTarget: String(rawTarget ?? ''), line: loc.line, column: loc.column, isMedia, origin, metaField });
   }
 
-  // 1. Metadata assets (`featuredImage`, `seo.image`) via GD-14 shared metadata extractor
-  const extractedAssets = extractMetadataAssets(doc.parsedDocument ?? doc);
   const seenMetaFields = new Set();
-  for (const asset of extractedAssets) {
+  for (const asset of extractMetadataAssets(doc.parsedDocument ?? doc)) {
     seenMetaFields.add(asset.field);
     addRef({
       rawTarget: asset.rawPath,
@@ -628,30 +382,14 @@ function collectRawDocumentReferences(doc) {
       metaField: asset.field,
     });
   }
-  if (!seenMetaFields.has('featuredImage') && typeof doc.metadata?.featuredImage === 'string') {
-    const loc = metadataLocation(doc, 'featuredImage');
-    addRef({
-      rawTarget: doc.metadata.featuredImage,
-      line: loc.line,
-      column: loc.column,
-      isMedia: true,
-      origin: 'metadata',
-      metaField: 'featuredImage',
-    });
-  }
-  if (!seenMetaFields.has('seo.image') && typeof doc.metadata?.seo?.image === 'string') {
-    const loc = metadataLocation(doc, 'seo.image');
-    addRef({
-      rawTarget: doc.metadata.seo.image,
-      line: loc.line,
-      column: loc.column,
-      isMedia: true,
-      origin: 'metadata',
-      metaField: 'seo.image',
-    });
+
+  for (const [field, val] of [['featuredImage', doc.metadata?.featuredImage], ['seo.image', doc.metadata?.seo?.image]]) {
+    if (!seenMetaFields.has(field) && typeof val === 'string') {
+      const loc = metadataLocation(doc, field);
+      addRef({ rawTarget: val, line: loc.line, column: loc.column, isMedia: true, origin: 'metadata', metaField: field });
+    }
   }
 
-  // 2. Tree traversal (Markdown gaps + definitions/usages + directive/block attrs + raw block HTML)
   if (tree) {
     function walkTree(node) {
       if (node.kind === 'block' || node.kind === 'directive') {
@@ -660,35 +398,24 @@ function collectRawDocumentReferences(doc) {
       }
       if (node.single) return;
 
-      if (node.kind !== 'block') {
-        // Root or directive: scan contiguous Markdown gaps between block/directive children
-        let cursor = node.openEnd;
-        for (const child of node.children ?? []) {
-          if (child.kind === 'markdown') continue;
-          if (child.start > cursor) {
-            extractMarkdownRegion(source, cursor, child.start, addRef);
-          }
-          walkTree(child);
-          cursor = child.end;
-        }
-        if (node.closeStart > cursor) {
-          extractMarkdownRegion(source, cursor, node.closeStart, addRef);
-        }
-        return;
-      }
-
-      // Gutenberg block node
-      const isCodeBlock = SKIP_CODE_BLOCKS.has(node.name);
       const children = node.children ?? [];
       let cursor = node.openEnd;
 
+      if (node.kind !== 'block') {
+        for (const child of children) {
+          if (child.kind === 'markdown') continue;
+          if (child.start > cursor) extractMarkdownRegion(source, cursor, child.start, addRef);
+          walkTree(child);
+          cursor = child.end;
+        }
+        if (node.closeStart > cursor) extractMarkdownRegion(source, cursor, node.closeStart, addRef);
+        return;
+      }
+
       for (let i = 0; i < children.length; i += 1) {
         const child = children[i];
-        if (child.start > cursor && !isCodeBlock) {
-          extractHtmlReferences(source.slice(cursor, child.start), cursor, addRef);
-        }
+        if (child.start > cursor) extractHtmlReferences(source.slice(cursor, child.start), cursor, addRef);
         if (child.kind === 'markdown') {
-          // Group contiguous markdown children inside a block slot into one region so definitions work
           const slotStart = child.start;
           let slotEnd = child.end;
           while (i + 1 < children.length && children[i + 1].kind === 'markdown') {
@@ -702,10 +429,7 @@ function collectRawDocumentReferences(doc) {
           cursor = child.end;
         }
       }
-
-      if (node.closeStart > cursor && !isCodeBlock) {
-        extractHtmlReferences(source.slice(cursor, node.closeStart), cursor, addRef);
-      }
+      if (node.closeStart > cursor) extractHtmlReferences(source.slice(cursor, node.closeStart), cursor, addRef);
     }
 
     walkTree(tree);
@@ -716,22 +440,14 @@ function collectRawDocumentReferences(doc) {
 
 function resolveRoutePath(rawPath, currentRoute) {
   const isRootRel = rawPath.startsWith('/');
-  const baseSegments = isRootRel
+  const stack = isRootRel
     ? []
-    : String(currentRoute ?? '/')
-        .replace(/^\/+|\/+$/g, '')
-        .split('/')
-        .filter(Boolean);
+    : String(currentRoute ?? '/').replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
 
-  const rawSegments = (isRootRel ? rawPath.slice(1) : rawPath).split('/');
-  const stack = [...baseSegments];
-
-  for (const seg of rawSegments) {
+  for (const seg of (isRootRel ? rawPath.slice(1) : rawPath).split('/')) {
     if (!seg || seg === '.') continue;
     if (seg === '..') {
-      if (stack.length === 0) {
-        return { escaped: true, route: null, rawNormalizedPath: null };
-      }
+      if (stack.length === 0) return { escaped: true, route: null, rawNormalizedPath: null };
       stack.pop();
     } else {
       stack.push(seg);
@@ -739,12 +455,12 @@ function resolveRoutePath(rawPath, currentRoute) {
   }
 
   const rawNormalizedPath = stack.length === 0 ? '/' : `/${stack.join('/')}`;
-  const routeStack = [...stack];
-  if (routeStack.at(-1)?.toLowerCase() === 'index.html') {
-    routeStack.pop();
-  }
-  const route = routeStack.length === 0 ? '/' : `/${routeStack.join('/')}/`;
-  return { escaped: false, route, rawNormalizedPath };
+  const routeStack = stack.at(-1)?.toLowerCase() === 'index.html' ? stack.slice(0, -1) : stack;
+  return {
+    escaped: false,
+    route: routeStack.length === 0 ? '/' : `/${routeStack.join('/')}/`,
+    rawNormalizedPath,
+  };
 }
 
 function isDynamicGeneratedRoute(rawNormalizedPath, reservedPaths) {
@@ -759,31 +475,82 @@ function isDynamicGeneratedRoute(rawNormalizedPath, reservedPaths) {
     return true;
   }
   const stripped = lower.replace(/^\/+|\/+$/g, '');
-  if (reservedPaths.has(stripped) && stripped.includes('.')) {
-    return true;
-  }
-  return false;
+  return reservedPaths.has(stripped) && stripped.includes('.');
 }
 
-function buildStaticFileSet(config) {
-  const set = new Set();
-  if (Array.isArray(config?.staticFiles)) {
-    for (const entry of config.staticFiles) {
-      if (typeof entry === 'string' && entry.length > 0) {
-        set.add(entry);
-      }
-    }
-  }
-  return set;
-}
+const buildStaticFileSet = (config) =>
+  new Set((Array.isArray(config?.staticFiles) ? config.staticFiles : []).filter((e) => typeof e === 'string' && e.length > 0));
 
 function matchConfiguredStaticFile(decodedPath, rawNormalizedPath, staticFiles) {
-  if (!staticFiles || staticFiles.size === 0) return null;
-  if (!decodedPath || decodedPath.endsWith('/')) return null;
-  if (!rawNormalizedPath || !rawNormalizedPath.startsWith('/')) return null;
-  if (rawNormalizedPath.indexOf('/', 1) !== -1) return null;
+  if (
+    !staticFiles?.size ||
+    !decodedPath ||
+    decodedPath.endsWith('/') ||
+    !rawNormalizedPath?.startsWith('/') ||
+    rawNormalizedPath.indexOf('/', 1) !== -1
+  ) {
+    return null;
+  }
   const name = rawNormalizedPath.slice(1);
   return staticFiles.has(name) ? name : null;
+}
+
+function parseTargetUrl(rawTarget, { siteUrl, isMedia = false }) {
+  const invalid = (message, fix) => ({ kind: 'invalid', code: DIAGNOSTIC_CODES.INVALID_TARGET, message, fix });
+  const trimmed = String(rawTarget ?? '').trim();
+  if (!trimmed) return invalid('Empty link or asset target.', 'Provide a valid internal route, relative path, or external URL.');
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+    return invalid(`Invalid control character in target "${rawTarget}".`, 'Remove control characters from the target.');
+  }
+
+  let working = trimmed;
+  let matchedSiteUrl = false;
+  if (/^https?:\/\//i.test(trimmed)) {
+    let stripped = null;
+    try {
+      stripped = stripSiteUrlPrefix(siteUrl, trimmed);
+    } catch (err) {
+      return invalid(
+        err?.message ?? `Invalid same-site URL "${rawTarget}".`,
+        'Use a clean normalized same-site URL without dot segments, backslashes, or encoded separators.',
+      );
+    }
+    if (stripped === null) return { kind: 'external' };
+    working = stripped;
+    matchedSiteUrl = true;
+  } else if (trimmed.startsWith('//')) {
+    return { kind: 'external' };
+  } else if (SCHEME_RE.test(trimmed)) {
+    const scheme = SCHEME_RE.exec(trimmed)[0].toLowerCase();
+    if (EXTERNAL_SCHEMES.has(scheme) || (scheme === 'data:' && isMedia)) return { kind: 'external' };
+    return invalid(
+      `Unsupported URL scheme "${scheme}" in "${rawTarget}".`,
+      'Use an internal path or an allowed external scheme (http, https, mailto, tel, sms).',
+    );
+  }
+
+  const { pathPart, query, fragmentRaw, hash } = splitUrlParts(working);
+  const badEncoding =
+    BAD_PERCENT_RE.test(pathPart) ||
+    (fragmentRaw !== null && BAD_PERCENT_RE.test(fragmentRaw)) ||
+    ENCODED_SEP_RE.test(pathPart) ||
+    pathPart.includes('\\');
+  if (badEncoding) {
+    return invalid(
+      `Invalid encoding or path separator in target "${rawTarget}".`,
+      'Use valid UTF-8 URL encoding and forward slashes without encoded separators (%2f/%5c).',
+    );
+  }
+
+  let decodedPath;
+  let decodedFragment = null;
+  try {
+    decodedPath = decodeURIComponent(pathPart);
+    if (fragmentRaw !== null) decodedFragment = decodeURIComponent(fragmentRaw);
+  } catch {
+    return invalid(`Malformed percent-encoding in target "${rawTarget}".`, 'Fix invalid "%" escape sequences in the target.');
+  }
+  return { kind: 'internal', decodedPath, decodedFragment, fragmentRaw, query, hash, matchedSiteUrl };
 }
 
 function classifyAndResolveReference({
@@ -794,226 +561,58 @@ function classifyAndResolveReference({
   byRoute,
   aliasMap,
   reservedPaths,
-  staticFiles = null,
-  realDocsRoot = null,
-  assetCache = null,
+  staticFiles,
+  realDocsRoot,
+  assetCache,
 }) {
   const { rawTarget, line, column, isMedia, metaField } = raw;
-  const siteUrl = config?.siteUrl ?? null;
   const docsRoot = config?.paths?.docs ?? null;
-  const trimmed = rawTarget.trim();
+  const baseRef = {
+    sourceKey: doc.key,
+    file: doc.relPath,
+    line,
+    column,
+    rawTarget,
+    kind: isMedia ? 'asset' : 'url',
+    resolvedTarget: null,
+    fragment: null,
+    viaAlias: null,
+    _metaField: metaField,
+  };
+  const issueRef = (extra, code, message, fix, severity = 'error') => ({
+    ref: { ...baseRef, ...extra, _issue: { severity, code, message, fix } },
+  });
 
-  if (trimmed.length === 0) {
-    return {
-      ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
-        kind: isMedia ? 'asset' : 'url',
-        resolvedTarget: null,
-        fragment: null,
-        viaAlias: null,
-        _metaField: metaField,
-        _issue: {
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.INVALID_TARGET,
-          message: 'Empty link or asset target.',
-          fix: 'Provide a valid internal route, relative path, or external URL.',
-        },
-      },
-    };
-  }
+  const parsed = parseTargetUrl(rawTarget, { siteUrl: config?.siteUrl ?? null, isMedia });
+  if (parsed.kind === 'external') return null;
+  if (parsed.kind === 'invalid') return issueRef({}, parsed.code, parsed.message, parsed.fix);
 
-  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
-    return {
-      ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
-        kind: isMedia ? 'asset' : 'url',
-        resolvedTarget: null,
-        fragment: null,
-        viaAlias: null,
-        _metaField: metaField,
-        _issue: {
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.INVALID_TARGET,
-          message: `Invalid control character in target "${rawTarget}".`,
-          fix: 'Remove control characters from the target.',
-        },
-      },
-    };
-  }
+  const { decodedPath, decodedFragment, fragmentRaw, query, matchedSiteUrl } = parsed;
+  const assetErrorRef = (assetResult, missingFix) =>
+    issueRef(
+      { kind: 'asset', resolvedTarget: assetResult.relDocsPath, fragment: decodedFragment, _query: query },
+      assetResult.status === 'unsafe' ? DIAGNOSTIC_CODES.UNSAFE_ASSET : DIAGNOSTIC_CODES.MISSING_ASSET,
+      assetResult.reason,
+      assetResult.status === 'unsafe'
+        ? 'Reference a regular non-symlink asset file strictly inside your configured docs directory.'
+        : missingFix,
+    );
 
-  // Strip same-site absolute `siteUrl` prefix once before checking external schemes
-  let workingTarget = trimmed;
-  let matchedSiteUrl = false;
-  if (/^https?:\/\//i.test(trimmed)) {
-    let stripped = null;
-    try {
-      stripped = stripSiteUrlPrefix(siteUrl, trimmed);
-    } catch (err) {
-      return {
-        ref: {
-          sourceKey: doc.key,
-          file: doc.relPath,
-          line,
-          column,
-          rawTarget,
-          kind: isMedia ? 'asset' : 'url',
-          resolvedTarget: null,
-          fragment: null,
-          viaAlias: null,
-          _metaField: metaField,
-          _issue: {
-            severity: 'error',
-            code: DIAGNOSTIC_CODES.INVALID_TARGET,
-            message: err?.message ?? `Invalid same-site URL "${rawTarget}".`,
-            fix: 'Use a clean normalized same-site URL without dot segments, backslashes, or encoded separators.',
-          },
-        },
-      };
-    }
-    if (stripped !== null) {
-      workingTarget = stripped;
-      matchedSiteUrl = true;
-    } else {
-      // External http(s) URL -> keep out of network checks
-      return null;
-    }
-  } else if (trimmed.startsWith('//')) {
-    // Protocol-relative external URL
-    return null;
-  } else if (SCHEME_RE.test(trimmed)) {
-    const scheme = SCHEME_RE.exec(trimmed)[0].toLowerCase();
-    if (EXTERNAL_SCHEMES.has(scheme)) {
-      return null;
-    }
-    if (scheme === 'data:' && isMedia) {
-      return null;
-    }
-    return {
-      ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
-        kind: isMedia ? 'asset' : 'url',
-        resolvedTarget: null,
-        fragment: null,
-        viaAlias: null,
-        _metaField: metaField,
-        _issue: {
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.INVALID_TARGET,
-          message: `Unsupported URL scheme "${scheme}" in "${rawTarget}".`,
-          fix: 'Use an internal path or an allowed external scheme (http, https, mailto, tel, sms).',
-        },
-      },
-    };
-  }
-
-  const { pathPart, query, fragmentRaw } = splitUrlParts(workingTarget);
-
-  // Reject malformed percent-encoding, encoded separators, or backslashes
-  if (
-    BAD_PERCENT_RE.test(pathPart) ||
-    (fragmentRaw !== null && BAD_PERCENT_RE.test(fragmentRaw)) ||
-    ENCODED_SEP_RE.test(pathPart) ||
-    pathPart.includes('\\')
-  ) {
-    return {
-      ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
-        kind: isMedia ? 'asset' : 'url',
-        resolvedTarget: null,
-        fragment: null,
-        viaAlias: null,
-        _metaField: metaField,
-        _issue: {
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.INVALID_TARGET,
-          message: `Invalid encoding or path separator in target "${rawTarget}".`,
-          fix: 'Use valid UTF-8 URL encoding and forward slashes without encoded separators (%2f/%5c).',
-        },
-      },
-    };
-  }
-
-  let decodedPath;
-  let decodedFragment = null;
-  try {
-    decodedPath = decodeURIComponent(pathPart);
-    if (fragmentRaw !== null) {
-      decodedFragment = decodeURIComponent(fragmentRaw);
-    }
-  } catch {
-    return {
-      ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
-        kind: isMedia ? 'asset' : 'url',
-        resolvedTarget: null,
-        fragment: null,
-        viaAlias: null,
-        _metaField: metaField,
-        _issue: {
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.INVALID_TARGET,
-          message: `Malformed percent-encoding in target "${rawTarget}".`,
-          fix: 'Fix invalid "%" escape sequences in the target.',
-        },
-      },
-    };
-  }
-
-  // 1. Fragment-only link (`#section`)
   if (decodedPath === '' && fragmentRaw !== null) {
     if (isMedia) {
-      return {
-        ref: {
-          sourceKey: doc.key,
-          file: doc.relPath,
-          line,
-          column,
-          rawTarget,
-          kind: 'asset',
-          resolvedTarget: null,
-          fragment: decodedFragment,
-          viaAlias: null,
-          _metaField: metaField,
-          _issue: {
-            severity: 'error',
-            code: DIAGNOSTIC_CODES.INVALID_TARGET,
-            message: `Media target "${rawTarget}" cannot be a fragment-only reference.`,
-            fix: 'Point media attributes to a local asset file.',
-          },
-        },
-      };
+      return issueRef(
+        { kind: 'asset', fragment: decodedFragment },
+        DIAGNOSTIC_CODES.INVALID_TARGET,
+        `Media target "${rawTarget}" cannot be a fragment-only reference.`,
+        'Point media attributes to a local asset file.',
+      );
     }
     return {
       ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
+        ...baseRef,
         kind: 'url',
         resolvedTarget: doc.key,
         fragment: decodedFragment,
-        viaAlias: null,
         _fragmentOnly: true,
         _query: query,
         _matchedSiteUrl: matchedSiteUrl,
@@ -1021,222 +620,98 @@ function classifyAndResolveReference({
     };
   }
 
-  // 2. Explicit media / asset target (`<img>`, `<video>`, `srcset`, `featuredImage`, `seo.image`, ...)
   if (isMedia) {
-    if (decodedPath.startsWith('/') && isDynamicGeneratedRoute(decodedPath, reservedPaths)) {
-      return {
-        ref: {
-          sourceKey: doc.key,
-          file: doc.relPath,
-          line,
-          column,
-          rawTarget,
-          kind: 'asset',
-          resolvedTarget: null,
-          fragment: decodedFragment,
-          viaAlias: null,
-          _metaField: metaField,
-          _issue: {
-            severity: 'warning',
-            code: DIAGNOSTIC_CODES.UNVERIFIED_DYNAMIC_TARGET,
-            message: `Dynamic runtime target "${rawTarget}" cannot be verified statically without rendering.`,
-            fix: 'Run "gutendocs build" to verify runtime assets, or store media inside your docs directory.',
-          },
-        },
-      };
-    }
-
-    const fromRelDir = path.posix.dirname(doc.relPath);
-    const assetResult = resolveDocsAssetPath(decodedPath, fromRelDir, docsRoot, realDocsRoot, assetCache);
-    if (assetResult.status === 'ok') {
-      return {
-        ref: {
-          sourceKey: doc.key,
-          file: doc.relPath,
-          line,
-          column,
-          rawTarget,
-          kind: 'asset',
-          resolvedTarget: assetResult.relDocsPath,
-          fragment: decodedFragment,
-          viaAlias: null,
-          _metaField: metaField,
-          _query: query,
-        },
-      };
-    }
-    return {
-      ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
-        kind: 'asset',
-        resolvedTarget: assetResult.relDocsPath,
-        fragment: decodedFragment,
-        viaAlias: null,
-        _metaField: metaField,
-        _query: query,
-        _issue: {
-          severity: 'error',
-          code:
-            assetResult.status === 'unsafe'
-              ? DIAGNOSTIC_CODES.UNSAFE_ASSET
-              : DIAGNOSTIC_CODES.MISSING_ASSET,
-          message: assetResult.reason,
-          fix:
-            assetResult.status === 'unsafe'
-              ? 'Reference a regular non-symlink asset file strictly inside your configured docs directory.'
-              : `Create "${assetResult.relDocsPath ?? rawTarget}" or fix the asset path.`,
-        },
-      },
-    };
-  }
-
-  // 3. Relative Markdown source link (`./other.md`, `../guide/install.md`)
-  if (!decodedPath.startsWith('/') && /\.md$/i.test(decodedPath)) {
-    const baseDir = path.posix.dirname(doc.relPath);
-    const baseParts = baseDir === '.' ? [] : baseDir.split('/').filter(Boolean);
-    const segs = [...baseParts];
-    let escaped = false;
-    for (const seg of decodedPath.split('/')) {
-      if (!seg || seg === '.') continue;
-      if (seg === '..') {
-        if (segs.length === 0) {
-          escaped = true;
-          break;
-        }
-        segs.pop();
-      } else {
-        segs.push(seg);
+    if (metaField === 'featuredImage' || metaField === 'seo.image') {
+      const imgSyntax = validateLocalImagePathSyntax(rawTarget, metaField);
+      if (!imgSyntax.ok) {
+        return issueRef(
+          { kind: 'asset', fragment: decodedFragment, _query: query },
+          DIAGNOSTIC_CODES.UNSAFE_ASSET,
+          imgSyntax.message,
+          imgSyntax.fix,
+        );
       }
     }
-    if (escaped || segs.length === 0) {
+    if (decodedPath.startsWith('/') && isDynamicGeneratedRoute(decodedPath, reservedPaths)) {
+      return issueRef(
+        { kind: 'asset', fragment: decodedFragment },
+        DIAGNOSTIC_CODES.UNVERIFIED_DYNAMIC_TARGET,
+        `Dynamic runtime target "${rawTarget}" cannot be verified statically without rendering.`,
+        'Run "gutendocs build" to verify runtime assets, or store media inside your docs directory.',
+        'warning',
+      );
+    }
+    const assetResult = resolveDocsAssetPath(decodedPath, path.posix.dirname(doc.relPath), docsRoot, realDocsRoot, assetCache);
+    if (assetResult.status === 'ok') {
+      if (doc.assets instanceof Map && assetResult.record) doc.assets.set(assetResult.relDocsPath, assetResult.record);
       return {
-        ref: {
-          sourceKey: doc.key,
-          file: doc.relPath,
-          line,
-          column,
-          rawTarget,
-          kind: 'markdown',
-          resolvedTarget: null,
-          fragment: decodedFragment,
-          viaAlias: null,
-          _query: query,
-          _issue: {
-            severity: 'error',
-            code: DIAGNOSTIC_CODES.INVALID_TARGET,
-            message: `Markdown link "${rawTarget}" escapes the docs directory.`,
-            fix: 'Link to a Markdown document inside your configured docs directory.',
-          },
-        },
+        ref: { ...baseRef, kind: 'asset', resolvedTarget: assetResult.relDocsPath, fragment: decodedFragment, _query: query },
       };
     }
-    const targetRelPath = segs.join('/');
-    const targetDoc = byPath.get(targetRelPath) ?? null;
+    return assetErrorRef(assetResult, `Create "${assetResult.relDocsPath ?? rawTarget}" or fix the asset path.`);
+  }
+
+  if (!decodedPath.startsWith('/') && /\.md$/i.test(decodedPath)) {
+    const norm = normalizeRelativeToDocs(decodedPath, path.posix.dirname(doc.relPath));
+    if (!norm.ok) {
+      return issueRef(
+        { kind: 'markdown', fragment: decodedFragment, _query: query },
+        DIAGNOSTIC_CODES.INVALID_TARGET,
+        `Markdown link "${rawTarget}" escapes the docs directory.`,
+        'Link to a Markdown document inside your configured docs directory.',
+      );
+    }
+    const targetDoc = byPath.get(norm.relDocsPath) ?? null;
     return {
       ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
+        ...baseRef,
         kind: 'markdown',
-        resolvedTarget: targetDoc ? targetDoc.key : null,
+        resolvedTarget: targetDoc?.key ?? null,
         fragment: decodedFragment,
-        viaAlias: null,
         _query: query,
-        _expectedRelPath: targetRelPath,
+        _expectedRelPath: norm.relDocsPath,
       },
     };
   }
 
-  // 4. URL route OR non-`.md` local download asset (e.g. `./assets/spec.pdf`)
   const routeCheck = resolveRoutePath(decodedPath, doc.route);
   if (routeCheck.escaped) {
-    return {
-      ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
-        kind: 'url',
-        resolvedTarget: null,
-        fragment: decodedFragment,
-        viaAlias: null,
-        _query: query,
-        _matchedSiteUrl: matchedSiteUrl,
-        _issue: {
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.INVALID_TARGET,
-          message: `Link target "${rawTarget}" traverses above the site root.`,
-          fix: 'Use a valid site-root-relative route or relative path within the site.',
-        },
-      },
-    };
+    return issueRef(
+      { fragment: decodedFragment, _query: query, _matchedSiteUrl: matchedSiteUrl },
+      DIAGNOSTIC_CODES.INVALID_TARGET,
+      `Link target "${rawTarget}" traverses above the site root.`,
+      'Use a valid site-root-relative route or relative path within the site.',
+    );
   }
 
   const candidateRoute = routeCheck.route;
   const routeDoc = byRoute.get(candidateRoute.toLowerCase()) ?? null;
   const aliasInfo = !routeDoc ? (aliasMap.get(candidateRoute) ?? null) : null;
   const hasRouteMatch = Boolean(routeDoc || aliasInfo);
-
   const ext = path.posix.extname(decodedPath).toLowerCase();
-  const isHtmlExt = ext === '.html' || ext === '.htm';
-  const isForbiddenFileExt = FORBIDDEN_EXTS.has(ext);
   const looksLikeAsset =
-    !isHtmlExt &&
-    (ASSET_HINT_EXTS.has(ext) ||
-      isForbiddenFileExt ||
-      /(?:^|\/)assets\//i.test(decodedPath));
+    ext !== '.html' &&
+    ext !== '.htm' &&
+    (ASSET_HINT_EXTS.has(ext) || FORBIDDEN_EXTS.has(ext) || /(?:^|\/)assets\//i.test(decodedPath));
 
-  // Check if relative link also resolves to a local asset file (to detect ambiguity or valid download asset)
-  let localAssetCheck = null;
-  if (!matchedSiteUrl && (!decodedPath.startsWith('/') || looksLikeAsset)) {
-    const fromRelDir = path.posix.dirname(doc.relPath);
-    localAssetCheck = resolveDocsAssetPath(decodedPath, fromRelDir, docsRoot, realDocsRoot, assetCache);
+  const localAssetCheck = !matchedSiteUrl && (!decodedPath.startsWith('/') || looksLikeAsset)
+    ? resolveDocsAssetPath(decodedPath, path.posix.dirname(doc.relPath), docsRoot, realDocsRoot, assetCache)
+    : null;
+
+  if (hasRouteMatch && localAssetCheck?.status === 'ok') {
+    return issueRef(
+      { fragment: decodedFragment, _query: query, _matchedSiteUrl: matchedSiteUrl },
+      DIAGNOSTIC_CODES.INVALID_TARGET,
+      `Ambiguous target "${rawTarget}" matches both route "${candidateRoute}" and local asset "${localAssetCheck.relDocsPath}".`,
+      `Use an explicit route "${candidateRoute}" or move the asset under "assets/".`,
+    );
   }
-
-  // Ambiguous target: matches BOTH a live route/alias AND an existing local asset file
-  if (hasRouteMatch && localAssetCheck && localAssetCheck.status === 'ok') {
-    return {
-      ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
-        kind: 'url',
-        resolvedTarget: null,
-        fragment: decodedFragment,
-        viaAlias: null,
-        _query: query,
-        _matchedSiteUrl: matchedSiteUrl,
-        _issue: {
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.INVALID_TARGET,
-          message: `Ambiguous target "${rawTarget}" matches both route "${candidateRoute}" and local asset "${localAssetCheck.relDocsPath}".`,
-          fix: `Use an explicit route "${candidateRoute}" or move the asset under "assets/".`,
-        },
-      },
-    };
-  }
-
-  // Exact route or alias match
   if (hasRouteMatch) {
-    const targetKey = routeDoc ? routeDoc.key : aliasInfo.ownerKey;
     return {
       ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
+        ...baseRef,
         kind: 'url',
-        resolvedTarget: targetKey,
+        resolvedTarget: routeDoc ? routeDoc.key : aliasInfo.ownerKey,
         fragment: decodedFragment,
         viaAlias: aliasInfo ? aliasInfo.from : null,
         _query: query,
@@ -1246,114 +721,46 @@ function classifyAndResolveReference({
     };
   }
 
-  // Configured root static files (e.g. `/install.sh`, `https://gutendocs.com/install.sh`)
-  const effectiveStaticFiles = staticFiles ?? buildStaticFileSet(config);
-  const matchedStaticFile = matchConfiguredStaticFile(
-    decodedPath,
-    routeCheck.rawNormalizedPath,
-    effectiveStaticFiles,
-  );
-  if (matchedStaticFile) {
+  const matchedStatic = matchConfiguredStaticFile(decodedPath, routeCheck.rawNormalizedPath, staticFiles ?? buildStaticFileSet(config));
+  if (matchedStatic) {
     return {
       ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
+        ...baseRef,
         kind: 'static',
-        resolvedTarget: `/${matchedStaticFile}`,
+        resolvedTarget: `/${matchedStatic}`,
         fragment: decodedFragment,
-        viaAlias: null,
         _query: query,
         _matchedSiteUrl: matchedSiteUrl,
       },
     };
   }
 
-  // Dynamic / build-generated route (e.g. `/sitemap.xml`, `/robots.txt`, `/feed.xml`, `/wp-content/...`, `/pagefind/`)
   if (isDynamicGeneratedRoute(routeCheck.rawNormalizedPath, reservedPaths)) {
-    return {
-      ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
-        kind: 'url',
-        resolvedTarget: null,
-        fragment: decodedFragment,
-        viaAlias: null,
-        _query: query,
-        _matchedSiteUrl: matchedSiteUrl,
-        _issue: {
-          severity: 'warning',
-          code: DIAGNOSTIC_CODES.UNVERIFIED_DYNAMIC_TARGET,
-          message: `Dynamic or build-generated target "${rawTarget}" cannot be verified statically.`,
-          fix: 'Run "gutendocs build" to verify generated outputs.',
-        },
-      },
-    };
+    return issueRef(
+      { fragment: decodedFragment, _query: query, _matchedSiteUrl: matchedSiteUrl },
+      DIAGNOSTIC_CODES.UNVERIFIED_DYNAMIC_TARGET,
+      `Dynamic or build-generated target "${rawTarget}" cannot be verified statically.`,
+      'Run "gutendocs build" to verify generated outputs.',
+      'warning',
+    );
   }
 
-  // Local asset download link (e.g. `./assets/manual.pdf`, or forbidden `.php`/`.md` download link)
   if (localAssetCheck && (localAssetCheck.status === 'ok' || looksLikeAsset)) {
     if (localAssetCheck.status === 'ok') {
+      if (doc.assets instanceof Map && localAssetCheck.record) doc.assets.set(localAssetCheck.relDocsPath, localAssetCheck.record);
       return {
-        ref: {
-          sourceKey: doc.key,
-          file: doc.relPath,
-          line,
-          column,
-          rawTarget,
-          kind: 'asset',
-          resolvedTarget: localAssetCheck.relDocsPath,
-          fragment: decodedFragment,
-          viaAlias: null,
-          _query: query,
-        },
+        ref: { ...baseRef, kind: 'asset', resolvedTarget: localAssetCheck.relDocsPath, fragment: decodedFragment, _query: query },
       };
     }
-    return {
-      ref: {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line,
-        column,
-        rawTarget,
-        kind: 'asset',
-        resolvedTarget: localAssetCheck.relDocsPath,
-        fragment: decodedFragment,
-        viaAlias: null,
-        _query: query,
-        _issue: {
-          severity: 'error',
-          code:
-            localAssetCheck.status === 'unsafe'
-              ? DIAGNOSTIC_CODES.UNSAFE_ASSET
-              : DIAGNOSTIC_CODES.MISSING_ASSET,
-          message: localAssetCheck.reason,
-          fix:
-            localAssetCheck.status === 'unsafe'
-              ? 'Reference a regular non-symlink asset file strictly inside your configured docs directory.'
-              : `Create "${localAssetCheck.relDocsPath ?? rawTarget}" or fix the link path.`,
-        },
-      },
-    };
+    return assetErrorRef(localAssetCheck, `Create "${localAssetCheck.relDocsPath ?? rawTarget}" or fix the link path.`);
   }
 
-  // Unresolved route -> will emit `broken-link` during validation
   return {
     ref: {
-      sourceKey: doc.key,
-      file: doc.relPath,
-      line,
-      column,
-      rawTarget,
+      ...baseRef,
       kind: 'url',
       resolvedTarget: null,
       fragment: decodedFragment,
-      viaAlias: null,
       _query: query,
       _matchedSiteUrl: matchedSiteUrl,
       _resolvedRoute: candidateRoute,
@@ -1362,43 +769,27 @@ function classifyAndResolveReference({
 }
 
 function compareReferences(a, b) {
-  const byFile = compareUtf8Bytes(String(a.file ?? ''), String(b.file ?? ''));
-  if (byFile !== 0) return byFile;
-  if (a.line !== b.line) return a.line - b.line;
-  if (a.column !== b.column) return a.column - b.column;
-  const byKind = compareUtf8Bytes(String(a.kind ?? ''), String(b.kind ?? ''));
-  if (byKind !== 0) return byKind;
-  return compareUtf8Bytes(String(a.rawTarget ?? ''), String(b.rawTarget ?? ''));
+  return (
+    compareUtf8Bytes(String(a.file ?? ''), String(b.file ?? '')) ||
+    a.line - b.line ||
+    a.column - b.column ||
+    compareUtf8Bytes(String(a.kind ?? ''), String(b.kind ?? '')) ||
+    compareUtf8Bytes(String(a.rawTarget ?? ''), String(b.rawTarget ?? ''))
+  );
 }
 
-function toPublicReference(internalRef) {
-  return {
-    sourceKey: internalRef.sourceKey,
-    file: internalRef.file,
-    line: internalRef.line,
-    column: internalRef.column,
-    rawTarget: internalRef.rawTarget,
-    kind: internalRef.kind,
-    resolvedTarget: internalRef.resolvedTarget,
-    fragment: internalRef.fragment,
-    viaAlias: internalRef.viaAlias,
-  };
-}
+const toPublicReference = ({ sourceKey, file, line, column, rawTarget, kind, resolvedTarget, fragment, viaAlias }) => ({
+  sourceKey,
+  file,
+  line,
+  column,
+  rawTarget,
+  kind,
+  resolvedTarget,
+  fragment,
+  viaAlias,
+});
 
-/**
- * Synchronously build the complete read-only content graph for a Gutendocs project:
- * document discovery, heading/anchor extraction, alias validation, forward/reverse reference index,
- * and parent edge tracking.
- *
- * @param {object} config Validated Gutendocs config
- * @param {{
- *   contentAdapter?: { parseDocument: Function, serializeDocument?: Function },
- *   includeDrafts?: boolean,
- *   parseOptions?: object,
- *   blocks?: Map<string, object>|null,
- *   collectErrors?: boolean,
- * }} [options]
- */
 export function buildContentGraph(
   config,
   { contentAdapter, includeDrafts = true, parseOptions = {}, blocks = null, collectErrors = false } = {},
@@ -1413,9 +804,7 @@ export function buildContentGraph(
     try {
       discovered = discoverBlocks({ blocks: config?.paths?.blocks });
     } catch (err) {
-      if (!collectErrors) {
-        throw err;
-      }
+      if (!collectErrors) throw err;
       const parsedErr = parseBlockRegistryError(err, {
         rootDir: config?.projectRoot ?? null,
         fallbackFile: config?.relativePaths?.blocks ?? 'blocks',
@@ -1434,9 +823,7 @@ export function buildContentGraph(
       );
       discovered = discoverBlocks({});
     }
-    if (!effectiveBlocks) {
-      effectiveBlocks = discovered.blocks;
-    }
+    if (!effectiveBlocks) effectiveBlocks = discovered.blocks;
     if (parseOptions.directives === undefined) {
       effectiveParseOptions = {
         directives: discovered.directives,
@@ -1451,9 +838,7 @@ export function buildContentGraph(
     parseOptions: effectiveParseOptions,
     collectErrors,
   });
-
-  const documents = scanned.documents;
-  const byKey = new Map();
+  const { documents, byKey } = scanned;
   const byPath = new Map();
   const byRoute = new Map();
   const byRouteExact = new Map();
@@ -1462,7 +847,6 @@ export function buildContentGraph(
   const dynamicBlocks = new Map();
 
   for (const doc of documents) {
-    byKey.set(doc.key, doc);
     byPath.set(doc.relPath, doc);
     byRoute.set(doc.route.toLowerCase(), doc);
     byRouteExact.set(doc.route, doc);
@@ -1473,12 +857,12 @@ export function buildContentGraph(
     anchors.set(doc.key, extracted.anchors);
     headings.set(doc.key, extracted.entries);
     dynamicBlocks.set(doc.key, extracted.dynamicBlocks);
+
     if (extracted.renderError) {
       const errMsg = extracted.renderError?.message ?? String(extracted.renderError);
-      const lineMatch =
-        doc.relPath && errMsg.startsWith(`${doc.relPath}:`)
-          ? /^(\d+):/.exec(errMsg.slice(doc.relPath.length + 1))
-          : null;
+      const lineMatch = doc.relPath && errMsg.startsWith(`${doc.relPath}:`)
+        ? /^(\d+):/.exec(errMsg.slice(doc.relPath.length + 1))
+        : null;
       extraDiagnostics.push(
         createDiagnostic({
           severity: 'error',
@@ -1504,9 +888,7 @@ export function buildContentGraph(
   const internalReferences = [];
   const references = [];
   const reverseReferences = new Map();
-  const parentEdges = [];
-
-  function pushReverse(targetKey, ref) {
+  const pushReverse = (targetKey, ref) => {
     if (!targetKey) return;
     let list = reverseReferences.get(targetKey);
     if (!list) {
@@ -1514,48 +896,34 @@ export function buildContentGraph(
       reverseReferences.set(targetKey, list);
     }
     list.push(ref);
-  }
+  };
 
-  const sortedDocs = [...documents].sort((a, b) => compareUtf8Bytes(a.relPath, b.relPath));
   const staticFiles = buildStaticFileSet(config);
   const realDocsRoot = resolveRealDocsRoot(config?.paths?.docs ?? null);
   const assetCache = new Map();
 
-  for (const doc of sortedDocs) {
-    // Record parent edge (both explicit and inferred)
+  for (const doc of [...documents].sort((a, b) => compareUtf8Bytes(a.relPath, b.relPath))) {
     const hasExplicitParent = Object.prototype.hasOwnProperty.call(doc.metadata, 'parent');
-    if (doc.parentKey) {
-      const loc = hasExplicitParent ? metadataLocation(doc, 'parent') : { line: 1, column: 1 };
-      parentEdges.push({
+    if (doc.parentKey && hasExplicitParent && doc.metadata.parent !== null) {
+      const loc = metadataLocation(doc, 'parent');
+      const parentRef = {
         sourceKey: doc.key,
-        targetKey: doc.parentKey,
-        explicit: hasExplicitParent && doc.metadata.parent !== null,
         file: doc.relPath,
         line: loc.line,
         column: loc.column,
-      });
-
-      if (hasExplicitParent && doc.metadata.parent !== null) {
-        const parentRef = {
-          sourceKey: doc.key,
-          file: doc.relPath,
-          line: loc.line,
-          column: loc.column,
-          rawTarget: String(doc.metadata.parent),
-          kind: 'parent',
-          resolvedTarget: doc.parentKey,
-          fragment: null,
-          viaAlias: null,
-        };
-        internalReferences.push(parentRef);
-        const pubRef = toPublicReference(parentRef);
-        references.push(pubRef);
-        pushReverse(doc.parentKey, pubRef);
-      }
+        rawTarget: String(doc.metadata.parent),
+        kind: 'parent',
+        resolvedTarget: doc.parentKey,
+        fragment: null,
+        viaAlias: null,
+      };
+      internalReferences.push(parentRef);
+      const pubRef = toPublicReference(parentRef);
+      references.push(pubRef);
+      pushReverse(doc.parentKey, pubRef);
     }
 
-    const rawRefs = collectRawDocumentReferences(doc);
-    for (const raw of rawRefs) {
+    for (const raw of collectRawDocumentReferences(doc)) {
       const classified = classifyAndResolveReference({
         doc,
         raw,
@@ -1569,12 +937,10 @@ export function buildContentGraph(
         assetCache,
       });
       if (!classified) continue;
-
       const internalRef = classified.ref;
       internalReferences.push(internalRef);
       const pubRef = toPublicReference(internalRef);
       references.push(pubRef);
-
       if (internalRef.kind !== 'asset' && internalRef.kind !== 'static' && internalRef.resolvedTarget) {
         pushReverse(internalRef.resolvedTarget, pubRef);
       }
@@ -1582,15 +948,7 @@ export function buildContentGraph(
   }
 
   references.sort(compareReferences);
-  for (const list of reverseReferences.values()) {
-    list.sort(compareReferences);
-  }
-
-  const diagnostics = sortDiagnostics([
-    ...extraDiagnostics,
-    ...(scanned.diagnostics ?? []),
-    ...aliasDiagnostics,
-  ]);
+  for (const list of reverseReferences.values()) list.sort(compareReferences);
 
   return {
     config,
@@ -1607,62 +965,29 @@ export function buildContentGraph(
     references,
     reverseReferences,
     incoming: reverseReferences,
-    parentEdges,
-    diagnostics,
+    diagnostics: sortDiagnostics([...extraDiagnostics, ...(scanned.diagnostics ?? []), ...aliasDiagnostics]),
     _internalReferences: internalReferences,
+    _assetCache: assetCache,
   };
 }
 
-/**
- * Async convenience wrapper around `buildContentGraph`.
- */
 export async function loadContentGraph(config, options = {}) {
   return buildContentGraph(config, options);
 }
 
-function validateConfigSeoAssets(cfg, diagnostics) {
-  if (!cfg || !cfg.paths?.docs) return;
+function validateConfigSeoAssets(cfg, diagnostics, assetCache) {
+  if (!cfg?.paths?.docs) return;
   const extracted = extractConfigAssets(cfg);
-  const checks =
-    extracted.length > 0
-      ? extracted.map((a) => ({
-          key: a.field,
-          value: a.rawPath,
-          line: a.line ?? 1,
-          column: a.column ?? 1,
-        }))
+  const checks = extracted.length > 0
+    ? extracted.map((a) => ({ key: a.field, value: a.rawPath, line: a.line ?? 1, column: a.column ?? 1 }))
+    : cfg.defaults?.seo?.image != null
+      ? [{ key: 'defaults.seo.image', value: cfg.defaults.seo.image, line: 1, column: 1 }]
       : [];
 
-  if (checks.length === 0) {
-    if (cfg.defaults?.seo?.image !== undefined && cfg.defaults.seo.image !== null) {
-      checks.push({
-        key: 'defaults.seo.image',
-        value: cfg.defaults.seo.image,
-        line: 1,
-        column: 1,
-      });
-    }
-
-    if (cfg.contentTypes && typeof cfg.contentTypes === 'object') {
-      const folders = Object.keys(cfg.contentTypes).sort(compareUtf8Bytes);
-      for (const folder of folders) {
-        const img = cfg.contentTypes[folder]?.seo?.image;
-        if (img !== undefined && img !== null) {
-          checks.push({
-            key: `contentTypes.${folder}.seo.image`,
-            value: img,
-            line: 1,
-            column: 1,
-          });
-        }
-      }
-    }
-  }
-
-  for (const { key, value, line = 1, column = 1 } of checks) {
+  for (const { key, value, line, column } of checks) {
     const raw = String(value);
-    const trimmed = raw.trim();
-    if (!trimmed || SCHEME_RE.test(trimmed) || trimmed.startsWith('//')) {
+    const syntax = validateLocalImagePathSyntax(raw, key);
+    if (!syntax.ok) {
       diagnostics.push(
         createDiagnostic({
           severity: 'error',
@@ -1671,201 +996,175 @@ function validateConfigSeoAssets(cfg, diagnostics) {
           line,
           column,
           target: raw,
-          message: `Invalid ${key} ("${raw}"): expected a local regular image file inside "${cfg.relativePaths?.docs ?? 'docs'}/".`,
-          fix: `Point ${key} to a local asset inside your configured docs directory.`,
+          message: `Invalid ${key}: ${syntax.message}`,
+          fix: syntax.fix,
         }),
       );
       continue;
     }
-
-    const res = resolveDocsAssetPath(trimmed, '', cfg.paths.docs);
+    const res = resolveDocsAssetPath(raw.trim(), '', cfg.paths.docs, null, assetCache);
     if (res.status !== 'ok') {
+      const docsLabel = cfg.relativePaths?.docs ?? 'docs';
       diagnostics.push(
         createDiagnostic({
           severity: 'error',
-          code:
-            res.status === 'unsafe'
-              ? DIAGNOSTIC_CODES.UNSAFE_ASSET
-              : DIAGNOSTIC_CODES.MISSING_ASSET,
+          code: res.status === 'unsafe' ? DIAGNOSTIC_CODES.UNSAFE_ASSET : DIAGNOSTIC_CODES.MISSING_ASSET,
           file: 'gutendocs.json',
           line,
           column,
           target: raw,
           message: `Invalid ${key}: ${res.reason}`,
-          fix:
-            res.status === 'unsafe'
-              ? `Point ${key} to a regular non-symlink file strictly inside "${cfg.relativePaths?.docs ?? 'docs'}/".`
-              : `Create "${res.relDocsPath ?? raw}" inside "${cfg.relativePaths?.docs ?? 'docs'}/" or update ${key}.`,
+          fix: res.status === 'unsafe'
+            ? `Point ${key} to a regular non-symlink file strictly inside "${docsLabel}/".`
+            : `Create "${res.relDocsPath ?? raw}" inside "${docsLabel}/" or update ${key}.`,
         }),
       );
     }
+  }
+}
+
+function validateSourceStaticCollisions(cfg, graph, diagnostics) {
+  if (!Array.isArray(cfg?.staticFiles) || cfg.staticFiles.length === 0) return;
+  const staticByLower = new Map(cfg.staticFiles.map((name) => [String(name).toLowerCase(), name]));
+  const firstSegmentOfRoute = (route) => {
+    const clean = String(route ?? '/').replace(/^\/+|\/+$/g, '');
+    return clean ? clean.split('/')[0].toLowerCase() : 'index.html';
+  };
+
+  for (const doc of graph.documents ?? []) {
+    const hit = staticByLower.get(firstSegmentOfRoute(doc.route));
+    if (!hit) continue;
+    diagnostics.push(
+      createDiagnostic({
+        severity: 'error',
+        code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
+        file: doc.relPath,
+        line: 1,
+        column: 1,
+        target: hit,
+        message: `Document route "${doc.route}" (${doc.relPath}) collides with static file "${hit}".`,
+        fix: `Rename the document route or remove "${hit}" from "staticFiles".`,
+      }),
+    );
+  }
+
+  for (const alias of graph.aliasMap?.values() ?? []) {
+    const hit = staticByLower.get(firstSegmentOfRoute(alias.from));
+    if (!hit) continue;
+    diagnostics.push(
+      createDiagnostic({
+        severity: 'error',
+        code: DIAGNOSTIC_CODES.ALIAS_COLLISION,
+        file: alias.file,
+        line: alias.line,
+        column: alias.column,
+        target: hit,
+        message: `Alias "${alias.from}" collides with static file "${hit}".`,
+        fix: `Remove alias "${alias.from}" or remove "${hit}" from "staticFiles".`,
+      }),
+    );
   }
 }
 
 function dedupeDiagnostics(list) {
   const seen = new Set();
   const result = [];
-  for (const diag of sortDiagnostics(list)) {
-    const key = `${diag.severity}|${diag.code}|${diag.file}|${diag.line}|${diag.column}|${diag.target ?? ''}|${diag.message}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(diag);
+  for (const d of sortDiagnostics(list)) {
+    const key = `${d.severity}|${d.code}|${d.file}|${d.line}|${d.column}|${d.target ?? ''}|${d.message}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(d);
+    }
   }
   return result;
 }
 
-/**
- * Validate every reference, anchor, asset, alias, and config-level SEO asset in the content graph.
- * Combines discovery, alias, and graph validation diagnostics into one deterministically sorted list.
- *
- * @param {ReturnType<typeof buildContentGraph>} graph
- * @param {{ config?: object }} [options]
- * @returns {{
- *   ok: boolean,
- *   errors: Array<ReturnType<typeof createDiagnostic>>,
- *   warnings: Array<ReturnType<typeof createDiagnostic>>,
- *   diagnostics: Array<ReturnType<typeof createDiagnostic>>,
- * }}
- */
 export function validateContentGraph(graph, { config } = {}) {
   const cfg = config ?? graph.config;
   const allDiagnostics = [...(graph.diagnostics ?? [])];
+  validateConfigSeoAssets(cfg, allDiagnostics, graph._assetCache ?? null);
+  validateSourceStaticCollisions(cfg, graph, allDiagnostics);
 
-  // Validate config-level SEO image assets even when graph.documents is empty
-  validateConfigSeoAssets(cfg, allDiagnostics);
+  const pushRefDiag = (ref, code, message, fix, severity = 'error') => {
+    allDiagnostics.push(
+      createDiagnostic({
+        severity,
+        code,
+        file: ref.file,
+        line: ref.line,
+        column: ref.column,
+        target: ref.rawTarget,
+        message,
+        fix,
+      }),
+    );
+  };
 
-  const internalRefs = graph._internalReferences ?? graph.references ?? [];
-  for (const ref of internalRefs) {
+  for (const ref of graph._internalReferences ?? graph.references ?? []) {
     if (ref.kind === 'parent') continue;
-
     if (ref._issue) {
-      allDiagnostics.push(
-        createDiagnostic({
-          severity: ref._issue.severity,
-          code: ref._issue.code,
-          file: ref.file,
-          line: ref.line,
-          column: ref.column,
-          target: ref.rawTarget,
-          message: ref._issue.message,
-          fix: ref._issue.fix ?? null,
-        }),
-      );
+      pushRefDiag(ref, ref._issue.code, ref._issue.message, ref._issue.fix ?? null, ref._issue.severity);
       continue;
     }
+    if (ref.kind === 'asset' || ref.kind === 'static') continue;
 
-    if (ref.kind === 'asset' || ref.kind === 'static') {
-      continue;
-    }
-
-    // Broken link (unresolved markdown or url destination)
-    if (!ref.resolvedTarget) {
-      allDiagnostics.push(
-        createDiagnostic({
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.BROKEN_LINK,
-          file: ref.file,
-          line: ref.line,
-          column: ref.column,
-          target: ref.rawTarget,
-          message: `Broken internal link "${ref.rawTarget}": destination document does not exist.`,
-          fix: 'Update the link to an existing document route or relative Markdown file.',
-        }),
-      );
-      continue;
-    }
-
-    const sourceDoc = graph.byKey.get(ref.sourceKey);
-    const targetDoc = graph.byKey.get(ref.resolvedTarget);
+    const targetDoc = ref.resolvedTarget ? graph.byKey.get(ref.resolvedTarget) : null;
     if (!targetDoc) {
-      allDiagnostics.push(
-        createDiagnostic({
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.BROKEN_LINK,
-          file: ref.file,
-          line: ref.line,
-          column: ref.column,
-          target: ref.rawTarget,
-          message: `Broken internal link "${ref.rawTarget}": target "${ref.resolvedTarget}" not found.`,
-          fix: 'Update the link to an existing published document.',
-        }),
+      pushRefDiag(
+        ref,
+        DIAGNOSTIC_CODES.BROKEN_LINK,
+        `Broken internal link "${ref.rawTarget}": destination document does not exist.`,
+        'Update the link to an existing document route or relative Markdown file.',
       );
       continue;
     }
 
-    const sourceStatus = sourceDoc?.metadata?.status ?? 'publish';
-    const targetStatus = targetDoc?.metadata?.status ?? 'publish';
-
-    // Published document linking to a draft (directly or through a draft's alias)
-    if (sourceStatus === 'publish' && targetStatus === 'draft') {
-      allDiagnostics.push(
-        createDiagnostic({
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.DRAFT_LINK,
-          file: ref.file,
-          line: ref.line,
-          column: ref.column,
-          target: ref.rawTarget,
-          message: `Published document "${ref.file}" links to draft "${targetDoc.relPath}".`,
-          fix: `Publish "${targetDoc.relPath}" or remove the link from "${ref.file}".`,
-        }),
+    const sourceStatus = graph.byKey.get(ref.sourceKey)?.metadata?.status ?? 'publish';
+    const targetStatus = targetDoc.metadata?.status ?? 'publish';
+    if (sourceStatus === 'publish' && targetStatus !== 'publish') {
+      pushRefDiag(
+        ref,
+        DIAGNOSTIC_CODES.DRAFT_LINK,
+        `Published document "${ref.file}" links to ${targetStatus} "${targetDoc.relPath}".`,
+        `Publish "${targetDoc.relPath}" or remove the link from "${ref.file}".`,
       );
       continue;
     }
 
-    // Valid link pointing through an alias -> warning with direct canonical replacement
     if (ref.viaAlias) {
       const query = ref._query ?? '';
-      const hash = ref.fragment !== null ? `#${encodeURIComponent(ref.fragment)}` : '';
-      const rawHash = splitUrlParts(ref.rawTarget).hash;
-      const canonicalReplacement = ref._matchedSiteUrl && cfg?.siteUrl
-        ? `${joinSiteUrl(cfg.siteUrl, targetDoc.route)}${query}${rawHash || hash}`
-        : `${targetDoc.route}${query}${rawHash || hash}`;
-      allDiagnostics.push(
-        createDiagnostic({
-          severity: 'warning',
-          code: DIAGNOSTIC_CODES.ALIAS_LINK,
-          file: ref.file,
-          line: ref.line,
-          column: ref.column,
-          target: ref.rawTarget,
-          message: `Link "${ref.rawTarget}" resolves through alias "${ref.viaAlias}" to "${targetDoc.route}".`,
-          fix: `Replace "${ref.rawTarget}" with canonical route "${canonicalReplacement}".`,
-        }),
+      const rawHash = splitUrlParts(ref.rawTarget).hash ||
+        (ref.fragment !== null ? `#${encodeURIComponent(ref.fragment)}` : '');
+      const canonical = ref._matchedSiteUrl && cfg?.siteUrl
+        ? `${joinSiteUrl(cfg.siteUrl, targetDoc.route)}${query}${rawHash}`
+        : `${targetDoc.route}${query}${rawHash}`;
+      pushRefDiag(
+        ref,
+        DIAGNOSTIC_CODES.ALIAS_LINK,
+        `Link "${ref.rawTarget}" resolves through alias "${ref.viaAlias}" to "${targetDoc.route}".`,
+        `Replace "${ref.rawTarget}" with canonical route "${canonical}".`,
+        'warning',
       );
     }
 
-    // Verify non-empty decoded fragment against final target's anchor set
     if (ref.fragment !== null && ref.fragment.length > 0) {
       const targetAnchors = graph.anchors.get(targetDoc.key);
       if (!targetAnchors || !targetAnchors.has(ref.fragment)) {
-        const targetDynamicBlocks = graph.dynamicBlocks?.get(targetDoc.key) ?? [];
-        if (targetDynamicBlocks.length > 0) {
-          const blockList = targetDynamicBlocks.join(', ');
-          allDiagnostics.push(
-            createDiagnostic({
-              severity: 'warning',
-              code: DIAGNOSTIC_CODES.UNVERIFIED_DYNAMIC_TARGET,
-              file: ref.file,
-              line: ref.line,
-              column: ref.column,
-              target: ref.rawTarget,
-              message: `Anchor "#${ref.fragment}" on target "${targetDoc.route}" (${targetDoc.relPath}) cannot be verified statically because the target contains dynamic block(s): ${blockList}.`,
-              fix: `Run "gutendocs build" to verify runtime anchors on "${targetDoc.relPath}".`,
-            }),
+        const dyn = graph.dynamicBlocks?.get(targetDoc.key) ?? [];
+        if (dyn.length > 0) {
+          pushRefDiag(
+            ref,
+            DIAGNOSTIC_CODES.UNVERIFIED_DYNAMIC_TARGET,
+            `Anchor "#${ref.fragment}" on target "${targetDoc.route}" (${targetDoc.relPath}) cannot be verified statically because the target contains dynamic block(s): ${dyn.join(', ')}.`,
+            `Run "gutendocs build" to verify runtime anchors on "${targetDoc.relPath}".`,
+            'warning',
           );
         } else {
-          allDiagnostics.push(
-            createDiagnostic({
-              severity: 'error',
-              code: DIAGNOSTIC_CODES.BROKEN_ANCHOR,
-              file: ref.file,
-              line: ref.line,
-              column: ref.column,
-              target: ref.rawTarget,
-              message: `Broken anchor "#${ref.fragment}" on target "${targetDoc.route}" (${targetDoc.relPath}).`,
-              fix: `Check heading IDs in "${targetDoc.relPath}" or remove "#${ref.fragment}".`,
-            }),
+          pushRefDiag(
+            ref,
+            DIAGNOSTIC_CODES.BROKEN_ANCHOR,
+            `Broken anchor "#${ref.fragment}" on target "${targetDoc.route}" (${targetDoc.relPath}).`,
+            `Check heading IDs in "${targetDoc.relPath}" or remove "#${ref.fragment}".`,
           );
         }
       }
@@ -1875,30 +1174,12 @@ export function validateContentGraph(graph, { config } = {}) {
   const diagnostics = dedupeDiagnostics(allDiagnostics);
   const errors = diagnostics.filter((d) => d.severity === 'error');
   const warnings = diagnostics.filter((d) => d.severity === 'warning');
-
-  return {
-    ok: errors.length === 0,
-    errors,
-    warnings,
-    diagnostics,
-  };
+  return { ok: errors.length === 0, errors, warnings, diagnostics };
 }
 
-/**
- * Validate final rendered HTML links and fragments after WordPress rendering and asset rewriting,
- * checking plugin-generated links and anchors against `allRenderedAnchors`.
- *
- * @param {ReturnType<typeof buildContentGraph>} graph
- * @param {{
- *   key: string,
- *   html: string,
- *   allRenderedAnchors?: Map<string, Set<string>>,
- * }} options
- * @returns {Array<ReturnType<typeof createDiagnostic>>}
- */
-export function diagnoseRenderedLinks(graph, { key, html, allRenderedAnchors } = {}) {
+export function diagnoseRenderedLinks(graph, { key, html, ast, allRenderedAnchors, includeDrafts = false } = {}) {
   const doc = graph?.byKey?.get(key);
-  if (!doc || typeof html !== 'string') return [];
+  if (!doc || (!ast && typeof html !== 'string')) return [];
 
   const cfg = graph.config;
   const siteUrl = cfg?.siteUrl ?? null;
@@ -1907,776 +1188,131 @@ export function diagnoseRenderedLinks(graph, { key, html, allRenderedAnchors } =
   const byRouteLower =
     graph._byRouteLower ??
     new Map([...graph.byRoute.entries()].map(([route, d]) => [route.toLowerCase(), d]));
-
-  const ast = /<!doctype|<html\b|<body\b/i.test(html)
-    ? parse5.parse(html, { sourceCodeLocationInfo: true })
-    : parse5.parseFragment(html, { sourceCodeLocationInfo: true });
-
+  const rootAst =
+    ast ??
+    (/<!doctype|<html\b|<body\b/i.test(html)
+      ? parse5.parse(html, { sourceCodeLocationInfo: true })
+      : parse5.parseFragment(html, { sourceCodeLocationInfo: true }));
   const diagnostics = [];
 
-  function walk(node, inPreviewNavSlot = false) {
-    if (!node) return;
-    if (node.nodeName === '#comment') return;
+  function checkRenderedHref(rawHref, line, column, isNavSlot) {
+    const pushDiag = (code, message, fix, severity = 'error') => {
+      diagnostics.push(
+        createDiagnostic({ severity, code, file: doc.relPath, line, column, target: rawHref, message, fix }),
+      );
+    };
+
+    const parsed = parseTargetUrl(rawHref, { siteUrl, isMedia: false });
+    if (parsed.kind === 'invalid') {
+      pushDiag(parsed.code, parsed.message, parsed.fix);
+      return;
+    }
+    if (parsed.kind !== 'internal') return;
+
+    const { decodedPath, decodedFragment, fragmentRaw, query, hash, matchedSiteUrl } = parsed;
+    if (decodedPath === '' && fragmentRaw !== null) {
+      if (decodedFragment.length > 0) {
+        const ownAnchors = allRenderedAnchors?.get(doc.key) ?? graph.anchors.get(doc.key);
+        if (!ownAnchors?.has(decodedFragment)) {
+          pushDiag(
+            DIAGNOSTIC_CODES.BROKEN_ANCHOR,
+            `Broken anchor "#${decodedFragment}" in rendered page "${doc.route}".`,
+            `Ensure element id="${decodedFragment}" exists on "${doc.route}".`,
+          );
+        }
+      }
+      return;
+    }
+
+    const routeCheck = resolveRoutePath(decodedPath, doc.route);
+    if (routeCheck.escaped) {
+      pushDiag(DIAGNOSTIC_CODES.INVALID_TARGET, `Rendered link "${rawHref}" traverses above the site root.`, 'Use a valid internal path.');
+      return;
+    }
+
+    const normPath = routeCheck.rawNormalizedPath;
+    const lowerNorm = normPath.toLowerCase();
+    const skipStatic =
+      lowerNorm.startsWith('/assets/') ||
+      lowerNorm.startsWith('/pagefind/') ||
+      isDynamicGeneratedRoute(normPath, reservedPaths) ||
+      matchConfiguredStaticFile(decodedPath, normPath, staticFiles) !== null;
+    if (skipStatic) return;
+
+    const candidateRoute = routeCheck.route;
+    const routeDoc = byRouteLower.get(candidateRoute.toLowerCase()) ?? null;
+    const aliasInfo = !routeDoc ? (graph.aliasMap?.get(candidateRoute) ?? null) : null;
+    const targetDoc = routeDoc ?? (aliasInfo ? graph.byKey.get(aliasInfo.ownerKey) : null);
+    if (!targetDoc) {
+      pushDiag(
+        DIAGNOSTIC_CODES.BROKEN_LINK,
+        `Broken link "${rawHref}" (resolved to "${candidateRoute}") in rendered page "${doc.route}".`,
+        'Update the link to an existing route.',
+      );
+      return;
+    }
+
+    const sourceStatus = doc.metadata?.status ?? 'publish';
+    const targetStatus = targetDoc.metadata?.status ?? 'publish';
+    if (sourceStatus === 'publish' && targetStatus !== 'publish' && !isNavSlot) {
+      pushDiag(
+        DIAGNOSTIC_CODES.DRAFT_LINK,
+        `Published rendered page "${doc.route}" links to ${targetStatus} "${targetDoc.relPath}".`,
+        `Publish "${targetDoc.relPath}" or remove the link.`,
+      );
+      return;
+    }
+
+    if (aliasInfo) {
+      const canonical = matchedSiteUrl && siteUrl
+        ? `${joinSiteUrl(siteUrl, targetDoc.route)}${query}${hash}`
+        : `${targetDoc.route}${query}${hash}`;
+      pushDiag(
+        DIAGNOSTIC_CODES.ALIAS_LINK,
+        `Rendered link "${rawHref}" resolves through alias "${aliasInfo.from}" to "${targetDoc.route}".`,
+        `Replace "${rawHref}" with "${canonical}".`,
+        'warning',
+      );
+    }
+
+    if (decodedFragment !== null && decodedFragment.length > 0) {
+      const targetAnchors = allRenderedAnchors?.get(targetDoc.key) ?? graph.anchors.get(targetDoc.key);
+      if (!targetAnchors?.has(decodedFragment)) {
+        pushDiag(
+          DIAGNOSTIC_CODES.BROKEN_ANCHOR,
+          `Broken anchor "#${decodedFragment}" on rendered target "${targetDoc.route}".`,
+          `Verify heading or element id="${decodedFragment}" on "${targetDoc.route}".`,
+        );
+      }
+    }
+  }
+
+  function walk(node, inNavSlot = false) {
+    if (!node || node.nodeName === '#comment') return;
     if (node.tagName && SKIP_HTML_TAGS.has(node.tagName.toLowerCase())) return;
 
-    const slotAttr =
-      node.tagName && Array.isArray(node.attrs)
-        ? node.attrs.find((a) => a.name.toLowerCase() === 'data-gutendocs')?.value
-        : null;
+    const attrs = node.tagName && Array.isArray(node.attrs) ? node.attrs : null;
+    const slotAttr = attrs ? attrs.find((a) => a.name.toLowerCase() === 'data-gutendocs')?.value : null;
+    const classAttr = includeDrafts && attrs ? (attrs.find((a) => a.name.toLowerCase() === 'class')?.value ?? '') : '';
     const isNavSlot =
-      inPreviewNavSlot || slotAttr === 'sidebar' || slotAttr === 'prev-next';
+      inNavSlot ||
+      slotAttr === 'sidebar' ||
+      slotAttr === 'prev-next' ||
+      (includeDrafts && (node.tagName === 'nav' || /\bwp-block-(?:navigation|page-list|post-navigation-link)\b/.test(classAttr)));
 
-    if (node.tagName && (node.tagName === 'a' || node.tagName === 'area') && Array.isArray(node.attrs)) {
-      const hrefAttr = node.attrs.find((a) => a.name.toLowerCase() === 'href');
+    if ((node.tagName === 'a' || node.tagName === 'area') && attrs) {
+      const hrefAttr = attrs.find((a) => a.name.toLowerCase() === 'href');
       if (hrefAttr) {
-        const rawHref = hrefAttr.value;
-        const trimmed = rawHref.trim();
-        const attrLoc = node.sourceCodeLocation?.attrs?.href;
-        const line = attrLoc?.startLine ?? 1;
-        const column = attrLoc?.startCol ?? 1;
-
-        if (!trimmed) {
-          diagnostics.push(
-            createDiagnostic({
-              severity: 'error',
-              code: DIAGNOSTIC_CODES.INVALID_TARGET,
-              file: doc.relPath,
-              line,
-              column,
-              target: rawHref,
-              message: 'Empty href attribute in rendered HTML.',
-              fix: 'Provide a valid link destination.',
-            }),
-          );
-        } else {
-          let working = trimmed;
-          let matchedSiteUrl = false;
-          let isExternal = false;
-
-          if (/^https?:\/\//i.test(trimmed)) {
-            let stripped = null;
-            try {
-              stripped = stripSiteUrlPrefix(siteUrl, trimmed);
-            } catch (err) {
-              diagnostics.push(
-                createDiagnostic({
-                  severity: 'error',
-                  code: DIAGNOSTIC_CODES.INVALID_TARGET,
-                  file: doc.relPath,
-                  line,
-                  column,
-                  target: rawHref,
-                  message: err?.message ?? `Invalid same-site rendered link "${rawHref}".`,
-                  fix: 'Use a clean normalized same-site URL without dot segments, backslashes, or encoded separators.',
-                }),
-              );
-              isExternal = true;
-            }
-            if (!isExternal) {
-              if (stripped !== null) {
-                working = stripped;
-                matchedSiteUrl = true;
-              } else {
-                isExternal = true;
-              }
-            }
-          } else if (trimmed.startsWith('//')) {
-            isExternal = true;
-          } else if (SCHEME_RE.test(trimmed)) {
-            const scheme = SCHEME_RE.exec(trimmed)[0].toLowerCase();
-            if (EXTERNAL_SCHEMES.has(scheme)) {
-              isExternal = true;
-            } else {
-              diagnostics.push(
-                createDiagnostic({
-                  severity: 'error',
-                  code: DIAGNOSTIC_CODES.INVALID_TARGET,
-                  file: doc.relPath,
-                  line,
-                  column,
-                  target: rawHref,
-                  message: `Unsupported URL scheme "${scheme}" in rendered link "${rawHref}".`,
-                  fix: 'Use a valid internal route or external URL.',
-                }),
-              );
-              isExternal = true;
-            }
-          }
-
-          if (!isExternal) {
-            const { pathPart, query, fragmentRaw, hash } = splitUrlParts(working);
-
-            if (
-              BAD_PERCENT_RE.test(pathPart) ||
-              (fragmentRaw !== null && BAD_PERCENT_RE.test(fragmentRaw)) ||
-              ENCODED_SEP_RE.test(pathPart) ||
-              pathPart.includes('\\')
-            ) {
-              diagnostics.push(
-                createDiagnostic({
-                  severity: 'error',
-                  code: DIAGNOSTIC_CODES.INVALID_TARGET,
-                  file: doc.relPath,
-                  line,
-                  column,
-                  target: rawHref,
-                  message: `Invalid encoding or path separator in rendered link "${rawHref}".`,
-                  fix: 'Use valid UTF-8 URL encoding without encoded path separators.',
-                }),
-              );
-            } else {
-              let decodedPath = '';
-              let decodedFragment = null;
-              let decodeFailed = false;
-              try {
-                decodedPath = decodeURIComponent(pathPart);
-                if (fragmentRaw !== null) decodedFragment = decodeURIComponent(fragmentRaw);
-              } catch {
-                decodeFailed = true;
-              }
-
-              if (decodeFailed) {
-                diagnostics.push(
-                  createDiagnostic({
-                    severity: 'error',
-                    code: DIAGNOSTIC_CODES.INVALID_TARGET,
-                    file: doc.relPath,
-                    line,
-                    column,
-                    target: rawHref,
-                    message: `Malformed percent-encoding in rendered link "${rawHref}".`,
-                    fix: 'Fix invalid "%" escape sequences.',
-                  }),
-                );
-              } else if (decodedPath === '' && fragmentRaw !== null) {
-                // Fragment-only link on current page
-                if (decodedFragment.length > 0) {
-                  const ownAnchors = allRenderedAnchors?.get(doc.key) ?? graph.anchors.get(doc.key);
-                  if (!ownAnchors || !ownAnchors.has(decodedFragment)) {
-                    diagnostics.push(
-                      createDiagnostic({
-                        severity: 'error',
-                        code: DIAGNOSTIC_CODES.BROKEN_ANCHOR,
-                        file: doc.relPath,
-                        line,
-                        column,
-                        target: rawHref,
-                        message: `Broken anchor "#${decodedFragment}" in rendered page "${doc.route}".`,
-                        fix: `Ensure element id="${decodedFragment}" exists on "${doc.route}".`,
-                      }),
-                    );
-                  }
-                }
-              } else {
-                const routeCheck = resolveRoutePath(decodedPath, doc.route);
-                if (routeCheck.escaped) {
-                  diagnostics.push(
-                    createDiagnostic({
-                      severity: 'error',
-                      code: DIAGNOSTIC_CODES.INVALID_TARGET,
-                      file: doc.relPath,
-                      line,
-                      column,
-                      target: rawHref,
-                      message: `Rendered link "${rawHref}" traverses above the site root.`,
-                      fix: 'Use a valid internal path.',
-                    }),
-                  );
-                } else {
-                  const normPath = routeCheck.rawNormalizedPath;
-                  const lowerNorm = normPath.toLowerCase();
-                  // Skip already-exported static assets, configured staticFiles, & build-generated reserved files
-                  const isStaticExportAsset =
-                    lowerNorm.startsWith('/assets/') ||
-                    lowerNorm.startsWith('/pagefind/') ||
-                    isDynamicGeneratedRoute(normPath, reservedPaths) ||
-                    matchConfiguredStaticFile(decodedPath, normPath, staticFiles) !== null;
-
-                  if (!isStaticExportAsset) {
-                    const candidateRoute = routeCheck.route;
-                    const routeDoc = byRouteLower.get(candidateRoute.toLowerCase()) ?? null;
-                    const aliasInfo = !routeDoc ? (graph.aliasMap?.get(candidateRoute) ?? null) : null;
-                    const targetDoc = routeDoc ?? (aliasInfo ? graph.byKey.get(aliasInfo.ownerKey) : null);
-
-                    if (!targetDoc) {
-                      diagnostics.push(
-                        createDiagnostic({
-                          severity: 'error',
-                          code: DIAGNOSTIC_CODES.BROKEN_LINK,
-                          file: doc.relPath,
-                          line,
-                          column,
-                          target: rawHref,
-                          message: `Broken link "${rawHref}" (resolved to "${candidateRoute}") in rendered page "${doc.route}".`,
-                          fix: 'Update the link to an existing route.',
-                        }),
-                      );
-                    } else {
-                      const sourceStatus = doc.metadata?.status ?? 'publish';
-                      const targetStatus = targetDoc.metadata?.status ?? 'publish';
-                      if (sourceStatus === 'publish' && targetStatus === 'draft' && !isNavSlot) {
-                        diagnostics.push(
-                          createDiagnostic({
-                            severity: 'error',
-                            code: DIAGNOSTIC_CODES.DRAFT_LINK,
-                            file: doc.relPath,
-                            line,
-                            column,
-                            target: rawHref,
-                            message: `Published rendered page "${doc.route}" links to draft "${targetDoc.relPath}".`,
-                            fix: `Publish "${targetDoc.relPath}" or remove the link.`,
-                          }),
-                        );
-                      } else {
-                        if (aliasInfo) {
-                          const canonical = matchedSiteUrl && siteUrl
-                            ? `${joinSiteUrl(siteUrl, targetDoc.route)}${query}${hash}`
-                            : `${targetDoc.route}${query}${hash}`;
-                          diagnostics.push(
-                            createDiagnostic({
-                              severity: 'warning',
-                              code: DIAGNOSTIC_CODES.ALIAS_LINK,
-                              file: doc.relPath,
-                              line,
-                              column,
-                              target: rawHref,
-                              message: `Rendered link "${rawHref}" resolves through alias "${aliasInfo.from}" to "${targetDoc.route}".`,
-                              fix: `Replace "${rawHref}" with "${canonical}".`,
-                            }),
-                          );
-                        }
-                        if (decodedFragment !== null && decodedFragment.length > 0) {
-                          const targetAnchors =
-                            allRenderedAnchors?.get(targetDoc.key) ?? graph.anchors.get(targetDoc.key);
-                          if (!targetAnchors || !targetAnchors.has(decodedFragment)) {
-                            diagnostics.push(
-                              createDiagnostic({
-                                severity: 'error',
-                                code: DIAGNOSTIC_CODES.BROKEN_ANCHOR,
-                                file: doc.relPath,
-                                line,
-                                column,
-                                target: rawHref,
-                                message: `Broken anchor "#${decodedFragment}" on rendered target "${targetDoc.route}".`,
-                                fix: `Verify heading or element id="${decodedFragment}" on "${targetDoc.route}".`,
-                              }),
-                            );
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
+        const line = node.sourceCodeLocation?.attrs?.href?.startLine ?? 1;
+        const column = node.sourceCodeLocation?.attrs?.href?.startCol ?? 1;
+        checkRenderedHref(hrefAttr.value, line, column, isNavSlot);
       }
     }
-
     if (Array.isArray(node.childNodes)) {
-      for (const child of node.childNodes) {
-        walk(child, isNavSlot);
-      }
+      for (const child of node.childNodes) walk(child, isNavSlot);
     }
   }
 
-  walk(ast, false);
+  walk(rootAst, false);
   return dedupeDiagnostics(diagnostics);
 }
-
-function rebaseRelativeFile(fromRelFile, toRelFile, originalRaw) {
-  const { query, hash } = splitUrlParts(originalRaw);
-  const fromDir = path.posix.dirname(fromRelFile);
-  let rel = path.posix.relative(fromDir, toRelFile);
-  if (!rel) rel = path.posix.basename(toRelFile);
-  if (!rel.startsWith('../') && !rel.startsWith('./') && originalRaw.trim().startsWith('./')) {
-    rel = `./${rel}`;
-  }
-  return `${rel}${query}${hash}`;
-}
-
-function rebaseRelativeRoute(fromRoute, toRoute, originalRaw) {
-  const { query, hash } = splitUrlParts(originalRaw);
-  const fromDir = fromRoute === '/' ? '' : fromRoute.replace(/^\/+|\/+$/g, '');
-  const toDir = toRoute === '/' ? '' : toRoute.replace(/^\/+|\/+$/g, '');
-  if (fromDir === toDir) {
-    return `./${query}${hash}`;
-  }
-  const rel = path.posix.relative(fromDir || '.', toDir || '.');
-  if (!rel || rel === '.') {
-    return `./${query}${hash}`;
-  }
-  const normalized = `${rel.replace(/\/+$/, '')}/`;
-  return `${normalized}${query}${hash}`;
-}
-
-function computeAssetHashOrNull(docsRoot, docsRelPath, realDocsRoot = null) {
-  if (!docsRoot || !docsRelPath) return null;
-  const check = resolveDocsAssetPath(docsRelPath, '', docsRoot, realDocsRoot);
-  if (check.status !== 'ok') return null;
-  try {
-    return sha256Hex(readFileSync(check.absPath));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Compute a read-only rename/move impact report for moving `oldKey` to `proposedKey`.
- *
- * @param {ReturnType<typeof buildContentGraph>} graph
- * @param {{
- *   oldKey: string,
- *   proposedKey: string,
- *   baseHash?: string|null,
- *   config?: object,
- * }} options
- */
-export function computeRenameImpact(graph, { oldKey, proposedKey, baseHash = null, config } = {}) {
-  const cfg = config ?? graph.config;
-  const contentTypes = getContentTypes(cfg);
-  const typeByFolder = new Map(contentTypes.map((ct) => [ct.folder, ct]));
-  const reservedPaths = getReservedOutputPaths(cfg);
-  const byRouteLower =
-    graph._byRouteLower ??
-    new Map([...graph.byRoute.entries()].map(([route, d]) => [route.toLowerCase(), d]));
-
-  const oldDoc = graph.byKey.get(oldKey) ?? null;
-  const oldRoute = oldDoc?.route ?? null;
-  const blockers = [];
-
-  if (!oldDoc) {
-    blockers.push(
-      createDiagnostic({
-        severity: 'error',
-        code: DIAGNOSTIC_CODES.BROKEN_LINK,
-        file: String(oldKey ?? ''),
-        line: 1,
-        column: 1,
-        target: oldKey,
-        message: `Source document "${oldKey}" does not exist in the content graph.`,
-        fix: 'Refresh the document list and retry.',
-      }),
-    );
-  }
-
-  let proposedFolder = null;
-  let proposedStem = null;
-  let proposedRoute = null;
-  let proposedRelPath = null;
-  let proposedValid = true;
-
-  if (
-    typeof proposedKey !== 'string' ||
-    proposedKey.length === 0 ||
-    proposedKey.includes('\\') ||
-    proposedKey.includes('\0') ||
-    proposedKey.startsWith('/') ||
-    proposedKey.endsWith('/') ||
-    proposedKey.includes('..') ||
-    proposedKey.endsWith('.md')
-  ) {
-    proposedValid = false;
-    blockers.push(
-      createDiagnostic({
-        severity: 'error',
-        code: DIAGNOSTIC_CODES.INVALID_TARGET,
-        file: oldDoc?.relPath ?? String(oldKey ?? ''),
-        line: 1,
-        column: 1,
-        target: String(proposedKey ?? ''),
-        message: `Invalid proposed document key "${proposedKey}".`,
-        fix: 'Use a valid "<folder>/<stem>" path without traversal, backslashes, or ".md" suffix.',
-      }),
-    );
-  } else {
-    const slashIdx = proposedKey.indexOf('/');
-    if (slashIdx <= 0 || slashIdx === proposedKey.length - 1) {
-      proposedValid = false;
-      blockers.push(
-        createDiagnostic({
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.INVALID_TARGET,
-          file: oldDoc?.relPath ?? String(oldKey ?? ''),
-          line: 1,
-          column: 1,
-          target: proposedKey,
-          message: `Invalid proposed document key "${proposedKey}": expected "<folder>/<stem>".`,
-          fix: 'Specify both the content type folder and document stem.',
-        }),
-      );
-    } else {
-      proposedFolder = proposedKey.slice(0, slashIdx);
-      proposedStem = proposedKey.slice(slashIdx + 1);
-      proposedRelPath = `${proposedKey}.md`;
-
-      if (!typeByFolder.has(proposedFolder)) {
-        proposedValid = false;
-        blockers.push(
-          createDiagnostic({
-            severity: 'error',
-            code: DIAGNOSTIC_CODES.INVALID_TARGET,
-            file: oldDoc?.relPath ?? String(oldKey ?? ''),
-            line: 1,
-            column: 1,
-            target: proposedKey,
-            message: `Unknown content type folder "${proposedFolder}" in "${proposedKey}".`,
-            fix: 'Keep the document inside a configured content type folder.',
-          }),
-        );
-      } else if (oldDoc && proposedFolder !== oldDoc.folder) {
-        proposedValid = false;
-        blockers.push(
-          createDiagnostic({
-            severity: 'error',
-            code: DIAGNOSTIC_CODES.INVALID_TARGET,
-            file: oldDoc.relPath,
-            line: 1,
-            column: 1,
-            target: proposedKey,
-            message: `Cannot move "${oldDoc.relPath}" across content types ("${oldDoc.folder}" -> "${proposedFolder}").`,
-            fix: `Keep the destination inside "${oldDoc.folder}/".`,
-          }),
-        );
-      }
-
-      const stemCheck = validateStem(proposedStem);
-      if (!stemCheck.valid) {
-        proposedValid = false;
-        blockers.push(
-          createDiagnostic({
-            severity: 'error',
-            code: DIAGNOSTIC_CODES.INVALID_TARGET,
-            file: oldDoc?.relPath ?? String(oldKey ?? ''),
-            line: 1,
-            column: 1,
-            target: proposedKey,
-            message: `Invalid destination stem "${proposedStem}": ${stemCheck.reason}`,
-            fix: 'Use lowercase ASCII letters, digits, and interior hyphens.',
-          }),
-        );
-      }
-
-      if (proposedValid) {
-        proposedRoute = computeCanonicalRoute(proposedFolder, proposedStem);
-
-        // Check reserved output paths
-        const strippedProposed = proposedRoute.replace(/^\/+|\/+$/g, '').toLowerCase();
-        for (const res of reservedPaths) {
-          const normRes = String(res).replace(/^\/+|\/+$/g, '').toLowerCase();
-          if (strippedProposed === normRes || strippedProposed.startsWith(`${normRes}/`)) {
-            blockers.push(
-              createDiagnostic({
-                severity: 'error',
-                code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
-                file: oldDoc?.relPath ?? String(oldKey ?? ''),
-                line: 1,
-                column: 1,
-                target: proposedRoute,
-                message: `Destination route "${proposedRoute}" collides with reserved output path "/${normRes}".`,
-                fix: `Choose a destination outside "/${normRes}".`,
-              }),
-            );
-            break;
-          }
-        }
-
-        // Check occupied path in graph or on disk
-        if (proposedKey !== oldKey) {
-          if (graph.byKey.has(proposedKey)) {
-            blockers.push(
-              createDiagnostic({
-                severity: 'error',
-                code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
-                file: oldDoc?.relPath ?? String(oldKey ?? ''),
-                line: 1,
-                column: 1,
-                target: proposedKey,
-                message: `Destination "${proposedRelPath}" is already occupied.`,
-                fix: 'Choose an unused destination file path.',
-              }),
-            );
-          } else if (cfg?.paths?.docs) {
-            const destAbs = path.join(cfg.paths.docs, ...proposedRelPath.split('/'));
-            if (existsSync(destAbs)) {
-              blockers.push(
-                createDiagnostic({
-                  severity: 'error',
-                  code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
-                  file: oldDoc?.relPath ?? String(oldKey ?? ''),
-                  line: 1,
-                  column: 1,
-                  target: proposedKey,
-                  message: `Destination file "${proposedRelPath}" already exists on disk.`,
-                  fix: 'Choose an unused destination file path.',
-                }),
-              );
-            }
-          }
-        }
-
-        // Check route collision with another live document
-        const routeOwner = byRouteLower.get(proposedRoute.toLowerCase());
-        if (routeOwner && routeOwner.key !== oldKey) {
-          blockers.push(
-            createDiagnostic({
-              severity: 'error',
-              code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
-              file: oldDoc?.relPath ?? String(oldKey ?? ''),
-              line: 1,
-              column: 1,
-              target: proposedRoute,
-              message: `Destination route "${proposedRoute}" is already owned by "${routeOwner.relPath}".`,
-              fix: 'Choose a destination with a unique public route.',
-            }),
-          );
-        }
-
-        // Check route collision with another document's alias
-        const existingAlias = graph.aliasMap?.get(proposedRoute);
-        if (existingAlias && existingAlias.ownerKey !== oldKey) {
-          blockers.push(
-            createDiagnostic({
-              severity: 'error',
-              code: DIAGNOSTIC_CODES.ALIAS_COLLISION,
-              file: oldDoc?.relPath ?? String(oldKey ?? ''),
-              line: 1,
-              column: 1,
-              target: proposedRoute,
-              message: `Destination route "${proposedRoute}" is already claimed as an alias by "${existingAlias.file}".`,
-              fix: `Remove alias "${proposedRoute}" from "${existingAlias.file}" or choose another route.`,
-            }),
-          );
-        }
-      }
-    }
-  }
-
-  // Hard stop: explicit children referencing oldKey as parent
-  if (oldDoc && proposedKey !== oldKey) {
-    for (const edge of graph.parentEdges ?? []) {
-      if (edge.explicit && edge.targetKey === oldKey && edge.sourceKey !== oldKey) {
-        blockers.push(
-          createDiagnostic({
-            severity: 'error',
-            code: DIAGNOSTIC_CODES.PARENT_INVALID,
-            file: edge.file,
-            line: edge.line,
-            column: edge.column,
-            target: oldDoc.stem,
-            message: `Child document "${edge.file}" explicitly sets parent "${oldDoc.stem}".`,
-            fix: `Update or clear "parent" in "${edge.file}" before moving "${oldDoc.relPath}".`,
-          }),
-        );
-      }
-    }
-  }
-
-  // Check whether keeping oldRoute as an alias on the moved document is valid
-  let oldRouteAliasBlocked = false;
-  if (oldDoc && oldRoute && proposedRoute && oldRoute !== proposedRoute) {
-    try {
-      normalizeAliasRoute(oldRoute, reservedPaths);
-    } catch {
-      oldRouteAliasBlocked = true;
-    }
-    const existingOldAlias = graph.aliasMap?.get(oldRoute);
-    if (existingOldAlias && existingOldAlias.ownerKey !== oldKey) {
-      oldRouteAliasBlocked = true;
-      blockers.push(
-        createDiagnostic({
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.ALIAS_COLLISION,
-          file: existingOldAlias.file,
-          line: existingOldAlias.line,
-          column: existingOldAlias.column,
-          target: oldRoute,
-          message: `Old route "${oldRoute}" is already claimed as an alias by "${existingOldAlias.file}".`,
-          fix: `Remove the conflicting alias "${oldRoute}" from "${existingOldAlias.file}".`,
-        }),
-      );
-    }
-    const liveOldOwner = byRouteLower.get(oldRoute.toLowerCase());
-    if (liveOldOwner && liveOldOwner.key !== oldKey) {
-      oldRouteAliasBlocked = true;
-    }
-  }
-
-  const sortedBlockers = dedupeDiagnostics(blockers);
-  const canKeepAlias = Boolean(
-    oldDoc &&
-      oldRoute &&
-      proposedRoute &&
-      oldRoute !== proposedRoute &&
-      !oldRouteAliasBlocked &&
-      sortedBlockers.length === 0,
-  );
-
-  // Single pass over internalRefs: collect incoming, outgoing, and referenced asset paths together
-  const incoming = [];
-  const outgoing = [];
-  const assetPathSet = new Set();
-  const internalRefs = graph._internalReferences ?? graph.references ?? [];
-  const routeChanged = Boolean(oldRoute && proposedRoute && oldRoute !== proposedRoute);
-  const realDocsRoot = resolveRealDocsRoot(cfg?.paths?.docs ?? null);
-  const computeOutgoing = Boolean(oldDoc && proposedRelPath && proposedRoute && proposedKey !== oldKey);
-  const oldDir = oldDoc ? path.posix.dirname(oldDoc.relPath) : '';
-  const newDir = proposedRelPath ? path.posix.dirname(proposedRelPath) : '';
-
-  for (const ref of internalRefs) {
-    if (ref.kind === 'asset' && typeof ref.resolvedTarget === 'string' && ref.resolvedTarget.length > 0) {
-      assetPathSet.add(ref.resolvedTarget);
-    }
-
-    // 1. Incoming references to oldKey
-    if (
-      oldDoc &&
-      ref.resolvedTarget === oldKey &&
-      ref.kind !== 'asset' &&
-      ref.kind !== 'static' &&
-      !(ref.sourceKey === oldKey && ref._fragmentOnly) &&
-      (routeChanged || ref.kind !== 'url')
-    ) {
-      const sourceDoc = graph.byKey.get(ref.sourceKey);
-      let replacement = null;
-      let aliasHelps = false;
-
-      if (ref.kind === 'parent') {
-        aliasHelps = false;
-        if (proposedStem && sourceDoc && proposedFolder === sourceDoc.folder) {
-          replacement = proposedStem;
-        }
-      } else if (ref.kind === 'markdown') {
-        aliasHelps = false;
-        if (proposedRelPath && sourceDoc) {
-          const fromFile = ref.sourceKey === oldKey ? proposedRelPath : sourceDoc.relPath;
-          replacement = rebaseRelativeFile(fromFile, proposedRelPath, ref.rawTarget);
-        }
-      } else if (ref.kind === 'url') {
-        aliasHelps = ref.viaAlias ? true : canKeepAlias;
-        if (proposedRoute) {
-          const { query, hash } = splitUrlParts(ref.rawTarget);
-          if (ref._matchedSiteUrl && cfg?.siteUrl) {
-            replacement = `${joinSiteUrl(cfg.siteUrl, proposedRoute)}${query}${hash}`;
-          } else if (ref.rawTarget.trim().startsWith('/')) {
-            replacement = `${proposedRoute}${query}${hash}`;
-          } else if (sourceDoc) {
-            const fromRoute = ref.sourceKey === oldKey ? proposedRoute : sourceDoc.route;
-            replacement = rebaseRelativeRoute(fromRoute, proposedRoute, ref.rawTarget);
-          }
-        }
-      }
-
-      incoming.push({
-        ...toPublicReference(ref),
-        replacement,
-        aliasHelps,
-      });
-    }
-
-    // 2. Outgoing references on oldDoc whose resolution changes at proposedKey
-    if (computeOutgoing && ref.sourceKey === oldKey && ref.kind !== 'parent' && !ref._fragmentOnly) {
-      const trimmed = ref.rawTarget.trim();
-      const { pathPart } = splitUrlParts(trimmed);
-      let decodedPathPart = pathPart;
-      try {
-        decodedPathPart = decodeURIComponent(pathPart);
-      } catch {
-        // Keep raw pathPart when percent-encoding is malformed
-      }
-
-      if (ref.kind === 'markdown') {
-        if (oldDir !== newDir || ref.resolvedTarget === oldKey) {
-          const targetDoc = ref.resolvedTarget ? graph.byKey.get(ref.resolvedTarget) : null;
-          const destRel =
-            ref.resolvedTarget === oldKey
-              ? proposedRelPath
-              : targetDoc?.relPath ?? ref._expectedRelPath ?? null;
-          const replacement = destRel ? rebaseRelativeFile(proposedRelPath, destRel, ref.rawTarget) : null;
-          outgoing.push({
-            ...toPublicReference(ref),
-            replacement,
-            aliasHelps: false,
-          });
-        }
-      } else if (ref.kind === 'url') {
-        // Only relative URLs (not root-relative `/` and not `siteUrl` absolute) shift when the page route moves
-        if (!trimmed.startsWith('/') && !ref._matchedSiteUrl && oldRoute !== proposedRoute) {
-          const oldCheck = resolveRoutePath(decodedPathPart, oldRoute);
-          const newCheck = resolveRoutePath(decodedPathPart, proposedRoute);
-          if (oldCheck.route !== newCheck.route || ref.resolvedTarget === oldKey) {
-            const targetDoc = ref.resolvedTarget ? graph.byKey.get(ref.resolvedTarget) : null;
-            const targetRoute =
-              ref.resolvedTarget === oldKey
-                ? proposedRoute
-                : targetDoc?.route ?? oldCheck.route;
-            const replacement = targetRoute
-              ? rebaseRelativeRoute(proposedRoute, targetRoute, ref.rawTarget)
-              : null;
-            outgoing.push({
-              ...toPublicReference(ref),
-              replacement,
-              aliasHelps: false,
-            });
-          }
-        }
-      } else if (ref.kind === 'asset') {
-        if (!trimmed.startsWith('/')) {
-          // Track prospective asset path for snapshotDigest
-          const prospective = resolveDocsAssetPath(decodedPathPart, newDir, cfg?.paths?.docs, realDocsRoot);
-          if (prospective.relDocsPath) {
-            assetPathSet.add(prospective.relDocsPath);
-          }
-
-          if (oldDir !== newDir) {
-            const replacement = ref.resolvedTarget
-              ? rebaseRelativeFile(proposedRelPath, ref.resolvedTarget, ref.rawTarget)
-              : null;
-            outgoing.push({
-              ...toPublicReference(ref),
-              replacement,
-              aliasHelps: false,
-            });
-          }
-        }
-      }
-    }
-  }
-  incoming.sort(compareReferences);
-  outgoing.sort(compareReferences);
-
-  // Build deterministic snapshotDigest covering all documents + all referenced local assets at old & prospective locations
-  const docRows = graph.documents
-    .map((d) => [d.key, d.baseHash])
-    .sort((a, b) => compareUtf8Bytes(a[0], b[0]));
-
-  const assetRows = [...assetPathSet]
-    .sort(compareUtf8Bytes)
-    .map((docsRelPath) => [docsRelPath, computeAssetHashOrNull(cfg?.paths?.docs, docsRelPath, realDocsRoot)]);
-
-  const snapshotPayload = JSON.stringify([
-    1,
-    oldKey,
-    proposedKey,
-    baseHash ?? null,
-    docRows,
-    assetRows,
-  ]);
-  const snapshotDigest = sha256Hex(snapshotPayload);
-
-  return {
-    oldKey,
-    proposedKey,
-    baseHash: baseHash ?? null,
-    oldRoute,
-    proposedRoute,
-    snapshotDigest,
-    incoming,
-    outgoing,
-    blockers: sortedBlockers,
-    canKeepAlias,
-  };
-}
-
-export const renameImpact = computeRenameImpact;

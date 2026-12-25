@@ -1242,7 +1242,7 @@ test('install.sh static hygiene, mode 0644, Bash 3.2 compatibility, and single w
   }
   assert.equal(INSTALL_BYTES.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), false, 'no UTF-8 BOM allowed');
   assert.equal(INSTALL_SOURCE.includes('\r'), false, 'must use LF-only line endings');
-  assert.match(INSTALL_SOURCE, /Business Source License 1\.1 \(BSL 1\.1\)/);
+  assert.match(INSTALL_SOURCE, /CC0 1\.0 Universal \(CC0-1\.0\)/);
 
   execFileSync(REAL_BASH, ['-n', INSTALL_SH], { stdio: 'pipe' });
 

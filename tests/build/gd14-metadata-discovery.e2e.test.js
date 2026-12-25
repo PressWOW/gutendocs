@@ -70,12 +70,20 @@ test(
       assert.equal(await runCli(['init', 'v1-site'], { cwd: dir, stdout: initOut, stderr: initErr }), 0, initErr.toString());
 
       const projectDir = path.join(dir, 'v1-site');
-      const rawCfg = JSON.parse(readFileSync(path.join(projectDir, 'gutendocs.json'), 'utf8'));
-      assert.deepEqual(Object.keys(rawCfg).sort(), ['title', 'version']);
+      assert.equal(
+        existsSync(path.join(projectDir, 'gutendocs.json')),
+        false,
+        'gutendocs init must not create gutendocs.json by default (Workflow 2)',
+      );
 
       const buildOut = createBufferStream();
       const buildErr = createBufferStream();
       assert.equal(await runCli(['build'], { cwd: projectDir, stdout: buildOut, stderr: buildErr }), 0, buildErr.toString());
+      assert.equal(
+        existsSync(path.join(projectDir, 'gutendocs.json')),
+        false,
+        'gutendocs build must not create gutendocs.json',
+      );
       assert.equal(buildOut.toString().split(NO_SITE_URL_NOTE).length - 1, 1);
 
       const distDir = path.join(projectDir, 'dist');
@@ -89,7 +97,7 @@ test(
 );
 
 test(
-  'live Playground E2E: subpath siteUrl, 3 type classes, 4-tier social cards, XML escaping, noindex, draft preview, and RSS discovery',
+  'live Playground E2E: subpath siteUrl, 3 type classes, 3-tier social cards, XML escaping, noindex, draft preview, and RSS discovery',
   { timeout: 240_000 },
   async () => {
     await withTempDir(async (dir) => {
@@ -106,9 +114,6 @@ test(
             defaults: {
               seo: { image: 'assets/default-card.png' },
             },
-            contentTypes: {
-              guides: { feed: true, seo: { image: 'assets/guide-card.png' } },
-            },
             robots: { rules: ['User-agent: *', 'Disallow: /private/'] },
           },
           null,
@@ -122,11 +127,10 @@ test(
       mkdirSync(path.join(dir, 'docs', 'guides', 'assets'), { recursive: true });
 
       writeFileSync(path.join(dir, 'docs', 'assets', 'default-card.png'), TINY_PNG);
-      writeFileSync(path.join(dir, 'docs', 'assets', 'guide-card.png'), TINY_PNG);
       writeFileSync(path.join(dir, 'docs', 'guides', 'assets', 'seo-card.png'), TINY_PNG);
       writeFileSync(path.join(dir, 'docs', 'guides', 'assets', 'feat-card.png'), TINY_PNG);
 
-      // pages: tier 4 (default card), noindex published, draft with feed: true
+      // pages: tier 3 (default card), noindex published, draft with feed: true
       writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\norder: 1\n---\n\nWelcome.\n');
       writeFileSync(
         path.join(dir, 'docs', 'pages', 'private-note.md'),
@@ -145,18 +149,18 @@ test(
         path.join(dir, 'docs', 'posts', 'muted.md'),
         '---\ntitle: Muted Post\nfeed: false\n---\n\nNo RSS.\n',
       );
-      // guides: tier 1 (seo.image), tier 2 (featuredImage), tier 3 (contentTypes seo.image)
+      // guides: tier 1 (seo.image), tier 2 (featuredImage), tier 3 (defaults seo.image)
       writeFileSync(
         path.join(dir, 'docs', 'guides', 'tier-one.md'),
-        '---\ntitle: Tier One\nseo:\n  image: ./assets/seo-card.png\nfeaturedImage: ./assets/feat-card.png\n---\n\nOne.\n',
+        '---\ntitle: Tier One\nfeed: true\nseo:\n  image: ./assets/seo-card.png\nfeaturedImage: ./assets/feat-card.png\n---\n\nOne.\n',
       );
       writeFileSync(
         path.join(dir, 'docs', 'guides', 'tier-two.md'),
-        '---\ntitle: Tier Two\nfeaturedImage: ./assets/feat-card.png\n---\n\nTwo.\n',
+        '---\ntitle: Tier Two\nfeed: true\nfeaturedImage: ./assets/feat-card.png\n---\n\nTwo.\n',
       );
       writeFileSync(
         path.join(dir, 'docs', 'guides', 'tier-three.md'),
-        '---\ntitle: Tier Three\n---\n\nThree.\n',
+        '---\ntitle: Tier Three\nfeed: true\n---\n\nThree.\n',
       );
 
       const cfg = loadConfig(dir);
@@ -231,7 +235,7 @@ test(
         'https://example.org/manual/feed.xml',
         'https://example.org/manual/guides/feed.xml',
       ]);
-      checkPage('guides/tier-three/index.html', 'website', 'guide-card', [
+      checkPage('guides/tier-three/index.html', 'website', 'default-card', [
         'https://example.org/manual/feed.xml',
         'https://example.org/manual/guides/feed.xml',
       ]);

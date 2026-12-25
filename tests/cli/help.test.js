@@ -23,11 +23,15 @@ const SUBCOMMANDS = [
     hasQuiet: true,
     expectedUsage: /Usage: gutendocs build \[--include-drafts\] \[-q\|--quiet\]/,
   },
-  { name: 'preview', hasQuiet: false, expectedUsage: /Usage: gutendocs preview \[--host HOST\] \[--port N\] \[--no-open\]/ },
+  {
+    name: 'preview',
+    hasQuiet: true,
+    expectedUsage: /Usage: gutendocs preview \[--host HOST\] \[--port N\] \[--no-open\] \[--include-drafts\] \[-q\|--quiet\]/,
+  },
   {
     name: 'deploy',
     hasQuiet: true,
-    expectedUsage: /Usage: gutendocs deploy \[target\] \[--dry-run\] \[--skip-build\] \[--delete\] \[-q\|--quiet\]/,
+    expectedUsage: /Usage: gutendocs deploy \[target\|path\] \[--dry-run\] \[--skip-build\] \[--no-delete\] \[-q\|--quiet\]/,
   },
 ];
 
@@ -209,7 +213,7 @@ test('unknown options fail safely with exit 1 and zero side effects across all s
     }
 
     // Quick commands reject -q and --quiet with exit 1 and zero side effects (no folder named -q/--quiet)
-    for (const cmdName of ['init', 'check', 'preview']) {
+    for (const cmdName of ['init', 'check']) {
       for (const quietFlag of ['-q', '--quiet']) {
         const sub = runSubprocess([cmdName, quietFlag], dir);
         assert.equal(

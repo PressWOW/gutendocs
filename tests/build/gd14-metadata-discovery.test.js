@@ -62,7 +62,7 @@ function collectLinks(ast, predicate) {
   return findElements(ast, (n) => n.tagName === 'link' && predicate(n));
 }
 
-test('stripManagedHead and applyDocumentHead replace conflicting tags, escape once, set og:type, and cover 4-tier socialImage fallback + absent siteUrl', async () => {
+test('stripManagedHead and applyDocumentHead replace conflicting tags, escape once, set og:type, and cover 3-tier socialImage fallback + absent siteUrl', async () => {
   await withTempDir(async (dir) => {
     const cfg = validateConfig(
       {
@@ -71,7 +71,6 @@ test('stripManagedHead and applyDocumentHead replace conflicting tags, escape on
         siteUrl: 'https://example.org/manual/',
         postTypes: { guides: { type: 'guide', label: 'Guides', hierarchical: true } },
         defaults: { seo: { image: 'assets/default.png' } },
-        contentTypes: { guides: { seo: { image: 'assets/guide-default.png' } } },
       },
       { projectRoot: dir },
     );
@@ -83,7 +82,6 @@ test('stripManagedHead and applyDocumentHead replace conflicting tags, escape on
 
     for (const rel of [
       'assets/default.png',
-      'assets/guide-default.png',
       'guides/assets/featured.png',
       'guides/assets/seo-override.png',
     ]) {
@@ -163,7 +161,7 @@ test('stripManagedHead and applyDocumentHead replace conflicting tags, escape on
     assert.equal(m1.byName.get('twitter:image'), m1.byProp.get('og:image'));
     assert.equal(collectLinks(reparsed1, (n) => getAttr(n, 'rel') === 'canonical').length, 1);
 
-    // Tier 2: entry featuredImage beats contentTypes & defaults + og:type article for posts + noindex
+    // Tier 2: entry featuredImage beats defaults + og:type article for posts + noindex
     const ast2 = parse5.parse(baseHtml);
     const doc2 = { folder: 'posts', relPath: 'posts/t2.md', route: '/posts/t2/', metadata: { title: 'Post T2' } };
     await applyDocumentHead(ast2, {
@@ -184,20 +182,7 @@ test('stripManagedHead and applyDocumentHead replace conflicting tags, escape on
     assert.equal(m2.byName.has('description'), false);
     assert.match(m2.byProp.get('og:image'), /^https:\/\/example\.org\/manual\/assets\/featured-[a-f0-9]+\.png$/);
 
-    // Tier 3: contentTypes[folder].seo.image
-    const ast3 = parse5.parse(baseHtml);
-    const doc3 = { folder: 'guides', relPath: 'guides/t3.md', route: '/guides/t3/', metadata: { title: 'T3' } };
-    await applyDocumentHead(ast3, {
-      config: cfg,
-      doc: doc3,
-      resolved: resolveEntryMetadata(cfg, 'guides', { title: 'T3' }, { entryPath: doc3.relPath }),
-      assetPipeline,
-      outputRelPath: 'guides/t3/index.html',
-    });
-    const m3 = collectMeta(parse5.parse(parse5.serialize(ast3)));
-    assert.match(m3.byProp.get('og:image'), /^https:\/\/example\.org\/manual\/assets\/guide-default-[a-f0-9]+\.png$/);
-
-    // Tier 4: defaults.seo.image
+    // Tier 3: defaults.seo.image
     const ast4 = parse5.parse(baseHtml);
     const doc4 = { folder: 'pages', relPath: 'pages/t4.md', route: '/t4/', metadata: { title: 'T4' } };
     await applyDocumentHead(ast4, {
@@ -210,7 +195,7 @@ test('stripManagedHead and applyDocumentHead replace conflicting tags, escape on
     const m4 = collectMeta(parse5.parse(parse5.serialize(ast4)));
     assert.match(m4.byProp.get('og:image'), /^https:\/\/example\.org\/manual\/assets\/default-[a-f0-9]+\.png$/);
 
-    // Tier 5: no image anywhere -> summary card, no og:image / twitter:image
+    // Tier 4: no image anywhere -> summary card, no og:image / twitter:image
     const noImgCfg = validateConfig(
       { version: 1, title: 'Docs', siteUrl: 'https://example.org/' },
       { projectRoot: dir },
@@ -267,7 +252,7 @@ test('planDiscovery and writeDiscovery handle root/subpath/absent siteUrl, XML e
       { key: 'posts/zeta', folder: 'posts', relPath: 'posts/zeta.md', route: '/posts/zeta/', metadata: { title: `Z & <Y> "Q" 'R'`, status: 'publish', seo: { description: `D & <1> "2" '3'` } } },
       { key: 'posts/alpha', folder: 'posts', relPath: 'posts/alpha.md', route: '/posts/alpha/', metadata: { title: 'Alpha', status: 'publish' } },
       { key: 'posts/optout', folder: 'posts', relPath: 'posts/optout.md', route: '/posts/optout/', metadata: { title: 'Opt Out', status: 'publish', feed: false } },
-      { key: 'guides/start', folder: 'guides', relPath: 'guides/start.md', route: '/guides/start/', metadata: { title: 'Start', status: 'publish' } },
+      { key: 'guides/start', folder: 'guides', relPath: 'guides/start.md', route: '/guides/start/', metadata: { title: 'Start', status: 'publish', feed: true } },
     ];
 
     const cfg = validateConfig(
@@ -276,7 +261,6 @@ test('planDiscovery and writeDiscovery handle root/subpath/absent siteUrl, XML e
         title: 'Docs & Notes',
         siteUrl: 'https://example.org/manual/',
         postTypes: { guides: { type: 'guide', label: 'Guides' } },
-        contentTypes: { guides: { feed: true } },
         robots: { rules: ['User-agent: *', 'Disallow: /private/'] },
       },
       { projectRoot: dir },
@@ -436,22 +420,6 @@ test('runBuild emits exact no-siteUrl note once and fails fast before Playground
         );
         assert.equal(startCalls, 0);
 
-        // Shadowed missing contentTypes.posts.seo.image
-        mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
-        writeFileSync(
-          path.join(dir, 'docs', 'posts', 'p.md'),
-          '---\ntitle: Post\nseo:\n  image: ../assets/valid.png\n---\n\nHi.\n',
-        );
-        const shadowedTypeCfg = validateConfig(
-          { version: 1, title: 'D', contentTypes: { posts: { seo: { image: 'assets/missing-type.png' } } } },
-          { projectRoot: dir },
-        );
-        await assert.rejects(
-          () => runBuild({ config: shadowedTypeCfg, startSession: mockSession, stdout: null }),
-          (err) => err.code === 'missing-asset',
-        );
-        assert.equal(startCalls, 0);
-
         // Unsafe entry seo.image symlink
         writeFileSync(
           path.join(dir, 'docs', 'pages', 'index.md'),
@@ -498,9 +466,6 @@ test('runBuild with includeDrafts: false excludes draft HTML and draft items fro
           defaults: {
             seo: { image: 'assets/default-card.png' },
           },
-          contentTypes: {
-            guides: { feed: true, seo: { image: 'assets/guide-card.png' } },
-          },
           robots: { rules: ['User-agent: *', 'Disallow: /private/'] },
         },
         null,
@@ -514,7 +479,6 @@ test('runBuild with includeDrafts: false excludes draft HTML and draft items fro
     mkdirSync(path.join(dir, 'docs', 'guides', 'assets'), { recursive: true });
 
     writeFileSync(path.join(dir, 'docs', 'assets', 'default-card.png'), TINY_PNG);
-    writeFileSync(path.join(dir, 'docs', 'assets', 'guide-card.png'), TINY_PNG);
     writeFileSync(path.join(dir, 'docs', 'guides', 'assets', 'seo-card.png'), TINY_PNG);
 
     writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\norder: 1\n---\n\nWelcome.\n');
@@ -536,7 +500,7 @@ test('runBuild with includeDrafts: false excludes draft HTML and draft items fro
     );
     writeFileSync(
       path.join(dir, 'docs', 'guides', 'tier-one.md'),
-      '---\ntitle: Tier One\nseo:\n  image: ./assets/seo-card.png\n---\n\nOne.\n',
+      '---\ntitle: Tier One\nfeed: true\nseo:\n  image: ./assets/seo-card.png\n---\n\nOne.\n',
     );
 
     const server = http.createServer((req, res) => {

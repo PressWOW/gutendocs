@@ -1,32 +1,14 @@
 import path from 'node:path';
 import * as parse5 from 'parse5';
 
-/**
- * Walk every element node in a parse5 AST depth-first.
- *
- * @param {any} node
- * @param {(node: any) => void} visitor
- */
 export function walkElements(node, visitor) {
   if (!node) return;
-  if (node.tagName) {
-    visitor(node);
-  }
+  if (node.tagName) visitor(node);
   if (Array.isArray(node.childNodes)) {
-    // Snapshot childNodes so visitors may safely remove or replace siblings
-    for (const child of [...node.childNodes]) {
-      walkElements(child, visitor);
-    }
+    for (const child of [...node.childNodes]) walkElements(child, visitor);
   }
 }
 
-/**
- * Find all element nodes matching a predicate.
- *
- * @param {any} root
- * @param {(node: any) => boolean} predicate
- * @returns {any[]}
- */
 export function findElements(root, predicate) {
   const matches = [];
   walkElements(root, (node) => {
@@ -40,62 +22,40 @@ export function findElements(root, predicate) {
 export function getAttr(node, name) {
   if (!node?.attrs) return undefined;
   const lower = name.toLowerCase();
-  const found = node.attrs.find((attr) => attr.name.toLowerCase() === lower);
-  return found ? found.value : undefined;
+  return node.attrs.find((a) => a.name.toLowerCase() === lower)?.value;
 }
 
 export function hasAttr(node, name) {
   if (!node?.attrs) return false;
   const lower = name.toLowerCase();
-  return node.attrs.some((attr) => attr.name.toLowerCase() === lower);
+  return node.attrs.some((a) => a.name.toLowerCase() === lower);
 }
 
 export function setAttr(node, name, value) {
   if (!node.attrs) node.attrs = [];
   const lower = name.toLowerCase();
-  const existing = node.attrs.find((attr) => attr.name.toLowerCase() === lower);
-  if (existing) {
-    existing.value = String(value);
-  } else {
-    node.attrs.push({ name: lower, value: String(value) });
-  }
+  const existing = node.attrs.find((a) => a.name.toLowerCase() === lower);
+  if (existing) existing.value = String(value);
+  else node.attrs.push({ name: lower, value: String(value) });
 }
 
 export function removeAttr(node, name) {
   if (!node?.attrs) return;
   const lower = name.toLowerCase();
-  node.attrs = node.attrs.filter((attr) => attr.name.toLowerCase() !== lower);
+  node.attrs = node.attrs.filter((a) => a.name.toLowerCase() !== lower);
 }
 
 export function hasClass(node, className) {
   const raw = getAttr(node, 'class');
-  if (!raw) return false;
-  return raw.split(/\s+/).includes(className);
+  return Boolean(raw && raw.split(/\s+/).includes(className));
 }
 
-/**
- * Extract normalized plain text from a parse5 node subtree.
- *
- * @param {any} node
- * @returns {string}
- */
 export function getTextContent(node) {
   if (!node) return '';
-  if (node.nodeName === '#text') {
-    return node.value ?? '';
-  }
-  if (!Array.isArray(node.childNodes)) {
-    return '';
-  }
-  return node.childNodes.map((child) => getTextContent(child)).join('');
+  if (node.nodeName === '#text') return node.value ?? '';
+  return Array.isArray(node.childNodes) ? node.childNodes.map(getTextContent).join('') : '';
 }
 
-/**
- * Replace an element's children with parsed HTML fragment nodes.
- *
- * @param {any} element
- * @param {string} html
- */
 export function replaceElementChildren(element, html) {
   const fragment = parse5.parseFragment(element, html);
   element.childNodes = fragment.childNodes.map((child) => {
@@ -104,12 +64,6 @@ export function replaceElementChildren(element, html) {
   });
 }
 
-/**
- * Append a parsed HTML fragment to the end of an element's children.
- *
- * @param {any} element
- * @param {string} html
- */
 export function appendHtmlFragment(element, html) {
   const fragment = parse5.parseFragment(element, html);
   if (!element.childNodes) element.childNodes = [];
@@ -119,18 +73,11 @@ export function appendHtmlFragment(element, html) {
   }
 }
 
-/**
- * Remove a node from its parent in a parse5 AST.
- *
- * @param {any} node
- */
 export function removeNode(node) {
   const parent = node?.parentNode;
   if (!parent || !Array.isArray(parent.childNodes)) return;
   const idx = parent.childNodes.indexOf(node);
-  if (idx !== -1) {
-    parent.childNodes.splice(idx, 1);
-  }
+  if (idx !== -1) parent.childNodes.splice(idx, 1);
   node.parentNode = null;
 }
 
@@ -146,84 +93,126 @@ export function escapeAttr(text) {
   return escapeHtml(text).replaceAll("'", '&#39;');
 }
 
-/**
- * Normalize a canonical site route to always start and end with `/`.
- *
- * @param {string} route
- * @returns {string}
- */
 export function normalizeRoute(route) {
-  const cleaned = String(route || '/').replace(/\\/g, '/').trim();
-  const withoutEdgeSlashes = cleaned.replace(/^\/+|\/+$/g, '');
-  return withoutEdgeSlashes ? `/${withoutEdgeSlashes}/` : '/';
+  const cleaned = String(route || '/').replace(/\\/g, '/').trim().replace(/^\/+|\/+$/g, '');
+  return cleaned ? `/${cleaned}/` : '/';
 }
 
-/**
- * Map a canonical route to its relative POSIX output file path inside the static output directory.
- * `/` -> `index.html`, `/guide/install/` -> `guide/install/index.html`.
- *
- * @param {string} route
- * @returns {string}
- */
 export function routeToOutputRelPath(route) {
   const norm = normalizeRoute(route);
-  if (norm === '/') {
-    return 'index.html';
-  }
-  return `${norm.slice(1)}index.html`;
+  return norm === '/' ? 'index.html' : `${norm.slice(1)}index.html`;
 }
 
-/**
- * Compute the relative path from an emitted HTML file back to the site root directory.
- * `index.html` -> `./`, `guide/index.html` -> `../`, `guide/install/index.html` -> `../../`.
- *
- * @param {string} fromOutputRelPath
- * @returns {string}
- */
 export function siteRootRelativePath(fromOutputRelPath) {
   const fromDir = path.posix.dirname(fromOutputRelPath);
-  if (!fromDir || fromDir === '.') {
-    return './';
-  }
-  const depth = fromDir.split('/').filter(Boolean).length;
-  return '../'.repeat(depth);
+  if (!fromDir || fromDir === '.') return './';
+  return '../'.repeat(fromDir.split('/').filter(Boolean).length);
 }
 
-/**
- * Compute a portable relative href from an emitted HTML file to another canonical route.
- * Always resolves cleanly under both domain root (`/`) and any nested subpath (`/docs/`).
- *
- * @param {string} fromOutputRelPath
- * @param {string} toRoute
- * @param {string} [hash='']
- * @returns {string}
- */
 export function relativePageHref(fromOutputRelPath, toRoute, hash = '') {
   const fromDir = path.posix.dirname(fromOutputRelPath);
-  const toOutput = routeToOutputRelPath(toRoute);
-  const toDir = path.posix.dirname(toOutput);
-  const normalizedHash = hash && !hash.startsWith('#') ? `#${hash}` : hash;
-
-  if (fromDir === toDir) {
-    return normalizedHash || './';
-  }
-
+  const toDir = path.posix.dirname(routeToOutputRelPath(toRoute));
+  const normHash = hash && !hash.startsWith('#') ? `#${hash}` : hash;
+  if (fromDir === toDir) return normHash || './';
   const rel = path.posix.relative(fromDir, toDir);
-  if (!rel || rel === '.') {
-    return normalizedHash || './';
-  }
-  return `${rel.replace(/\/+$/, '')}/${normalizedHash}`;
+  return !rel || rel === '.' ? normHash || './' : `${rel.replace(/\/+$/, '')}/${normHash}`;
 }
 
-/**
- * Compute a portable relative path from an emitted file (HTML or CSS) to an emitted static asset file.
- *
- * @param {string} fromOutputRelPath
- * @param {string} toAssetRelPath
- * @returns {string}
- */
 export function relativeFileHref(fromOutputRelPath, toAssetRelPath) {
-  const fromDir = path.posix.dirname(fromOutputRelPath);
-  const rel = path.posix.relative(fromDir, toAssetRelPath);
-  return rel || path.posix.basename(toAssetRelPath);
+  return path.posix.relative(path.posix.dirname(fromOutputRelPath), toAssetRelPath) || path.posix.basename(toAssetRelPath);
+}
+
+export function renderSearchSlotHtml() {
+  return [
+    '<button type="button" class="gd-search-trigger" aria-haspopup="dialog" aria-controls="gd-search-dialog" data-gutendocs-search-trigger>',
+    '<span>Search docs</span><kbd>⌘K</kbd>',
+    '</button>',
+    '<dialog id="gd-search-dialog" class="gd-search-dialog" aria-label="Search documentation" data-gutendocs-search-modal>',
+    '<div class="gd-search-controls">',
+    '<input type="search" class="gd-search-input" placeholder="Search documentation..." aria-label="Search documentation" autocomplete="off" autofocus>',
+    '<button type="button" class="gd-search-close" aria-label="Close search">Close</button>',
+    '</div>',
+    '<div class="gd-search-results" role="region" aria-label="Search results" aria-live="polite"></div>',
+    '</dialog>',
+  ].join('');
+}
+
+function isDescendantOf(node, ancestor) {
+  if (!ancestor) return false;
+  for (let current = node?.parentNode; current; current = current.parentNode) {
+    if (current === ancestor) return true;
+  }
+  return false;
+}
+
+export function isNestedContentArticle(node) {
+  if (hasClass(node, 'wp-block-gutendocs-card')) return true;
+  for (let current = node?.parentNode; current; current = current.parentNode) {
+    if (
+      hasClass(current, 'wp-block-post-content') ||
+      hasClass(current, 'entry-content') ||
+      hasClass(current, 'gd-prose')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function applyPagefindMarkers(document, { indexable = true } = {}) {
+  let bodyTarget = null;
+  if (indexable) {
+    bodyTarget = findElements(document, (n) => hasAttr(n, 'data-pagefind-body'))[0] ?? null;
+    if (!bodyTarget) {
+      bodyTarget =
+        findElements(document, (n) => n.tagName === 'article' && hasClass(n, 'gd-article'))[0] ??
+        findElements(document, (n) => n.tagName === 'article' && !isNestedContentArticle(n))[0] ??
+        findElements(document, (n) => n.tagName === 'main')[0] ??
+        null;
+      if (bodyTarget) setAttr(bodyTarget, 'data-pagefind-body', '');
+    }
+  }
+  walkElements(document, (node) => {
+    const id = getAttr(node, 'id');
+    const isChrome =
+      id === 'wp-skip-link' ||
+      hasAttr(node, 'data-gutendocs') ||
+      hasClass(node, 'gd-code__actions') ||
+      hasClass(node, 'gd-code__copy') ||
+      hasAttr(node, 'data-gd-copy') ||
+      hasClass(node, 'gd-code__status');
+    const isOuterLandmark =
+      (node.tagName === 'header' ||
+        node.tagName === 'footer' ||
+        node.tagName === 'nav' ||
+        node.tagName === 'aside') &&
+      !isDescendantOf(node, bodyTarget);
+    if (isChrome || isOuterLandmark) {
+      setAttr(node, 'data-pagefind-ignore', '');
+    }
+  });
+}
+
+export function applySlotsAndPagefind(document, { slots = {}, indexable = true } = {}) {
+  const populated = [];
+  const omitted = [];
+  walkElements(document, (node) => {
+    const slotName = getAttr(node, 'data-gutendocs');
+    if (!slotName) return;
+    const value = slots[slotName];
+    if (typeof value === 'string' && value.trim().length > 0) {
+      replaceElementChildren(node, value);
+      removeAttr(node, 'hidden');
+      populated.push(slotName);
+    } else {
+      node.childNodes = [];
+      setAttr(node, 'hidden', '');
+      omitted.push(slotName);
+    }
+  });
+  applyPagefindMarkers(document, { indexable });
+  const hasSearchSlot = populated.includes('search');
+  const hasSidebarEl = findElements(document, (n) => getAttr(n, 'id') === 'gd-sidebar').length > 0;
+  const hasSidebarToggle = hasSidebarEl && findElements(document, (n) => getAttr(n, 'data-gutendocs-toggle') === 'sidebar').length > 0;
+  return { populated, omitted, hasSearchSlot, hasSidebarToggle };
 }

@@ -6,8 +6,11 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
@@ -18,16 +21,36 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli } from '../../src/cli/index.js';
 import {
+  createPreviewServer,
   normalizeSitePrefix,
   parsePreviewArgs,
   resolveSiteBasePath,
   runPreviewCommand,
   startPreviewServer,
 } from '../../src/cli/commands/preview.js';
+import { readPackageVersion } from '../../src/cli/version.js';
 import { getSiteUrlBasePath, loadConfig } from '../../src/config/index.js';
+import { collectInputInventory, createBuildManifest } from '../../src/deploy/manifest.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI_ENTRY = path.join(REPO_ROOT, 'src', 'cli', 'index.js');
+const EXTRA_ROOTS = [path.join(REPO_ROOT, 'src', 'theme'), path.join(REPO_ROOT, 'src', 'blocks')];
+
+async function stampFreshManifest(dir, { includeDrafts = false } = {}) {
+  const cfg = loadConfig(dir);
+  const inputInventory = collectInputInventory(cfg, {
+    mode: includeDrafts ? 'drafts' : 'public',
+    toolVersion: readPackageVersion(),
+    extraRoots: EXTRA_ROOTS,
+  });
+  return createBuildManifest({
+    projectRoot: cfg.projectRoot,
+    outputDir: cfg.paths.output,
+    wordpressVersion: '6.9.1',
+    preview: includeDrafts,
+    inputInventory,
+  });
+}
 
 function createBufferStream() {
   let text = '';
@@ -180,69 +203,46 @@ function assertConnectionRefused(host, port) {
   });
 }
 
-test('preview validates default dist/ and custom paths.output, blocks missing/empty/non-dir output, and performs zero disk writes', async () => {
+test('preview server validates output dir and fresh manifest skips build with zero disk writes', async () => {
   await withTempDir(async (dir) => {
-    // 1. Missing dist/
+    // 1. Direct preview server rejects missing/empty/hidden-only/non-dir output
     createBuiltProject(dir, { files: null });
-    const missOut = createBufferStream();
-    const missErr = createBufferStream();
-    const missCode = await runCli(['preview', '--no-open'], { cwd: dir, stdout: missOut, stderr: missErr });
-    assert.equal(missCode, 1);
-    assert.match(missErr.toString(), /does not exist/i);
-    assert.match(missErr.toString(), /gutendocs build/i);
+    assert.throws(() => createPreviewServer({ outputDir: path.join(dir, 'dist') }), /does not exist/i);
 
-    // 2. Empty dist/
     const distDir = path.join(dir, 'dist');
     mkdirSync(distDir, { recursive: true });
-    const emptyOut = createBufferStream();
-    const emptyErr = createBufferStream();
-    const emptyCode = await runCli(['preview', '--no-open'], { cwd: dir, stdout: emptyOut, stderr: emptyErr });
-    assert.equal(emptyCode, 1);
-    assert.match(emptyErr.toString(), /No built static files/i);
-    assert.match(emptyErr.toString(), /gutendocs build/i);
+    assert.throws(() => createPreviewServer({ outputDir: distDir }), /No built static files/i);
 
-    // 3. dist/ containing only dotfiles and empty subdirectories
     writeFileSync(path.join(distDir, '.DS_Store'), 'junk', 'utf8');
     mkdirSync(path.join(distDir, 'empty-dir'), { recursive: true });
-    const hiddenOnlyErr = createBufferStream();
-    const hiddenOnlyCode = await runCli(['preview', '--no-open'], {
-      cwd: dir,
-      stdout: createBufferStream(),
-      stderr: hiddenOnlyErr,
-    });
-    assert.equal(hiddenOnlyCode, 1);
-    assert.match(hiddenOnlyErr.toString(), /No built static files/i);
-    assert.match(hiddenOnlyErr.toString(), /gutendocs build/i);
+    assert.throws(() => createPreviewServer({ outputDir: distDir }), /No built static files/i);
 
-    // 4. dist is a regular file (not a directory)
     rmSync(distDir, { recursive: true, force: true });
     writeFileSync(distDir, 'not a directory', 'utf8');
-    const fileErr = createBufferStream();
-    const fileCode = await runCli(['preview', '--no-open'], {
-      cwd: dir,
-      stdout: createBufferStream(),
-      stderr: fileErr,
-    });
-    assert.equal(fileCode, 1);
-    assert.match(fileErr.toString(), /not a directory/i);
+    assert.throws(() => createPreviewServer({ outputDir: distDir }), /not a directory/i);
 
-    // 5. Valid default dist/ with zero disk mutation and no WordPress startup
+    // 2. Valid default dist/ with fresh build-manifest.json: zero build calls, zero disk mutation, no WordPress startup
     rmSync(distDir, { force: true });
     mkdirSync(distDir, { recursive: true });
     writeFileSync(path.join(distDir, 'index.html'), '<h1>Default Dist</h1>\n', 'utf8');
+    await stampFreshManifest(dir);
 
     const beforeDefault = snapshotTree(dir);
     const defaultOut = createBufferStream();
     const defaultErr = createBufferStream();
+    let buildCalls = 0;
     const defaultSession = await runPreviewCommand({
       args: ['--host', '127.0.0.1', '--no-open'],
       cwd: dir,
       stdout: defaultOut,
       stderr: defaultErr,
       waitForSignal: false,
+      buildHandler: async () => { buildCalls += 1; },
       openUrl: () => assert.fail('openUrl must not run with --no-open'),
     });
     try {
+      assert.equal(buildCalls, 0, 'fresh output must skip build completely');
+      assert.equal(defaultSession.rebuilt, false);
       assert.equal(defaultErr.toString(), '');
       assert.match(defaultOut.toString(), /serving dist\//);
       const res = await rawHttpRequest({ port: defaultSession.preview.port, path: '/' });
@@ -254,24 +254,28 @@ test('preview validates default dist/ and custom paths.output, blocks missing/em
     }
   });
 
-  // 6. Custom paths.output ("build/site") with no dist/ directory present
+  // 3. Custom paths.output ("build/site") with fresh manifest and no dist/ directory present
   await withTempDir(async (dir) => {
     createBuiltProject(dir, {
       outputRel: 'build/site',
       files: { 'index.html': '<h1>Custom Output</h1>\n' },
     });
+    await stampFreshManifest(dir);
     const beforeCustom = snapshotTree(dir);
     const out = createBufferStream();
     const err = createBufferStream();
+    let buildCalls = 0;
     const session = await runPreviewCommand({
       args: ['--host', '127.0.0.1', '--no-open'],
       cwd: dir,
       stdout: out,
       stderr: err,
       waitForSignal: false,
+      buildHandler: async () => { buildCalls += 1; },
       openUrl: () => assert.fail('openUrl must not run with --no-open'),
     });
     try {
+      assert.equal(buildCalls, 0);
       assert.equal(err.toString(), '');
       assert.match(out.toString(), /serving build\/site\//);
       const res = await rawHttpRequest({ port: session.preview.port, path: '/' });
@@ -281,6 +285,130 @@ test('preview validates default dist/ and custom paths.output, blocks missing/em
     } finally {
       await session.stop();
     }
+  });
+});
+
+test('Workflow 8: preview lazily rebuilds once when missing, legacy, stale, same-size edited, theme/media changed, or mode switched, and fails closed on build error', async () => {
+  await withTempDir(async (dir) => {
+    createBuiltProject(dir, { files: null });
+    const buildHistory = [];
+    const fakeBuild = async ({ config, includeDrafts }) => {
+      buildHistory.push({ includeDrafts });
+      mkdirSync(config.paths.output, { recursive: true });
+      writeFileSync(
+        path.join(config.paths.output, 'index.html'),
+        `<h1>Build #${buildHistory.length} (${includeDrafts ? 'drafts' : 'public'})</h1>\n`,
+        'utf8',
+      );
+      await stampFreshManifest(dir, { includeDrafts });
+    };
+
+    // 1. Clean project (missing dist & manifest) -> triggers ONE lazy build
+    const runOnce = async (extraArgs = []) => {
+      const out = createBufferStream();
+      const err = createBufferStream();
+      const s = await runPreviewCommand({
+        args: ['--host', '127.0.0.1', '--no-open', ...extraArgs],
+        cwd: dir,
+        stdout: out,
+        stderr: err,
+        waitForSignal: false,
+        buildHandler: fakeBuild,
+        openUrl: () => {},
+      });
+      return { s, out: out.toString(), err: err.toString() };
+    };
+
+    let r = await runOnce();
+    try {
+      assert.equal(buildHistory.length, 1);
+      assert.equal(r.s.rebuilt, true);
+      assert.equal(r.s.isDraftPreview, false);
+      const res = await rawHttpRequest({ port: r.s.preview.port, path: '/' });
+      assert.equal(res.text, '<h1>Build #1 (public)</h1>\n');
+    } finally { await r.s.stop(); }
+
+    // 2. Unchanged rerun -> ZERO rebuilds
+    r = await runOnce();
+    try {
+      assert.equal(buildHistory.length, 1);
+      assert.equal(r.s.rebuilt, false);
+    } finally { await r.s.stop(); }
+
+    // 3. New nested page -> rebuilds
+    mkdirSync(path.join(dir, 'docs', 'pages', 'guide'), { recursive: true });
+    writeFileSync(path.join(dir, 'docs', 'pages', 'guide', 'start.md'), '---\ntitle: Start\n---\nHello.\n', 'utf8');
+    r = await runOnce();
+    try { assert.equal(buildHistory.length, 2); } finally { await r.s.stop(); }
+
+    // 4. Rename file -> rebuilds
+    renameSync(path.join(dir, 'docs', 'pages', 'guide', 'start.md'), path.join(dir, 'docs', 'pages', 'guide', 'intro.md'));
+    r = await runOnce();
+    try { assert.equal(buildHistory.length, 3); } finally { await r.s.stop(); }
+
+    // 5. Same-size edit with restored mtime (ctime changes) -> rebuilds
+    const introPath = path.join(dir, 'docs', 'pages', 'guide', 'intro.md');
+    const stBefore = statSync(introPath);
+    writeFileSync(introPath, '---\ntitle: Start\n---\nWorld.\n', 'utf8');
+    utimesSync(introPath, stBefore.atime, stBefore.mtime);
+    r = await runOnce();
+    try { assert.equal(buildHistory.length, 4); } finally { await r.s.stop(); }
+
+    // 6. Theme file added -> rebuilds
+    mkdirSync(path.join(dir, 'themes', 'custom'), { recursive: true });
+    writeFileSync(path.join(dir, 'themes', 'custom', 'style.css'), '/* theme */\n', 'utf8');
+    r = await runOnce();
+    try { assert.equal(buildHistory.length, 5); } finally { await r.s.stop(); }
+
+    // 7. Legacy manifest (no inputInventory) -> rebuilds
+    const manifestPath = path.join(dir, '.gutendocs', 'build-manifest.json');
+    const legacy = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    delete legacy.inputInventory;
+    writeFileSync(manifestPath, JSON.stringify(legacy), 'utf8');
+    r = await runOnce();
+    try { assert.equal(buildHistory.length, 6); } finally { await r.s.stop(); }
+
+    // 8. Mode switch to --include-drafts -> rebuilds with includeDrafts: true and emits draft warning
+    r = await runOnce(['--include-drafts']);
+    try {
+      assert.equal(buildHistory.length, 7);
+      assert.equal(buildHistory.at(-1).includeDrafts, true);
+      assert.equal(r.s.isDraftPreview, true);
+      assert.match(r.err, /Warning:.*draft|--include-drafts/i);
+      assert.match(r.out, /includes drafts/i);
+    } finally { await r.s.stop(); }
+
+    // 9. Mode switch back to public preview -> rebuilds without drafts
+    r = await runOnce();
+    try {
+      assert.equal(buildHistory.length, 8);
+      assert.equal(buildHistory.at(-1).includeDrafts, false);
+      assert.equal(r.s.isDraftPreview, false);
+    } finally { await r.s.stop(); }
+
+    // 10. Altered output file -> rebuilds
+    writeFileSync(path.join(dir, 'dist', 'index.html'), '<h1>Tampered</h1>\n', 'utf8');
+    r = await runOnce();
+    try { assert.equal(buildHistory.length, 9); } finally { await r.s.stop(); }
+
+    // 11. Build failure -> fails closed without starting preview server
+    writeFileSync(path.join(dir, 'docs', 'pages', 'broken.md'), '---\ntitle: Broken\n---\n', 'utf8');
+    let serverStarted = false;
+    await assert.rejects(
+      () =>
+        runPreviewCommand({
+          args: ['--host', '127.0.0.1', '--no-open'],
+          cwd: dir,
+          stdout: createBufferStream(),
+          stderr: createBufferStream(),
+          waitForSignal: false,
+          buildHandler: async () => { throw new Error('Simulated build failure'); },
+          startServer: async () => { serverStarted = true; },
+          openUrl: () => {},
+        }),
+      /Simulated build failure/,
+    );
+    assert.equal(serverStarted, false, 'preview server must not start when lazy build fails');
   });
 });
 
@@ -348,6 +476,7 @@ test('preview warns visibly on draft builds from build-manifest.json and stays q
         cwd: dir,
         stdout: out,
         stderr: err,
+        skipFreshnessCheck: true,
         waitForSignal: false,
         openUrl: () => {},
       });
@@ -379,7 +508,9 @@ test('preview binds 0.0.0.0 on a free port by default, prints Local and Network 
     assert.match(helpOut.toString(), /\bpreview\b/);
 
     // parsePreviewArgs defaults
-    assert.deepEqual(parsePreviewArgs([]), { host: '0.0.0.0', port: 0, openBrowser: true });
+    assert.deepEqual(parsePreviewArgs([]), { host: '0.0.0.0', port: 0, openBrowser: true, includeDrafts: false, quiet: false });
+    assert.deepEqual(parsePreviewArgs(['--include-drafts', '-q']), { host: '0.0.0.0', port: 0, openBrowser: true, includeDrafts: true, quiet: true });
+    await stampFreshManifest(dir);
 
     // Default bind (0.0.0.0:0) with openUrl invoked
     const opened = [];
@@ -512,6 +643,7 @@ test('preview honors siteUrl subpath prefix, strict segment boundary, and GD-14 
       loadProjectConfig: () => ({ ...baseCfg, siteUrl: 'https://example.org/manual/' }),
       startServer: (opts) => startPreviewServer({ ...opts, networkHost: 'dev-1' }),
       openUrl: (url) => opened.push(url),
+      skipFreshnessCheck: true,
       waitForSignal: false,
     });
     try {
@@ -815,6 +947,7 @@ test('preview CLI shuts down cleanly on SIGINT and SIGTERM even with open keep-a
   for (const sig of ['SIGINT', 'SIGTERM']) {
     await withTempDir(async (dir) => {
       createBuiltProject(dir, { files: { 'index.html': '<h1>Shutdown Check</h1>\n' } });
+      await stampFreshManifest(dir);
 
       const child = spawn(
         process.execPath,
@@ -915,6 +1048,7 @@ test('preview integrates end-to-end with real GD-14 loadConfig and getSiteUrlBas
       });
 
       const loaded = loadConfig(dir);
+      await stampFreshManifest(dir);
       assert.equal(getSiteUrlBasePath(loaded), expectedBasePath);
       assert.equal(resolveSiteBasePath(loaded), expectedBasePath);
 

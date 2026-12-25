@@ -14,7 +14,7 @@ import {
   EXPECTED_INSTALLER_XCTO,
   probeSiteStaticInstallers,
   verifyStaticDeliveryGuard,
-} from '../../src/deploy/static-delivery.js';
+} from '../installer/static-delivery.js';
 import {
   assertCleanBuiltHtmlAndLinks,
   assertPageHeadSeo,
@@ -449,7 +449,7 @@ test(
           assert.equal(calls.length, 4);
           assert.deepEqual(calls[0].args, [cliPath, 'build']);
           assert.deepEqual(calls[1].args, [cliPath, 'build']);
-          assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build']);
+          assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build', '--no-delete']);
           assert.deepEqual(calls[3].args, [cliPath, 'deploy', 'live', '--skip-build']);
 
           // bin/deploy smoke check FAILS when navHtml leaks a local/WP URL

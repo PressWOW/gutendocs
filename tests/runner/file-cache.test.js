@@ -213,7 +213,7 @@ test('file-cache invalidates exact dependency, fixture, lockfile, deletion, new 
     const chromeV1 = { path: '/opt/chrome', size: 1000, mtimeMs: 10 };
     const chromeV2 = { path: '/opt/chrome', size: 1001, mtimeMs: 20 };
 
-    writeFile(repoDir, 'src/deploy/adapters/sftp.js', 'export const sftp = 1;\n');
+    writeFile(repoDir, 'src/deploy/adapters/rsync.js', 'export const rsync = 1;\n');
     writeFile(repoDir, 'src/widget/leaf.js', 'export const leaf = 1;\n');
     writeFile(repoDir, 'src/widget/consumer.js', "import { leaf } from './leaf.js'; export const c = leaf;\n");
     writeFile(repoDir, 'tests/fixtures/my-fx/data.txt', 'fixture-v1\n');
@@ -221,7 +221,7 @@ test('file-cache invalidates exact dependency, fixture, lockfile, deletion, new 
     writeFile(
       repoDir,
       'tests/unit/b.test.js',
-      `import { sftp } from '../../src/deploy/adapters/sftp.js'; import test from 'node:test'; test('b', () => sftp);\n`,
+      `import { rsync } from '../../src/deploy/adapters/rsync.js'; import test from 'node:test'; test('b', () => rsync);\n`,
     );
     writeFile(
       repoDir,

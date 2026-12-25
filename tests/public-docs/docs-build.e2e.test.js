@@ -127,11 +127,15 @@ test(
         assert.deepEqual(extractRssPermalinkGuids(feedXml).sort(), expectedSubset);
       }
 
-      // Navigation reachability / zero-orphan invariant from the home sidebar
+      // Navigation reachability / zero-orphan invariant from the native WordPress home sidebar
       const homeAst = astByAbsPath.get(path.join(distDir, 'index.html'));
       assert.ok(homeAst, 'docs home AST must be present');
-      const homeSidebar = findElements(homeAst, (n) => getAttr(n, 'data-gutendocs') === 'sidebar')[0];
+      const homeSidebar = findElements(homeAst, (n) => n.tagName === 'aside' && getAttr(n, 'id') === 'gd-sidebar')[0];
       assert.ok(homeSidebar && !hasAttr(homeSidebar, 'hidden'), 'docs home sidebar must be visible and populated');
+      assert.ok(
+        (getAttr(homeSidebar, 'aria-label') || '').trim().length > 0,
+        'docs home sidebar <aside id="gd-sidebar"> must have an accessible aria-label',
+      );
       const reachableOutputPaths = new Set();
       for (const link of findElements(homeSidebar, (n) => n.tagName === 'a' && hasAttr(n, 'href'))) {
         const resolved = resolveBuiltTarget(distDir, 'index.html', getAttr(link, 'href'));
@@ -182,7 +186,7 @@ test(
           label: `docs: ${relPage}`,
         });
 
-        const sidebar = findElements(pageAst, (n) => getAttr(n, 'data-gutendocs') === 'sidebar')[0];
+        const sidebar = findElements(pageAst, (n) => n.tagName === 'aside' && getAttr(n, 'id') === 'gd-sidebar')[0];
         assert.ok(sidebar && !hasAttr(sidebar, 'hidden'), `${relPage}: sidebar populated`);
         const currentLinks = findElements(
           sidebar,
@@ -211,15 +215,6 @@ test(
             const href = getAttr(a, 'href') || '';
             assert.ok(href.startsWith('#') && headingIds.has(href.slice(1)), `${relPage}: invalid ToC anchor "${href}"`);
           }
-        }
-
-        if (publishedPages.length > 1) {
-          const prevNext = findElements(pageAst, (n) => getAttr(n, 'data-gutendocs') === 'prev-next')[0];
-          assert.ok(prevNext && !hasAttr(prevNext, 'hidden'), `${relPage}: prev-next populated`);
-          assert.ok(
-            findElements(prevNext, (n) => n.tagName === 'a' && (getAttr(n, 'rel') === 'prev' || getAttr(n, 'rel') === 'next')).length >= 1,
-            `${relPage}: prev-next must include at least one neighbor link`,
-          );
         }
 
         for (const img of findElements(pageAst, (n) => n.tagName === 'img')) {
@@ -378,7 +373,7 @@ test(
           assert.equal(calls.length, 4);
           assert.deepEqual(calls[0].args, [cliPath, 'build']);
           assert.deepEqual(calls[1].args, [cliPath, 'build']);
-          assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build']);
+          assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build', '--no-delete']);
           assert.deepEqual(calls[3].args, [cliPath, 'deploy', 'live', '--skip-build']);
 
           // bin/deploy smoke check FAILS when Pagefind index is missing

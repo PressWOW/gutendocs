@@ -1,1106 +1,591 @@
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
+  closeSync,
+  constants,
+  cpSync,
   existsSync,
+  fsyncSync,
   linkSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
+  statfsSync,
   statSync,
   unlinkSync,
-  writeFileSync,
+  writeSync,
 } from 'node:fs';
 import path from 'node:path';
-import { parseFragment } from 'parse5';
-import {
-  getContentTypes,
-  getReservedOutputPaths,
-  resolveEntryMetadata,
-  resolveMetadataAsset,
-} from '../config/index.js';
-import { validateAliases } from '../content/aliases.js';
-import { attribute } from '../content/blocks.js';
-import { createDiagnostic, DIAGNOSTIC_CODES, sortDiagnostics } from '../content/diagnostics.js';
-import { DocumentStoreError, scanProjectDocuments, sha256Hex } from '../content/discovery.js';
-import { buildContentGraph, computeRenameImpact } from '../content/graph.js';
-import {
-  DEFAULT_METADATA_REGISTRY,
-  exportBootstrapMetadataSchema,
-  normalizeAliasRoute,
-  selectOverrides,
-  validateMetadataDiagnostics,
-} from '../content/metadata.js';
-import {
-  computeDocsRelativeAssetPath,
-  getNestedLeaf,
-  hasOwn,
-  isPlainObject,
-  setNestedLeaf,
-  UNSAFE_PROPERTY_NAMES,
-} from '../content/registry.js';
+import * as parse5 from 'parse5';
+import { getContentTypes, getReservedOutputPaths, resolveEntryMetadata } from '../config/index.js';
+import { parseSrcsetCandidates } from '../content/graph.js';
+import * as content from '../content/index.js';
 import {
   computeCanonicalRoute,
-  computeRenamedStem,
+  DEFAULT_METADATA_REGISTRY,
+  DocumentStoreError,
+  normalizeAlias,
+  scanProjectDocuments,
+  selectOverrides,
+  sha256Hex,
   stemToSlug,
   validateStem,
-} from './ids.js';
-import {
-  checkContainedRegularFile,
-  computeProjectionHash,
-  DEFAULT_SETTLE_OPTIONS,
-  listPresentMarkdownRelPaths,
-  normalizeStructuredDiagnostic,
-  projectEditDocumentMedia,
-  readSettledFile,
-  stripEditorMediaProjection,
-} from './live-documents.js';
+} from '../content/index.js';
+import { isPlainObject } from '../content/registry.js';
 
-export { computeRenamedStem, DocumentStoreError, scanProjectDocuments, sha256Hex };
+export { DocumentStoreError, scanProjectDocuments, sha256Hex };
 
-const NON_MD_ASSET_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|svg|ico|pdf|zip|gz|tar|mp4|webm|mov|mp3|wav|ogg|csv|json|txt|woff2?|ttf|otf)$/i;
-const EXTERNAL_OR_ABSOLUTE_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|\/|#|\?)/i;
-const ENCODED_SEP_RE = /%2f|%5c/i;
-const BLOCK_ASSET_ATTR_KEYS = ['url', 'mediaUrl', 'src', 'href'];
+const MEDIA_BASE_PATH = '/wp-content/gutendocs-media';
+const FORBIDDEN_MEDIA_EXTS = new Set(['.php', '.phtml', '.phar', '.md', '.markdown', '.html', '.htm', '.js', '.mjs', '.cjs', '.htaccess']);
+const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
+const VALID_STATUSES = new Set(['publish', 'draft', 'private', 'pending', 'future']);
 
-const CACHED_OVERRIDE_DESCRIPTORS = Object.freeze(
-  exportBootstrapMetadataSchema(DEFAULT_METADATA_REGISTRY).filter(
-    (desc) => desc?.binding?.kind === 'override',
-  ),
-);
-
-function buildOverrideSchemaTree(descriptors) {
-  const root = Object.create(null);
-  for (const desc of descriptors) {
-    const parts = String(desc.path).split('.');
-    let cursor = root;
-    for (let i = 0; i < parts.length - 1; i += 1) {
-      const seg = parts[i];
-      if (!cursor[seg] || cursor[seg].__leaf) {
-        cursor[seg] = Object.create(null);
-      }
-      cursor = cursor[seg];
-    }
-    cursor[parts[parts.length - 1]] = { __leaf: true, descriptor: desc };
-  }
-  return root;
+function isStrictlyInside(rootDir, targetPath) {
+  const normRoot = path.resolve(rootDir);
+  const normTarget = path.resolve(targetPath);
+  return normTarget === normRoot || normTarget.startsWith(normRoot + path.sep);
 }
 
-const CACHED_OVERRIDE_SCHEMA_TREE = buildOverrideSchemaTree(CACHED_OVERRIDE_DESCRIPTORS);
-
-function mirrorResolvedAssetToStage(config, stagedMediaDir, docsRelPath) {
-  if (!stagedMediaDir || !docsRelPath) return;
-  const srcAbs = path.join(config.paths.docs, ...docsRelPath.split('/'));
-  if (!existsSync(srcAbs)) return;
-  const srcBytes = readFileSync(srcAbs);
-  const dstAbs = path.join(stagedMediaDir, ...docsRelPath.split('/'));
-  if (existsSync(dstAbs)) {
-    try {
-      const dstBytes = readFileSync(dstAbs);
-      if (Buffer.compare(srcBytes, dstBytes) === 0) {
-        return;
-      }
-    } catch {
-      // Rewrite below if unreadable
-    }
-  }
-  writeAtomicFile(dstAbs, srcBytes);
-}
-
-function validateEntryRelativeAsset(
-  config,
-  rawPath,
-  { entryPath, field, file = null, allowPendingEntryDir = false },
-) {
-  if (!allowPendingEntryDir) {
-    return resolveMetadataAsset(config, rawPath, { entryPath, field, file });
-  }
-  const pure = computeDocsRelativeAssetPath(rawPath, entryPath, field);
-  if (!pure.ok) {
-    throw Object.assign(new Error(pure.message), { code: pure.code, hint: pure.fix });
-  }
-  return resolveMetadataAsset(config, pure.docsRelativePath, {
-    entryPath: null,
-    field,
-    file,
-  });
-}
-
-function computePortableRelativeAssetPath(
-  entryRelPath,
-  docsRelativePath,
-  field = 'featuredImage',
-  existingRawValue = null,
-) {
-  if (typeof existingRawValue === 'string' && existingRawValue.trim().length > 0) {
-    const existingCheck = computeDocsRelativeAssetPath(existingRawValue.trim(), entryRelPath, field);
-    if (existingCheck.ok && existingCheck.docsRelativePath === docsRelativePath) {
-      return existingRawValue;
-    }
-  }
-  const entryDir = path.posix.dirname(entryRelPath);
-  const rel = path.posix.relative(entryDir, docsRelativePath);
-  const portable = rel.startsWith('../') || rel.startsWith('./') ? rel : `./${rel}`;
-  const verified = computeDocsRelativeAssetPath(portable, entryRelPath, field);
-  if (!verified.ok || verified.docsRelativePath !== docsRelativePath) {
-    throw new Error(verified.message || `Cannot compute portable relative path for "${docsRelativePath}".`);
-  }
-  return portable;
-}
-
-function resolveDocumentMetadataState(
-  config,
-  folder,
-  entryRelPath,
-  absPath,
-  parsed,
-  { allowPendingEntryDir = false, stagedMediaDir = null } = {},
-) {
-  const authoredInput = parsed.authored ?? parsed.metadata;
-  const resolved = resolveEntryMetadata(config, folder, authoredInput, {
-    entryPath: entryRelPath,
-    registry: DEFAULT_METADATA_REGISTRY,
-  });
-
-  let featuredImage = null;
-  if (
-    typeof resolved.authored?.featuredImage === 'string' &&
-    resolved.authored.featuredImage.length > 0
-  ) {
-    featuredImage = validateEntryRelativeAsset(config, resolved.authored.featuredImage, {
-      entryPath: entryRelPath,
-      field: 'featuredImage',
-      file: absPath,
-      allowPendingEntryDir,
-    });
-    mirrorResolvedAssetToStage(config, stagedMediaDir, featuredImage);
-  }
-
-  if (
-    typeof resolved.authored?.seo?.image === 'string' &&
-    resolved.authored.seo.image.length > 0
-  ) {
-    const seoImageDocsRel = validateEntryRelativeAsset(config, resolved.authored.seo.image, {
-      entryPath: entryRelPath,
-      field: 'seo.image',
-      file: absPath,
-      allowPendingEntryDir,
-    });
-    mirrorResolvedAssetToStage(config, stagedMediaDir, seoImageDocsRel);
-  }
-
-  const overrides = selectOverrides(resolved.authored, DEFAULT_METADATA_REGISTRY);
-  return {
-    resolved,
-    snapshot: {
-      overrides: isPlainObject(overrides) ? overrides : {},
-      inherited: isPlainObject(resolved.inherited) ? resolved.inherited : {},
-      effective: isPlainObject(resolved.effective) ? resolved.effective : {},
-      provenance: isPlainObject(resolved.provenance) ? resolved.provenance : {},
-      featuredImage,
-    },
-  };
-}
-
-function buildDocumentSnapshot(parsed, state) {
-  return {
-    metadata: parsed.metadata,
-    postContent: parsed.postContent,
-    ...state.snapshot,
-  };
-}
-
-function validateAndNormalizeIncomingOverrides(
-  incomingOverrides,
-  { config, dstRelPath, dstRoute, srcRelPath = null, existingAuthored = null },
-) {
-  if (!isPlainObject(incomingOverrides)) {
-    return { ok: false, message: 'Invalid overrides payload: expected a JSON object.' };
-  }
-
-  const normalized = {};
-  const isDirectoryMove =
-    Boolean(srcRelPath) &&
-    path.posix.dirname(srcRelPath) !== path.posix.dirname(dstRelPath);
-
-  function walk(node, treeNode, prefix) {
-    for (const key of Object.keys(node)) {
-      if (UNSAFE_PROPERTY_NAMES.has(key)) {
-        return `Unsafe override property "${prefix ? `${prefix}.${key}` : key}" is not allowed.`;
-      }
-      const fieldPath = prefix ? `${prefix}.${key}` : key;
-      const spec = treeNode[key];
-      if (!spec) {
-        return `Unknown override field "${fieldPath}".`;
-      }
-      const rawVal = node[key];
-      if (rawVal === null || rawVal === undefined) {
-        return `Invalid value for override "${fieldPath}": null or undefined is not allowed (omit the key to reset).`;
-      }
-
-      if (!spec.__leaf) {
-        if (!isPlainObject(rawVal)) {
-          return `Invalid value for override group "${fieldPath}": expected an object.`;
-        }
-        const childErr = walk(rawVal, spec, fieldPath);
-        if (childErr) {
-          return childErr;
-        }
-        continue;
-      }
-
-      const desc = spec.descriptor;
-      if (desc.type === 'string') {
-        if (typeof rawVal !== 'string' || rawVal.trim().length === 0) {
-          return `Invalid value for "${fieldPath}": expected a nonblank string.`;
-        }
-        const trimmed = rawVal.trim();
-        if (desc.panel?.control === 'image') {
-          let finalImagePath = trimmed;
-          try {
-            validateEntryRelativeAsset(config, trimmed, {
-              entryPath: dstRelPath,
-              field: fieldPath,
-              allowPendingEntryDir: true,
-            });
-          } catch (err) {
-            const prevImg = getNestedLeaf(existingAuthored ?? {}, fieldPath);
-            if (isDirectoryMove && prevImg.found && typeof prevImg.value === 'string' && prevImg.value.trim() === trimmed) {
-              try {
-                const docsRel = resolveMetadataAsset(config, prevImg.value, {
-                  entryPath: srcRelPath,
-                  field: fieldPath,
-                });
-                finalImagePath = computePortableRelativeAssetPath(dstRelPath, docsRel, fieldPath, prevImg.value);
-                resolveMetadataAsset(config, docsRel, {
-                  entryPath: null,
-                  field: fieldPath,
-                });
-              } catch (rebaseErr) {
-                return `Invalid "${fieldPath}": ${rebaseErr.message}`;
-              }
-            } else {
-              return `Invalid "${fieldPath}": ${err.message}`;
-            }
-          }
-          setNestedLeaf(normalized, fieldPath, finalImagePath);
-        } else {
-          setNestedLeaf(normalized, fieldPath, trimmed);
-        }
-      } else if (desc.type === 'boolean') {
-        if (typeof rawVal !== 'boolean') {
-          return `Invalid value for "${fieldPath}": expected a boolean.`;
-        }
-        setNestedLeaf(normalized, fieldPath, rawVal);
-      } else if (desc.type === 'integer') {
-        if (!Number.isSafeInteger(rawVal)) {
-          return `Invalid value for "${fieldPath}": expected a safe integer.`;
-        }
-        setNestedLeaf(normalized, fieldPath, rawVal);
-      } else if (desc.type === 'string[]') {
-        if (!Array.isArray(rawVal)) {
-          return `Invalid value for "${fieldPath}": expected an array of strings.`;
-        }
-        if (desc.items?.type === 'route') {
-          const reserved = getReservedOutputPaths(config);
-          const seen = new Set();
-          const routes = [];
-          for (const item of rawVal) {
-            if (typeof item !== 'string') {
-              return `Invalid route in "${fieldPath}": expected a string.`;
-            }
-            let route;
-            try {
-              route = normalizeAliasRoute(item, reserved);
-            } catch (err) {
-              return `Invalid route "${item}" in "${fieldPath}": ${err.message}`;
-            }
-            const lower = route.toLowerCase();
-            if (lower === dstRoute.toLowerCase()) {
-              return `Invalid alias "${route}" in "${fieldPath}": cannot redirect a document to its own canonical route.`;
-            }
-            if (seen.has(lower)) {
-              return `Duplicate alias "${route}" in "${fieldPath}".`;
-            }
-            seen.add(lower);
-            routes.push(route);
-          }
-          setNestedLeaf(normalized, fieldPath, routes);
-        } else {
-          const items = [];
-          for (const item of rawVal) {
-            if (typeof item !== 'string' || item.trim().length === 0) {
-              return `Invalid item in "${fieldPath}": expected a nonblank string.`;
-            }
-            items.push(item.trim());
-          }
-          setNestedLeaf(normalized, fieldPath, items);
-        }
-      } else {
-        return `Unsupported override field type "${desc.type}" for "${fieldPath}".`;
-      }
-    }
-    return null;
-  }
-
-  const errorMessage = walk(incomingOverrides, CACHED_OVERRIDE_SCHEMA_TREE, '');
-  if (errorMessage) {
-    return { ok: false, message: errorMessage };
-  }
-  return { ok: true, normalized };
-}
-
-function writeAtomicFile(targetPath, buffer, mode = null) {
-  const dir = path.dirname(targetPath);
-  mkdirSync(dir, { recursive: true });
-  const tempPath = path.join(
-    dir,
-    `.gutendocs-tmp-${process.pid}-${randomBytes(6).toString('hex')}`,
-  );
+function checkNoSymlinkPath(rootDir, targetAbsPath) {
+  let realRoot;
   try {
-    writeFileSync(tempPath, buffer);
-    if (mode !== null) {
-      chmodSync(tempPath, mode);
-    }
-    renameSync(tempPath, targetPath);
-  } catch (err) {
-    try {
-      if (existsSync(tempPath)) unlinkSync(tempPath);
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
+    realRoot = realpathSync(rootDir);
+  } catch {
+    return { ok: false, reason: 'Root directory is inaccessible.' };
   }
+  const resolved = path.resolve(targetAbsPath);
+  if (!isStrictlyInside(realRoot, resolved)) {
+    return { ok: false, reason: 'Path escapes project boundary.' };
+  }
+  const rel = path.relative(realRoot, resolved);
+  if (!rel) return { ok: true, realRoot, realPath: realRoot };
+  let cursor = realRoot;
+  for (const seg of rel.split(path.sep)) {
+    if (!seg || seg === '.' || seg === '..') return { ok: false, reason: 'Invalid path segment.' };
+    cursor = path.join(cursor, seg);
+    const lst = lstatSync(cursor, { throwIfNoEntry: false });
+    if (lst?.isSymbolicLink()) return { ok: false, reason: `Symlink not allowed at "${seg}".` };
+  }
+  return { ok: true, realRoot, realPath: cursor };
 }
 
-function writeAtomicExclusiveFile(targetPath, buffer, mode = null) {
-  const dir = path.dirname(targetPath);
-  mkdirSync(dir, { recursive: true });
-  const tempPath = path.join(
-    dir,
-    `.gutendocs-tmp-${process.pid}-${randomBytes(6).toString('hex')}`,
-  );
-  try {
-    writeFileSync(tempPath, buffer);
-    if (mode !== null) {
-      chmodSync(tempPath, mode);
-    }
-    // Hard-link from fully-written temp file to destination is atomic AND fails with EEXIST if occupied.
-    linkSync(tempPath, targetPath);
-  } finally {
-    try {
-      if (existsSync(tempPath)) unlinkSync(tempPath);
-    } catch {
-      // ignore cleanup error
-    }
+function checkContainedRegularFile(rootDir, targetAbsPath) {
+  const check = checkNoSymlinkPath(rootDir, targetAbsPath);
+  if (!check.ok) return { status: 'invalid', message: check.reason };
+  const lst = lstatSync(check.realPath, { throwIfNoEntry: false });
+  if (!lst) return { status: 'missing', message: 'File does not exist.' };
+  if (!lst.isFile()) return { status: 'invalid', message: 'Path is not a regular file.' };
+  const realFile = realpathSync(check.realPath);
+  if (!realFile.startsWith(check.realRoot + path.sep)) {
+    return { status: 'invalid', message: 'Resolved path escapes root directory.' };
   }
-}
-
-function pathExistsIncludingSymlink(targetPath) {
-  try {
-    lstatSync(targetPath);
-    return true;
-  } catch (err) {
-    if (err && err.code === 'ENOENT') {
-      return false;
-    }
-    throw err;
-  }
-}
-
-function isStrictlyInsideDir(rootDir, targetPath) {
-  const rel = path.relative(rootDir, targetPath);
-  return rel !== '' && rel !== '.' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return { status: 'ok', realPath: realFile, stat: lst };
 }
 
 /**
- * Verify that every existing ancestor along `targetAbsPath` under `docsDir` stays strictly inside
- * `realDocsRoot` and contains no symbolic link segments.
+ * Cut 6: Single atomic file-write routine for all mutations (in-place updates, creates, moves,
+ * media uploads, recovery files, and theme files).
+ * - Pre-commit disk space check (`statfsSync`)
+ * - Exclusive same-directory temp file (`O_CREAT | O_EXCL | O_WRONLY`), preserving permissions
+ * - `fsyncSync` before publish, cleanup in `finally`
+ * - `exclusive: true`: no-clobber `linkSync` (`EEXIST` refuses to overwrite a new agent file)
+ * - `exclusive: false`: atomic `renameSync` for replacing a known file
  */
-function checkDestinationContainment(docsDir, targetAbsPath) {
-  const realDocsRoot = existsSync(docsDir) ? realpathSync(docsDir) : path.resolve(docsDir);
-  const rel = path.relative(docsDir, targetAbsPath);
-  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
-    return 'Destination escapes configured docs directory.';
-  }
-  const segments = rel.split(path.sep).filter(Boolean);
-  let cursor = docsDir;
-  for (const seg of segments) {
-    cursor = path.join(cursor, seg);
-    let stat;
+export function writeFileAtomic(targetPath, data, { mode = null, exclusive = false, checkDisk = true } = {}) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+  const dir = path.dirname(targetPath);
+  mkdirSync(dir, { recursive: true });
+
+  if (checkDisk) {
     try {
-      stat = lstatSync(cursor);
+      const sfs = statfsSync(dir);
+      const avail = Number(sfs.bavail) * Number(sfs.bsize);
+      if (Number.isFinite(avail) && avail < buf.length + 65536) {
+        const err = new Error('Insufficient disk space to commit file safely.');
+        err.code = 'ENOSPC';
+        throw err;
+      }
     } catch (err) {
-      if (err && err.code === 'ENOENT') {
-        break;
-      }
-      throw err;
-    }
-    if (stat.isSymbolicLink()) {
-      return `Destination path "${rel.split(path.sep).join('/')}" traverses or targets a symbolic link.`;
-    }
-    const realCursor = realpathSync(cursor);
-    if (!isStrictlyInsideDir(realDocsRoot, realCursor)) {
-      return `Destination path "${rel.split(path.sep).join('/')}" escapes the configured docs directory.`;
+      if (err?.code === 'ENOSPC') throw err;
     }
   }
-  return null;
-}
 
-function normalizeAliasSafe(rawAlias, reservedPaths) {
+  let fileMode = mode;
+  if (fileMode == null && !exclusive) {
+    try {
+      fileMode = statSync(targetPath).mode & 0o777;
+    } catch {
+      fileMode = 0o644;
+    }
+  }
+  if (fileMode == null) fileMode = 0o644;
+
+  const tmpPath = path.join(dir, `.gutendocs-tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
+  let fd = null;
+  let renamed = false;
   try {
-    const res = normalizeAliasRoute(rawAlias, reservedPaths);
-    if (typeof res === 'string') {
-      return { ok: true, route: res };
+    fd = openSync(tmpPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, fileMode);
+    let offset = 0;
+    while (offset < buf.length) {
+      offset += writeSync(fd, buf, offset, buf.length - offset);
     }
-    if (res && typeof res === 'object') {
-      if (res.ok === false || res.valid === false) {
-        return { ok: false, reason: res.reason || res.message || `Invalid alias "${rawAlias}".` };
-      }
-      const route = res.route ?? res.normalized ?? res.value;
-      if (typeof route === 'string') {
-        return { ok: true, route };
+    try {
+      fsyncSync(fd);
+    } catch {
+      // Some virtual filesystems reject fsync
+    }
+    closeSync(fd);
+    fd = null;
+    try {
+      chmodSync(tmpPath, fileMode);
+    } catch {
+      // ignore chmod failures on non-POSIX mounts
+    }
+
+    if (exclusive) {
+      linkSync(tmpPath, targetPath);
+    } else {
+      renameSync(tmpPath, targetPath);
+      renamed = true;
+    }
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
       }
     }
-    return { ok: false, reason: `Invalid alias "${rawAlias}".` };
-  } catch (err) {
-    return { ok: false, reason: err?.message ?? `Invalid alias "${rawAlias}".` };
+    if (!renamed) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+    }
   }
 }
 
-function extractAliasErrors(validationResult) {
-  if (!validationResult) {
-    return [];
+/**
+ * Cut 7: Single srcset URL-span rewriter consuming `content/graph.js#parseSrcsetCandidates`.
+ * Replaces ONLY URL spans so whitespace, descriptors (`1x`, `800w`), queries, and commas survive verbatim.
+ */
+export function rewriteSrcsetUrls(rawSrcset, rewriteUrl) {
+  const text = String(rawSrcset ?? '');
+  const spans = parseSrcsetCandidates(text);
+  if (!spans || spans.length === 0) return text;
+  let out = '';
+  let cursor = 0;
+  let changed = false;
+  for (const { url, offset } of spans) {
+    const nextUrl = rewriteUrl(url);
+    out += text.slice(cursor, offset);
+    out += nextUrl;
+    if (nextUrl !== url) changed = true;
+    cursor = offset + url.length;
   }
-  if (Array.isArray(validationResult)) {
-    return validationResult.filter((d) => !d?.severity || d.severity === 'error');
-  }
-  if (Array.isArray(validationResult.errors)) {
-    return validationResult.errors;
-  }
-  if (Array.isArray(validationResult.diagnostics)) {
-    return validationResult.diagnostics.filter((d) => !d?.severity || d.severity === 'error');
-  }
-  return [];
+  out += text.slice(cursor);
+  return changed ? out : text;
 }
 
 function splitUrlSuffix(rawUrl) {
-  const idx = rawUrl.search(/[?#]/);
-  if (idx < 0) {
-    return { pathPart: rawUrl, suffix: '' };
-  }
-  return { pathPart: rawUrl.slice(0, idx), suffix: rawUrl.slice(idx) };
+  const m = /^([^?#]*)([?#][\s\S]*)?$/.exec(String(rawUrl ?? ''));
+  return { base: m ? m[1] : String(rawUrl ?? ''), suffix: m?.[2] ?? '' };
 }
 
-function encodePosixPathSegments(relPosix) {
-  return relPosix
-    .split('/')
-    .map((seg) => (seg === '.' || seg === '..' || seg === '' ? seg : encodeURIComponent(seg)))
-    .join('/');
+function encodePosixPath(relPosix) {
+  return relPosix.split('/').map((s) => encodeURIComponent(s)).join('/');
 }
 
-function rebaseSingleAssetPath(rawUrl, { srcDir, dstDir, docsDir, realDocsRoot, strictMissing, kind }) {
-  if (typeof rawUrl !== 'string') {
-    return { changed: false, value: rawUrl };
-  }
-  const trimmed = rawUrl.trim();
-  if (trimmed.length === 0 || EXTERNAL_OR_ABSOLUTE_RE.test(trimmed)) {
-    return { changed: false, value: rawUrl };
-  }
+function isLocalRelativeUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  return !/^(?:[a-z][a-z0-9+.-]*:|\/\/|[/?#])/i.test(url.trim());
+}
 
-  const { pathPart, suffix } = splitUrlSuffix(trimmed);
-  if (!pathPart) {
-    return { changed: false, value: rawUrl };
+function resolveLocalDocAsset(rawUrl, docsDir, srcDir) {
+  if (!isLocalRelativeUrl(rawUrl)) {
+    return null;
   }
-
-  // Relative Markdown links are document references reported in impact.outgoing, not binary assets.
-  if (kind === 'href' && /\.md$/i.test(pathPart)) {
-    return { changed: false, value: rawUrl };
-  }
-
-  if (trimmed.includes('\0') || pathPart.includes('\\') || ENCODED_SEP_RE.test(pathPart)) {
-    return {
-      changed: false,
-      value: rawUrl,
-      error: `Unsafe relative asset path "${rawUrl}" cannot be rebased during folder move.`,
-    };
-  }
-
-  let decodedPath;
+  const { base, suffix } = splitUrlSuffix(rawUrl.trim());
+  let decoded;
   try {
-    decodedPath = decodeURIComponent(pathPart);
+    decoded = decodeURIComponent(base);
   } catch {
-    return {
-      changed: false,
-      value: rawUrl,
-      error: `Malformed percent-encoding in relative asset path "${rawUrl}".`,
-    };
+    return null;
   }
-
-  if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
-    return {
-      changed: false,
-      value: rawUrl,
-      error: `Unsafe decoded relative asset path "${rawUrl}" cannot be rebased during folder move.`,
-    };
+  if (!decoded || decoded.toLowerCase().endsWith('.md')) {
+    return null;
   }
-
-  const candidateAbs = path.resolve(srcDir, decodedPath);
-  if (!isStrictlyInsideDir(docsDir, candidateAbs)) {
-    return {
-      changed: false,
-      value: rawUrl,
-      error: `Relative asset "${rawUrl}" escapes the configured docs directory and cannot be rebased.`,
-    };
+  const abs = path.resolve(srcDir, decoded);
+  if (!isStrictlyInside(docsDir, abs)) {
+    return null;
   }
+  const relFromDocs = path.relative(docsDir, abs).split(path.sep).join('/');
+  if (!relFromDocs || relFromDocs.startsWith('..') || relFromDocs.split('/').some((s) => s.startsWith('.'))) {
+    return null;
+  }
+  return { abs, base, suffix, relFromDocs };
+}
 
-  let stat;
+function toMediaEditorUrl(rawUrl, { docsDir, srcDir }) {
+  const asset = resolveLocalDocAsset(rawUrl, docsDir, srcDir);
+  return asset ? `${MEDIA_BASE_PATH}/${encodePosixPath(asset.relFromDocs)}${asset.suffix}` : rawUrl;
+}
+
+function stripTransientMediaQuery(suffix) {
+  if (!suffix || !suffix.includes('_gd_m=')) {
+    return suffix;
+  }
+  const hashIdx = suffix.indexOf('#');
+  const queryPart = hashIdx === -1 ? suffix : suffix.slice(0, hashIdx);
+  const hashPart = hashIdx === -1 ? '' : suffix.slice(hashIdx);
+  if (!queryPart.startsWith('?')) {
+    return suffix;
+  }
+  const params = new URLSearchParams(queryPart.slice(1));
+  params.delete('_gd_m');
+  const nextQuery = params.toString();
+  return `${nextQuery ? `?${nextQuery}` : ''}${hashPart}`;
+}
+
+function fromMediaEditorUrl(rawUrl, { docsDir, dstDir, existingSpellings = null }) {
+  if (typeof rawUrl !== 'string') {
+    return rawUrl;
+  }
+  let pathname = rawUrl;
+  let suffix = '';
+  if (/^https?:\/\//i.test(rawUrl)) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (!parsed.pathname.startsWith(`${MEDIA_BASE_PATH}/`)) return rawUrl;
+      pathname = parsed.pathname;
+      suffix = stripTransientMediaQuery(`${parsed.search}${parsed.hash}`);
+    } catch {
+      return rawUrl;
+    }
+  } else {
+    const split = splitUrlSuffix(rawUrl);
+    if (!split.base.startsWith(`${MEDIA_BASE_PATH}/`)) return rawUrl;
+    pathname = split.base;
+    suffix = stripTransientMediaQuery(split.suffix);
+  }
+  const relEncoded = pathname.slice(MEDIA_BASE_PATH.length + 1);
+  let relDecoded;
   try {
-    stat = lstatSync(candidateAbs);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') {
-      if (strictMissing) {
-        return {
-          changed: false,
-          value: rawUrl,
-          error: `Relative asset "${rawUrl}" does not exist inside the docs directory and cannot be rebased.`,
-        };
-      }
-      // Extensionless relative href (e.g. relative URL path) is not a local asset file.
-      return { changed: false, value: rawUrl };
-    }
-    throw err;
+    relDecoded = relEncoded.split('/').map((s) => decodeURIComponent(s)).join('/');
+  } catch {
+    return rawUrl;
   }
-
-  if (stat.isSymbolicLink()) {
-    return {
-      changed: false,
-      value: rawUrl,
-      error: `Relative asset "${rawUrl}" is a symbolic link; only contained regular files inside docs can be rebased.`,
-    };
+  const abs = path.resolve(docsDir, relDecoded);
+  if (!isStrictlyInside(docsDir, abs)) {
+    return rawUrl;
   }
-
-  if (!stat.isFile()) {
-    if (strictMissing) {
-      return {
-        changed: false,
-        value: rawUrl,
-        error: `Relative asset "${rawUrl}" is not a regular file and cannot be rebased.`,
-      };
-    }
-    return { changed: false, value: rawUrl };
+  if (existingSpellings?.has(abs)) {
+    return `${existingSpellings.get(abs)}${suffix}`;
   }
-
-  const realTarget = realpathSync(candidateAbs);
-  if (!isStrictlyInsideDir(realDocsRoot, realTarget)) {
-    return {
-      changed: false,
-      value: rawUrl,
-      error: `Relative asset "${rawUrl}" resolves outside the configured docs directory.`,
-    };
-  }
-
-  let nextRelPosix = path.relative(dstDir, candidateAbs).split(path.sep).join('/');
-  if (!nextRelPosix.startsWith('.') && !nextRelPosix.startsWith('/')) {
-    nextRelPosix = `./${nextRelPosix}`;
-  }
-  const encodedRel = encodePosixPathSegments(nextRelPosix);
-  const rebased = `${encodedRel}${suffix}`;
-
-  // Verify unambiguous round-trip resolution from destination directory back to original file
-  if (path.resolve(dstDir, decodeURIComponent(encodedRel)) !== candidateAbs) {
-    return {
-      changed: false,
-      value: rawUrl,
-      error: `Ambiguous rebased asset path for "${rawUrl}".`,
-    };
-  }
-
-  return { changed: rebased !== rawUrl, value: rebased };
+  let relFromDst = path.relative(dstDir, abs).split(path.sep).join('/');
+  if (!relFromDst.startsWith('.') && !relFromDst.startsWith('/')) relFromDst = `./${relFromDst}`;
+  return `${relFromDst}${suffix}`;
 }
 
-function rebaseSrcsetValue(rawSrcset, opts) {
-  if (typeof rawSrcset !== 'string' || rawSrcset.trim().length === 0) {
-    return { changed: false, value: rawSrcset };
+function rebaseRelativeAssetUrl(rawUrl, { docsDir, srcDir, dstDir }) {
+  const asset = resolveLocalDocAsset(rawUrl, docsDir, srcDir);
+  if (!asset) {
+    return rawUrl;
   }
-  const parts = rawSrcset.split(',');
-  const out = [];
-  let changed = false;
-
-  for (const part of parts) {
-    const match = part.match(/^(\s*)(\S+)([\s\S]*)$/);
-    if (!match) {
-      out.push(part);
-      continue;
-    }
-    const [, leading, candidateUrl, trailing] = match;
-    const res = rebaseSingleAssetPath(candidateUrl, {
-      ...opts,
-      strictMissing: true,
-      kind: 'srcset',
-    });
-    if (res.error) {
-      return { changed: false, value: rawSrcset, error: res.error };
-    }
-    if (res.changed) {
-      changed = true;
-    }
-    out.push(`${leading}${res.value}${trailing}`);
-  }
-
-  return { changed, value: out.join(',') };
+  let rel = path.relative(dstDir, asset.abs).split(path.sep).join('/');
+  if (!rel.startsWith('.') && !rel.startsWith('/')) rel = `./${rel}`;
+  return `${rel}${asset.suffix}`;
 }
 
-function escapeBlockJson(obj) {
-  return JSON.stringify(obj)
-    .replaceAll('\\\\', '\\u005c')
-    .replaceAll('--', '\\u002d\\u002d')
-    .replaceAll('<', '\\u003c')
-    .replaceAll('>', '\\u003e')
-    .replaceAll('&', '\\u0026')
-    .replaceAll('\\"', '\\u0022');
-}
-
-function rebasePostContentAssets(postContent, opts) {
-  const source = String(postContent ?? '');
-  if (!source) {
-    return { postContent: source, changed: false, errors: [] };
-  }
-
-  const errors = [];
+function rewriteHtmlUrls(html, urlMapper) {
+  if (!html || typeof html !== 'string') return html;
+  const fragment = parse5.parseFragment(html, { sourceCodeLocationInfo: true });
   const edits = [];
 
-  // 1. HTML attributes outside <pre> and <code>
-  function walk(node, inCode = false) {
-    const tag = typeof node.tagName === 'string' ? node.tagName.toLowerCase() : '';
-    const nextInCode = inCode || tag === 'pre' || tag === 'code';
-
-    if (!nextInCode && Array.isArray(node.attrs) && node.sourceCodeLocation?.attrs) {
-      for (const { name, value } of node.attrs) {
-        const lower = name.toLowerCase();
-        if (lower !== 'src' && lower !== 'poster' && lower !== 'srcset' && lower !== 'href') {
-          continue;
-        }
+  function walk(node) {
+    if (node.attrs && node.sourceCodeLocation?.attrs) {
+      for (const attr of node.attrs) {
+        const name = attr.name.toLowerCase();
+        if (name !== 'src' && name !== 'poster' && name !== 'srcset') continue;
         const loc = node.sourceCodeLocation.attrs[name];
         if (!loc) continue;
-
-        let res;
-        if (lower === 'srcset') {
-          res = rebaseSrcsetValue(value, opts);
-        } else if (lower === 'href') {
-          const { pathPart } = splitUrlSuffix(value.trim());
-          res = rebaseSingleAssetPath(value, {
-            ...opts,
-            strictMissing: NON_MD_ASSET_EXT_RE.test(pathPart),
-            kind: 'href',
-          });
-        } else {
-          res = rebaseSingleAssetPath(value, {
-            ...opts,
-            strictMissing: true,
-            kind: lower,
-          });
-        }
-
-        if (res.error) {
-          errors.push({
-            code: 'UNSAFE_ASSET_REBASE',
-            severity: 'error',
-            message: res.error,
-            target: value,
-          });
-        } else if (res.changed) {
-          edits.push({
-            startOffset: loc.startOffset,
-            endOffset: loc.endOffset,
-            text: `${name}="${attribute(res.value)}"`,
-          });
+        const nextVal = name === 'srcset' ? rewriteSrcsetUrls(attr.value, urlMapper) : urlMapper(attr.value);
+        if (nextVal !== attr.value) {
+          const rawAttr = html.slice(loc.startOffset, loc.endOffset);
+          const quote = rawAttr.includes('"') ? '"' : rawAttr.includes("'") ? "'" : '"';
+          const escaped = quote === '"' ? nextVal.replace(/"/g, '&quot;') : nextVal.replace(/'/g, '&#39;');
+          edits.push({ start: loc.startOffset, end: loc.endOffset, text: `${attr.name}=${quote}${escaped}${quote}` });
         }
       }
     }
-
-    if (Array.isArray(node.childNodes)) {
-      for (const child of node.childNodes) {
-        walk(child, nextInCode);
-      }
-    }
-  }
-
-  const fragment = parseFragment(source, { sourceCodeLocationInfo: true });
-  walk(fragment, false);
-
-  // 2. Gutenberg block comment JSON asset fields (e.g. cover/media-text/file blocks)
-  function walkComments(node, inCode = false) {
-    const tag = typeof node.tagName === 'string' ? node.tagName.toLowerCase() : '';
-    const nextInCode = inCode || tag === 'pre' || tag === 'code';
-
-    if (!nextInCode && node.nodeName === '#comment' && typeof node.data === 'string' && node.sourceCodeLocation) {
-      const m = node.data.match(/^(\s*wp:[a-z0-9/-]+\s+)(\{[\s\S]*?\})(\s*\/?\s*)$/);
+    if (node.nodeName === '#comment' && node.sourceCodeLocation && /^ wp:[a-z0-9/-]+\s+\{/.test(node.data || '')) {
+      const m = /^(\s*wp:[a-z0-9/-]+\s+)(\{[\s\S]*?\})(\s*\/?\s*)$/.exec(node.data);
       if (m) {
         try {
-          const parsedAttrs = JSON.parse(m[2]);
-          if (parsedAttrs && typeof parsedAttrs === 'object' && !Array.isArray(parsedAttrs)) {
-            let blockChanged = false;
-            for (const attrKey of BLOCK_ASSET_ATTR_KEYS) {
-              if (typeof parsedAttrs[attrKey] !== 'string') continue;
-              const rawVal = parsedAttrs[attrKey];
-              const { pathPart } = splitUrlSuffix(rawVal.trim());
-              if (/\.md$/i.test(pathPart)) continue;
-              const res = rebaseSingleAssetPath(rawVal, {
-                ...opts,
-                strictMissing: (attrKey !== 'url' && attrKey !== 'href') || NON_MD_ASSET_EXT_RE.test(pathPart),
-                kind: attrKey,
-              });
-              if (res.error) {
-                errors.push({
-                  code: 'UNSAFE_ASSET_REBASE',
-                  severity: 'error',
-                  message: res.error,
-                  target: rawVal,
-                });
-              } else if (res.changed) {
-                parsedAttrs[attrKey] = res.value;
-                blockChanged = true;
+          const obj = JSON.parse(m[2]);
+          let touched = false;
+          for (const key of ['url', 'src', 'poster']) {
+            if (typeof obj[key] === 'string') {
+              const next = urlMapper(obj[key]);
+              if (next !== obj[key]) {
+                obj[key] = next;
+                touched = true;
               }
             }
-            if (blockChanged) {
-              edits.push({
-                startOffset: node.sourceCodeLocation.startOffset,
-                endOffset: node.sourceCodeLocation.endOffset,
-                text: `<!--${m[1]}${escapeBlockJson(parsedAttrs)}${m[3]}-->`,
-              });
-            }
+          }
+          if (touched) {
+            const json = JSON.stringify(obj).replace(/--/g, '\\u002d\\u002d').replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+            edits.push({ start: node.sourceCodeLocation.startOffset, end: node.sourceCodeLocation.endOffset, text: `<!--${m[1]}${json}${m[3]}-->` });
           }
         } catch {
-          // Non-JSON or malformed comment ignored here
+          // Non-JSON block comment
         }
       }
     }
-
-    if (Array.isArray(node.childNodes)) {
-      for (const child of node.childNodes) {
-        walkComments(child, nextInCode);
-      }
-    }
+    for (const child of node.childNodes ?? []) walk(child);
   }
 
-  walkComments(fragment, false);
-
-  if (errors.length > 0 || edits.length === 0) {
-    return { postContent: source, changed: false, errors };
+  walk(fragment);
+  if (edits.length === 0) return html;
+  edits.sort((a, b) => b.start - a.start);
+  let out = html;
+  for (const e of edits) {
+    out = out.slice(0, e.start) + e.text + out.slice(e.end);
   }
-
-  let updated = source;
-  for (const edit of edits.sort((a, b) => b.startOffset - a.startOffset)) {
-    updated = updated.slice(0, edit.startOffset) + edit.text + updated.slice(edit.endOffset);
-  }
-  return { postContent: updated, changed: updated !== source, errors: [] };
+  return out;
 }
 
-function rebaseMetadataAssets(metadata, opts) {
-  const nextMeta = { ...metadata };
-  const errors = [];
-  let changed = false;
-
-  if (typeof nextMeta.featuredImage === 'string' && nextMeta.featuredImage.trim() !== '') {
-    const res = rebaseSingleAssetPath(nextMeta.featuredImage, {
-      ...opts,
-      strictMissing: true,
-      kind: 'featuredImage',
-    });
-    if (res.error) {
-      errors.push({
-        code: 'UNSAFE_ASSET_REBASE',
-        severity: 'error',
-        message: res.error,
-        target: nextMeta.featuredImage,
-      });
-    } else if (res.changed) {
-      nextMeta.featuredImage = res.value;
-      changed = true;
-    }
-  }
-
-  if (nextMeta.seo && typeof nextMeta.seo === 'object' && typeof nextMeta.seo.image === 'string' && nextMeta.seo.image.trim() !== '') {
-    const res = rebaseSingleAssetPath(nextMeta.seo.image, {
-      ...opts,
-      strictMissing: true,
-      kind: 'seo.image',
-    });
-    if (res.error) {
-      errors.push({
-        code: 'UNSAFE_ASSET_REBASE',
-        severity: 'error',
-        message: res.error,
-        target: nextMeta.seo.image,
-      });
-    } else if (res.changed) {
-      nextMeta.seo = { ...nextMeta.seo, image: res.value };
-      changed = true;
-    }
-  }
-
-  return { metadata: nextMeta, changed, errors };
+function collectOriginalAssetSpellings(html, { docsDir, srcDir }) {
+  const map = new Map();
+  if (!html) return map;
+  rewriteHtmlUrls(html, (url) => {
+    const asset = resolveLocalDocAsset(url, docsDir, srcDir);
+    if (asset && !map.has(asset.abs)) map.set(asset.abs, asset.base);
+    return url;
+  });
+  return map;
 }
 
-/**
- * Stateful, serialized write-through document store owned by Node.js.
- * Handles conflict detection, atomic file writes, journaled renames/moves, impact scanning,
- * recoverable deletes, and adjacent media staging.
- */
+function readFileSettledSync(filePath) {
+  const st1 = statSync(filePath);
+  const buf = readFileSync(filePath);
+  const st2 = statSync(filePath);
+  if (st1.size !== st2.size || st1.mtimeMs !== st2.mtimeMs || st1.ino !== st2.ino) {
+    return { settling: true, buffer: null };
+  }
+  return { settling: false, buffer: buf, stat: st2 };
+}
+
+function formatIsoStamp() {
+  return new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z').replace('T', '-');
+}
+
 export class DocumentStore {
-  constructor({
-    config,
-    contentAdapter,
-    includeDrafts = true,
-    readOnly = false,
-    parseOptions = {},
-    settleOptions = DEFAULT_SETTLE_OPTIONS,
-  }) {
+  constructor({ config, initialDocuments = null, parseOptions = {}, bundledThemeDir = null }) {
     this.config = config;
-    this.contentAdapter = contentAdapter;
-    this.includeDrafts = includeDrafts;
-    this.readOnly = readOnly;
     this.parseOptions = parseOptions;
-    this.settleOptions = { ...DEFAULT_SETTLE_OPTIONS, ...(settleOptions ?? {}) };
-    this.contentTypes = getContentTypes(config);
-    this.typeByFolder = new Map(this.contentTypes.map((ct) => [ct.folder, ct]));
-    this.typeByWpType = new Map(this.contentTypes.map((ct) => [ct.type, ct]));
-
-    this.gutendocsMetaDir = path.join(config.projectRoot, '.gutendocs');
-    this.journalDir = path.join(this.gutendocsMetaDir, 'journal');
-    this.recoveryDir = path.join(this.gutendocsMetaDir, 'recovery');
-
+    this.bundledThemeDir = bundledThemeDir;
     this.documents = [];
     this.byKey = new Map();
+    this.typeByFolder = new Map(getContentTypes(config).map((ct) => [ct.folder, ct]));
+    this._initialDocuments = Array.isArray(initialDocuments) ? initialDocuments : null;
+    this._lastDiagnostics = [];
+    this._folderStats = new Map();
     this._queue = Promise.resolve();
-    this.stagedMediaDir = null;
-
-    // Server-owned session-scoped lifecycle & version state
-    this._generationCounter = 0;
-    this._lifecycles = new Map(); // key -> { generation, state: 'active'|'retired', identity, lastHash, lastProjectionHash, revision }
-    this._retiredGenerations = new Map(); // generation -> { key, reason }
-    this._liveCache = new Map(); // key -> cached validated/projected state
-    this._parsedFileCache = new Map(); // absPath -> { signature, hash, doc, metaClean }
-    this._settledByPath = new Map(); // absPath -> { signature, hash }
-    this._beforeCommitHook = null; // optional async test seam before rename/commit
   }
 
-  setStagedMediaDir(dir) {
-    this.stagedMediaDir = dir;
+  enqueue(fn) {
+    const next = this._queue.then(fn, fn);
+    this._queue = next.then(() => undefined, () => undefined);
+    return next;
   }
 
-  _nextGeneration() {
-    this._generationCounter += 1;
-    return `g${this._generationCounter}`;
+  async drain() {
+    await this._queue;
   }
 
-  _ensureActiveLifecycle(key, { identity = null, hash = null, projectionHash = null } = {}) {
-    const existing = this._lifecycles.get(key);
-    if (existing && existing.state === 'active') {
-      const changed =
-        (hash !== null && existing.lastHash !== null && existing.lastHash !== hash) ||
-        (projectionHash !== null &&
-          existing.lastProjectionHash !== null &&
-          existing.lastProjectionHash !== projectionHash);
-      if (identity !== null) existing.identity = identity;
-      if (hash !== null) existing.lastHash = hash;
-      if (projectionHash !== null) existing.lastProjectionHash = projectionHash;
-      if (changed) {
-        existing.revision += 1;
-      }
-      return existing;
+  initialize() {
+    this._recoverInterruptedMoveJournal();
+    if (this._initialDocuments) {
+      this.documents = this._initialDocuments;
+      this.byKey = new Map(this.documents.map((d) => [d.key, d]));
+      this._initialDocuments = null;
+      this._lastDiagnostics = [];
+      this._recordFolderStats([...this.typeByFolder.keys()]);
+    } else {
+      this.rescan();
     }
-    const created = {
-      generation: this._nextGeneration(),
-      state: 'active',
-      identity,
-      lastHash: hash,
-      lastProjectionHash: projectionHash,
-      revision: 1,
-    };
-    this._lifecycles.set(key, created);
-    return created;
   }
 
-  _retireLifecycle(key, reason = 'deleted') {
-    const existing = this._lifecycles.get(key);
-    this._liveCache.delete(key);
-    const prevDoc = this.byKey.get(key);
-    const retiredAbsPath =
-      prevDoc?.absPath ?? (this.resolveKey(key).valid ? this.resolveKey(key).absPath : null);
-    if (retiredAbsPath) {
-      this._settledByPath.delete(retiredAbsPath);
-      this._parsedFileCache.delete(retiredAbsPath);
+  _snapshotFolderStats(folder) {
+    const rootDir = path.join(this.config.paths.docs, folder);
+    const rootStat = lstatSync(rootDir, { throwIfNoEntry: false });
+    if (!rootStat) {
+      return new Map();
     }
-    this.byKey.delete(key);
-    this.documents = this.documents.filter((d) => d.key !== key);
-    if (!existing) {
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
       return null;
     }
-    const retiredGen = existing.generation;
-    existing.state = 'retired';
-    this._retiredGenerations.set(retiredGen, { key, reason });
-    return retiredGen;
-  }
-
-  _isRetiredGeneration(sourceGeneration) {
-    return typeof sourceGeneration === 'string' && this._retiredGenerations.has(sourceGeneration);
-  }
-
-  getLifecycle(key) {
-    return this._lifecycles.get(key) ?? null;
-  }
-
-  /**
-   * Recover any interrupted rename journal entries on startup, then scan the project.
-   */
-  initialize() {
-    if (!this.readOnly) {
-      this._recoverInterruptedJournals();
-    }
-    return this.rescan();
-  }
-
-  rescan() {
-    const scanned = scanProjectDocuments(this.config, this.contentAdapter, {
-      includeDrafts: this.includeDrafts,
-      parseOptions: this.parseOptions,
-    });
-    this.documents = scanned.documents;
-    this.byKey = scanned.byKey;
-    for (const doc of this.documents) {
-      const check = checkContainedRegularFile(this.config.paths.docs, doc.absPath);
-      const lc = this._ensureActiveLifecycle(doc.key, {
-        identity: check.ok ? check.identity : null,
-        hash: doc.baseHash,
-      });
-      doc.sourceGeneration = lc.generation;
-      doc.revision = lc.revision;
-      if (check.ok) {
-        this._settledByPath.set(doc.absPath, { signature: check.signature, hash: doc.baseHash });
-        this._parsedFileCache.set(doc.absPath, {
-          signature: check.signature,
-          hash: doc.baseHash,
-          doc,
-          metaClean: true,
-        });
+    const entries = new Map();
+    const stack = [rootDir];
+    while (stack.length > 0) {
+      const currentDir = stack.pop();
+      let dirents;
+      try {
+        dirents = readdirSync(currentDir, { withFileTypes: true });
+      } catch {
+        return null;
+      }
+      for (const entry of dirents) {
+        if (entry.name.startsWith('.')) {
+          continue;
+        }
+        const fullPath = path.join(currentDir, entry.name);
+        if (entry.isSymbolicLink()) {
+          return null;
+        }
+        if (entry.isDirectory()) {
+          stack.push(fullPath);
+          continue;
+        }
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) {
+          continue;
+        }
+        try {
+          const st = lstatSync(fullPath);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            return null;
+          }
+          entries.set(fullPath, `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino}`);
+        } catch {
+          return null;
+        }
       }
     }
-    return this.documents;
+    return entries;
+  }
+
+  _recordFolderStats(folders) {
+    for (const folder of folders) {
+      const snap = this._snapshotFolderStats(folder);
+      if (snap) {
+        this._folderStats.set(folder, snap);
+      } else {
+        this._folderStats.delete(folder);
+      }
+    }
+  }
+
+  _folderStatsMatch(folders) {
+    if (this._lastDiagnostics.length > 0) {
+      return false;
+    }
+    for (const folder of folders) {
+      const prev = this._folderStats.get(folder);
+      if (!prev) {
+        return false;
+      }
+      const next = this._snapshotFolderStats(folder);
+      if (!next || next.size !== prev.size) {
+        return false;
+      }
+      for (const [absPath, sig] of next) {
+        if (prev.get(absPath) !== sig) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  rescan({ collectErrors = false } = {}) {
+    const result = scanProjectDocuments(this.config, content, {
+      includeDrafts: true,
+      parseOptions: this.parseOptions,
+      collectErrors,
+    });
+    this.documents = result.documents;
+    this.byKey = result.byKey;
+    this._lastDiagnostics = Array.isArray(result.diagnostics) ? result.diagnostics : [];
+    if (this._lastDiagnostics.length === 0) {
+      this._recordFolderStats([...this.typeByFolder.keys()]);
+    } else {
+      this._folderStats.clear();
+    }
+    return result;
+  }
+
+  _moveJournalPath() {
+    return path.join(this.config.projectRoot, '.gutendocs', 'move-journal.json');
   }
 
   /**
-   * Project all startup documents for edit mode (validating & mirroring referenced media,
-   * computing projectionHash + sourceGeneration, and seeding the fast-path cache).
+   * Recover from an interrupted move without ever destroying external bytes:
+   * if both src and dst exist, unlink src ONLY when dst matches expected dstHash AND src still matches srcHash.
    */
-  projectBootstrapDocumentsForEdit() {
-    const projected = [];
-    for (const doc of this.documents) {
-      const entry = this._projectAndCacheValidDoc(doc, { mirror: true });
-      projected.push(entry.bootstrapPayload);
+  _recoverInterruptedMoveJournal() {
+    const jp = this._moveJournalPath();
+    if (!existsSync(jp)) return;
+    try {
+      const entry = JSON.parse(readFileSync(jp, 'utf8'));
+      if (entry?.srcAbs && entry?.dstAbs && entry?.srcHash && entry?.dstHash) {
+        const srcOk = existsSync(entry.srcAbs) && sha256Hex(readFileSync(entry.srcAbs)) === entry.srcHash;
+        const dstOk = existsSync(entry.dstAbs) && sha256Hex(readFileSync(entry.dstAbs)) === entry.dstHash;
+        if (srcOk && dstOk) {
+          unlinkSync(entry.srcAbs);
+        }
+      }
+    } catch {
+      // Leave both files intact if journal cannot be verified
+    } finally {
+      try {
+        unlinkSync(jp);
+      } catch {
+        // ignore
+      }
     }
-    return projected;
   }
 
-  _projectAndCacheValidDoc(doc, { mirror = true } = {}) {
-    const fileCheck = checkContainedRegularFile(this.config.paths.docs, doc.absPath);
-    const lc = this._ensureActiveLifecycle(doc.key, {
-      identity: fileCheck.ok ? fileCheck.identity : null,
-      hash: doc.baseHash,
-    });
-
-    const rawFeatured = doc.authored?.featuredImage ?? doc.metadata?.featuredImage ?? null;
-    const rawSeoImg = doc.authored?.seo?.image ?? doc.metadata?.seo?.image ?? null;
-
-    let mediaProj;
-    if (!this.readOnly) {
-      mediaProj = projectEditDocumentMedia(this.config, {
-        postContent: doc.postContent,
-        entryRelPath: doc.relPath,
-        absPath: doc.absPath,
-        featuredImage: rawFeatured,
-        seoImage: rawSeoImg,
-        stagedMediaDir: this.stagedMediaDir,
-        mirror,
-      });
-    } else {
-      mediaProj = {
-        ok: true,
-        diagnostics: [],
-        editorPostContent: doc.postContent,
-        assetDigests: {},
-        assetSignatures: new Map(),
-        featuredImageDocsRel: doc.featuredImage ?? null,
-        featuredImageDigest: null,
-        seoImageDocsRel: null,
-        seoImageDigest: null,
-        mediaAssets: [],
-      };
+  resolveKey(key) {
+    if (typeof key !== 'string' || !key.includes('/')) {
+      throw new DocumentStoreError(`Invalid document key "${key}".`);
     }
-
-    const editorPostContent = mediaProj.ok ? mediaProj.editorPostContent : doc.postContent;
-    const projectionHash = computeProjectionHash({
-      key: doc.key,
-      sourceGeneration: lc.generation,
-      baseHash: doc.baseHash,
-      wpType: doc.wpType,
-      slug: doc.slug,
-      parentKey: doc.parentKey ?? null,
-      route: doc.route,
-      metadata: doc.metadata,
-      overrides: doc.overrides ?? {},
-      inherited: doc.inherited ?? {},
-      effective: doc.effective ?? {},
-      provenance: doc.provenance ?? {},
-      featuredImage: doc.featuredImage ?? null,
-      assetDigests: mediaProj.assetDigests,
-      postContent: editorPostContent,
-    });
-
-    const updatedLc = this._ensureActiveLifecycle(doc.key, {
-      identity: fileCheck.ok ? fileCheck.identity : null,
-      hash: doc.baseHash,
-      projectionHash,
-    });
-
-    doc.sourceGeneration = updatedLc.generation;
-    doc.projectionHash = projectionHash;
-    doc.revision = updatedLc.revision;
-    doc.editorPostContent = editorPostContent;
-    doc.mediaAssets = mediaProj.mediaAssets;
-    doc.featuredImageDigest = mediaProj.featuredImageDigest;
-
-    if (fileCheck.ok) {
-      this._settledByPath.set(doc.absPath, { signature: fileCheck.signature, hash: doc.baseHash });
+    const slash = key.indexOf('/');
+    const folder = key.slice(0, slash);
+    const stem = key.slice(slash + 1);
+    const ct = this.typeByFolder.get(folder);
+    if (!ct) throw new DocumentStoreError(`Unknown content type folder "${folder}".`);
+    const stemCheck = validateStem(stem);
+    if (!stemCheck?.valid) throw new DocumentStoreError(stemCheck?.reason || `Invalid document stem "${stem}".`);
+    const relPath = `${folder}/${stem}.md`;
+    const absPath = path.join(this.config.paths.docs, ...relPath.split('/'));
+    if (!isStrictlyInside(this.config.paths.docs, absPath)) {
+      throw new DocumentStoreError(`Document key "${key}" escapes docs directory.`);
     }
-
-    const cacheRecord = {
-      valid: mediaProj.ok,
-      diagnostics: mediaProj.diagnostics.map((d) => normalizeStructuredDiagnostic(d, doc.relPath)),
-      hash: doc.baseHash,
-      signature: fileCheck.ok ? fileCheck.signature : null,
-      identity: fileCheck.ok ? fileCheck.identity : null,
-      sourceGeneration: updatedLc.generation,
-      projectionHash,
-      revision: updatedLc.revision,
-      editorPostContent,
-      assetDigests: mediaProj.assetDigests,
-      assetSignatures: mediaProj.assetSignatures,
-      mediaAssets: mediaProj.mediaAssets,
-      featuredImageDigest: mediaProj.featuredImageDigest,
-      parentKey: doc.parentKey ?? null,
-      doc,
+    return {
+      key,
+      folder,
+      stem,
+      slug: stemToSlug(stem),
+      route: computeCanonicalRoute(folder, stem),
+      wpType: ct.type,
+      hierarchical: ct.hierarchical,
+      relPath,
+      absPath,
     };
-    this._liveCache.set(doc.key, cacheRecord);
-
-    const bootstrapPayload = this._formatBridgeDocumentPayload(doc, cacheRecord);
-    return { cacheRecord, mediaProj, bootstrapPayload };
   }
 
-  _formatBridgeDocumentPayload(doc, cacheRecord) {
+  _projectDocForEdit(doc) {
+    const srcDir = path.dirname(doc.absPath);
+    const postContent = rewriteHtmlUrls(doc.postContent || '', (url) =>
+      toMediaEditorUrl(url, { docsDir: this.config.paths.docs, srcDir }),
+    );
     return {
       key: doc.key,
       folder: doc.folder,
@@ -1109,251 +594,138 @@ export class DocumentStore {
       stem: doc.stem,
       slug: doc.slug,
       route: doc.route,
-      postId: doc.postId ?? null,
+      postId: doc.postId,
       parentKey: doc.parentKey ?? null,
       baseHash: doc.baseHash,
-      sourceGeneration: cacheRecord.sourceGeneration,
-      projectionHash: cacheRecord.projectionHash,
-      revision: cacheRecord.revision,
       metadata: doc.metadata,
       overrides: doc.overrides ?? {},
       inherited: doc.inherited ?? {},
       effective: doc.effective ?? {},
       provenance: doc.provenance ?? {},
       featuredImage: doc.featuredImage ?? null,
-      featuredImageDigest: cacheRecord.featuredImageDigest ?? null,
-      mediaAssets: cacheRecord.mediaAssets ?? [],
-      postContent: cacheRecord.editorPostContent,
+      postContent,
     };
   }
 
-  _areAssetSignaturesFresh(assetSignatures) {
-    if (!assetSignatures || typeof assetSignatures.entries !== 'function') {
-      return true;
-    }
-    for (const [assetAbs, expectedSig] of assetSignatures.entries()) {
-      const assetCheck = checkContainedRegularFile(this.config.paths.docs, assetAbs);
-      if (!assetCheck.ok || assetCheck.signature !== expectedSig) {
-        return false;
-      }
-    }
-    return true;
+  projectBootstrapDocumentsForEdit() {
+    return this.documents.map((doc) => this._projectDocForEdit(doc));
   }
 
-  _areParentDependenciesFresh(doc) {
-    if (!doc) return true;
-    // 1. Verify every ancestor along the current parent chain is still present, valid, and unchanged on disk.
-    const visited = new Set([doc.key]);
-    let cursor = doc.parentKey ?? null;
-    while (cursor && !visited.has(cursor)) {
-      visited.add(cursor);
-      const ancDoc = this.byKey.get(cursor);
-      if (!ancDoc) return false;
-      const ancLive = this._liveCache.get(cursor);
-      if (ancLive && !ancLive.valid) return false;
-      const ancStat = checkContainedRegularFile(this.config.paths.docs, ancDoc.absPath);
-      if (!ancStat.ok) return false;
-      const knownSig = ancLive?.signature ?? this._parsedFileCache.get(ancDoc.absPath)?.signature ?? null;
-      if (knownSig && ancStat.signature !== knownSig) return false;
-      cursor = ancDoc.parentKey ?? null;
-    }
-
-    // 2. For inferred parents, verify no closer enclosing `index.md` appeared or changed on disk (O(depth) stat checks).
-    if (!hasOwn(doc.metadata, 'parent') && doc.stem !== 'index') {
-      const segments = doc.stem.split('/');
-      let searchDir = segments.slice(0, -1);
-      if (segments[segments.length - 1] === 'index') {
-        searchDir = searchDir.slice(0, -1);
-      }
-      const candidates = [];
-      while (searchDir.length > 0) {
-        candidates.push(`${searchDir.join('/')}/index`);
-        searchDir = searchDir.slice(0, -1);
-      }
-      candidates.push('index');
-
-      for (const candStem of candidates) {
-        if (candStem === doc.stem) continue;
-        const candKey = `${doc.folder}/${candStem}`;
-        if (candKey === doc.parentKey) {
-          break;
-        }
-        const candResolved = this.resolveKey(candKey);
-        if (!candResolved.valid) continue;
-        if (existsSync(candResolved.absPath)) {
-          const candLive = this._liveCache.get(candKey);
-          if (!candLive || candLive.valid) {
-            return false;
-          }
-          const candStat = checkContainedRegularFile(this.config.paths.docs, candResolved.absPath);
-          if (candStat.ok && candLive.signature && candStat.signature !== candLive.signature) {
-            return false;
-          }
-        }
-      }
-    }
-
-    return true;
-  }
-
-  _collectCachedAncestors(doc) {
+  _collectAncestors(doc) {
     const ancestors = [];
-    if (!doc?.parentKey) return ancestors;
-    const visited = new Set([doc.key]);
-    let cursorKey = doc.parentKey;
-    while (cursorKey && !visited.has(cursorKey)) {
-      visited.add(cursorKey);
-      const ancDoc = this.byKey.get(cursorKey);
-      if (!ancDoc) break;
-      const ancCache = this._liveCache.get(cursorKey);
-      const payload =
-        ancCache && ancCache.valid
-          ? this._formatBridgeDocumentPayload(ancDoc, ancCache)
-          : this._projectAndCacheValidDoc(ancDoc, { mirror: true }).bootstrapPayload;
-      ancestors.unshift(payload);
-      cursorKey = ancDoc.parentKey;
+    const seen = new Set([doc.key]);
+    let parentKey = doc.parentKey;
+    while (parentKey && !seen.has(parentKey)) {
+      seen.add(parentKey);
+      const p = this.byKey.get(parentKey);
+      if (!p) break;
+      ancestors.unshift(this._projectDocForEdit(p));
+      parentKey = p.parentKey;
     }
     return ancestors;
   }
 
-  /**
-   * Parse and validate a single changed target document in O(1) file reads/parses without
-   * scanning unrelated project files. Returns `null` only if cross-file discovery is needed
-   * (e.g., an explicit parent not yet present in `this.byKey` or previously recorded cross-file errors).
-   */
-  _trySingleTargetValidateAndProject(resolved, settled) {
-    const relPath = `${resolved.folder}/${resolved.stem}.md`;
-    const key = resolved.key;
-    const ct = resolved.contentType;
-    const reservedPaths = getReservedOutputPaths(this.config);
-
-    const markInvalid = (diags) => {
-      const sorted = sortDiagnostics(diags);
-      this._parsedFileCache.delete(resolved.absPath);
-      const prevCache = this._liveCache.get(key);
-      this._liveCache.set(key, {
-        ...(prevCache ?? {}),
-        valid: false,
-        hash: settled.hash,
-        signature: settled.signature,
-        diagnostics: sorted,
-      });
-      return { valid: false, diagnostics: sorted };
-    };
-
-    // Check reserved route collision
-    const strippedRoute = String(resolved.route ?? '').replace(/^\/+|\/+$/g, '').toLowerCase();
-    for (const item of reservedPaths) {
-      const norm = String(item).replace(/^\/+|\/+$/g, '').toLowerCase();
-      if (strippedRoute && (strippedRoute === norm || strippedRoute.startsWith(`${norm}/`))) {
-        return markInvalid([
-          normalizeStructuredDiagnostic(
-            createDiagnostic({
-              severity: 'error',
-              code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
-              file: relPath,
-              line: 1,
-              column: 1,
-              target: resolved.route,
-              message: `Document "${relPath}" produces route "${resolved.route}" which collides with reserved output path "/${norm}".`,
-            }),
-            relPath,
-          ),
-        ]);
+  _computeMediaStamp(doc) {
+    if (!doc) return '';
+    let assetPaths = doc._localAssetPaths;
+    if (!Array.isArray(assetPaths)) {
+      const paths = new Set();
+      if (doc.featuredImage) {
+        paths.add(path.resolve(this.config.paths.docs, doc.featuredImage.replace(/^\/+/, '')));
       }
-    }
-
-    // Check route collision against tracked docs
-    for (const other of this.byKey.values()) {
-      if (other.key !== key && other.route.toLowerCase() === resolved.route.toLowerCase()) {
-        // Another doc owns this route; fall back to incremental scan to verify if that other doc still exists
-        return null;
+      if (doc.postContent && /(?:src|poster|srcset)\s*=/i.test(doc.postContent)) {
+        const srcDir = path.dirname(doc.absPath);
+        rewriteHtmlUrls(doc.postContent, (url) => {
+          const asset = resolveLocalDocAsset(url, this.config.paths.docs, srcDir);
+          if (asset) paths.add(asset.abs);
+          return url;
+        });
       }
+      assetPaths = [...paths].sort();
+      doc._localAssetPaths = assetPaths;
     }
+    if (assetPaths.length === 0) return '';
+    const entries = assetPaths.map((absPath) => {
+      try {
+        const st = statSync(absPath, { bigint: true });
+        return st.isFile() ? `${absPath}:${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.ino}` : '';
+      } catch {
+        return `${absPath}:missing`;
+      }
+    }).filter(Boolean);
+    return entries.length > 0 ? sha256Hex(Buffer.from(entries.join('\n'), 'utf8')).slice(0, 16) : '';
+  }
 
-    // Parse ONLY this single file
+  _inferParentKey(resolved, metadata) {
+    if (Object.prototype.hasOwnProperty.call(metadata, 'parent')) {
+      if (metadata.parent === null) return { parentStem: null, parentKey: null };
+      const stem = String(metadata.parent).replace(/\.md$/, '').replace(/^\/+|\/+$/g, '');
+      return { parentStem: stem || null, parentKey: stem ? `${resolved.folder}/${stem}` : null };
+    }
+    const segs = resolved.stem.split('/');
+    let dirs = segs.at(-1) === 'index' ? segs.slice(0, -2) : segs.slice(0, -1);
+    while (dirs.length > 0) {
+      const cand = `${dirs.join('/')}/index`;
+      if (cand !== resolved.stem && this.byKey.has(`${resolved.folder}/${cand}`)) {
+        return { parentStem: cand, parentKey: `${resolved.folder}/${cand}` };
+      }
+      dirs = dirs.slice(0, -1);
+    }
+    if (resolved.stem !== 'index' && this.byKey.has(`${resolved.folder}/index`)) {
+      return { parentStem: 'index', parentKey: `${resolved.folder}/index` };
+    }
+    return { parentStem: null, parentKey: null };
+  }
+
+  _parseSingleDocument(resolved, buffer, currentHash) {
     let parsed;
     try {
-      parsed = this.contentAdapter.parseDocument(settled.buffer, {
+      parsed = content.parseDocument(buffer, {
         path: resolved.absPath,
         collectDiagnostics: true,
         ...this.parseOptions,
       });
     } catch (err) {
-      const line = Number.isInteger(err?.line) && err.line >= 1 ? err.line : 1;
-      const column = Number.isInteger(err?.column) && err.column >= 1 ? err.column : 1;
-      return markInvalid([
-        normalizeStructuredDiagnostic(
-          createDiagnostic({
-            severity: 'error',
-            code: DIAGNOSTIC_CODES.PARSE_INVALID,
-            file: relPath,
-            line,
-            column,
-            target: relPath,
-            message: err.message,
-            fix: 'Fix the frontmatter or Markdown syntax in this document.',
-          }),
-          relPath,
-        ),
-      ]);
+      return {
+        error: err?.message || 'Markdown file has syntax errors on disk.',
+        diagnostics: [{
+          severity: 'error',
+          file: resolved.relPath,
+          relativeFile: resolved.relPath,
+          line: Number.isInteger(err?.line) ? err.line : 1,
+          column: Number.isInteger(err?.column) ? err.column : 1,
+          message: err?.message || 'Markdown parse error.',
+        }],
+      };
     }
 
-    const diagnostics = [];
-    if (Array.isArray(parsed.diagnostics) && parsed.diagnostics.length > 0) {
-      for (const d of parsed.diagnostics) {
-        diagnostics.push(normalizeStructuredDiagnostic({ ...d, relativeFile: relPath, file: relPath }, relPath));
-      }
-      if (parsed.header?.fatal) {
-        return markInvalid(diagnostics);
-      }
-    }
-
-    if (typeof parsed.metadata?.title !== 'string' || parsed.metadata.title.trim().length === 0) {
-      diagnostics.push(
-        normalizeStructuredDiagnostic(
-          createDiagnostic({
-            severity: 'error',
-            code: DIAGNOSTIC_CODES.METADATA_INVALID,
-            file: relPath,
-            line: 1,
-            column: 1,
-            target: 'title',
-            message: 'Provide a nonblank string title.',
-            fix: 'Set "title" to a nonblank string in frontmatter.',
-          }),
-          relPath,
-        ),
-      );
+    const diags = (parsed.diagnostics || []).map((d) => ({ ...d, file: resolved.relPath, relativeFile: resolved.relPath }));
+    if (diags.some((d) => (d.severity ?? 'error') === 'error') || parsed.header?.fatal) {
+      return { error: diags[0]?.message || 'Markdown file has validation errors on disk.', diagnostics: diags };
     }
 
     const authored = parsed.authored ?? parsed.header?.authored ?? parsed.metadata ?? {};
-    const resolvedMeta = resolveEntryMetadata(this.config, ct.folder, authored, {
-      entryPath: relPath,
+    const resolvedMeta = resolveEntryMetadata(this.config, resolved.folder, authored, {
+      entryPath: resolved.relPath,
+      title: parsed.metadata?.title,
       registry: DEFAULT_METADATA_REGISTRY,
     });
     const overrides = selectOverrides(resolvedMeta.authored, DEFAULT_METADATA_REGISTRY);
-    let featuredImage = null;
-    if (typeof resolvedMeta.authored?.featuredImage === 'string' && resolvedMeta.authored.featuredImage.length > 0) {
-      const computed = computeDocsRelativeAssetPath(resolvedMeta.authored.featuredImage, relPath, 'featuredImage');
-      if (computed.ok) featuredImage = computed.docsRelativePath;
-    }
+    const featuredAsset = typeof resolvedMeta.authored?.featuredImage === 'string'
+      ? resolveLocalDocAsset(resolvedMeta.authored.featuredImage, this.config.paths.docs, path.dirname(resolved.absPath))
+      : null;
 
-    const candidateDoc = {
-      key,
-      folder: ct.folder,
-      wpType: ct.type,
-      hierarchical: ct.hierarchical,
-      stem: resolved.stem,
-      slug: stemToSlug(resolved.stem),
-      route: resolved.route,
-      relPath,
-      absPath: resolved.absPath,
-      baseHash: settled.hash,
-      buffer: settled.buffer,
-      source: parsed.source,
-      lines: parsed.lines ?? {},
-      locations: parsed.locations ?? parsed.header?.locations ?? {},
+    const prev = this.byKey.get(resolved.key);
+    const { parentStem, parentKey } = this._inferParentKey(resolved, parsed.metadata);
+    const doc = {
+      ...resolved,
+      parentStem,
+      parentKey,
+      postId: prev?.postId ?? null,
+      baseHash: currentHash,
+      buffer,
+      parsedDocument: parsed,
+      postContent: parsed.postContent,
       metadata: parsed.metadata,
       authored: resolvedMeta.authored,
       resolved: resolvedMeta,
@@ -1361,3307 +733,668 @@ export class DocumentStore {
       inherited: isPlainObject(resolvedMeta.inherited) ? resolvedMeta.inherited : {},
       effective: isPlainObject(resolvedMeta.effective) ? resolvedMeta.effective : {},
       provenance: isPlainObject(resolvedMeta.provenance) ? resolvedMeta.provenance : {},
-      featuredImage,
-      postContent: parsed.postContent,
-      parsedDocument: parsed,
-      parentStem: null,
-      parentKey: null,
-      postId: this.byKey.get(key)?.postId ?? null,
+      featuredImage: featuredAsset?.relFromDocs ?? null,
+      source: parsed.source,
     };
-
-    const metaDiags = validateMetadataDiagnostics(candidateDoc, this.config) ?? [];
-    for (const d of metaDiags) {
-      diagnostics.push(normalizeStructuredDiagnostic({ ...d, relativeFile: relPath, file: relPath }, relPath));
-    }
-
-    // Resolve parent against in-memory `this.byKey` (falling back to incremental scan only if an explicit parent is untracked)
-    if (hasOwn(candidateDoc.metadata, 'parent')) {
-      if (candidateDoc.metadata.parent === null) {
-        candidateDoc.parentStem = null;
-        candidateDoc.parentKey = null;
-      } else {
-        const explicitStem = String(candidateDoc.metadata.parent).replace(/\.md$/, '').replace(/^\/+|\/+$/g, '');
-        if (explicitStem === candidateDoc.stem) {
-          diagnostics.push(
-            normalizeStructuredDiagnostic(
-              createDiagnostic({
-                severity: 'error',
-                code: DIAGNOSTIC_CODES.PARENT_INVALID,
-                file: relPath,
-                line: 1,
-                column: 1,
-                target: explicitStem,
-                message: `Document "${relPath}" cannot specify itself as its own parent.`,
-              }),
-              relPath,
-            ),
-          );
-        } else {
-          const explicitParentKey = `${ct.folder}/${explicitStem}`;
-          if (!this.byKey.has(explicitParentKey)) {
-            // Parent might have been newly added on disk -> fall back to incremental scan
-            const parentResolved = this.resolveKey(explicitParentKey);
-            if (parentResolved.valid && existsSync(parentResolved.absPath)) {
-              return null;
-            }
-            diagnostics.push(
-              normalizeStructuredDiagnostic(
-                createDiagnostic({
-                  severity: 'error',
-                  code: DIAGNOSTIC_CODES.PARENT_INVALID,
-                  file: relPath,
-                  line: 1,
-                  column: 1,
-                  target: explicitStem,
-                  message: `Document "${relPath}" references missing explicit parent "${explicitStem}".`,
-                }),
-                relPath,
-              ),
-            );
-          } else {
-            // Check parent cycle, validity, and freshness along ancestor chain
-            const visited = new Set([key]);
-            let cursor = explicitParentKey;
-            let cyclic = false;
-            let invalidAncestor = null;
-            while (cursor) {
-              if (visited.has(cursor)) {
-                cyclic = true;
-                break;
-              }
-              visited.add(cursor);
-              const ancDoc = this.byKey.get(cursor);
-              if (!ancDoc) {
-                return null;
-              }
-              const ancStat = checkContainedRegularFile(this.config.paths.docs, ancDoc.absPath);
-              if (!ancStat.ok) {
-                return null;
-              }
-              const ancLive = this._liveCache.get(cursor);
-              const knownSig = ancLive?.signature ?? this._parsedFileCache.get(ancDoc.absPath)?.signature ?? null;
-              if (knownSig && ancStat.signature !== knownSig) {
-                return null;
-              }
-              if (ancLive && !ancLive.valid) {
-                invalidAncestor = cursor;
-                break;
-              }
-              cursor = ancDoc.parentKey ?? null;
-            }
-            if (cyclic) {
-              diagnostics.push(
-                normalizeStructuredDiagnostic(
-                  createDiagnostic({
-                    severity: 'error',
-                    code: DIAGNOSTIC_CODES.PARENT_INVALID,
-                    file: relPath,
-                    line: 1,
-                    column: 1,
-                    target: explicitStem,
-                    message: `Parent cycle detected involving "${relPath}" and "${explicitParentKey}".`,
-                  }),
-                  relPath,
-                ),
-              );
-            } else if (invalidAncestor) {
-              diagnostics.push(
-                normalizeStructuredDiagnostic(
-                  createDiagnostic({
-                    severity: 'error',
-                    code: DIAGNOSTIC_CODES.PARENT_INVALID,
-                    file: relPath,
-                    line: 1,
-                    column: 1,
-                    target: explicitStem,
-                    message: `Parent document "${invalidAncestor}" is currently invalid.`,
-                    fix: `Fix the validation errors in "${invalidAncestor}.md" or update the "parent" field.`,
-                  }),
-                  relPath,
-                ),
-              );
-            } else {
-              candidateDoc.parentStem = explicitStem;
-              candidateDoc.parentKey = explicitParentKey;
-            }
-          }
-        }
-      }
-    } else {
-      const segments = candidateDoc.stem.split('/');
-      let searchDir = segments.slice(0, -1);
-      if (segments[segments.length - 1] === 'index') {
-        searchDir = searchDir.slice(0, -1);
-      }
-      const candidates = [];
-      while (searchDir.length > 0) {
-        candidates.push(`${searchDir.join('/')}/index`);
-        searchDir = searchDir.slice(0, -1);
-      }
-      if (candidateDoc.stem !== 'index') {
-        candidates.push('index');
-      }
-
-      let inferred = null;
-      for (const candStem of candidates) {
-        if (candStem === candidateDoc.stem) continue;
-        const candKey = `${ct.folder}/${candStem}`;
-        if (this.byKey.has(candKey)) {
-          const candDoc = this.byKey.get(candKey);
-          const candLive = this._liveCache.get(candKey);
-          const candStat = checkContainedRegularFile(this.config.paths.docs, candDoc.absPath);
-          const knownSig = candLive?.signature ?? this._parsedFileCache.get(candDoc.absPath)?.signature ?? null;
-          if (!candStat.ok || (knownSig && candStat.signature !== knownSig)) {
-            return null;
-          }
-          if (!candLive || candLive.valid) {
-            inferred = candStem;
-            break;
-          }
-          // Known invalid at current signature; continue walking up to next valid enclosing index
-        } else {
-          const candResolved = this.resolveKey(candKey);
-          if (candResolved.valid && existsSync(candResolved.absPath)) {
-            // Closer enclosing index.md exists on disk and is not tracked yet -> fall back to incremental scan
-            return null;
-          }
-        }
-      }
-      candidateDoc.parentStem = inferred;
-      candidateDoc.parentKey = inferred ? `${ct.folder}/${inferred}` : null;
-    }
-
-    // Validate aliases against in-memory docs (zero extra disk reads)
-    const prospectiveDocs = [];
-    let replaced = false;
-    for (const d of this.documents) {
-      if (d.key === key) {
-        prospectiveDocs.push(candidateDoc);
-        replaced = true;
-      } else {
-        prospectiveDocs.push(d);
-      }
-    }
-    if (!replaced) prospectiveDocs.push(candidateDoc);
-
-    const aliasResult = validateAliases(prospectiveDocs, { config: this.config });
-    for (const d of aliasResult.diagnostics ?? []) {
-      const rel = String(d.file ?? '').replace(/\\/g, '/');
-      if (rel === relPath) {
-        diagnostics.push(normalizeStructuredDiagnostic({ ...d, relativeFile: relPath, file: relPath }, relPath));
-      }
-    }
-
-    // Validate edit-mode inline/metadata assets (without mirroring until confirmed valid)
-    const rawFeatured = candidateDoc.authored?.featuredImage ?? candidateDoc.metadata?.featuredImage ?? null;
-    const rawSeoImg = candidateDoc.authored?.seo?.image ?? candidateDoc.metadata?.seo?.image ?? null;
-    const mediaCheck = projectEditDocumentMedia(this.config, {
-      postContent: candidateDoc.postContent,
-      entryRelPath: relPath,
-      absPath: resolved.absPath,
-      featuredImage: rawFeatured,
-      seoImage: rawSeoImg,
-      stagedMediaDir: this.stagedMediaDir,
-      mirror: false,
-    });
-    if (!mediaCheck.ok) {
-      for (const d of mediaCheck.diagnostics) {
-        diagnostics.push(normalizeStructuredDiagnostic(d, relPath));
-      }
-    }
-
-    const errors = diagnostics.filter((d) => d.severity === 'error');
-    if (errors.length > 0) {
-      return markInvalid(errors);
-    }
-
-    // Verify target file still matches settled bytes before committing cache & mirroring media
-    const postCheck = checkContainedRegularFile(this.config.paths.docs, resolved.absPath);
-    if (!postCheck.ok || postCheck.signature !== settled.signature) {
-      return { settling: true };
-    }
-
-    // Update in-memory tracking & caches in O(1)
-    this.byKey.set(key, candidateDoc);
-    const docIdx = this.documents.findIndex((d) => d.key === key);
-    if (docIdx >= 0) {
-      this.documents[docIdx] = candidateDoc;
-    } else {
-      this.documents.push(candidateDoc);
-    }
-    this._parsedFileCache.set(resolved.absPath, {
-      signature: settled.signature,
-      hash: settled.hash,
-      doc: candidateDoc,
-      metaClean: true,
-    });
-
-    const projected = this._projectAndCacheValidDoc(candidateDoc, { mirror: true });
-    return { valid: true, doc: candidateDoc, projected };
+    this.byKey.set(resolved.key, doc);
+    const idx = this.documents.findIndex((d) => d.key === resolved.key);
+    if (idx >= 0) this.documents[idx] = doc;
+    else this.documents.push(doc);
+    this._folderStats.delete(resolved.folder);
+    return { doc };
   }
 
-  /**
-   * Incrementally scan & validate project documents, reusing `_parsedFileCache` for unchanged
-   * file signatures (O(changed) file reads & parses instead of full-project re-parses).
-   * Excludes affected invalid docs and explicit dependent children from the valid projection.
-   */
-  _scanAndValidateAll({ targetFolder = null, mirrorKeys = null } = {}) {
-    const presentByFolder = new Map();
-    const allPresentPaths = new Set();
-    const allPresentKeys = new Set();
-    for (const ct of this.contentTypes) {
-      const listing = listPresentMarkdownRelPaths(this.config.paths.docs, ct.folder);
-      if (!listing.ok || !listing.complete) {
-        return {
-          complete: false,
-          error: listing.message || `Failed to read content folder "${ct.folder}/".`,
-        };
-      }
-      presentByFolder.set(ct.folder, listing.files);
-      for (const f of listing.files) {
-        allPresentPaths.add(f.fullPath);
-        allPresentKeys.add(f.key);
-      }
-    }
-
-    // Evict deleted files from _parsedFileCache, _settledByPath, and _liveCache
-    for (const cachedAbs of [...this._parsedFileCache.keys()]) {
-      if (!allPresentPaths.has(cachedAbs)) {
-        this._parsedFileCache.delete(cachedAbs);
-      }
-    }
-    for (const settledAbs of [...this._settledByPath.keys()]) {
-      if (!allPresentPaths.has(settledAbs)) {
-        this._settledByPath.delete(settledAbs);
-      }
-    }
-    for (const liveKey of [...this._liveCache.keys()]) {
-      if (!allPresentKeys.has(liveKey)) {
-        this._liveCache.delete(liveKey);
-      }
-    }
-
-    const reservedPaths = getReservedOutputPaths(this.config);
-    const diagnosticsByFile = new Map();
-    const allDiagnostics = [];
-    const invalidRelFiles = new Set();
-    const routeOwners = new Map();
-    const stemOwnersByFolder = new Map();
-    const parsedDocs = [];
-
-    const addDiag = (diag, fallbackRelFile = '') => {
-      const norm = normalizeStructuredDiagnostic(diag, fallbackRelFile);
-      allDiagnostics.push(norm);
-      if (!diagnosticsByFile.has(norm.relativeFile)) {
-        diagnosticsByFile.set(norm.relativeFile, []);
-      }
-      diagnosticsByFile.get(norm.relativeFile).push(norm);
-      if (norm.severity === 'error' && norm.relativeFile) {
-        invalidRelFiles.add(norm.relativeFile);
-      }
-    };
-
-    for (const ct of this.contentTypes) {
-      const folderFiles = presentByFolder.get(ct.folder) ?? [];
-      const folderStems = new Map();
-      stemOwnersByFolder.set(ct.folder, folderStems);
-
-      for (const { fullPath, relPosix, relPath, stem } of folderFiles) {
-        const stemCheck = validateStem(stem);
-        if (!stemCheck.valid) {
-          addDiag(
-            createDiagnostic({
-              severity: 'error',
-              code: DIAGNOSTIC_CODES.METADATA_INVALID,
-              file: relPath,
-              line: 1,
-              column: 1,
-              target: relPath,
-              message: `Invalid document path "${relPath}": ${stemCheck.reason}`,
-              fix: 'Rename the file/folder using lowercase ASCII letters, digits, and interior hyphens.',
-            }),
-            relPath,
-          );
-          continue;
-        }
-
-        const route = computeCanonicalRoute(ct.folder, stem);
-        const strippedRoute = route.replace(/^\/+|\/+$/g, '').toLowerCase();
-        let reservedHit = null;
-        if (strippedRoute) {
-          for (const item of reservedPaths) {
-            const norm = String(item).replace(/^\/+|\/+$/g, '').toLowerCase();
-            if (strippedRoute === norm || strippedRoute.startsWith(`${norm}/`)) {
-              reservedHit = `/${norm}`;
-              break;
-            }
-          }
-        }
-        if (reservedHit) {
-          addDiag(
-            createDiagnostic({
-              severity: 'error',
-              code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
-              file: relPath,
-              line: 1,
-              column: 1,
-              target: route,
-              message: `Document "${relPath}" produces route "${route}" which collides with reserved output path "${reservedHit}".`,
-              fix: `Rename "${relPath}" so its route does not collide with "${reservedHit}".`,
-            }),
-            relPath,
-          );
-          continue;
-        }
-
-        const routeKey = route.toLowerCase();
-        if (routeOwners.has(routeKey)) {
-          const existingOwner = routeOwners.get(routeKey);
-          addDiag(
-            createDiagnostic({
-              severity: 'error',
-              code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
-              file: relPath,
-              line: 1,
-              column: 1,
-              target: route,
-              message: `Duplicate route "${route}" produced by "${relPath}" and "${existingOwner.relPath}".`,
-              fix: 'Remove or rename one of the conflicting Markdown files (e.g. "foo.md" vs "foo/index.md").',
-            }),
-            relPath,
-          );
-          continue;
-        }
-
-        const fileCheck = checkContainedRegularFile(this.config.paths.docs, fullPath);
-        if (!fileCheck.ok) {
-          addDiag(
-            createDiagnostic({
-              severity: 'error',
-              code: fileCheck.code ?? DIAGNOSTIC_CODES.UNSAFE_ASSET,
-              file: relPath,
-              line: 1,
-              column: 1,
-              target: relPath,
-              message: fileCheck.message || `File "${relPath}" is not a regular contained file.`,
-            }),
-            relPath,
-          );
-          continue;
-        }
-
-        const cachedParsed = this._parsedFileCache.get(fullPath);
-        let doc;
-        let usedCached = false;
-
-        if (cachedParsed && cachedParsed.signature === fileCheck.signature && cachedParsed.metaClean) {
-          // O(1) reuse for unchanged file (zero readFileSync / parseDocument!)
-          doc = cachedParsed.doc;
-          usedCached = true;
-        } else {
-          let buffer;
-          try {
-            buffer = readFileSync(fullPath);
-          } catch (err) {
-            addDiag(
-              createDiagnostic({
-                severity: 'error',
-                code: DIAGNOSTIC_CODES.DOCUMENT_READ,
-                file: relPath,
-                line: 1,
-                column: 1,
-                target: relPath,
-                message: `Failed to read "${relPath}": ${err.message}`,
-              }),
-              relPath,
-            );
-            continue;
-          }
-
-          const baseHash = sha256Hex(buffer);
-          let parsed;
-          try {
-            parsed = this.contentAdapter.parseDocument(buffer, {
-              path: fullPath,
-              collectDiagnostics: true,
-              ...this.parseOptions,
-            });
-          } catch (err) {
-            const line = Number.isInteger(err?.line) && err.line >= 1 ? err.line : 1;
-            const col = Number.isInteger(err?.column) && err.column >= 1 ? err.column : 1;
-            addDiag(
-              createDiagnostic({
-                severity: 'error',
-                code: DIAGNOSTIC_CODES.PARSE_INVALID,
-                file: relPath,
-                line,
-                column: col,
-                target: relPath,
-                message: err.message,
-                fix: 'Fix the frontmatter or Markdown syntax in this document.',
-              }),
-              relPath,
-            );
-            this._parsedFileCache.delete(fullPath);
-            continue;
-          }
-
-          if (Array.isArray(parsed.diagnostics) && parsed.diagnostics.length > 0) {
-            for (const diag of parsed.diagnostics) {
-              addDiag({ ...diag, relativeFile: relPath, file: relPath }, relPath);
-            }
-            if (parsed.header?.fatal) {
-              this._parsedFileCache.delete(fullPath);
-              continue;
-            }
-          }
-
-          const key = `${ct.folder}/${stem}`;
-          const authored = parsed.authored ?? parsed.header?.authored ?? parsed.metadata ?? {};
-          const resolvedMeta = resolveEntryMetadata(this.config, ct.folder, authored, {
-            entryPath: relPath,
-            registry: DEFAULT_METADATA_REGISTRY,
-          });
-          const overrides = selectOverrides(resolvedMeta.authored, DEFAULT_METADATA_REGISTRY);
-          let featuredImage = null;
-          if (
-            typeof resolvedMeta.authored?.featuredImage === 'string' &&
-            resolvedMeta.authored.featuredImage.length > 0
-          ) {
-            const computed = computeDocsRelativeAssetPath(
-              resolvedMeta.authored.featuredImage,
-              relPath,
-              'featuredImage',
-            );
-            if (computed.ok) featuredImage = computed.docsRelativePath;
-          }
-
-          doc = {
-            key,
-            folder: ct.folder,
-            wpType: ct.type,
-            hierarchical: ct.hierarchical,
-            stem,
-            slug: stemToSlug(stem),
-            route,
-            relPath,
-            absPath: fullPath,
-            baseHash,
-            buffer,
-            source: parsed.source,
-            lines: parsed.lines ?? {},
-            locations: parsed.locations ?? parsed.header?.locations ?? {},
-            metadata: parsed.metadata,
-            authored: resolvedMeta.authored,
-            resolved: resolvedMeta,
-            overrides: isPlainObject(overrides) ? overrides : {},
-            inherited: isPlainObject(resolvedMeta.inherited) ? resolvedMeta.inherited : {},
-            effective: isPlainObject(resolvedMeta.effective) ? resolvedMeta.effective : {},
-            provenance: isPlainObject(resolvedMeta.provenance) ? resolvedMeta.provenance : {},
-            featuredImage,
-            postContent: parsed.postContent,
-            parsedDocument: parsed,
-            parentStem: null,
-            parentKey: null,
-            postId: this.byKey.get(key)?.postId ?? null,
-          };
-        }
-
-        if (!usedCached) {
-          let metaClean = !invalidRelFiles.has(relPath);
-          if (typeof doc.metadata?.title !== 'string' || doc.metadata.title.trim().length === 0) {
-            metaClean = false;
-            addDiag(
-              createDiagnostic({
-                severity: 'error',
-                code: DIAGNOSTIC_CODES.METADATA_INVALID,
-                file: relPath,
-                line: 1,
-                column: 1,
-                target: 'title',
-                message: 'Provide a nonblank string title.',
-                fix: 'Set "title" to a nonblank string in frontmatter.',
-              }),
-              relPath,
-            );
-          }
-
-          const metaDiags = validateMetadataDiagnostics(doc, this.config) ?? [];
-          for (const d of metaDiags) {
-            if (!d.severity || d.severity === 'error') metaClean = false;
-            addDiag({ ...d, relativeFile: relPath, file: relPath }, relPath);
-          }
-
-          if (metaClean) {
-            this._parsedFileCache.set(fullPath, {
-              signature: fileCheck.signature,
-              hash: doc.baseHash,
-              doc,
-              metaClean: true,
-            });
-          } else {
-            this._parsedFileCache.delete(fullPath);
-          }
-        }
-
-        routeOwners.set(routeKey, doc);
-        folderStems.set(stem, doc);
-        parsedDocs.push(doc);
-      }
-    }
-
-    // Resolve explicit or inferred parents in-memory across all parsed docs
-    for (const doc of parsedDocs) {
-      const folderStems = stemOwnersByFolder.get(doc.folder);
-      const hasExplicitParent = hasOwn(doc.metadata, 'parent');
-      if (hasExplicitParent) {
-        if (doc.metadata.parent === null) {
-          doc.parentStem = null;
-          doc.parentKey = null;
-        } else {
-          const explicitStem = String(doc.metadata.parent).replace(/\.md$/, '').replace(/^\/+|\/+$/g, '');
-          if (explicitStem === doc.stem) {
-            addDiag(
-              createDiagnostic({
-                severity: 'error',
-                code: DIAGNOSTIC_CODES.PARENT_INVALID,
-                file: doc.relPath,
-                line: 1,
-                column: 1,
-                target: explicitStem,
-                message: `Document "${doc.relPath}" cannot specify itself as its own parent.`,
-              }),
-              doc.relPath,
-            );
-            doc.parentStem = null;
-            doc.parentKey = null;
-          } else if (!folderStems?.has(explicitStem)) {
-            addDiag(
-              createDiagnostic({
-                severity: 'error',
-                code: DIAGNOSTIC_CODES.PARENT_INVALID,
-                file: doc.relPath,
-                line: 1,
-                column: 1,
-                target: explicitStem,
-                message: `Document "${doc.relPath}" references missing explicit parent "${explicitStem}".`,
-              }),
-              doc.relPath,
-            );
-            doc.parentStem = null;
-            doc.parentKey = null;
-          } else {
-            doc.parentStem = explicitStem;
-            doc.parentKey = `${doc.folder}/${explicitStem}`;
-          }
-        }
-      } else {
-        const segments = doc.stem.split('/');
-        let searchDir = segments.slice(0, -1);
-        if (segments[segments.length - 1] === 'index') {
-          searchDir = searchDir.slice(0, -1);
-        }
-        let inferred = null;
-        while (searchDir.length > 0) {
-          const cand = `${searchDir.join('/')}/index`;
-          if (cand !== doc.stem && folderStems?.has(cand)) {
-            inferred = cand;
-            break;
-          }
-          searchDir = searchDir.slice(0, -1);
-        }
-        if (!inferred && doc.stem !== 'index' && folderStems?.has('index')) {
-          inferred = 'index';
-        }
-        doc.parentStem = inferred;
-        doc.parentKey = inferred ? `${doc.folder}/${inferred}` : null;
-      }
-    }
-
-    // Detect parent cycles in-memory
-    const allByKey = new Map(parsedDocs.map((d) => [d.key, d]));
-    for (const doc of parsedDocs) {
-      const visited = new Set([doc.key]);
-      let cursor = doc.parentKey;
-      while (cursor) {
-        if (visited.has(cursor)) {
-          addDiag(
-            createDiagnostic({
-              severity: 'error',
-              code: DIAGNOSTIC_CODES.PARENT_INVALID,
-              file: doc.relPath,
-              line: 1,
-              column: 1,
-              target: doc.parentStem ?? cursor,
-              message: `Parent cycle detected involving "${doc.relPath}" and "${cursor}".`,
-            }),
-            doc.relPath,
-          );
-          doc.parentKey = null;
-          doc.parentStem = null;
-          break;
-        }
-        visited.add(cursor);
-        cursor = allByKey.get(cursor)?.parentKey ?? null;
-      }
-    }
-
-    const docsByRelFile = new Map(parsedDocs.map((d) => [d.relPath, d]));
-    const docsByKey = allByKey;
-
-    // Validate aliases across the full project in-memory
-    const aliasResult = validateAliases(parsedDocs, { config: this.config });
-    for (const d of aliasResult.diagnostics ?? []) {
-      const rel = d.file && docsByRelFile.has(d.file) ? d.file : String(d.file ?? '').replace(/\\/g, '/');
-      addDiag({ ...d, relativeFile: rel, file: rel }, rel);
-    }
-
-    // Validate edit-mode assets ONLY for docs in targetFolder (reusing _liveCache when signature + assets unchanged!)
-    const reusableCacheByKey = new Map();
-    for (const doc of parsedDocs) {
-      if (invalidRelFiles.has(doc.relPath)) continue;
-      if (targetFolder && doc.folder !== targetFolder && (!mirrorKeys || !mirrorKeys.has(doc.key))) {
-        continue;
-      }
-      const existingCache = this._liveCache.get(doc.key);
-      const cachedParsed = this._parsedFileCache.get(doc.absPath);
-      if (
-        existingCache &&
-        existingCache.valid &&
-        cachedParsed &&
-        existingCache.signature === cachedParsed.signature &&
-        existingCache.hash === doc.baseHash &&
-        existingCache.parentKey === (doc.parentKey ?? null) &&
-        this._areAssetSignaturesFresh(existingCache.assetSignatures)
-      ) {
-        reusableCacheByKey.set(doc.key, existingCache);
-        continue;
-      }
-
-      const rawFeatured = doc.authored?.featuredImage ?? doc.metadata?.featuredImage ?? null;
-      const rawSeoImg = doc.authored?.seo?.image ?? doc.metadata?.seo?.image ?? null;
-      const proj = projectEditDocumentMedia(this.config, {
-        postContent: doc.postContent,
-        entryRelPath: doc.relPath,
-        absPath: doc.absPath,
-        featuredImage: rawFeatured,
-        seoImage: rawSeoImg,
-        stagedMediaDir: this.stagedMediaDir,
-        mirror: false,
-      });
-      if (!proj.ok) {
-        for (const d of proj.diagnostics) {
-          addDiag(d, doc.relPath);
-        }
-      }
-    }
-
-    // Collect invalid keys and propagate to explicit dependent children
-    const invalidKeys = new Set();
-    for (const doc of parsedDocs) {
-      if (invalidRelFiles.has(doc.relPath)) {
-        invalidKeys.add(doc.key);
-      }
-    }
-    for (const files of presentByFolder.values()) {
-      for (const f of files) {
-        if (!docsByKey.has(f.key) || invalidRelFiles.has(f.relPath)) {
-          invalidKeys.add(f.key);
-        }
-      }
-    }
-
-    let propagated = true;
-    while (propagated) {
-      propagated = false;
-      for (const doc of parsedDocs) {
-        if (invalidKeys.has(doc.key)) continue;
-        const hasExplicitParent =
-          hasOwn(doc.metadata, 'parent') && typeof doc.metadata.parent === 'string' && doc.metadata.parent.trim() !== '';
-        if (hasExplicitParent && doc.parentKey && invalidKeys.has(doc.parentKey)) {
-          invalidKeys.add(doc.key);
-          invalidRelFiles.add(doc.relPath);
-          addDiag(
-            createDiagnostic({
-              severity: 'error',
-              code: DIAGNOSTIC_CODES.PARENT_INVALID,
-              file: doc.relPath,
-              line: 1,
-              column: 1,
-              target: doc.metadata.parent,
-              message: `Parent document "${doc.parentKey}" is currently invalid.`,
-              fix: `Fix the validation errors in "${doc.parentKey}.md" or update the "parent" field.`,
-            }),
-            doc.relPath,
-          );
-          propagated = true;
-        }
-      }
-    }
-
-    const validDocs = parsedDocs.filter((doc) => !invalidKeys.has(doc.key));
-    const validByKey = new Map(validDocs.map((d) => [d.key, d]));
-
-    for (const doc of validDocs) {
-      if (doc.parentKey && !validByKey.has(doc.parentKey)) {
-        const segments = doc.stem.split('/');
-        let searchDir = segments.slice(0, -1);
-        if (segments[segments.length - 1] === 'index') {
-          searchDir = searchDir.slice(0, -1);
-        }
-        let nextParentKey = null;
-        let nextParentStem = null;
-        while (searchDir.length > 0) {
-          const candidateStem = `${searchDir.join('/')}/index`;
-          const candidateKey = `${doc.folder}/${candidateStem}`;
-          if (candidateKey !== doc.key && validByKey.has(candidateKey)) {
-            nextParentKey = candidateKey;
-            nextParentStem = candidateStem;
-            break;
-          }
-          searchDir = searchDir.slice(0, -1);
-        }
-        if (!nextParentKey && doc.stem !== 'index' && validByKey.has(`${doc.folder}/index`)) {
-          nextParentKey = `${doc.folder}/index`;
-          nextParentStem = 'index';
-        }
-        doc.parentKey = nextParentKey;
-        doc.parentStem = nextParentStem;
-        reusableCacheByKey.delete(doc.key);
-      }
-    }
-
-    // Keep valid documents ordered parents-first
-    const orderedValid = [];
-    const emitted = new Set();
-    const visiting = new Set();
-    function emitDoc(d) {
-      if (emitted.has(d.key) || visiting.has(d.key)) return;
-      visiting.add(d.key);
-      if (d.parentKey && validByKey.has(d.parentKey)) {
-        emitDoc(validByKey.get(d.parentKey));
-      }
-      visiting.delete(d.key);
-      emitted.add(d.key);
-      orderedValid.push(d);
-    }
-    for (const doc of validDocs) {
-      emitDoc(doc);
-    }
-
-    this.documents = orderedValid;
-    this.byKey = validByKey;
-
-    for (const invKey of invalidKeys) {
-      const prevCache = this._liveCache.get(invKey);
-      const relFile = `${invKey}.md`;
-      const diags = diagnosticsByFile.get(relFile) ?? [];
-      const invResolved = this.resolveKey(invKey);
-      const invStat = invResolved.valid ? checkContainedRegularFile(this.config.paths.docs, invResolved.absPath) : null;
-      this._liveCache.set(invKey, {
-        ...(prevCache ?? {}),
-        valid: false,
-        signature: invStat?.ok ? invStat.signature : prevCache?.signature ?? null,
-        diagnostics: diags,
-      });
-    }
-
-    const projectedByKey = new Map();
-    for (const doc of orderedValid) {
-      const shouldProject = !targetFolder || doc.folder === targetFolder || (mirrorKeys && mirrorKeys.has(doc.key));
-      if (!shouldProject) {
-        const lc = this._ensureActiveLifecycle(doc.key, { hash: doc.baseHash });
-        doc.sourceGeneration = lc.generation;
-        doc.revision = lc.revision;
-        continue;
-      }
-      const reusable = reusableCacheByKey.get(doc.key);
-      if (reusable && (!mirrorKeys || !mirrorKeys.has(doc.key))) {
-        projectedByKey.set(doc.key, {
-          cacheRecord: reusable,
-          bootstrapPayload: this._formatBridgeDocumentPayload(doc, reusable),
-        });
-        continue;
-      }
-      const shouldMirror = mirrorKeys ? mirrorKeys.has(doc.key) : true;
-      const entry = this._projectAndCacheValidDoc(doc, { mirror: shouldMirror });
-      projectedByKey.set(doc.key, entry);
-    }
-
-    return {
-      complete: true,
-      presentByFolder,
-      validDocs: orderedValid,
-      validByKey,
-      invalidKeys,
-      projectedByKey,
-      diagnosticsByFile,
-      diagnostics: sortDiagnostics(allDiagnostics),
-    };
-  }
-
-  /**
-   * Serialize any mutating or live-reading operation so concurrent requests never race each other.
-   */
-  enqueue(fn) {
-    const next = this._queue.then(fn, fn);
-    this._queue = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
-  }
-
-  async drain() {
-    await this._queue;
-  }
-
-  _recoverInterruptedJournals() {
-    if (!existsSync(this.journalDir)) {
-      return;
-    }
-    const entries = readdirSync(this.journalDir).filter((f) => f.endsWith('.json'));
-    for (const file of entries) {
-      const journalPath = path.join(this.journalDir, file);
-      try {
-        const entry = JSON.parse(readFileSync(journalPath, 'utf8'));
-        if (entry.op === 'rename' && entry.oldPath && entry.newPath) {
-          const oldExists = existsSync(entry.oldPath);
-          const newExists = existsSync(entry.newPath);
-          if (oldExists && newExists) {
-            // Only remove the old source if BOTH oldPath matches recorded oldHash
-            // AND newPath matches recorded newHash (confirming the destination write finished completely).
-            const currentOldHash = sha256Hex(readFileSync(entry.oldPath));
-            const newBytes = readFileSync(entry.newPath);
-            const currentNewHash = sha256Hex(newBytes);
-            if (currentOldHash === entry.oldHash && entry.newHash && currentNewHash === entry.newHash) {
-              unlinkSync(entry.oldPath);
-            } else if (currentOldHash === entry.oldHash) {
-              // Interrupted/partial destination write: keep oldPath intact and move displaced bytes to recovery/
-              mkdirSync(this.recoveryDir, { recursive: true });
-              const displacedPath = path.join(
-                this.recoveryDir,
-                `interrupted-${Date.now()}-${randomBytes(4).toString('hex')}-${path.basename(entry.newPath)}`,
-              );
-              writeAtomicFile(displacedPath, newBytes);
-              unlinkSync(entry.newPath);
-            }
-          }
-        }
-      } catch {
-        // Leave corrupt journal entry out of the way after logging silently
-      } finally {
-        try {
-          unlinkSync(journalPath);
-        } catch {
-          // ignore
-        }
-      }
-    }
-  }
-
-  /**
-   * Resolve a validated document key (`<folder>/<stem>`) to its absolute path under `config.paths.docs`.
-   *
-   * @param {string} key
-   */
-  resolveKey(key) {
-    if (typeof key !== 'string' || !key.includes('/')) {
-      return { valid: false, reason: `Invalid document key "${key}".` };
-    }
-    const slashIdx = key.indexOf('/');
-    const folder = key.slice(0, slashIdx);
-    const stem = key.slice(slashIdx + 1);
-    const contentType = this.typeByFolder.get(folder);
-    if (!contentType) {
-      return { valid: false, reason: `Unknown content type folder "${folder}" in key "${key}".` };
-    }
-    const stemCheck = validateStem(stem);
-    if (!stemCheck.valid) {
-      return { valid: false, reason: stemCheck.reason };
-    }
-    const absPath = path.resolve(this.config.paths.docs, folder, ...stem.split('/')) + '.md';
-    const relFromDocs = path.relative(this.config.paths.docs, absPath);
-    if (relFromDocs.startsWith('..') || path.isAbsolute(relFromDocs)) {
-      return { valid: false, reason: `Document key "${key}" escapes configured docs directory.` };
-    }
-    return {
-      valid: true,
-      key,
-      folder,
-      stem,
-      contentType,
-      absPath,
-      route: computeCanonicalRoute(folder, stem),
-    };
-  }
-
-  /**
-   * Find documents whose explicit frontmatter `parent` or Markdown content references `targetKey`.
-   *
-   * @param {string} targetKey
-   * @param {Iterable<object>} [docsCollection]
-   */
-  findAffectedReferences(targetKey, docsCollection = this.byKey.values()) {
-    const resolved = this.resolveKey(targetKey);
-    if (!resolved.valid) {
-      return { explicitChildren: [], linkReferences: [] };
-    }
-    const explicitChildren = [];
-    const linkReferences = [];
-    const basenameMd = `${path.posix.basename(resolved.stem)}.md`;
-
-    for (const doc of docsCollection) {
-      if (doc.key === targetKey) continue;
-      if (doc.folder === resolved.folder && doc.metadata?.parent === resolved.stem) {
-        explicitChildren.push(doc.key);
-      }
-      if (
-        typeof doc.postContent === 'string' &&
-        (doc.postContent.includes(resolved.route) || doc.postContent.includes(basenameMd))
-      ) {
-        linkReferences.push(doc.key);
-      }
-    }
-
-    return { explicitChildren, linkReferences };
-  }
-
-  _buildFreshGraph() {
-    return buildContentGraph(this.config, {
-      contentAdapter: this.contentAdapter,
-      includeDrafts: true,
-      parseOptions: this.parseOptions,
-      collectErrors: true,
-    });
-  }
-
-  _collectGraphDocuments(graph) {
-    if (Array.isArray(graph?.documents)) {
-      return graph.documents;
-    }
-    if (graph?.byKey instanceof Map) {
-      return [...graph.byKey.values()];
-    }
-    return [...this.byKey.values()];
-  }
-
-  _findExplicitChildren(srcKey, graph) {
-    const srcDoc = graph?.byKey?.get(srcKey) ?? this.byKey.get(srcKey);
-    if (!srcDoc) return [];
-    const children = [];
-    for (const edge of graph?.parentEdges ?? []) {
-      if (edge.explicit && edge.targetKey === srcKey && edge.sourceKey !== srcKey) {
-        children.push(edge.sourceKey);
-      }
-    }
-    if (children.length > 0) {
-      return [...new Set(children)].sort();
-    }
-    for (const doc of this._collectGraphDocuments(graph)) {
-      if (doc.key !== srcKey && doc.folder === srcDoc.folder && doc.metadata?.parent === srcDoc.stem) {
-        children.push(doc.key);
-      }
-    }
-    return [...new Set(children)].sort();
-  }
-
-  _collectFilesystemMoveBlockers(src, dst, graph, diskParsed = null) {
-    const extraBlockers = [];
-
-    if (dst.folder !== src.folder) {
-      extraBlockers.push({
-        code: 'CROSS_TYPE_MOVE',
-        severity: 'error',
-        message: `Cannot move "${src.key}" across different content types ("${src.folder}" -> "${dst.folder}").`,
-      });
-      return extraBlockers;
-    }
-
-    const containmentError = checkDestinationContainment(this.config.paths.docs, dst.absPath);
-    if (containmentError) {
-      extraBlockers.push({
-        code: 'DESTINATION_UNSAFE',
-        severity: 'error',
-        message: containmentError,
-      });
-    }
-
-    // Catch dangling symlinks at destination that existsSync() inside computeRenameImpact misses
-    if (dst.key !== src.key && pathExistsIncludingSymlink(dst.absPath) && !existsSync(dst.absPath)) {
-      extraBlockers.push({
-        code: 'DESTINATION_EXISTS',
-        severity: 'error',
-        message: `Cannot rename "${src.key}" to "${dst.key}": destination already exists as a symbolic link.`,
-      });
-    }
-
-    // For within-type folder moves, also preflight asset rebasing against the current source on disk
-    if (
-      diskParsed &&
-      dst.folder === src.folder &&
-      path.posix.dirname(src.stem) !== path.posix.dirname(dst.stem)
-    ) {
-      const realDocsRoot = realpathSync(this.config.paths.docs);
-      const rebaseOpts = {
-        srcDir: path.dirname(src.absPath),
-        dstDir: path.dirname(dst.absPath),
-        docsDir: this.config.paths.docs,
-        realDocsRoot,
-      };
-      const contentCheck = rebasePostContentAssets(diskParsed.postContent, rebaseOpts);
-      const metaCheck = rebaseMetadataAssets(diskParsed.metadata, rebaseOpts);
-      for (const err of [...contentCheck.errors, ...metaCheck.errors]) {
-        extraBlockers.push(err);
-      }
-    }
-
-    return extraBlockers;
-  }
-
-  _mergeReportBlockers(report, extraBlockers) {
-    if (!report || extraBlockers.length === 0) {
-      return report;
-    }
-    const normalizeCode = (c) => String(c ?? '').toUpperCase().replace(/-/g, '_');
-    const existing = Array.isArray(report.blockers) ? report.blockers : [];
-    const seenCodes = new Set(existing.map((b) => normalizeCode(b.code)).filter(Boolean));
-    const seenMsgs = new Set(existing.map((b) => `${normalizeCode(b.code)}:${b.message ?? ''}`));
-    const merged = [...existing];
-    for (const blocker of extraBlockers) {
-      const normCode = normalizeCode(blocker.code);
-      const msgKey = `${normCode}:${blocker.message ?? ''}`;
-      if ((normCode && seenCodes.has(normCode)) || seenMsgs.has(msgKey)) {
-        continue;
-      }
-      merged.push(blocker);
-      if (normCode) seenCodes.add(normCode);
-      seenMsgs.add(msgKey);
-    }
-    return {
-      ...report,
-      blockers: merged,
-      canKeepAlias: merged.length > 0 ? false : report.canKeepAlias,
-    };
-  }
-
-  /**
-   * Compute a read-only rename/move link impact report refreshed from disk.
-   */
-  impact({ oldKey, proposedKey, baseHash = null }) {
-    const src = this.resolveKey(oldKey);
-    if (!src.valid) {
-      return { status: 'invalid', currentHash: null, message: src.reason };
-    }
-
-    const dst = this.resolveKey(proposedKey);
-    if (!dst.valid) {
-      return { status: 'invalid', currentHash: null, message: dst.reason };
-    }
-
-    if (!existsSync(src.absPath)) {
-      return {
-        status: 'conflict',
-        code: 'DOCUMENT_MISSING',
-        exists: false,
-        currentHash: null,
-        message: `Document "${oldKey}" was deleted or moved on disk.`,
-        report: null,
-      };
-    }
-
-    const diskBytes = readFileSync(src.absPath);
-    const currentHash = sha256Hex(diskBytes);
-
-    let report = null;
+  async check({ key, baseHash = null, includeDocument = false, includeDocumentOnChange = false, includeAncestors = false }) {
+    let resolved;
     try {
-      const graph = this._buildFreshGraph();
-      const rawReport = computeRenameImpact(graph, {
-        oldKey: src.key,
-        proposedKey: dst.key,
-        baseHash: currentHash,
-        config: this.config,
-      });
-      let diskParsed = null;
-      if (
-        dst.folder === src.folder &&
-        path.posix.dirname(src.stem) !== path.posix.dirname(dst.stem)
-      ) {
-        const graphSrcDoc = graph.byKey?.get(src.key);
-        if (graphSrcDoc && graphSrcDoc.baseHash === currentHash && graphSrcDoc.parsedDocument) {
-          diskParsed = {
-            postContent: graphSrcDoc.postContent ?? graphSrcDoc.parsedDocument.postContent,
-            metadata: graphSrcDoc.metadata,
-          };
-        } else {
-          try {
-            diskParsed = this.contentAdapter.parseDocument(diskBytes, {
-              path: src.absPath,
-              ...this.parseOptions,
-            });
-          } catch {
-            // Disk parse errors will be surfaced by graph/blockers
-          }
-        }
-      }
-      const extraBlockers = this._collectFilesystemMoveBlockers(
-        src,
-        dst,
-        graph,
-        diskParsed,
-      );
-      report = this._mergeReportBlockers(rawReport, extraBlockers);
+      resolved = this.resolveKey(key);
     } catch (err) {
-      if (baseHash !== null && baseHash !== undefined && baseHash !== '' && baseHash !== currentHash) {
-        return {
-          status: 'conflict',
-          code: 'BASE_HASH_CONFLICT',
-          currentHash,
-          message: `Document "${oldKey}" changed on disk since it was loaded.`,
-          report: null,
-        };
-      }
-      return {
-        status: 'error',
-        currentHash,
-        message: `Failed to compute rename impact for "${oldKey}": ${err.message}`,
-      };
+      return { status: 'invalid', currentHash: null, message: err.message, diagnostics: [] };
     }
 
-    if (baseHash !== null && baseHash !== undefined && baseHash !== '' && baseHash !== currentHash) {
+    const contained = checkContainedRegularFile(this.config.paths.docs, resolved.absPath);
+    if (contained.status === 'missing') {
+      this.byKey.delete(key);
+      this.documents = this.documents.filter((d) => d.key !== key);
+      this._folderStats.delete(resolved.folder);
+      return { status: 'missing', retired: true, exists: false, currentHash: null, message: 'File deleted or moved on disk.' };
+    }
+    if (contained.status !== 'ok') {
+      return { status: 'invalid', exists: true, currentHash: null, message: contained.message, diagnostics: [] };
+    }
+
+    const settled = readFileSettledSync(contained.realPath);
+    if (settled.settling) {
+      return { status: 'settling', exists: true, currentHash: null, message: 'File is currently being updated on disk.' };
+    }
+
+    const currentHash = sha256Hex(settled.buffer);
+    const changed = Boolean(baseHash && currentHash !== baseHash);
+    const cached = this.byKey.get(key);
+
+    if (!changed && !includeDocument) {
+      return {
+        status: 'ok',
+        exists: true,
+        currentHash,
+        mediaStamp: this._computeMediaStamp(cached),
+      };
+    }
+    if (changed && !includeDocument && !includeDocumentOnChange) {
       return {
         status: 'conflict',
-        code: 'BASE_HASH_CONFLICT',
+        exists: true,
         currentHash,
-        message: `Document "${oldKey}" changed on disk since it was loaded.`,
-        report,
+        mediaStamp: this._computeMediaStamp(cached),
+        message: 'This document changed on disk since you opened it.',
       };
     }
 
-    return {
-      status: 'ok',
-      currentHash,
-      report,
-    };
-  }
-
-  /**
-   * Check whether a document on disk matches `(key, sourceGeneration, baseHash)` and `projectionHash`,
-   * with bounded settling, fast unchanged polling, full validation on change/open/reload, and
-   * edit-only on-demand media projection.
-   */
-  async check({
-    key,
-    baseHash = null,
-    projectionHash = null,
-    sourceGeneration = null,
-    includeDocument = false,
-    includeDocumentOnChange = false,
-    includeAncestors = false,
-  }) {
-    return this.enqueue(() =>
-      this._checkUnlocked({
-        key,
-        baseHash,
-        projectionHash,
-        sourceGeneration,
-        includeDocument,
-        includeDocumentOnChange,
-        includeAncestors,
-      }),
-    );
-  }
-
-  async _checkUnlocked({
-    key,
-    baseHash = null,
-    projectionHash = null,
-    sourceGeneration = null,
-    includeDocument = false,
-    includeDocumentOnChange = false,
-    includeAncestors = false,
-  }) {
-    const resolved = this.resolveKey(key);
-    if (!resolved.valid) {
-      return {
-        status: 'invalid',
-        reason: 'invalid',
-        exists: false,
-        retired: false,
-        key: String(key ?? ''),
-        sourceGeneration: null,
-        currentHash: null,
-        projectionHash: null,
-        revision: 0,
-        diagnostics: [
-          normalizeStructuredDiagnostic(
-            createDiagnostic({
-              severity: 'error',
-              code: DIAGNOSTIC_CODES.METADATA_INVALID,
-              file: String(key ?? ''),
-              message: resolved.reason,
-            }),
-          ),
-        ],
-        message: resolved.reason,
-      };
-    }
-
-    const relFile = `${resolved.folder}/${resolved.stem}.md`;
-    const lifecycle = this._lifecycles.get(key) ?? null;
-
-    // 1. Check retired generation first: an old tab or WP ID MUST NEVER remap to a recreated file
-    if (sourceGeneration && this._isRetiredGeneration(sourceGeneration)) {
-      return {
-        status: 'missing',
-        reason: 'retired',
-        exists: false,
-        retired: true,
-        key,
-        sourceGeneration: null,
-        currentHash: null,
-        projectionHash: null,
-        revision: lifecycle?.revision ?? 0,
-        diagnostics: [],
-        message: `Document "${key}" was deleted or moved on disk.`,
-      };
-    }
-    if (
-      sourceGeneration &&
-      lifecycle &&
-      lifecycle.state === 'active' &&
-      lifecycle.generation !== sourceGeneration
-    ) {
-      return {
-        status: 'missing',
-        reason: 'retired',
-        exists: false,
-        retired: true,
-        key,
-        sourceGeneration: lifecycle.generation,
-        currentHash: null,
-        projectionHash: null,
-        revision: lifecycle.revision,
-        diagnostics: [],
-        message: `Document "${key}" was replaced after deletion or move on disk.`,
-      };
-    }
-
-    const cached = this._liveCache.get(key) ?? null;
-    const settledHint = this._settledByPath.get(resolved.absPath) ?? null;
-    const expectPresent = baseHash !== null || Boolean(lifecycle && lifecycle.state === 'active');
-
-    // 2. Settled read of target file
-    const settled = await readSettledFile(this.config.paths.docs, resolved.absPath, {
-      ...this.settleOptions,
-      expectPresent,
-      allowFastUnchangedHash: !includeDocument && cached?.valid ? baseHash : null,
-      knownSettledSig: settledHint?.signature ?? null,
-      knownSettledHash: settledHint?.hash ?? null,
-    });
-
-    if (settled.status === 'settling') {
-      return {
-        status: 'settling',
-        reason: 'settling',
-        exists: true,
-        retired: false,
-        key,
-        sourceGeneration: lifecycle?.state === 'active' ? lifecycle.generation : null,
-        currentHash: null,
-        projectionHash: null,
-        revision: lifecycle?.revision ?? 0,
-        diagnostics: [],
-        message: settled.message,
-      };
-    }
-
-    if (settled.status === 'missing') {
-      const retiredGen = this._retireLifecycle(key, 'deleted');
-      if (baseHash === null && !lifecycle && !sourceGeneration) {
-        return {
-          status: 'missing',
-          reason: 'deleted',
-          exists: false,
-          retired: false,
-          key,
-          sourceGeneration: null,
-          currentHash: null,
-          projectionHash: null,
-          revision: 0,
-          diagnostics: [],
-          message: `Document "${key}" does not exist on disk.`,
-        };
-      }
-      return {
-        status: 'missing',
-        reason: 'deleted',
-        exists: false,
-        retired: Boolean(retiredGen || sourceGeneration || lifecycle),
-        key,
-        sourceGeneration: null,
-        currentHash: null,
-        projectionHash: null,
-        revision: lifecycle?.revision ?? 0,
-        diagnostics: [],
-        message: `Document "${key}" was deleted or moved on disk.`,
-      };
-    }
-
-    if (settled.status === 'invalid' || settled.status === 'error') {
-      const diag = normalizeStructuredDiagnostic(
-        createDiagnostic({
-          severity: 'error',
-          code: settled.code ?? DIAGNOSTIC_CODES.DOCUMENT_READ,
-          file: relFile,
-          line: 1,
-          column: 1,
-          target: relFile,
-          message: settled.message,
-        }),
-        relFile,
-      );
-      return {
-        status: settled.status,
-        reason: settled.status,
-        exists: true,
-        retired: false,
-        key,
-        sourceGeneration: lifecycle?.state === 'active' ? lifecycle.generation : null,
-        currentHash: null,
-        projectionHash: null,
-        revision: lifecycle?.revision ?? 0,
-        diagnostics: [diag],
-        message: settled.message,
-      };
-    }
-
-    const currentHash = settled.hash;
-    this._settledByPath.set(resolved.absPath, { signature: settled.signature, hash: currentHash });
-
-    // 3. Fast path on unchanged valid target (BOTH idle poll AND single-target first open — zero full scan!)
-    if (cached && cached.valid && cached.hash === currentHash && cached.signature === settled.signature) {
-      let depsClean = this._areAssetSignaturesFresh(cached.assetSignatures);
-      if (depsClean) {
-        depsClean = this._areParentDependenciesFresh(cached.doc);
-      }
-      if (depsClean) {
-        const hashMatches = baseHash === null || baseHash === currentHash;
-        const projMatches = !projectionHash || projectionHash === cached.projectionHash;
-        const status = hashMatches && projMatches ? 'ok' : 'conflict';
-        const reason =
-          status === 'ok'
-            ? 'unchanged'
-            : hashMatches
-              ? 'projection-changed'
-              : 'changed';
-        const fastReply = {
-          status,
-          reason,
-          exists: true,
-          retired: false,
-          key,
-          sourceGeneration: cached.sourceGeneration,
-          currentHash,
-          projectionHash: cached.projectionHash,
-          revision: cached.revision,
-          diagnostics: [],
-        };
-        if (status === 'conflict') {
-          fastReply.message =
-            reason === 'projection-changed'
-              ? `Document "${key}" projection changed on disk.`
-              : `Document "${key}" changed on disk since it was loaded.`;
-        }
-        const wantDoc = includeDocument || (includeDocumentOnChange && status === 'conflict');
-        if (wantDoc) {
-          fastReply.document = this._formatBridgeDocumentPayload(cached.doc, cached);
-          fastReply.mediaAssets = cached.mediaAssets;
-          if (includeAncestors && cached.doc?.parentKey) {
-            const ancestors = this._collectCachedAncestors(cached.doc);
-            if (ancestors.length > 0) fastReply.ancestors = ancestors;
-          }
-        }
-        return fastReply;
-      }
-    }
-
-    // 4. O(1) single-target validation & projection fast path when ONLY this target (or its assets) changed
-    const singleResult = this._trySingleTargetValidateAndProject(resolved, settled);
-    if (singleResult) {
-      if (singleResult.settling) {
-        return {
-          status: 'settling',
-          reason: 'settling',
-          exists: true,
-          retired: false,
-          key,
-          sourceGeneration: lifecycle?.state === 'active' ? lifecycle.generation : null,
-          currentHash: null,
-          projectionHash: null,
-          revision: lifecycle?.revision ?? 0,
-          diagnostics: [],
-          message: 'File changed during validation. Retry in a moment.',
-        };
-      }
-      if (!singleResult.valid) {
+    // Parse only this single open document (no project-wide scan for a single open page)
+    let liveDoc = cached && cached.baseHash === currentHash ? cached : null;
+    if (!liveDoc) {
+      const parsedSingle = this._parseSingleDocument(resolved, settled.buffer, currentHash);
+      if (parsedSingle.error) {
         return {
           status: 'invalid',
-          reason: 'invalid',
           exists: true,
-          retired: false,
-          key,
-          sourceGeneration: lifecycle?.state === 'active' ? lifecycle.generation : null,
           currentHash,
-          projectionHash: null,
-          revision: lifecycle?.revision ?? 0,
-          diagnostics: singleResult.diagnostics,
-          message: singleResult.diagnostics[0]?.message ?? `Document "${relFile}" has validation errors.`,
+          diagnostics: parsedSingle.diagnostics || [],
+          message: parsedSingle.error,
         };
       }
-      const cacheRecord = singleResult.projected.cacheRecord;
-      const hashMatches = baseHash === null || baseHash === currentHash;
-      const projMatches = !projectionHash || projectionHash === cacheRecord.projectionHash;
-      const status = hashMatches && projMatches ? 'ok' : 'conflict';
-      const reason =
-        status === 'ok'
-          ? 'unchanged'
-          : hashMatches
-            ? 'projection-changed'
-            : 'changed';
-      const reply = {
-        status,
-        reason,
-        exists: true,
-        retired: false,
-        key,
-        sourceGeneration: cacheRecord.sourceGeneration,
-        currentHash,
-        projectionHash: cacheRecord.projectionHash,
-        revision: cacheRecord.revision,
-        diagnostics: [],
-      };
-      if (status === 'conflict') {
-        reply.message =
-          reason === 'projection-changed'
-            ? `Document "${key}" projection changed on disk.`
-            : `Document "${key}" changed on disk since it was loaded.`;
-      }
-      const wantDoc = includeDocument || (includeDocumentOnChange && status === 'conflict');
-      if (wantDoc) {
-        reply.document = singleResult.projected.bootstrapPayload;
-        reply.mediaAssets = cacheRecord.mediaAssets;
-        if (includeAncestors && singleResult.doc.parentKey) {
-          const ancestors = this._collectCachedAncestors(singleResult.doc);
-          if (ancestors.length > 0) reply.ancestors = ancestors;
-        }
-      }
-      return reply;
+      liveDoc = parsedSingle.doc;
     }
 
-    // 5. Fallback incremental scan (only when a missing explicit parent or route collision requires cross-file discovery)
-    const scan = this._scanAndValidateAll({ targetFolder: resolved.folder, mirrorKeys: null });
-    if (!scan.complete) {
-      return {
-        status: 'error',
-        reason: 'error',
-        exists: true,
-        retired: false,
-        key,
-        sourceGeneration: lifecycle?.state === 'active' ? lifecycle.generation : null,
-        currentHash,
-        projectionHash: null,
-        revision: lifecycle?.revision ?? 0,
-        diagnostics: [],
-        message: scan.error,
-      };
-    }
-
-    // Verify target candidate still matches settled bytes before publishing
-    const postScanCheck = checkContainedRegularFile(this.config.paths.docs, resolved.absPath);
-    if (!postScanCheck.ok) {
-      if (postScanCheck.missing) {
-        return {
-          status: 'settling',
-          reason: 'settling',
-          exists: true,
-          retired: false,
-          key,
-          sourceGeneration: lifecycle?.state === 'active' ? lifecycle.generation : null,
-          currentHash: null,
-          projectionHash: null,
-          revision: lifecycle?.revision ?? 0,
-          diagnostics: [],
-          message: 'File changed during validation. Retry in a moment.',
-        };
-      }
-    } else if (postScanCheck.signature !== settled.signature) {
-      return {
-        status: 'settling',
-        reason: 'settling',
-        exists: true,
-        retired: false,
-        key,
-        sourceGeneration: lifecycle?.state === 'active' ? lifecycle.generation : null,
-        currentHash: null,
-        projectionHash: null,
-        revision: lifecycle?.revision ?? 0,
-        diagnostics: [],
-        message: 'File changed during validation. Retry in a moment.',
-      };
-    }
-
-    // Present but invalid -> keep separate from missing/absent
-    if (scan.invalidKeys.has(key) || !scan.validByKey.has(key)) {
-      const targetDiags = scan.diagnosticsByFile.get(relFile) ?? [];
-      const fallbackDiags =
-        targetDiags.length > 0
-          ? targetDiags
-          : [
-              normalizeStructuredDiagnostic(
-                createDiagnostic({
-                  severity: 'error',
-                  code: DIAGNOSTIC_CODES.PARSE_INVALID,
-                  file: relFile,
-                  message: `Document "${relFile}" has validation errors.`,
-                }),
-                relFile,
-              ),
-            ];
-      return {
-        status: 'invalid',
-        reason: 'invalid',
-        exists: true,
-        retired: false,
-        key,
-        sourceGeneration: lifecycle?.state === 'active' ? lifecycle.generation : null,
-        currentHash,
-        projectionHash: null,
-        revision: lifecycle?.revision ?? 0,
-        diagnostics: fallbackDiags,
-        message: fallbackDiags[0].message,
-      };
-    }
-
-    const validDoc = scan.validByKey.get(key);
-    const projected = scan.projectedByKey.get(key) ?? this._projectAndCacheValidDoc(validDoc, { mirror: true });
-    const cacheRecord = projected.cacheRecord;
-
-    const hashMatches = baseHash === null || baseHash === currentHash;
-    const projMatches = !projectionHash || projectionHash === cacheRecord.projectionHash;
-    const status = hashMatches && projMatches ? 'ok' : 'conflict';
-    const reason =
-      status === 'ok'
-        ? 'unchanged'
-        : hashMatches
-          ? 'projection-changed'
-          : 'changed';
-
-    const reply = {
-      status,
-      reason,
+    const projected = this._projectDocForEdit(liveDoc);
+    const ancestors = includeAncestors ? this._collectAncestors(liveDoc) : [];
+    return {
+      status: changed ? 'conflict' : 'ok',
       exists: true,
-      retired: false,
-      key,
-      sourceGeneration: cacheRecord.sourceGeneration,
       currentHash,
-      projectionHash: cacheRecord.projectionHash,
-      revision: cacheRecord.revision,
-      diagnostics: [],
+      mediaStamp: this._computeMediaStamp(liveDoc),
+      document: projected,
+      ancestors,
     };
-    if (status === 'conflict') {
-      reply.message =
-        reason === 'projection-changed'
-          ? `Document "${key}" projection changed on disk.`
-          : `Document "${key}" changed on disk since it was loaded.`;
-    }
-
-    const wantDoc = includeDocument || (includeDocumentOnChange && status === 'conflict');
-    if (wantDoc) {
-      reply.document = projected.bootstrapPayload;
-      reply.mediaAssets = cacheRecord.mediaAssets;
-
-      if (includeAncestors && validDoc.parentKey) {
-        const ancestors = [];
-        const visited = new Set([validDoc.key]);
-        let cursorKey = validDoc.parentKey;
-        while (cursorKey && !visited.has(cursorKey)) {
-          visited.add(cursorKey);
-          const ancDoc = scan.validByKey.get(cursorKey);
-          if (!ancDoc) break;
-          const ancProj =
-            scan.projectedByKey.get(cursorKey) ?? this._projectAndCacheValidDoc(ancDoc, { mirror: true });
-          ancestors.unshift(ancProj.bootstrapPayload);
-          cursorKey = ancDoc.parentKey;
-        }
-        if (ancestors.length > 0) {
-          reply.ancestors = ancestors;
-        }
-      }
-    }
-
-    return reply;
   }
 
-  /**
-   * Reconcile a content-type folder against live disk state without restarting.
-   * Returns complete present keys (valid + invalid), retired keys, diagnostics, and
-   * parents-first snapshots ONLY for changed/new valid documents.
-   */
-  async reconcile({ type = null, folder = null, known = {}, knownGenerations = {} }) {
-    return this.enqueue(() =>
-      this._reconcileUnlocked({ type, folder, known, knownGenerations }),
-    );
-  }
+  async reconcile({ type = null, folder = null, known = {} }) {
+    const targetFolder = folder || (type ? getContentTypes(this.config).find((ct) => ct.type === type)?.folder : null);
+    const checkFolders = targetFolder ? [targetFolder] : [...this.typeByFolder.keys()];
+    let docs = this.documents;
+    let rawDiagnostics = this._lastDiagnostics;
 
-  async _reconcileUnlocked({ type = null, folder = null, known = {}, knownGenerations = {} }) {
-    const ct =
-      (folder ? this.typeByFolder.get(folder) : null) ??
-      (type ? this.typeByWpType.get(type) : null) ??
-      null;
-    if (!ct) {
-      return {
-        status: 'invalid',
-        complete: false,
-        message: `Unknown content type "${type ?? folder ?? ''}".`,
-      };
+    if (!this._folderStatsMatch(checkFolders)) {
+      const scan = this.rescan({ collectErrors: true });
+      docs = scan.documents;
+      rawDiagnostics = scan.diagnostics || [];
     }
 
-    const listing = listPresentMarkdownRelPaths(this.config.paths.docs, ct.folder);
-    if (!listing.ok || !listing.complete) {
-      return {
-        status: 'error',
-        complete: false,
-        folder: ct.folder,
-        wpType: ct.type,
-        message: listing.message || `Failed to scan "${ct.folder}/".`,
-      };
-    }
-
-    // Settle any newly changed files in this folder before running validation
-    for (const fileEntry of listing.files) {
-      const check = checkContainedRegularFile(this.config.paths.docs, fileEntry.fullPath);
-      if (!check.ok) continue;
-      const settledHint = this._settledByPath.get(fileEntry.fullPath);
-      if (settledHint && settledHint.signature === check.signature) {
-        continue;
-      }
-      const settled = await readSettledFile(this.config.paths.docs, fileEntry.fullPath, {
-        ...this.settleOptions,
-        expectPresent: false,
-        knownSettledSig: settledHint?.signature ?? null,
-        knownSettledHash: settledHint?.hash ?? null,
-      });
-      if (settled.status === 'settling') {
-        return {
-          status: 'settling',
-          complete: false,
-          folder: ct.folder,
-          wpType: ct.type,
-          message: `Files in "${ct.folder}/" are currently being updated on disk.`,
-        };
-      }
-      if (settled.status === 'ok') {
-        this._settledByPath.set(fileEntry.fullPath, {
-          signature: settled.signature,
-          hash: settled.hash,
-        });
-      }
-    }
-
-    const scan = this._scanAndValidateAll({ targetFolder: ct.folder, mirrorKeys: new Set() });
-    if (!scan.complete) {
-      return {
-        status: 'error',
-        complete: false,
-        folder: ct.folder,
-        wpType: ct.type,
-        message: scan.error,
-      };
-    }
-
-    const presentFiles = scan.presentByFolder.get(ct.folder) ?? [];
-    const presentKeySet = new Set(presentFiles.map((f) => f.key));
-    const presentKeys = [...presentKeySet].sort();
-
-    // Retire lifecycles ONLY for keys in this folder that were previously active/known,
-    // are NOT in presentKeySet, and are confirmed absent via settled check.
-    const candidateMissingKeys = new Set();
-    for (const [k, lc] of this._lifecycles.entries()) {
-      if (k.startsWith(`${ct.folder}/`) && lc.state === 'active' && !presentKeySet.has(k)) {
-        candidateMissingKeys.add(k);
-      }
-    }
-    for (const k of Object.keys(known ?? {})) {
-      if (k.startsWith(`${ct.folder}/`) && !presentKeySet.has(k)) {
-        candidateMissingKeys.add(k);
-      }
-    }
-
-    const retiredKeys = [];
-    for (const missingKey of [...candidateMissingKeys].sort()) {
-      const resolvedMissing = this.resolveKey(missingKey);
-      if (!resolvedMissing.valid) continue;
-      const missingCheck = await readSettledFile(this.config.paths.docs, resolvedMissing.absPath, {
-        ...this.settleOptions,
-        expectPresent: true,
-      });
-      if (missingCheck.status === 'missing') {
-        this._retireLifecycle(missingKey, 'deleted');
-        retiredKeys.push(missingKey);
-      } else {
-        // File reappeared during settling window -> abort this reconcile as settling so caller retries cleanly
-        return {
-          status: 'settling',
-          complete: false,
-          folder: ct.folder,
-          wpType: ct.type,
-          message: `File "${missingKey}" is changing on disk; retry shortly.`,
-        };
-      }
-    }
-
-    const folderValidDocs = scan.validDocs.filter((d) => d.folder === ct.folder);
-    const validKeys = folderValidDocs.map((d) => d.key);
-    const validKeySet = new Set(validKeys);
-    const invalidKeys = presentKeys.filter((k) => !validKeySet.has(k));
-
-    const activeGenerations = {};
-    const projectionHashes = {};
-    const revisions = {};
+    const presentKeys = [];
     const changedDocuments = [];
 
-    for (const doc of folderValidDocs) {
-      const entry = scan.projectedByKey.get(doc.key) ?? this._projectAndCacheValidDoc(doc, { mirror: false });
-      const cacheRecord = entry.cacheRecord;
-      activeGenerations[doc.key] = cacheRecord.sourceGeneration;
-      projectionHashes[doc.key] = cacheRecord.projectionHash;
-      revisions[doc.key] = cacheRecord.revision;
-
-      const knownProj = typeof known?.[doc.key] === 'string' ? known[doc.key] : null;
-      const knownGen = typeof knownGenerations?.[doc.key] === 'string' ? knownGenerations[doc.key] : null;
-      if (knownProj !== cacheRecord.projectionHash || knownGen !== cacheRecord.sourceGeneration) {
-        // Mirror media on demand ONLY for changed/new valid docs
-        const mirrored = this._projectAndCacheValidDoc(doc, { mirror: true });
-        changedDocuments.push(mirrored.bootstrapPayload);
+    for (const doc of docs) {
+      if (targetFolder && doc.folder !== targetFolder) continue;
+      presentKeys.push(doc.key);
+      if (known[doc.key] !== doc.baseHash) {
+        changedDocuments.push(this._projectDocForEdit(doc));
       }
     }
 
-    const folderPrefix = `${ct.folder}/`;
-    const folderDiagnostics = scan.diagnostics.filter((d) =>
-      String(d.relativeFile ?? '').startsWith(folderPrefix),
-    );
+    const diagnostics = rawDiagnostics.filter((d) => {
+      if (!targetFolder) return true;
+      const f = String(d.relativeFile || d.file || '').replace(/\\/g, '/');
+      return f.startsWith(`${targetFolder}/`) || f.includes(`/${targetFolder}/`);
+    });
 
     return {
       status: 'ok',
       complete: true,
-      folder: ct.folder,
-      wpType: ct.type,
       presentKeys,
-      validKeys,
-      invalidKeys,
-      retiredKeys,
-      activeGenerations,
-      projectionHashes,
-      revisions,
       changedDocuments,
-      diagnostics: folderDiagnostics,
+      diagnostics,
     };
   }
 
-  _validateProspectiveAliases(docs, targetDoc, replacedKey) {
-    const prospective = [];
-    let replaced = false;
-    for (const doc of docs) {
-      if (doc.key === replacedKey || doc.key === targetDoc.key) {
-        if (!replaced) {
-          prospective.push(targetDoc);
-          replaced = true;
+  _validateIncomingOverrides(overrides, dst) {
+    if (!isPlainObject(overrides)) return 'Overrides must be a plain object.';
+    const allowedTop = new Set();
+    const allowedSeo = new Set();
+    for (const field of DEFAULT_METADATA_REGISTRY.values()) {
+      if (field.binding?.kind !== 'override') continue;
+      if (field.path.startsWith('seo.')) allowedSeo.add(field.path.slice(4));
+      else allowedTop.add(field.path);
+    }
+    for (const [k, v] of Object.entries(overrides)) {
+      if (v === undefined) continue;
+      if (!allowedTop.has(k) && k !== 'seo') return `Unknown override field "${k}".`;
+      if (v === null) return `Override field "${k}" cannot be null.`;
+      if (k === 'seo') {
+        if (!isPlainObject(v)) return 'Override "seo" must be an object.';
+        for (const [sk, sv] of Object.entries(v)) {
+          if (sv === undefined) continue;
+          if (!allowedSeo.has(sk)) return `Unknown override field "seo.${sk}".`;
+          if (sv === null) return `Override field "seo.${sk}" cannot be null.`;
+          if (sk === 'image') {
+            if (typeof sv !== 'string' || !sv.trim()) return 'Override "seo.image" must be a non-empty local path.';
+            const imgAbs = path.resolve(path.dirname(dst.absPath), sv.trim());
+            if (checkContainedRegularFile(this.config.paths.docs, imgAbs).status !== 'ok') {
+              return `SEO image "${sv}" does not exist inside docs directory.`;
+            }
+          }
         }
-      } else {
-        prospective.push(doc);
+      }
+      if (k === 'aliases') {
+        if (!Array.isArray(v)) return 'Override "aliases" must be an array of routes.';
+        const reserved = getReservedOutputPaths(this.config);
+        const seen = new Set();
+        for (const raw of v) {
+          let norm;
+          try {
+            norm = normalizeAlias(raw);
+          } catch (err) {
+            return err?.message || `Invalid alias "${raw}".`;
+          }
+          if (norm === dst.route) return `Alias "${norm}" cannot match the document's own route.`;
+          if (seen.has(norm)) return `Duplicate alias "${norm}".`;
+          seen.add(norm);
+          const stripped = norm.replace(/^\/+|\/+$/g, '').toLowerCase();
+          const collidesReserved =
+            stripped &&
+            [...reserved].some((item) => {
+              const normReserved = String(item).replace(/^\/+|\/+$/g, '').toLowerCase();
+              return stripped === normReserved || stripped.startsWith(`${normReserved}/`);
+            });
+          if (collidesReserved) {
+            return `Alias "${norm}" collides with a reserved output path.`;
+          }
+        }
       }
     }
-    if (!replaced) {
-      prospective.push(targetDoc);
-    }
-    const reservedPaths = getReservedOutputPaths(this.config);
-    const validation = validateAliases(prospective, { config: this.config, reservedPaths });
-    return extractAliasErrors(validation);
+    return null;
   }
 
-  /**
-   * Save (create, update, sibling-rename, or within-type folder move) a document atomically
-   * after verifying baseHash and (for renames/moves) confirmed link impact snapshotDigest.
-   */
+  _buildWriteMetadataPatch({ diskDoc, incomingMetadata, hasOverrides, overrides, hasFeaturedImage, featuredImage, dst, srcDir = null }) {
+    const patch = {};
+    const authored = diskDoc?.authored ?? {};
+    const currentMeta = diskDoc?.metadata ?? {};
+
+    if (typeof incomingMetadata.title === 'string' && incomingMetadata.title !== currentMeta.title) {
+      patch.title = incomingMetadata.title;
+    }
+
+    const nextStatus = VALID_STATUSES.has(incomingMetadata.status) ? incomingMetadata.status : 'publish';
+    if (nextStatus !== (currentMeta.status ?? 'publish') || (authored.status !== undefined && nextStatus !== authored.status)) {
+      patch.status = nextStatus;
+    }
+
+    const nextOrder = Number.isInteger(incomingMetadata.order) ? incomingMetadata.order : 0;
+    if (nextOrder !== (currentMeta.order ?? 0) || (authored.order !== undefined && nextOrder !== authored.order)) {
+      patch.order = nextOrder;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(incomingMetadata, 'parent')) {
+      patch.parent = incomingMetadata.parent;
+    }
+
+    if (hasOverrides && isPlainObject(overrides)) {
+      const prevOverrides = selectOverrides(authored);
+      const mergeKeys = new Set([...Object.keys(prevOverrides), ...Object.keys(overrides)]);
+      for (const k of mergeKeys) {
+        if (k === 'seo' && (isPlainObject(overrides.seo) || isPlainObject(prevOverrides.seo))) {
+          const prevSeo = isPlainObject(prevOverrides.seo) ? prevOverrides.seo : {};
+          const nextSeo = isPlainObject(overrides.seo) ? overrides.seo : {};
+          const seoPatch = {};
+          for (const sk of new Set([...Object.keys(prevSeo), ...Object.keys(nextSeo)])) {
+            if (nextSeo[sk] !== prevSeo[sk]) seoPatch[sk] = nextSeo[sk];
+          }
+          if (Object.keys(seoPatch).length > 0) patch.seo = seoPatch;
+        } else if (JSON.stringify(overrides[k]) !== JSON.stringify(prevOverrides[k])) {
+          patch[k] = overrides[k];
+        }
+      }
+    }
+
+    // Rebase authored entry-relative metadata images (featuredImage, seo.image) when moving across folder depths
+    const dstDir = path.dirname(dst.absPath);
+    if (srcDir && srcDir !== dstDir) {
+      if (!hasFeaturedImage && typeof authored.featuredImage === 'string' && isLocalRelativeUrl(authored.featuredImage)) {
+        const rebased = rebaseRelativeAssetUrl(authored.featuredImage, { docsDir: this.config.paths.docs, srcDir, dstDir });
+        if (rebased !== authored.featuredImage) patch.featuredImage = rebased;
+      }
+      if (!(hasOverrides && isPlainObject(overrides?.seo) && Object.prototype.hasOwnProperty.call(overrides.seo, 'image')) && typeof authored.seo?.image === 'string' && isLocalRelativeUrl(authored.seo.image)) {
+        const rebased = rebaseRelativeAssetUrl(authored.seo.image, { docsDir: this.config.paths.docs, srcDir, dstDir });
+        if (rebased !== authored.seo.image) patch.seo = { ...(patch.seo || {}), image: rebased };
+      }
+    }
+
+    if (hasFeaturedImage) {
+      if (featuredImage === null) {
+        patch.featuredImage = undefined;
+      } else if (typeof featuredImage === 'string' && featuredImage.trim()) {
+        const abs = path.resolve(this.config.paths.docs, featuredImage.replace(/^\/+/, ''));
+        let rel = path.relative(dstDir, abs).split(path.sep).join('/');
+        if (!rel.startsWith('.') && !rel.startsWith('/')) rel = `./${rel}`;
+        patch.featuredImage = rel;
+      }
+    }
+    return patch;
+  }
+
   async save({
     key,
     newKey = null,
     baseHash = null,
-    sourceGeneration = null,
-    metadata,
-    postContent,
-    snapshotDigest = null,
-    keepOldUrlAsAlias = false,
+    metadata = {},
+    postContent = '',
     hasOverrides = false,
     overrides = undefined,
     hasFeaturedImage = false,
     featuredImage = undefined,
   }) {
-    if (this.readOnly) {
-      return {
-        status: 'error',
-        currentHash: null,
-        message: 'Source writes are disabled in read-only mode.',
-      };
-    }
-
-    const overridesProvided = Boolean(hasOverrides) || overrides !== undefined;
-    const featuredImageProvided = Boolean(hasFeaturedImage) || featuredImage !== undefined;
-
     return this.enqueue(async () => {
-      const src = this.resolveKey(key);
-      if (!src.valid) {
-        return { status: 'invalid', currentHash: null, message: src.reason };
+      let src;
+      try {
+        src = this.resolveKey(key);
+      } catch (err) {
+        return { status: 'invalid', currentHash: null, message: err.message };
       }
 
-      const targetKey = newKey && newKey !== key ? newKey : key;
-      const dst = targetKey === key ? src : this.resolveKey(targetKey);
-      if (!dst.valid) {
-        return { status: 'invalid', currentHash: null, message: dst.reason };
-      }
-
-      if (dst.folder !== src.folder) {
-        return {
-          status: 'invalid',
-          currentHash: null,
-          message: `Cannot rename "${key}" across different content types ("${src.folder}" -> "${dst.folder}").`,
-        };
-      }
-
-      // Validate required title
-      if (!metadata || typeof metadata.title !== 'string' || metadata.title.trim().length === 0) {
-        return {
-          status: 'invalid',
-          currentHash: null,
-          message: 'Document title must be a nonblank string.',
-        };
-      }
-
-      const srcRelPath = `${src.folder}/${src.stem}.md`;
-      const dstRelPath = `${dst.folder}/${dst.stem}.md`;
-
-      // Create path (baseHash === null)
-      if (baseHash === null) {
-        const containmentError = checkDestinationContainment(this.config.paths.docs, dst.absPath);
-        if (containmentError) {
-          return { status: 'invalid', currentHash: null, message: containmentError };
+      const isMove = Boolean(newKey && newKey !== key);
+      let dst = src;
+      if (isMove) {
+        try {
+          dst = this.resolveKey(newKey);
+        } catch (err) {
+          return { status: 'invalid', currentHash: null, message: err.message };
         }
-        if (pathExistsIncludingSymlink(dst.absPath)) {
-          const existingHash = existsSync(dst.absPath) ? sha256Hex(readFileSync(dst.absPath)) : null;
-          return {
-            status: 'conflict',
-            currentHash: existingHash,
-            message: `Destination "${dst.key}" already exists on disk.`,
-          };
+        if (src.folder !== dst.folder) {
+          return { status: 'invalid', currentHash: null, message: 'Cannot move document across content types.' };
         }
-        // Check route collision with existing docs (e.g. foo.md vs foo/index.md)
-        for (const other of this.byKey.values()) {
-          if (other.route.toLowerCase() === dst.route.toLowerCase()) {
-            return {
-              status: 'conflict',
-              currentHash: null,
-              message: `Route "${dst.route}" is already owned by "${other.key}".`,
-            };
-          }
+      }
+
+      const isCreate = baseHash === null;
+      if (isCreate) {
+        const destCheck = checkNoSymlinkPath(this.config.paths.docs, src.absPath);
+        if (!destCheck.ok) return { status: 'invalid', currentHash: null, message: destCheck.reason };
+        if (lstatSync(src.absPath, { throwIfNoEntry: false })) {
+          return { status: 'conflict', exists: true, currentHash: null, message: `File "${src.relPath}" already exists on disk.` };
+        }
+        if (hasOverrides) {
+          const ovErr = this._validateIncomingOverrides(overrides, src);
+          if (ovErr) return { status: 'invalid', currentHash: null, message: ovErr };
         }
 
-        const patchResult = this._buildWriteMetadataPatch({
-          existingParsed: null,
-          incomingMeta: metadata,
-          src,
-          dst,
-          srcRelPath,
-          dstRelPath,
-          overridesProvided,
+        const cleanContent = rewriteHtmlUrls(postContent, (url) =>
+          fromMediaEditorUrl(url, { docsDir: this.config.paths.docs, dstDir: path.dirname(src.absPath) }),
+        );
+        const title = String(metadata.title || src.slug).trim() || src.slug;
+        const seedBuf = Buffer.from(`---\ntitle: ${JSON.stringify(title)}\n---\n`, 'utf8');
+        const seedParsed = content.parseDocument(seedBuf, { path: src.absPath, ...this.parseOptions });
+        const patch = this._buildWriteMetadataPatch({
+          diskDoc: seedParsed,
+          incomingMetadata: { ...metadata, title },
+          hasOverrides,
           overrides,
-          featuredImageProvided,
+          hasFeaturedImage,
           featuredImage,
+          dst: src,
         });
-        if (!patchResult.ok) {
-          return { status: 'invalid', currentHash: null, message: patchResult.message };
-        }
-        const cleanMetadata = patchResult.patch;
-        const parentError = this._validateExplicitParent(dst, cleanMetadata);
-        if (parentError) {
-          return { status: 'invalid', currentHash: null, message: parentError };
-        }
-
-        if (cleanMetadata.aliases !== undefined) {
-          const aliasErrors = this._validateProspectiveAliases(
-            [...this.byKey.values()],
-            {
-              key: dst.key,
-              folder: dst.folder,
-              stem: dst.stem,
-              route: dst.route,
-              relPath: `${dst.folder}/${dst.stem}.md`,
-              absPath: dst.absPath,
-              metadata: cleanMetadata,
-            },
-            dst.key,
-          );
-          if (aliasErrors.length > 0) {
-            return {
-              status: 'invalid',
-              code: 'ALIAS_INVALID',
-              currentHash: null,
-              diagnostics: aliasErrors,
-              message: aliasErrors[0].message || 'Invalid aliases on new document.',
-            };
-          }
-        }
-
-        const strippedCreateContent = stripEditorMediaProjection(String(postContent ?? ''), {
-          entryRelPath: dstRelPath,
-          docsDir: this.config.paths.docs,
-          absPath: dst.absPath,
-          existingPostContent: null,
-        });
-
-        let serialized;
+        const nextBuffer = content.serializeDocument(seedParsed, { postContent: cleanContent, metadata: patch });
         try {
-          // GD-5 serializeDocument() patches a parsed document snapshot; seed a minimal valid frontmatter buffer on create.
-          const seedBuffer = Buffer.from(
-            `---\ntitle: ${JSON.stringify(cleanMetadata.title)}\n---\n`,
-            'utf8',
-          );
-          const seedDoc = this.contentAdapter.parseDocument(seedBuffer, {
-            path: dst.absPath,
-            ...this.parseOptions,
-          });
-          serialized = this.contentAdapter.serializeDocument(seedDoc, {
-            metadata: cleanMetadata,
-            postContent: strippedCreateContent,
-            ...this.parseOptions,
-          });
+          writeFileAtomic(src.absPath, nextBuffer, { exclusive: true });
         } catch (err) {
-          return { status: 'invalid', currentHash: null, message: err.message };
-        }
-
-        const buf = Buffer.isBuffer(serialized) ? serialized : Buffer.from(serialized, 'utf8');
-        let parsed;
-        let metaState;
-        try {
-          parsed = this.contentAdapter.parseDocument(buf, {
-            path: dst.absPath,
-            ...this.parseOptions,
-          });
-          metaState = resolveDocumentMetadataState(
-            this.config,
-            dst.folder,
-            dstRelPath,
-            dst.absPath,
-            parsed,
-            { allowPendingEntryDir: true, stagedMediaDir: this.stagedMediaDir },
-          );
-        } catch (err) {
-          return { status: 'invalid', currentHash: null, message: err.message };
-        }
-
-        try {
-          writeAtomicExclusiveFile(dst.absPath, buf);
-        } catch (err) {
-          if (err && err.code === 'EEXIST') {
-            const existingHash = existsSync(dst.absPath) ? sha256Hex(readFileSync(dst.absPath)) : null;
-            return {
-              status: 'conflict',
-              code: 'DESTINATION_EXISTS',
-              currentHash: existingHash,
-              message: `Destination "${dst.key}" already exists on disk.`,
-            };
+          if (err?.code === 'EEXIST') {
+            return { status: 'conflict', exists: true, currentHash: null, message: `File "${src.relPath}" was created externally on disk.` };
           }
-          throw err;
-        }
-        const newHash = sha256Hex(buf);
-        const tracked = this._updateTrackedDoc(dst, newHash, parsed, metaState);
-        const projected = this._projectAndCacheValidDoc(tracked, { mirror: true });
-        return {
-          status: 'ok',
-          key: dst.key,
-          slug: stemToSlug(dst.stem),
-          route: dst.route,
-          currentHash: newHash,
-          sourceGeneration: projected.cacheRecord.sourceGeneration,
-          projectionHash: projected.cacheRecord.projectionHash,
-          revision: projected.cacheRecord.revision,
-          written: true,
-          metadata: parsed.metadata,
-          mediaAssets: projected.cacheRecord.mediaAssets,
-          document: {
-            ...buildDocumentSnapshot(parsed, {
-              resolved: tracked.resolved,
-              snapshot: {
-                overrides: tracked.overrides,
-                inherited: tracked.inherited,
-                effective: tracked.effective,
-                provenance: tracked.provenance,
-                featuredImage: tracked.featuredImage,
-              },
-            }),
-            postContent: projected.cacheRecord.editorPostContent,
-            sourceGeneration: projected.cacheRecord.sourceGeneration,
-            projectionHash: projected.cacheRecord.projectionHash,
-            revision: projected.cacheRecord.revision,
-            featuredImageDigest: projected.cacheRecord.featuredImageDigest,
-          },
-        };
-      }
-
-      // Existing document update or rename/move: verify generation lifecycle first
-      if (sourceGeneration && this._isRetiredGeneration(sourceGeneration)) {
-        return {
-          status: 'conflict',
-          code: 'DOCUMENT_RETIRED',
-          exists: false,
-          retired: true,
-          currentHash: null,
-          sourceGeneration: null,
-          message: `Document "${src.key}" was deleted or moved on disk.`,
-        };
-      }
-      const existingLifecycle = this._lifecycles.get(src.key) ?? null;
-      if (
-        sourceGeneration &&
-        existingLifecycle &&
-        existingLifecycle.state === 'active' &&
-        existingLifecycle.generation !== sourceGeneration
-      ) {
-        return {
-          status: 'conflict',
-          code: 'DOCUMENT_RETIRED',
-          exists: false,
-          retired: true,
-          currentHash: null,
-          sourceGeneration: existingLifecycle.generation,
-          message: `Document "${src.key}" was replaced after deletion or move on disk.`,
-        };
-      }
-
-      // Re-check containment & disk bytes immediately before write
-      const srcCheck = checkContainedRegularFile(this.config.paths.docs, src.absPath);
-      if (!srcCheck.ok) {
-        if (srcCheck.missing) {
-          this._retireLifecycle(src.key, 'deleted');
-          return {
-            status: 'conflict',
-            code: 'DOCUMENT_MISSING',
-            exists: false,
-            retired: true,
-            currentHash: null,
-            sourceGeneration: null,
-            message: `Document "${src.key}" no longer exists on disk.`,
-          };
-        }
-        return {
-          status: 'invalid',
-          currentHash: null,
-          message: srcCheck.message,
-        };
-      }
-
-      const diskStat = statSync(src.absPath);
-      const diskBytes = readFileSync(src.absPath);
-      const diskHash = sha256Hex(diskBytes);
-      const activeLc = this._ensureActiveLifecycle(src.key, {
-        identity: srcCheck.identity,
-        hash: diskHash,
-      });
-
-      if (diskHash !== baseHash) {
-        return {
-          status: 'conflict',
-          code: 'BASE_HASH_CONFLICT',
-          exists: true,
-          retired: false,
-          currentHash: diskHash,
-          sourceGeneration: activeLc.generation,
-          message: `Document "${src.key}" changed on disk before save could complete.`,
-        };
-      }
-
-      let existingParsed;
-      try {
-        existingParsed = this.contentAdapter.parseDocument(diskBytes, {
-          path: src.absPath,
-          ...this.parseOptions,
-        });
-      } catch (err) {
-        return { status: 'invalid', currentHash: diskHash, message: err.message };
-      }
-      const patchResult = this._buildWriteMetadataPatch({
-        existingParsed,
-        incomingMeta: metadata,
-        src,
-        dst,
-        srcRelPath,
-        dstRelPath,
-        overridesProvided,
-        overrides,
-        featuredImageProvided,
-        featuredImage,
-      });
-      if (!patchResult.ok) {
-        return {
-          status: 'invalid',
-          ...(patchResult.code ? { code: patchResult.code } : {}),
-          currentHash: diskHash,
-          message: patchResult.message,
-        };
-      }
-      let cleanMetadata = patchResult.patch;
-      let effectivePostContent = stripEditorMediaProjection(String(postContent ?? ''), {
-        entryRelPath: srcRelPath,
-        docsDir: this.config.paths.docs,
-        absPath: src.absPath,
-        existingPostContent: existingParsed.postContent,
-      });
-
-      // Verify explicit parent exists and does not introduce a cycle
-      const effectiveParentMeta = hasOwn(cleanMetadata, 'parent')
-        ? cleanMetadata
-        : { parent: existingParsed.metadata?.parent };
-      const parentError = this._validateExplicitParent(dst, effectiveParentMeta, src.key);
-      if (parentError) {
-        return { status: 'invalid', currentHash: diskHash, message: parentError };
-      }
-
-      // Managed rename or within-type folder move path
-      if (dst.key !== src.key) {
-        const containmentError = checkDestinationContainment(this.config.paths.docs, dst.absPath);
-        if (containmentError) {
-          return { status: 'invalid', currentHash: diskHash, message: containmentError };
+          return { status: 'error', currentHash: null, message: err?.message || 'Failed to create file.' };
         }
 
-        // Rescan fresh content graph from disk inside serialized enqueue() block
-        const graph = this._buildFreshGraph();
-        const graphDocs = this._collectGraphDocuments(graph);
-        const rawReport = computeRenameImpact(graph, {
-          oldKey: src.key,
-          proposedKey: dst.key,
-          baseHash: diskHash,
-          config: this.config,
-        });
-        const extraBlockers = this._collectFilesystemMoveBlockers(src, dst, graph, null);
-        const impactReport = this._mergeReportBlockers(rawReport, extraBlockers);
-
-        // Enforce v1 hard stops cleanly
-        if (pathExistsIncludingSymlink(dst.absPath)) {
-          return {
-            status: 'conflict',
-            code: 'RENAME_BLOCKED',
-            currentHash: diskHash,
-            report: impactReport,
-            message: `Cannot rename "${src.key}" to "${dst.key}": destination already exists.`,
-          };
-        }
-        const routeOwner = graph._byRouteLower?.get(dst.route.toLowerCase());
-        if (routeOwner && routeOwner.key !== src.key) {
-          return {
-            status: 'conflict',
-            code: 'RENAME_BLOCKED',
-            currentHash: diskHash,
-            report: impactReport,
-            message: `Cannot rename "${src.key}" to "${dst.key}": route "${dst.route}" is already owned by "${routeOwner.key}".`,
-          };
-        }
-
-        const explicitChildren = this._findExplicitChildren(src.key, graph);
-        if (explicitChildren.length > 0) {
-          return {
-            status: 'conflict',
-            code: 'RENAME_BLOCKED',
-            currentHash: diskHash,
-            affectedReferences: {
-              explicitChildren,
-              linkReferences: [
-                ...new Set((impactReport.incoming ?? []).map((ref) => ref.sourceKey).filter(Boolean)),
-              ],
-            },
-            report: impactReport,
-            message: `Cannot rename "${src.key}": documents explicitly reference it as parent (${explicitChildren.join(', ')}).`,
-          };
-        }
-
-        // Require explicit confirmation against the exact fresh snapshotDigest
-        if (!snapshotDigest || snapshotDigest !== impactReport.snapshotDigest) {
-          return {
-            status: 'conflict',
-            code: 'IMPACT_STALE',
-            currentHash: diskHash,
-            report: impactReport,
-            message: 'Link impact changed or requires confirmation before moving this document.',
-          };
-        }
-
-        // Reject if any remaining graph/move blockers exist
-        if (Array.isArray(impactReport.blockers) && impactReport.blockers.length > 0) {
-          return {
-            status: 'conflict',
-            code: 'RENAME_BLOCKED',
-            currentHash: diskHash,
-            report: impactReport,
-            message: impactReport.blockers[0].message || `Move from "${src.key}" to "${dst.key}" is blocked.`,
-          };
-        }
-
-        // Handle optional keepOldUrlAsAlias (preserving existing authored aliases when overrides were omitted)
-        const existingAuthoredAliases = Array.isArray(existingParsed.authored?.aliases)
-          ? existingParsed.authored.aliases
-          : Array.isArray(existingParsed.metadata?.aliases)
-            ? existingParsed.metadata.aliases
-            : [];
-        if (keepOldUrlAsAlias) {
-          if (!impactReport.canKeepAlias) {
-            return {
-              status: 'invalid',
-              code: 'ALIAS_NOT_ALLOWED',
-              currentHash: diskHash,
-              report: impactReport,
-              message: 'Cannot keep old URL as an alias for this move.',
-            };
-          }
-          const reservedPaths = getReservedOutputPaths(this.config);
-          const normalizedOld = normalizeAliasSafe(impactReport.oldRoute, reservedPaths);
-          if (!normalizedOld.ok) {
-            return {
-              status: 'invalid',
-              code: 'ALIAS_INVALID',
-              currentHash: diskHash,
-              report: impactReport,
-              message: normalizedOld.reason,
-            };
-          }
-          const baseAliases = hasOwn(cleanMetadata, 'aliases')
-            ? (Array.isArray(cleanMetadata.aliases) ? cleanMetadata.aliases : [])
-            : existingAuthoredAliases;
-          const nextAliases = [...baseAliases];
-          const seenAliases = new Set();
-          for (const existingAlias of nextAliases) {
-            const norm = normalizeAliasSafe(existingAlias, reservedPaths);
-            if (norm.ok) {
-              seenAliases.add(norm.route.toLowerCase());
-            }
-          }
-          if (!seenAliases.has(normalizedOld.route.toLowerCase())) {
-            nextAliases.push(normalizedOld.route);
-          }
-          cleanMetadata = { ...cleanMetadata, aliases: nextAliases };
-        }
-
-        // Validate candidate aliases across prospective document set before touching disk
-        const prospectiveAliases = hasOwn(cleanMetadata, 'aliases')
-          ? cleanMetadata.aliases
-          : existingAuthoredAliases;
-        if (Array.isArray(prospectiveAliases) && prospectiveAliases.length > 0) {
-          const aliasErrors = this._validateProspectiveAliases(
-            graphDocs,
-            {
-              key: dst.key,
-              folder: dst.folder,
-              stem: dst.stem,
-              route: dst.route,
-              relPath: `${dst.folder}/${dst.stem}.md`,
-              absPath: dst.absPath,
-              metadata: {
-                ...existingParsed.metadata,
-                ...cleanMetadata,
-                aliases: prospectiveAliases,
-              },
-            },
-            src.key,
-          );
-          if (aliasErrors.length > 0) {
-            return {
-              status: 'invalid',
-              code: 'ALIAS_INVALID',
-              currentHash: diskHash,
-              report: impactReport,
-              diagnostics: aliasErrors,
-              message: aliasErrors[0].message || 'Invalid alias configuration for moved document.',
-            };
-          }
-        }
-
-        // For within-type folder moves, rebase relative local assets in the moved file's body ONLY
-        // (featuredImage and seo.image are already rebased to dstRelPath inside _buildWriteMetadataPatch).
-        let contentRebased = false;
-        if (path.posix.dirname(src.stem) !== path.posix.dirname(dst.stem)) {
-          const realDocsRoot = realpathSync(this.config.paths.docs);
-          const rebaseOpts = {
-            srcDir: path.dirname(src.absPath),
-            dstDir: path.dirname(dst.absPath),
-            docsDir: this.config.paths.docs,
-            realDocsRoot,
-          };
-          const contentRebase = rebasePostContentAssets(effectivePostContent, rebaseOpts);
-          if (contentRebase.errors.length > 0) {
-            return {
-              status: 'conflict',
-              code: 'RENAME_BLOCKED',
-              currentHash: diskHash,
-              report: this._mergeReportBlockers(impactReport, contentRebase.errors),
-              diagnostics: contentRebase.errors,
-              message: contentRebase.errors[0].message,
-            };
-          }
-          effectivePostContent = contentRebase.postContent;
-          contentRebased = Boolean(contentRebase.changed);
-        }
-
-        // Serialize and verify reparse + metadata asset resolution before writing backup, journal, or destination file
-        let serialized;
-        try {
-          serialized = this.contentAdapter.serializeDocument(existingParsed, {
-            metadata: cleanMetadata,
-            postContent: effectivePostContent,
-            ...this.parseOptions,
-          });
-        } catch (err) {
-          return { status: 'invalid', currentHash: diskHash, report: impactReport, message: err.message };
-        }
-
-        const nextBuf = Buffer.isBuffer(serialized) ? serialized : Buffer.from(serialized, 'utf8');
-        const nextHash = sha256Hex(nextBuf);
-
-        let parsedNext;
-        let nextMetaState;
-        try {
-          parsedNext = this.contentAdapter.parseDocument(nextBuf, {
-            path: dst.absPath,
-            ...this.parseOptions,
-          });
-          nextMetaState = resolveDocumentMetadataState(
-            this.config,
-            dst.folder,
-            dstRelPath,
-            dst.absPath,
-            parsedNext,
-            { allowPendingEntryDir: true, stagedMediaDir: this.stagedMediaDir },
-          );
-        } catch (err) {
-          return {
-            status: 'invalid',
-            currentHash: diskHash,
-            report: impactReport,
-            message: `Moved document failed reparse verification: ${err.message}`,
-          };
-        }
-
-        // Write recovery backup + journal before exclusive destination creation
-        mkdirSync(this.journalDir, { recursive: true });
-        mkdirSync(this.recoveryDir, { recursive: true });
-        const opId = `${Date.now()}-${randomBytes(4).toString('hex')}`;
-        const backupPath = path.join(
-          this.recoveryDir,
-          `rename-${opId}-${src.stem.replace(/\//g, '__')}.md`,
-        );
-        const journalPath = path.join(this.journalDir, `rename-${opId}.json`);
-
-        writeAtomicFile(backupPath, diskBytes, diskStat.mode & 0o777);
-        writeAtomicFile(
-          journalPath,
-          Buffer.from(
-            JSON.stringify({
-              op: 'rename',
-              oldKey: src.key,
-              newKey: dst.key,
-              oldPath: src.absPath,
-              newPath: dst.absPath,
-              oldHash: diskHash,
-              newHash: nextHash,
-              backupPath,
-              timestamp: new Date().toISOString(),
-            }),
-            'utf8',
-          ),
-        );
-
-        // Final pre-commit recheck before creating destination
-        if (typeof this._beforeCommitHook === 'function') {
-          await this._beforeCommitHook({ op: 'move', key: src.key, newKey: dst.key, absPath: src.absPath });
-        }
-        const preMoveCheck = checkContainedRegularFile(this.config.paths.docs, src.absPath);
-        if (!preMoveCheck.ok) {
-          try {
-            unlinkSync(journalPath);
-          } catch {
-            // ignore
-          }
-          if (preMoveCheck.missing) {
-            this._retireLifecycle(src.key, 'deleted');
-            return {
-              status: 'conflict',
-              code: 'DOCUMENT_MISSING',
-              exists: false,
-              retired: true,
-              currentHash: null,
-              sourceGeneration: null,
-              message: `Document "${src.key}" was deleted on disk before move could commit.`,
-            };
-          }
-          return { status: 'invalid', currentHash: diskHash, message: preMoveCheck.message };
-        }
-        const preMoveHash = sha256Hex(readFileSync(src.absPath));
-        if (preMoveHash !== diskHash) {
-          try {
-            unlinkSync(journalPath);
-          } catch {
-            // ignore
-          }
-          return {
-            status: 'conflict',
-            code: 'BASE_HASH_CONFLICT',
-            exists: true,
-            retired: false,
-            currentHash: preMoveHash,
-            sourceGeneration: activeLc.generation,
-            message: `Document "${src.key}" changed on disk before move could commit.`,
-          };
-        }
-
-        // Create destination atomically & exclusively (temp file + hard link)
-        try {
-          writeAtomicExclusiveFile(dst.absPath, nextBuf, diskStat.mode & 0o777);
-        } catch (err) {
-          try {
-            unlinkSync(journalPath);
-          } catch {
-            // ignore
-          }
-          if (err.code === 'EEXIST') {
-            return {
-              status: 'conflict',
-              code: 'RENAME_BLOCKED',
-              currentHash: diskHash,
-              report: impactReport,
-              message: `Destination "${dst.key}" was created concurrently on disk.`,
-            };
-          }
-          throw err;
-        }
-
-        // Verify old file still matches expected hash before removing it
-        let oldStillMatches = false;
-        try {
-          const verifyOldHash = sha256Hex(readFileSync(src.absPath));
-          oldStillMatches = verifyOldHash === diskHash;
-          if (oldStillMatches) {
-            unlinkSync(src.absPath);
-          }
-        } catch (err) {
-          if (err && err.code === 'ENOENT') {
-            oldStillMatches = true;
-          } else {
-            throw err;
-          }
-        }
-        try {
-          unlinkSync(journalPath);
-          if (oldStillMatches) {
-            unlinkSync(backupPath);
-          }
-        } catch {
-          // ignore cleanup failure
-        }
-
-        // Retire old key generation so stale old-key requests are rejected, and allocate new generation for destination
-        const previousGeneration = this._retireLifecycle(src.key, 'renamed');
-        const trackedDst = this._updateTrackedDoc(dst, nextHash, parsedNext, nextMetaState);
-        const projectedDst = this._projectAndCacheValidDoc(trackedDst, { mirror: true });
-
-        const incomingKeys = [
-          ...new Set((impactReport.incoming ?? []).map((ref) => ref.sourceKey).filter(Boolean)),
-        ];
-
-        const moveReply = {
-          status: 'ok',
-          key: dst.key,
-          previousKey: src.key,
-          previousGeneration,
-          sourceGeneration: projectedDst.cacheRecord.sourceGeneration,
-          projectionHash: projectedDst.cacheRecord.projectionHash,
-          revision: projectedDst.cacheRecord.revision,
-          slug: stemToSlug(dst.stem),
-          route: dst.route,
-          currentHash: nextHash,
-          written: true,
-          metadata: parsedNext.metadata,
-          mediaAssets: projectedDst.cacheRecord.mediaAssets,
-          document: {
-            ...buildDocumentSnapshot(parsedNext, nextMetaState),
-            postContent: projectedDst.cacheRecord.editorPostContent,
-            sourceGeneration: projectedDst.cacheRecord.sourceGeneration,
-            projectionHash: projectedDst.cacheRecord.projectionHash,
-            revision: projectedDst.cacheRecord.revision,
-            featuredImageDigest: projectedDst.cacheRecord.featuredImageDigest,
-          },
-          affectedReferences: {
-            explicitChildren,
-            linkReferences: incomingKeys,
-            incomingCount: (impactReport.incoming ?? []).length,
-            outgoingCount: (impactReport.outgoing ?? []).length,
-          },
-        };
-        if (contentRebased) {
-          moveReply.contentRebased = true;
-          moveReply.postContent = projectedDst.cacheRecord.editorPostContent;
-        }
-        return moveReply;
-      }
-
-      // Same-file update: validate aliases if present
-      if (cleanMetadata.aliases !== undefined) {
-        const aliasErrors = this._validateProspectiveAliases(
-          [...this.byKey.values()],
-          {
-            key: src.key,
-            folder: src.folder,
-            stem: src.stem,
-            route: src.route,
-            relPath: `${src.folder}/${src.stem}.md`,
-            absPath: src.absPath,
-            metadata: {
-              ...existingParsed.metadata,
-              ...cleanMetadata,
-            },
-          },
-          src.key,
-        );
-        if (aliasErrors.length > 0) {
-          return {
-            status: 'invalid',
-            code: 'ALIAS_INVALID',
-            currentHash: diskHash,
-            diagnostics: aliasErrors,
-            message: aliasErrors[0].message || 'Invalid aliases on document.',
-          };
-        }
-      }
-
-      let serialized;
-      try {
-        serialized = this.contentAdapter.serializeDocument(existingParsed, {
-          metadata: cleanMetadata,
-          postContent: effectivePostContent,
-          ...this.parseOptions,
-        });
-      } catch (err) {
-        return { status: 'invalid', currentHash: diskHash, message: err.message };
-      }
-
-      const nextBuf = Buffer.isBuffer(serialized) ? serialized : Buffer.from(serialized, 'utf8');
-      const nextHash = sha256Hex(nextBuf);
-
-      let parsedNext;
-      let nextMetaState;
-      try {
-        parsedNext = this.contentAdapter.parseDocument(nextBuf, {
-          path: src.absPath,
-          ...this.parseOptions,
-        });
-        nextMetaState = resolveDocumentMetadataState(
-          this.config,
-          src.folder,
-          srcRelPath,
-          src.absPath,
-          parsedNext,
-          { stagedMediaDir: this.stagedMediaDir },
-        );
-      } catch (err) {
-        return { status: 'invalid', currentHash: diskHash, message: err.message };
-      }
-
-      // Same-file update: skip disk write on byte-identical result (after final pre-ack recheck)
-      if (Buffer.compare(diskBytes, nextBuf) === 0) {
-        if (typeof this._beforeCommitHook === 'function') {
-          await this._beforeCommitHook({ op: 'noop', key: src.key, absPath: src.absPath });
-        }
-        const preAckCheck = checkContainedRegularFile(this.config.paths.docs, src.absPath);
-        if (!preAckCheck.ok) {
-          if (preAckCheck.missing) {
-            this._retireLifecycle(src.key, 'deleted');
-            return {
-              status: 'conflict',
-              code: 'DOCUMENT_MISSING',
-              exists: false,
-              retired: true,
-              currentHash: null,
-              sourceGeneration: null,
-              message: `Document "${src.key}" was deleted on disk before save acknowledged.`,
-            };
-          }
-          return { status: 'invalid', currentHash: diskHash, message: preAckCheck.message };
-        }
-        const preAckHash = sha256Hex(readFileSync(src.absPath));
-        if (preAckHash !== diskHash) {
-          return {
-            status: 'conflict',
-            code: 'BASE_HASH_CONFLICT',
-            exists: true,
-            retired: false,
-            currentHash: preAckHash,
-            sourceGeneration: activeLc.generation,
-            message: `Document "${src.key}" changed on disk before save could complete.`,
-          };
-        }
-
-        const trackedNoop = this._updateTrackedDoc(src, diskHash, parsedNext, nextMetaState);
-        const projectedNoop = this._projectAndCacheValidDoc(trackedNoop, { mirror: true });
+        this.rescan({ collectErrors: true });
+        const createdDoc = this.byKey.get(src.key);
+        const nextHash = sha256Hex(nextBuffer);
         return {
           status: 'ok',
           key: src.key,
-          slug: stemToSlug(src.stem),
+          slug: src.slug,
           route: src.route,
-          currentHash: diskHash,
-          sourceGeneration: projectedNoop.cacheRecord.sourceGeneration,
-          projectionHash: projectedNoop.cacheRecord.projectionHash,
-          revision: projectedNoop.cacheRecord.revision,
-          written: false,
-          metadata: parsedNext.metadata,
-          mediaAssets: projectedNoop.cacheRecord.mediaAssets,
-          document: {
-            ...buildDocumentSnapshot(parsedNext, nextMetaState),
-            postContent: projectedNoop.cacheRecord.editorPostContent,
-            sourceGeneration: projectedNoop.cacheRecord.sourceGeneration,
-            projectionHash: projectedNoop.cacheRecord.projectionHash,
-            revision: projectedNoop.cacheRecord.revision,
-            featuredImageDigest: projectedNoop.cacheRecord.featuredImageDigest,
-          },
+          currentHash: nextHash,
+          metadata: createdDoc?.metadata ?? metadata,
+          document: createdDoc ? this._projectDocForEdit(createdDoc) : null,
         };
       }
 
-      // Stage temp bytes, recheck source existence/hash immediately before rename, and commit atomically
-      const targetDir = path.dirname(src.absPath);
-      mkdirSync(targetDir, { recursive: true });
-      const tempPath = path.join(
-        targetDir,
-        `.gutendocs-tmp-${process.pid}-${randomBytes(6).toString('hex')}`,
-      );
-      try {
-        writeFileSync(tempPath, nextBuf);
-        chmodSync(tempPath, diskStat.mode & 0o777);
-
-        if (typeof this._beforeCommitHook === 'function') {
-          await this._beforeCommitHook({ op: 'save', key: src.key, absPath: src.absPath, tempPath });
-        }
-
-        const preRenameCheck = checkContainedRegularFile(this.config.paths.docs, src.absPath);
-        if (!preRenameCheck.ok) {
-          if (existsSync(tempPath)) unlinkSync(tempPath);
-          if (preRenameCheck.missing) {
-            this._retireLifecycle(src.key, 'deleted');
-            return {
-              status: 'conflict',
-              code: 'DOCUMENT_MISSING',
-              exists: false,
-              retired: true,
-              currentHash: null,
-              sourceGeneration: null,
-              message: `Document "${src.key}" was deleted on disk before save could commit.`,
-            };
-          }
-          return { status: 'invalid', currentHash: diskHash, message: preRenameCheck.message };
-        }
-        const preRenameHash = sha256Hex(readFileSync(src.absPath));
-        if (preRenameHash !== diskHash) {
-          if (existsSync(tempPath)) unlinkSync(tempPath);
-          return {
-            status: 'conflict',
-            code: 'BASE_HASH_CONFLICT',
-            exists: true,
-            retired: false,
-            currentHash: preRenameHash,
-            sourceGeneration: activeLc.generation,
-            message: `Document "${src.key}" changed on disk before save could commit.`,
-          };
-        }
-
-        renameSync(tempPath, src.absPath);
-      } catch (err) {
-        try {
-          if (existsSync(tempPath)) unlinkSync(tempPath);
-        } catch {
-          // ignore cleanup failure
-        }
-        throw err;
+      // Existing file update or move
+      const srcCheck = checkContainedRegularFile(this.config.paths.docs, src.absPath);
+      if (srcCheck.status === 'missing') {
+        return { status: 'conflict', code: 'DOCUMENT_MISSING', retired: true, exists: false, currentHash: null, message: 'File was deleted or moved on disk.' };
+      }
+      if (srcCheck.status !== 'ok') {
+        return { status: 'invalid', currentHash: null, message: srcCheck.message };
       }
 
-      const trackedSaved = this._updateTrackedDoc(src, nextHash, parsedNext, nextMetaState);
-      const projectedSaved = this._projectAndCacheValidDoc(trackedSaved, { mirror: true });
-
-      return {
-        status: 'ok',
-        key: src.key,
-        slug: stemToSlug(src.stem),
-        route: src.route,
-        currentHash: nextHash,
-        sourceGeneration: projectedSaved.cacheRecord.sourceGeneration,
-        projectionHash: projectedSaved.cacheRecord.projectionHash,
-        revision: projectedSaved.cacheRecord.revision,
-        written: true,
-        metadata: parsedNext.metadata,
-        mediaAssets: projectedSaved.cacheRecord.mediaAssets,
-        document: {
-          ...buildDocumentSnapshot(parsedNext, nextMetaState),
-          postContent: projectedSaved.cacheRecord.editorPostContent,
-          sourceGeneration: projectedSaved.cacheRecord.sourceGeneration,
-          projectionHash: projectedSaved.cacheRecord.projectionHash,
-          revision: projectedSaved.cacheRecord.revision,
-          featuredImageDigest: projectedSaved.cacheRecord.featuredImageDigest,
-        },
-      };
-    });
-  }
-
-  /**
-   * Delete a document after verifying generation & baseHash and saving a recoverable copy under `.gutendocs/recovery/`.
-   */
-  async delete({ key, baseHash, sourceGeneration = null }) {
-    if (this.readOnly) {
-      return {
-        status: 'error',
-        currentHash: null,
-        message: 'Source writes are disabled in read-only mode.',
-      };
-    }
-
-    return this.enqueue(async () => {
-      const target = this.resolveKey(key);
-      if (!target.valid) {
-        return { status: 'invalid', currentHash: null, message: target.reason };
-      }
-
-      if (sourceGeneration && this._isRetiredGeneration(sourceGeneration)) {
-        return {
-          status: 'conflict',
-          code: 'DOCUMENT_RETIRED',
-          exists: false,
-          retired: true,
-          currentHash: null,
-          sourceGeneration: null,
-          message: `Document "${key}" was already removed or moved on disk.`,
-        };
-      }
-      const existingLc = this._lifecycles.get(key) ?? null;
-      if (
-        sourceGeneration &&
-        existingLc &&
-        existingLc.state === 'active' &&
-        existingLc.generation !== sourceGeneration
-      ) {
-        return {
-          status: 'conflict',
-          code: 'DOCUMENT_RETIRED',
-          exists: false,
-          retired: true,
-          currentHash: null,
-          sourceGeneration: existingLc.generation,
-          message: `Document "${key}" was replaced on disk after deletion.`,
-        };
-      }
-
-      const fileCheck = checkContainedRegularFile(this.config.paths.docs, target.absPath);
-      if (!fileCheck.ok) {
-        if (fileCheck.missing) {
-          this._retireLifecycle(target.key, 'deleted');
-          return {
-            status: 'conflict',
-            code: 'DOCUMENT_MISSING',
-            exists: false,
-            retired: true,
-            currentHash: null,
-            message: `Document "${key}" was already removed from disk.`,
-          };
-        }
-        return { status: 'invalid', currentHash: null, message: fileCheck.message };
-      }
-
-      const diskBytes = readFileSync(target.absPath);
+      const diskBytes = readFileSync(srcCheck.realPath);
       const diskHash = sha256Hex(diskBytes);
-      if (baseHash !== null && baseHash !== undefined && diskHash !== baseHash) {
-        return {
-          status: 'conflict',
-          code: 'BASE_HASH_CONFLICT',
-          exists: true,
-          retired: false,
-          currentHash: diskHash,
-          sourceGeneration: existingLc?.generation ?? null,
-          message: `Document "${key}" changed on disk; reload before deleting.`,
-        };
+      if (diskHash !== baseHash) {
+        return { status: 'conflict', exists: true, currentHash: diskHash, message: 'This document changed on disk since you opened it.' };
       }
 
-      const affected = this.findAffectedReferences(key);
-      if (affected.explicitChildren.length > 0) {
-        return {
-          status: 'conflict',
-          currentHash: diskHash,
-          affectedReferences: affected,
-          message: `Cannot delete "${key}": documents explicitly list it as parent (${affected.explicitChildren.join(', ')}).`,
-        };
+      let diskParsed;
+      try {
+        diskParsed = content.parseDocument(diskBytes, { path: src.absPath, ...this.parseOptions });
+      } catch (err) {
+        return { status: 'invalid', currentHash: diskHash, message: err?.message || 'Markdown file on disk has syntax errors.' };
       }
 
-      // Write recoverable copy BEFORE removing source
-      mkdirSync(this.recoveryDir, { recursive: true });
-      const opId = `${Date.now()}-${randomBytes(4).toString('hex')}`;
-      const safeStem = target.stem.replace(/\//g, '__');
-      const recoveryPath = path.join(this.recoveryDir, `deleted-${opId}-${target.folder}-${safeStem}.md`);
-      const recoveryMetaPath = `${recoveryPath}.json`;
+      const srcDir = path.dirname(src.absPath);
+      const dstDir = path.dirname(dst.absPath);
+      const originalSpellings = collectOriginalAssetSpellings(diskParsed.postContent, { docsDir: this.config.paths.docs, srcDir });
 
-      writeAtomicFile(recoveryPath, diskBytes);
-      writeAtomicFile(
-        recoveryMetaPath,
-        Buffer.from(
-          JSON.stringify(
-            {
-              key: target.key,
-              originalPath: target.absPath,
-              sha256: diskHash,
-              deletedAt: new Date().toISOString(),
-            },
-            null,
-            2,
-          ),
-          'utf8',
-        ),
+      let cleanContent = rewriteHtmlUrls(postContent, (url) =>
+        fromMediaEditorUrl(url, {
+          docsDir: this.config.paths.docs,
+          dstDir: isMove ? srcDir : dstDir,
+          existingSpellings: originalSpellings,
+        }),
       );
 
-      if (typeof this._beforeCommitHook === 'function') {
-        await this._beforeCommitHook({ op: 'delete', key: target.key, absPath: target.absPath });
-      }
-      // Final pre-unlink check
-      const preUnlinkCheck = checkContainedRegularFile(this.config.paths.docs, target.absPath);
-      if (!preUnlinkCheck.ok) {
-        if (preUnlinkCheck.missing) {
-          this._retireLifecycle(target.key, 'deleted');
+      if (isMove) {
+        const destCheck = checkNoSymlinkPath(this.config.paths.docs, dst.absPath);
+        if (!destCheck.ok) {
+          return { status: 'invalid', currentHash: diskHash, message: destCheck.reason };
+        }
+        if (lstatSync(dst.absPath, { throwIfNoEntry: false })) {
           return {
             status: 'conflict',
-            code: 'DOCUMENT_MISSING',
-            exists: false,
-            retired: true,
-            currentHash: null,
-            message: `Document "${key}" was already removed from disk.`,
+            exists: true,
+            currentHash: diskHash,
+            message: `Destination "${dst.relPath}" already exists on disk.`,
           };
         }
-        return { status: 'invalid', currentHash: diskHash, message: preUnlinkCheck.message };
-      }
-      const preUnlinkHash = sha256Hex(readFileSync(target.absPath));
-      if (preUnlinkHash !== diskHash) {
-        return {
-          status: 'conflict',
-          code: 'BASE_HASH_CONFLICT',
-          exists: true,
-          retired: false,
-          currentHash: preUnlinkHash,
-          sourceGeneration: existingLc?.generation ?? null,
-          message: `Document "${key}" changed on disk before delete could complete.`,
-        };
+        if (srcDir !== dstDir) {
+          cleanContent = rewriteHtmlUrls(cleanContent, (url) =>
+            rebaseRelativeAssetUrl(url, { docsDir: this.config.paths.docs, srcDir, dstDir }),
+          );
+        }
       }
 
-      unlinkSync(target.absPath);
-      const retiredGeneration = this._retireLifecycle(target.key, 'deleted');
+      if (hasOverrides) {
+        const ovErr = this._validateIncomingOverrides(overrides, dst);
+        if (ovErr) return { status: 'invalid', currentHash: diskHash, message: ovErr };
+      }
 
+      const patch = this._buildWriteMetadataPatch({
+        diskDoc: diskParsed,
+        incomingMetadata: metadata,
+        hasOverrides,
+        overrides,
+        hasFeaturedImage,
+        featuredImage,
+        dst,
+        srcDir,
+      });
+
+      let nextBuffer;
+      try {
+        nextBuffer = content.serializeDocument(diskParsed, { postContent: cleanContent, metadata: patch });
+      } catch (err) {
+        return { status: 'invalid', currentHash: diskHash, message: err?.message || 'Failed to serialize Markdown.' };
+      }
+      const nextHash = sha256Hex(nextBuffer);
+
+      // Final commit-boundary race check immediately before writing
+      const finalCheck = checkContainedRegularFile(this.config.paths.docs, src.absPath);
+      const finalHash = finalCheck.status === 'ok' ? sha256Hex(readFileSync(finalCheck.realPath)) : null;
+      if (finalHash !== baseHash) {
+        return { status: 'conflict', exists: finalCheck.status === 'ok', currentHash: finalHash, message: 'File changed on disk right before commit.' };
+      }
+
+      try {
+        if (!isMove) {
+          writeFileAtomic(src.absPath, nextBuffer, { exclusive: false });
+        } else {
+          const jp = this._moveJournalPath();
+          writeFileAtomic(jp, JSON.stringify({ srcAbs: src.absPath, dstAbs: dst.absPath, srcHash: baseHash, dstHash: nextHash }), { mode: 0o600, exclusive: false, checkDisk: false });
+          try {
+            writeFileAtomic(dst.absPath, nextBuffer, { exclusive: true });
+          } catch (err) {
+            rmSync(jp, { force: true });
+            if (err?.code === 'EEXIST') {
+              return { status: 'conflict', exists: true, currentHash: diskHash, message: `Destination "${dst.relPath}" already exists on disk.` };
+            }
+            throw err;
+          }
+          // Recheck old file bytes BEFORE unlinking so a concurrent external edit is never lost!
+          const srcAfterMoveHash = sha256Hex(readFileSync(src.absPath));
+          if (srcAfterMoveHash !== baseHash) {
+            rmSync(jp, { force: true });
+            return { status: 'conflict', exists: true, currentHash: srcAfterMoveHash, message: 'Source file changed during move; both files were preserved.' };
+          }
+          unlinkSync(src.absPath);
+          rmSync(jp, { force: true });
+        }
+      } catch (err) {
+        return { status: 'error', currentHash: diskHash, message: err?.message || 'Failed to commit file to disk.' };
+      }
+
+      this.rescan({ collectErrors: true });
+      const updatedDoc = this.byKey.get(dst.key);
+      const projected = updatedDoc ? this._projectDocForEdit(updatedDoc) : null;
       return {
         status: 'ok',
-        key: target.key,
-        retiredGeneration,
-        currentHash: null,
-        recoveryPath,
-        affectedReferences: affected,
+        key: dst.key,
+        slug: dst.slug,
+        route: dst.route,
+        currentHash: nextHash,
+        postContent: projected?.postContent ?? postContent,
+        metadata: updatedDoc?.metadata ?? metadata,
+        document: projected,
+      };
+    });
+  }
+
+  async delete({ key, baseHash = null }) {
+    return this.enqueue(async () => {
+      let src;
+      try {
+        src = this.resolveKey(key);
+      } catch (err) {
+        return { status: 'invalid', currentHash: null, message: err.message };
+      }
+      const check = checkContainedRegularFile(this.config.paths.docs, src.absPath);
+      if (check.status === 'missing') {
+        this.byKey.delete(key);
+        return { status: 'conflict', retired: true, exists: false, currentHash: null, message: 'File was already deleted on disk.' };
+      }
+      const diskHash = sha256Hex(readFileSync(check.realPath));
+      if (baseHash && diskHash !== baseHash) {
+        return { status: 'conflict', exists: true, currentHash: diskHash, message: 'File changed on disk since you opened it.' };
+      }
+      unlinkSync(check.realPath);
+      this.byKey.delete(key);
+      this.documents = this.documents.filter((d) => d.key !== key);
+      this._folderStats.delete(src.folder);
+      return { status: 'ok', currentHash: null };
+    });
+  }
+
+  /**
+   * Architecture 6: Direct single-copy project upload into owning document's adjacent `assets/` directory.
+   */
+  async stageMedia({ ownerKey = null, filename = '', base64Data = '' }) {
+    return this.enqueue(async () => {
+      const cleanName = path.basename(String(filename || '')).replace(/[^a-zA-Z0-9._-]/g, '-');
+      const ext = path.extname(cleanName).toLowerCase();
+      if (!cleanName || cleanName.startsWith('.') || !ext || FORBIDDEN_MEDIA_EXTS.has(ext)) {
+        return { status: 'invalid', message: `Unsupported or unsafe media filename "${filename}".` };
+      }
+      const buf = Buffer.from(String(base64Data || ''), 'base64');
+      if (buf.length === 0 || buf.length > MAX_UPLOAD_BYTES) {
+        return { status: 'invalid', message: 'Uploaded media file is empty or exceeds size limit.' };
+      }
+
+      let baseDir = path.join(this.config.paths.docs, 'pages', 'assets');
+      if (ownerKey) {
+        try {
+          const owner = this.resolveKey(ownerKey);
+          baseDir = path.join(path.dirname(owner.absPath), 'assets');
+        } catch {
+          // Fall back to pages/assets
+        }
+      }
+      const dirCheck = checkNoSymlinkPath(this.config.paths.docs, baseDir);
+      if (!dirCheck.ok) return { status: 'invalid', message: dirCheck.reason };
+      mkdirSync(baseDir, { recursive: true });
+
+      const stem = cleanName.slice(0, -ext.length) || 'upload';
+      let targetPath = null;
+      for (let i = 0; i < 1000; i += 1) {
+        const candidateName = i === 0 ? `${stem}${ext}` : `${stem}-${i + 1}${ext}`;
+        const candidate = path.join(baseDir, candidateName);
+        try {
+          writeFileAtomic(candidate, buf, { exclusive: true });
+          targetPath = candidate;
+          break;
+        } catch (err) {
+          if (err?.code === 'EEXIST') continue;
+          return { status: 'error', message: err?.message || 'Failed to write media file.' };
+        }
+      }
+      if (!targetPath) return { status: 'error', message: 'Could not allocate unique media filename.' };
+
+      const docsRelativePath = path.relative(this.config.paths.docs, targetPath).split(path.sep).join('/');
+      return { status: 'ok', docsRelativePath };
+    });
+  }
+
+  /**
+   * Workflow 6: Save user's unsaved dirty buffer into an exclusive private draft under `.gutendocs/recovery/`.
+   * Serializes from reviewed base + dirty buffer (NEVER reads agent's newly modified disk body).
+   */
+  async saveRecoveryCopy({ key = null, baseHash = null, metadata = {}, postContent = '' }) {
+    return this.enqueue(async () => {
+      const rootCheck = checkNoSymlinkPath(this.config.projectRoot, path.join(this.config.projectRoot, '.gutendocs', 'recovery'));
+      if (!rootCheck.ok) {
+        return { status: 'error', message: `Unsafe recovery directory: ${rootCheck.reason}` };
+      }
+      const recoveryDir = rootCheck.realPath;
+      if (isStrictlyInside(this.config.paths.docs, recoveryDir) || isStrictlyInside(this.config.paths.output, recoveryDir)) {
+        return { status: 'error', message: 'Recovery directory must stay outside docs and output paths.' };
+      }
+      mkdirSync(recoveryDir, { recursive: true, mode: 0o700 });
+
+      const cached = key ? this.byKey.get(key) : null;
+      const baseDoc = cached && (!baseHash || cached.baseHash === baseHash) ? cached : null;
+      const srcDir = baseDoc ? path.dirname(baseDoc.absPath) : path.join(this.config.paths.docs, 'pages');
+      const cleanContent = rewriteHtmlUrls(postContent, (url) =>
+        fromMediaEditorUrl(url, { docsDir: this.config.paths.docs, dstDir: srcDir }),
+      );
+
+      let outBuf = null;
+      const title = String(metadata.title || baseDoc?.metadata?.title || 'Recovered draft').trim();
+      const recoveryMeta = { ...metadata, title, status: 'draft' };
+      const minimalMeta = { title, status: 'draft' };
+      if (baseDoc?.parsedDocument) {
+        for (const metaPatch of [recoveryMeta, minimalMeta]) {
+          try {
+            outBuf = content.serializeDocument(baseDoc.parsedDocument, {
+              postContent: cleanContent,
+              metadata: metaPatch,
+            });
+            break;
+          } catch {
+            outBuf = null;
+          }
+        }
+      }
+      if (!outBuf) {
+        const seed = content.parseDocument(Buffer.from(`---\ntitle: ${JSON.stringify(title)}\nstatus: draft\n---\n`, 'utf8'), {
+          path: path.join(recoveryDir, 'recovery.md'),
+          ...this.parseOptions,
+        });
+        for (const metaPatch of [recoveryMeta, minimalMeta]) {
+          try {
+            outBuf = content.serializeDocument(seed, { postContent: cleanContent, metadata: metaPatch });
+            break;
+          } catch {
+            outBuf = null;
+          }
+        }
+        if (!outBuf) {
+          outBuf = Buffer.from(`---\ntitle: ${JSON.stringify(title)}\nstatus: draft\n---\n\n${cleanContent}\n`, 'utf8');
+        }
+      }
+
+      const safeSlug = String(key || title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'draft';
+      const fileName = `${safeSlug}-${formatIsoStamp()}-${randomBytes(4).toString('hex')}.md`;
+      const targetPath = path.join(recoveryDir, fileName);
+      try {
+        writeFileAtomic(targetPath, outBuf, { mode: 0o600, exclusive: true });
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Failed to write recovery file.' };
+      }
+      return {
+        status: 'ok',
+        recoveryPath: targetPath,
+        relativePath: path.relative(this.config.projectRoot, targetPath).split(path.sep).join('/'),
       };
     });
   }
 
   /**
-   * Stage an uploaded media file into the owning document's adjacent `assets/` directory
-   * (and mirror it into the active Playground media mount if running).
+   * Architecture 10: Persist Site Editor template/part/theme.json customizations into project-owned theme files.
+   * Copies bundled `gutendocs` theme into `config.paths.themes/gutendocs/` on first customization without
+   * mutating installed package files or clobbering an existing project theme.
    */
-  async stageMedia({ ownerKey, filename, base64Data }) {
-    if (this.readOnly) {
-      return { status: 'error', currentHash: null, message: 'Media staging is disabled in read-only mode.' };
-    }
-
+  async saveThemeFiles({ files = [], themeSlug = null }) {
     return this.enqueue(async () => {
-      if (typeof filename !== 'string' || filename.trim().length === 0) {
-        return { status: 'invalid', message: 'Media filename is required.' };
+      const slug = String(themeSlug || this.config.theme || 'gutendocs').trim();
+      if (!/^[a-z0-9][a-z0-9_-]*$/i.test(slug)) {
+        return { status: 'invalid', message: `Invalid theme slug "${slug}".` };
       }
-      if (typeof base64Data !== 'string' || base64Data.length === 0) {
-        return { status: 'invalid', message: 'Media content is empty.' };
-      }
-
-      // Determine adjacent assets directory next to owning doc (or docs/pages/assets as fallback)
-      let ownerDir = path.join(this.config.paths.docs, 'pages');
-      if (ownerKey) {
-        const resolved = this.resolveKey(ownerKey);
-        if (!resolved.valid) {
-          return { status: 'invalid', message: resolved.reason };
-        }
-        ownerDir = path.dirname(resolved.absPath);
+      if (!Array.isArray(files) || files.length === 0) {
+        return { status: 'ok', written: [] };
       }
 
-      // Sanitize filename: basename only, safe characters
-      const rawBase = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '-').replace(/^-+/, '');
-      if (!rawBase || rawBase === '.' || rawBase === '..' || rawBase.toLowerCase().endsWith('.php')) {
-        return { status: 'invalid', message: `Unsafe media filename "${filename}".` };
-      }
+      const projectThemesDir = this.config.paths.themes;
+      mkdirSync(projectThemesDir, { recursive: true });
+      const themeDir = path.join(projectThemesDir, slug);
+      const dirCheck = checkNoSymlinkPath(this.config.projectRoot, themeDir);
+      if (!dirCheck.ok) return { status: 'invalid', message: dirCheck.reason };
 
-      const bytes = Buffer.from(base64Data, 'base64');
-      const digest = sha256Hex(bytes);
-      const assetsDir = path.join(ownerDir, 'assets');
-      mkdirSync(assetsDir, { recursive: true });
-
-      const ext = path.extname(rawBase);
-      const nameNoExt = ext ? rawBase.slice(0, -ext.length) : rawBase;
-      let finalName = rawBase;
-      let targetPath = path.join(assetsDir, finalName);
-
-      // Avoid overwriting a different file at the same name
-      if (existsSync(targetPath)) {
-        const existingDigest = sha256Hex(readFileSync(targetPath));
-        if (existingDigest !== digest) {
-          let counter = 2;
-          while (existsSync(targetPath)) {
-            finalName = `${nameNoExt}-${counter}${ext}`;
-            targetPath = path.join(assetsDir, finalName);
-            counter += 1;
-          }
-        }
-      }
-
-      if (!existsSync(targetPath)) {
-        writeAtomicFile(targetPath, bytes);
-      }
-
-      const relFromDocs = path.relative(this.config.paths.docs, targetPath).split(path.sep).join('/');
-      const relFromOwner = `./assets/${finalName}`;
-
-      if (this.stagedMediaDir) {
-        const stagedPath = path.join(this.stagedMediaDir, ...relFromDocs.split('/'));
-        writeAtomicFile(stagedPath, bytes);
-      }
-
-      return {
-        status: 'ok',
-        filename: finalName,
-        relativePath: relFromOwner,
-        docsRelativePath: relFromDocs,
-        sha256: digest,
-      };
-    });
-  }
-
-  _validateExplicitParent(dst, metadata, previousKey = null) {
-    if (typeof metadata.parent !== 'string') {
-      return null;
-    }
-    const parentStem = metadata.parent.replace(/\.md$/, '').replace(/^\/+|\/+$/g, '');
-    const parentKey = `${dst.folder}/${parentStem}`;
-    const resolvedParent = this.resolveKey(parentKey);
-    if (!resolvedParent.valid) {
-      return `Invalid explicit parent "${metadata.parent}": ${resolvedParent.reason}`;
-    }
-    if (parentKey === dst.key || (previousKey && parentKey === previousKey)) {
-      return `Document "${dst.key}" cannot set itself as its own parent.`;
-    }
-    if (!this.byKey.has(parentKey) && !existsSync(resolvedParent.absPath)) {
-      return `Explicit parent "${parentStem}" does not exist in "${dst.folder}/".`;
-    }
-
-    // Detect parent cycles by walking ancestor chain
-    const visited = new Set([dst.key]);
-    if (previousKey) visited.add(previousKey);
-    let cursor = parentKey;
-    while (cursor) {
-      if (visited.has(cursor)) {
-        return `Setting parent "${parentStem}" on "${dst.key}" creates a parent cycle.`;
-      }
-      visited.add(cursor);
-      const ancestor = this.byKey.get(cursor);
-      if (!ancestor) break;
-      cursor =
-        typeof ancestor.metadata?.parent === 'string'
-          ? `${ancestor.folder}/${ancestor.metadata.parent}`
-          : ancestor.parentKey ?? null;
-    }
-    return null;
-  }
-
-  _buildWriteMetadataPatch({
-    existingParsed,
-    incomingMeta,
-    src,
-    dst,
-    srcRelPath,
-    dstRelPath,
-    overridesProvided,
-    overrides,
-    featuredImageProvided,
-    featuredImage,
-  }) {
-    const patch = {
-      title: incomingMeta.title.trim(),
-    };
-
-    if (incomingMeta.status === 'draft' || incomingMeta.status === 'publish') {
-      patch.status = incomingMeta.status;
-    }
-    if (Number.isInteger(incomingMeta.order)) {
-      patch.order = incomingMeta.order;
-    }
-
-    if (hasOwn(incomingMeta, 'parent')) {
-      if (incomingMeta.parent === null) {
-        patch.parent = null;
-      } else if (typeof incomingMeta.parent === 'string' && incomingMeta.parent.trim() !== '') {
-        patch.parent = incomingMeta.parent.trim();
-      } else {
-        patch.parent = undefined;
-      }
-    }
-
-    const existingAuthored = existingParsed
-      ? (existingParsed.authored ?? existingParsed.metadata ?? {})
-      : {};
-    const isDirectoryMove =
-      Boolean(existingParsed) &&
-      dst.key !== src.key &&
-      path.posix.dirname(srcRelPath) !== path.posix.dirname(dstRelPath);
-
-    if (overridesProvided) {
-      const validation = validateAndNormalizeIncomingOverrides(overrides, {
-        config: this.config,
-        dstRelPath,
-        dstRoute: dst.route,
-        srcRelPath: existingParsed ? srcRelPath : null,
-        existingAuthored,
-      });
-      if (!validation.ok) {
-        return validation;
-      }
-      const prevOverrides = selectOverrides(existingAuthored, DEFAULT_METADATA_REGISTRY);
-      for (const desc of CACHED_OVERRIDE_DESCRIPTORS) {
-        const nextLeaf = getNestedLeaf(validation.normalized, desc.path);
-        const prevLeaf = getNestedLeaf(prevOverrides, desc.path);
-        if (nextLeaf.found) {
-          setNestedLeaf(patch, desc.path, nextLeaf.value);
-        } else if (prevLeaf.found) {
-          setNestedLeaf(patch, desc.path, undefined);
-        }
-      }
-    } else {
-      // Support direct metadata.aliases writes for callers that do not pass overrides
-      if (hasOwn(incomingMeta, 'aliases')) {
-        if (
-          incomingMeta.aliases === null ||
-          (Array.isArray(incomingMeta.aliases) && incomingMeta.aliases.length === 0)
-        ) {
-          if (hasOwn(existingAuthored, 'aliases')) {
-            patch.aliases = undefined;
-          }
-        } else if (Array.isArray(incomingMeta.aliases)) {
-          patch.aliases = incomingMeta.aliases.map((item) =>
-            typeof item === 'string' ? item.trim() : item,
-          );
-        } else if (incomingMeta.aliases !== undefined) {
-          return {
-            ok: false,
-            code: 'ALIAS_INVALID',
-            message: 'Document "aliases" metadata must be an array of site-root-relative routes.',
-          };
-        }
-      }
-
-      if (isDirectoryMove) {
-        const prevSeoImg = getNestedLeaf(existingAuthored, 'seo.image');
-        if (prevSeoImg.found && typeof prevSeoImg.value === 'string' && prevSeoImg.value.trim().length > 0) {
+      // Copy bundled theme into project themes dir on first customization (never overwrite existing project theme)
+      if (!existsSync(themeDir)) {
+        if (slug === 'gutendocs' && this.bundledThemeDir && existsSync(this.bundledThemeDir)) {
+          const tmpCopy = path.join(projectThemesDir, `.gutendocs-theme-${randomBytes(4).toString('hex')}`);
           try {
-            const docsRel = resolveMetadataAsset(this.config, prevSeoImg.value, {
-              entryPath: srcRelPath,
-              field: 'seo.image',
-            });
-            resolveMetadataAsset(this.config, docsRel, {
-              entryPath: null,
-              field: 'seo.image',
-            });
-            const rebased = computePortableRelativeAssetPath(dstRelPath, docsRel, 'seo.image', prevSeoImg.value);
-            if (rebased !== prevSeoImg.value) {
-              setNestedLeaf(patch, 'seo.image', rebased);
-            }
+            cpSync(this.bundledThemeDir, tmpCopy, { recursive: true });
+            renameSync(tmpCopy, themeDir);
           } catch (err) {
-            return {
-              ok: false,
-              message: `Cannot move "${src.key}" to "${dst.key}": unable to rebase seo.image ("${prevSeoImg.value}"): ${err.message}`,
-            };
+            rmSync(tmpCopy, { recursive: true, force: true });
+            return { status: 'error', message: err?.message || 'Failed to copy bundled theme into project.' };
           }
+        } else {
+          return { status: 'invalid', message: `Theme "${slug}" is not a project-owned theme directory.` };
         }
       }
-    }
 
-    if (featuredImageProvided) {
-      if (featuredImage === null) {
-        if (hasOwn(existingAuthored, 'featuredImage')) {
-          patch.featuredImage = undefined;
+      const written = [];
+      for (const file of files) {
+        const rel = String(file?.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const allowed =
+          rel === 'theme.json' ||
+          /^(?:templates|parts)\/[a-z0-9][a-z0-9_-]*\.html$/.test(rel);
+        if (!allowed) {
+          return { status: 'invalid', message: `Disallowed theme file path "${rel}".` };
         }
-      } else if (typeof featuredImage === 'string' && featuredImage.trim().length > 0) {
-        let docsRelPath;
-        try {
-          docsRelPath = resolveMetadataAsset(this.config, featuredImage.trim(), {
-            entryPath: null,
-            field: 'featuredImage',
-          });
-        } catch (err) {
-          return {
-            ok: false,
-            message: `Invalid featuredImage "${featuredImage}": ${err.message}`,
-          };
-        }
-        const existingRaw =
-          typeof existingAuthored.featuredImage === 'string' ? existingAuthored.featuredImage : null;
-        let portablePath;
-        try {
-          portablePath = computePortableRelativeAssetPath(
-            dstRelPath,
-            docsRelPath,
-            'featuredImage',
-            existingRaw,
-          );
-        } catch (err) {
-          return {
-            ok: false,
-            message: `Invalid featuredImage "${featuredImage}": ${err.message}`,
-          };
-        }
-        patch.featuredImage = portablePath;
-      } else {
-        return {
-          ok: false,
-          message: 'Invalid featuredImage: expected a docs-relative image path or null.',
-        };
+        const targetAbs = path.join(themeDir, ...rel.split('/'));
+        const fCheck = checkNoSymlinkPath(themeDir, targetAbs);
+        if (!fCheck.ok) return { status: 'invalid', message: fCheck.reason };
+        writeFileAtomic(targetAbs, Buffer.from(String(file?.content ?? ''), 'utf8'), { exclusive: false });
+        written.push(rel);
       }
-    } else if (isDirectoryMove) {
-      if (
-        typeof existingAuthored.featuredImage === 'string' &&
-        existingAuthored.featuredImage.trim().length > 0
-      ) {
-        try {
-          const docsRel = resolveMetadataAsset(this.config, existingAuthored.featuredImage, {
-            entryPath: srcRelPath,
-            field: 'featuredImage',
-          });
-          resolveMetadataAsset(this.config, docsRel, {
-            entryPath: null,
-            field: 'featuredImage',
-          });
-          const rebased = computePortableRelativeAssetPath(
-            dstRelPath,
-            docsRel,
-            'featuredImage',
-            existingAuthored.featuredImage,
-          );
-          if (rebased !== existingAuthored.featuredImage) {
-            patch.featuredImage = rebased;
-          }
-        } catch (err) {
-          return {
-            ok: false,
-            message: `Cannot move "${src.key}" to "${dst.key}": unable to rebase featuredImage ("${existingAuthored.featuredImage}"): ${err.message}`,
-          };
-        }
-      }
-    }
 
-    return { ok: true, patch };
-  }
-
-  _updateTrackedDoc(resolved, hash, parsed, metaState = null) {
-    const prev = this.byKey.get(resolved.key);
-    const relPath = `${resolved.folder}/${resolved.stem}.md`;
-    const state =
-      metaState ??
-      resolveDocumentMetadataState(this.config, resolved.folder, relPath, resolved.absPath, parsed, {
-        stagedMediaDir: this.stagedMediaDir,
-      });
-    let parentStem = null;
-    let parentKey = null;
-    if (hasOwn(parsed.metadata, 'parent')) {
-      if (typeof parsed.metadata.parent === 'string' && parsed.metadata.parent.trim() !== '') {
-        parentStem = parsed.metadata.parent.replace(/\.md$/, '').replace(/^\/+|\/+$/g, '');
-        parentKey = `${resolved.folder}/${parentStem}`;
-      }
-    } else {
-      // Infer nearest enclosing index excluding self
-      const segments = resolved.stem.split('/');
-      let searchDir = segments.slice(0, -1);
-      if (segments[segments.length - 1] === 'index') {
-        searchDir = searchDir.slice(0, -1);
-      }
-      while (searchDir.length > 0) {
-        const candidateStem = `${searchDir.join('/')}/index`;
-        const candidateKey = `${resolved.folder}/${candidateStem}`;
-        if (candidateStem !== resolved.stem && this.byKey.has(candidateKey)) {
-          parentStem = candidateStem;
-          parentKey = candidateKey;
-          break;
-        }
-        searchDir = searchDir.slice(0, -1);
-      }
-      if (!parentKey && resolved.stem !== 'index' && this.byKey.has(`${resolved.folder}/index`)) {
-        parentStem = 'index';
-        parentKey = `${resolved.folder}/index`;
-      }
-    }
-
-    const updated = {
-      ...(prev ?? {}),
-      key: resolved.key,
-      folder: resolved.folder,
-      wpType: resolved.contentType.type,
-      hierarchical: resolved.contentType.hierarchical,
-      stem: resolved.stem,
-      slug: stemToSlug(resolved.stem),
-      route: resolved.route,
-      relPath,
-      absPath: resolved.absPath,
-      baseHash: hash,
-      metadata: parsed.metadata,
-      authored: state.resolved?.authored ?? parsed.authored ?? parsed.metadata,
-      postContent: parsed.postContent,
-      parsedDocument: parsed,
-      parentStem,
-      parentKey,
-      resolved: state.resolved,
-      overrides: state.snapshot.overrides,
-      inherited: state.snapshot.inherited,
-      effective: state.snapshot.effective,
-      provenance: state.snapshot.provenance,
-      featuredImage: state.snapshot.featuredImage,
-    };
-    this.byKey.set(resolved.key, updated);
-    const idx = this.documents.findIndex((d) => d.key === resolved.key);
-    if (idx >= 0) {
-      this.documents[idx] = updated;
-    } else {
-      this.documents.push(updated);
-    }
-    const updatedCheck = checkContainedRegularFile(this.config.paths.docs, resolved.absPath);
-    if (updatedCheck.ok) {
-      this._parsedFileCache.set(resolved.absPath, {
-        signature: updatedCheck.signature,
-        hash,
-        doc: updated,
-        metaClean: true,
-      });
-    }
-    return updated;
+      return { status: 'ok', themeDir, written };
+    });
   }
 }

@@ -128,6 +128,7 @@ export async function atomicSwapWithManifest({
   preview,
   redirects = [],
   redirectSiteUrl = null,
+  inputInventory = undefined,
   beforeSwapHook = null,
   afterSwapHook = null,
 }) {
@@ -211,6 +212,7 @@ export async function atomicSwapWithManifest({
       preview: Boolean(preview),
       redirects,
       redirectSiteUrl,
+      inputInventory,
     });
   } catch (err) {
     // Roll back safely: move failed new output aside BEFORE restoring backup, then remove failed copy

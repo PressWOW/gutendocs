@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import {
-  DeployError,
-  deploy,
-  getDeployStatePath,
-} from '../../src/deploy/index.js';
+import { DeployError, deploy } from '../../src/deploy/index.js';
 import {
   createTempWorkspace,
   listFilesRecursive,
@@ -15,9 +10,14 @@ import {
   writeProjectConfig,
 } from './helpers.js';
 
-test('folder adapter deploys nested files, supports --dry-run, additive updates, exclusions, and safe --delete', async (t) => {
+test('folder default mode does full fresh replacement, removes private/removed pages & assets, preserves siblings, and keeps prior site intact on failure', async (t) => {
   const { root, projectRoot } = await createTempWorkspace(t);
   const destDir = path.join(root, 'site');
+  const siblingFile = path.join(root, 'sibling.txt');
+  const siblingDir = path.join(root, 'sibling-dir');
+  await fs.writeFile(siblingFile, 'keep sibling file');
+  await fs.mkdir(siblingDir, { recursive: true });
+  await fs.writeFile(path.join(siblingDir, 'note.txt'), 'keep sibling dir');
 
   await writeProjectConfig(projectRoot, {
     deploy: {
@@ -33,22 +33,13 @@ test('folder adapter deploys nested files, supports --dry-run, additive updates,
 
   await writeFixtureBuild(projectRoot, {
     'index.html': '<h1>v1</h1>',
-    'guides/getting-started/index.html': '<p>Start</p>',
-    'assets/style.css': 'body { color: #111; }',
+    'secret-later/index.html': '<p>Published in v1</p>',
+    'assets/hero.svg': '<svg>v1</svg>',
     'assets/style.css.map': '{"mappings":""}',
-    'internal/secret.html': '<p>Hidden</p>',
-    'legacy/old.html': '<p>Old page</p>',
-    'keep-later-excluded.txt': 'initially deployed',
+    'internal/hidden.html': '<p>Excluded</p>',
   });
 
-  // 1. --delete fails before any prior state exists
-  await assert.rejects(
-    () => deploy({ projectRoot, skipBuild: true, delete: true }),
-    (err) => err instanceof DeployError && err.code === 'DELETE_REQUIRES_PRIOR_STATE',
-  );
-
-  // 2. --dry-run reports planned additions without creating destination or state
-  /** @type {string[]} */
+  // 1. --dry-run does not create destination
   const dryLogs = [];
   const dryRes = await deploy({
     projectRoot,
@@ -57,97 +48,137 @@ test('folder adapter deploys nested files, supports --dry-run, additive updates,
     log: (m) => dryLogs.push(m),
   });
   assert.equal(dryRes.dryRun, true);
-  assert.equal(dryRes.stateUpdated, false);
-  assert.deepEqual(dryRes.result.added, [
-    'assets/style.css',
-    'guides/getting-started/index.html',
+  assert.equal(dryRes.mode, 'replace');
+  assert.deepEqual(dryRes.result.copied, [
+    'assets/hero.svg',
     'index.html',
-    'keep-later-excluded.txt',
-    'legacy/old.html',
+    'secret-later/index.html',
   ]);
   await assert.rejects(() => fs.stat(destDir), { code: 'ENOENT' });
-  await assert.rejects(() => fs.stat(getDeployStatePath(projectRoot, 'default')), { code: 'ENOENT' });
 
-  // 3. Real deploy creates nested files and leaves no temp artifacts
+  // 2. First real deploy creates full replacement tree with zero deploy-state files
   const res1 = await deploy({ projectRoot, skipBuild: true });
-  assert.equal(res1.stateUpdated, true);
+  assert.equal(res1.mode, 'replace');
   assert.deepEqual(await listFilesRecursive(destDir), [
-    'assets/style.css',
-    'guides/getting-started/index.html',
+    'assets/hero.svg',
     'index.html',
-    'keep-later-excluded.txt',
-    'legacy/old.html',
+    'secret-later/index.html',
   ]);
+  await assert.rejects(
+    () => fs.stat(path.join(projectRoot, '.gutendocs', 'deploy-state')),
+    { code: 'ENOENT' },
+  );
 
-  // Add an unmanaged file to destination (must NEVER be deleted!)
-  await fs.writeFile(path.join(destDir, 'robots-manual.txt'), 'User-agent: *\n');
-  await fs.writeFile(path.join(destDir, 'legacy', 'manual-note.txt'), 'keep me');
+  // 3. Identical redeploy performs a fresh copy (new inode on replacement tree)
+  const inoBefore = (await fs.stat(path.join(destDir, 'index.html'))).ino;
+  const resSame = await deploy({ projectRoot, skipBuild: true });
+  assert.equal(resSame.result.copied.length, 3);
+  const inoAfter = (await fs.stat(path.join(destDir, 'index.html'))).ino;
+  assert.notEqual(inoAfter, inoBefore, 'identical redeploy must perform a fresh copy');
 
-  // 4. Additive deploy (without --delete): removes legacy/old.html from build, adds new-page/index.html,
-  //    updates index.html. Additive deploy must keep legacy/old.html on disk AND preserve it in tracked state!
+  // 4. Published -> private (secret-later removed) and removed asset (assets/hero.svg removed) are removed cleanly
   await writeFixtureBuild(projectRoot, {
     'index.html': '<h1>v2</h1>',
-    'guides/getting-started/index.html': '<p>Start</p>',
-    'assets/style.css': 'body { color: #111; }',
-    'new-page/index.html': '<p>New</p>',
-    'keep-later-excluded.txt': 'initially deployed',
   });
-
   const res2 = await deploy({ projectRoot, skipBuild: true });
-  assert.deepEqual(res2.result.added, ['new-page/index.html']);
-  assert.deepEqual(res2.result.updated, ['index.html']);
-  assert.deepEqual(res2.result.deleted, []);
-  assert.equal(await fs.readFile(path.join(destDir, 'legacy/old.html'), 'utf8'), '<p>Old page</p>');
+  assert.deepEqual(res2.result.copied, ['index.html']);
+  assert.deepEqual(await listFilesRecursive(destDir), ['index.html']);
+  assert.equal(await fs.readFile(path.join(destDir, 'index.html'), 'utf8'), '<h1>v2</h1>');
 
-  // 5. Subsequent --delete deploy after an additive deploy:
-  //    exclude keep-later-excluded.txt and omit both legacy/old.html and new-page/index.html from v3 build.
-  //    Both legacy/old.html (retained across additive deploy!) and new-page/index.html must be deleted,
-  //    while unmanaged files and keep-later-excluded.txt remain untouched!
+  // 5. Failed transfer before swap leaves previous destination 100% intact and cleans sibling staging dir
+  await writeFixtureBuild(projectRoot, { 'index.html': '<h1>v3-broken</h1>', 'extra.html': '<p>x</p>' });
+  await assert.rejects(
+    () =>
+      deploy({
+        projectRoot,
+        skipBuild: true,
+        beforeSwapHook: async () => {
+          throw new Error('simulated mid-transfer failure');
+        },
+      }),
+    (err) => err instanceof DeployError && err.code === 'DEPLOY_FAILED',
+  );
+  assert.deepEqual(await listFilesRecursive(destDir), ['index.html']);
+  assert.equal(await fs.readFile(path.join(destDir, 'index.html'), 'utf8'), '<h1>v2</h1>');
+  const parentEntries = await fs.readdir(root);
+  assert.ok(parentEntries.every((name) => !name.includes('.gutendocs-stage-')));
+
+  // 6. Sibling files and directories outside dedicated site dir are untouched
+  assert.equal(await fs.readFile(siblingFile, 'utf8'), 'keep sibling file');
+  assert.equal(await fs.readFile(path.join(siblingDir, 'note.txt'), 'utf8'), 'keep sibling dir');
+});
+
+test('folder --no-delete overwrites matching files, retains .htaccess and destination-only files, warns explicitly, and fails before writing on file/dir conflicts', async (t) => {
+  const { root, projectRoot } = await createTempWorkspace(t);
+  const destDir = path.join(root, 'site-nodelete');
+  await fs.mkdir(destDir, { recursive: true });
+  await fs.writeFile(path.join(destDir, '.htaccess'), 'Header set X-Content-Type-Options nosniff\n');
+  await fs.writeFile(path.join(destDir, 'legacy.html'), '<p>Previously published</p>');
+  await fs.writeFile(path.join(destDir, 'index.html'), '<h1>Old</h1>');
+
   await writeProjectConfig(projectRoot, {
     deploy: {
-      default: {
-        plugin: 'folder',
-        options: { path: '../site', exclude: ['**/*.map', 'internal/', 'keep-later-excluded.txt'] },
-      },
+      default: { plugin: 'folder', options: { path: '../site-nodelete' } },
     },
   });
+
   await writeFixtureBuild(projectRoot, {
-    'index.html': '<h1>v3</h1>',
-    'guides/getting-started/index.html': '<p>Start</p>',
-    'assets/style.css': 'body { color: #111; }',
+    'index.html': '<h1>Fresh</h1>',
+    'guide/index.html': '<p>Guide</p>',
   });
 
-  // --dry-run --delete reports both planned deletions without touching files
-  const dryDel = await deploy({ projectRoot, skipBuild: true, dryRun: true, delete: true });
-  assert.deepEqual(dryDel.result.deleted, ['legacy/old.html', 'new-page/index.html']);
-  assert.equal(await fs.readFile(path.join(destDir, 'legacy/old.html'), 'utf8'), '<p>Old page</p>');
-
-  // Real --delete removes BOTH legacy/old.html and new-page/index.html; keeps unmanaged & excluded files!
-  const delRes = await deploy({ projectRoot, skipBuild: true, delete: true });
-  assert.deepEqual(delRes.result.deleted, ['legacy/old.html', 'new-page/index.html']);
+  // 1. --no-delete overwrites matching files, keeps .htaccess and legacy.html, and emits explicit stale-files warning
+  const logs = [];
+  const res = await deploy({
+    projectRoot,
+    skipBuild: true,
+    noDelete: true,
+    log: (m) => logs.push(m),
+  });
+  assert.equal(res.mode, 'no-delete');
+  assert.equal(res.noDelete, true);
+  assert.ok(
+    logs.some((line) => /Warning:.*--no-delete/i.test(line) && /remain accessible/i.test(line)),
+    `Expected explicit stale-files warning, got: ${JSON.stringify(logs)}`,
+  );
   assert.deepEqual(await listFilesRecursive(destDir), [
-    'assets/style.css',
-    'guides/getting-started/index.html',
+    '.htaccess',
+    'guide/index.html',
     'index.html',
-    'keep-later-excluded.txt',
-    'legacy/manual-note.txt',
-    'robots-manual.txt',
+    'legacy.html',
   ]);
-  assert.equal(await fs.readFile(path.join(destDir, 'index.html'), 'utf8'), '<h1>v3</h1>');
-  assert.equal(await fs.readFile(path.join(destDir, 'keep-later-excluded.txt'), 'utf8'), 'initially deployed');
-  assert.equal(await fs.readFile(path.join(destDir, 'robots-manual.txt'), 'utf8'), 'User-agent: *\n');
+  assert.equal(await fs.readFile(path.join(destDir, 'index.html'), 'utf8'), '<h1>Fresh</h1>');
+  assert.equal(
+    await fs.readFile(path.join(destDir, '.htaccess'), 'utf8'),
+    'Header set X-Content-Type-Options nosniff\n',
+  );
 
-  // 5. Changing destination path refuses --delete until a fresh non-delete deploy establishes state
-  const otherDest = path.join(root, 'site-2');
-  await writeProjectConfig(projectRoot, {
-    deploy: {
-      default: { plugin: 'folder', options: { path: otherDest } },
-    },
+  // 2. File/directory type conflict fails BEFORE writing ANY file (index.html stays "<h1>Fresh</h1>")
+  await fs.mkdir(path.join(destDir, 'conflict-file'), { recursive: true });
+  await writeFixtureBuild(projectRoot, {
+    'a-first.html': '<p>Must not be written</p>',
+    'index.html': '<h1>Must not overwrite</h1>',
+    'conflict-file': 'file colliding with existing dir',
   });
   await assert.rejects(
-    () => deploy({ projectRoot, skipBuild: true, delete: true }),
-    (err) => err instanceof DeployError && err.code === 'DELETE_REQUIRES_PRIOR_STATE',
+    () => deploy({ projectRoot, skipBuild: true, noDelete: true }),
+    (err) => err instanceof DeployError && err.code === 'DESTINATION_CONFLICT',
   );
+  assert.equal(await fs.readFile(path.join(destDir, 'index.html'), 'utf8'), '<h1>Fresh</h1>');
+  await assert.rejects(() => fs.stat(path.join(destDir, 'a-first.html')), { code: 'ENOENT' });
+
+  // 3. Parent segment is a file where a directory is needed -> fails before writing
+  await fs.rm(path.join(destDir, 'conflict-file'), { recursive: true, force: true });
+  await fs.writeFile(path.join(destDir, 'nested'), 'blocking regular file');
+  await writeFixtureBuild(projectRoot, {
+    'a-first.html': '<p>Must not be written</p>',
+    'nested/page.html': '<p>Conflict</p>',
+  });
+  await assert.rejects(
+    () => deploy({ projectRoot, skipBuild: true, noDelete: true }),
+    (err) => err instanceof DeployError && err.code === 'DESTINATION_CONFLICT',
+  );
+  await assert.rejects(() => fs.stat(path.join(destDir, 'a-first.html')), { code: 'ENOENT' });
 });
 
 test('folder adapter rejects root, overlapping project/build destinations, and symlink escapes', async (t) => {
@@ -186,19 +217,19 @@ test('folder adapter rejects root, overlapping project/build destinations, and s
     );
   }
 
-  // Symlink placed inside destination directory pointing outside
+  // Symlink placed inside destination directory rejected in --no-delete mode
   const outsideFile = path.join(root, 'outside.txt');
   await fs.writeFile(outsideFile, 'do not overwrite');
   await fs.symlink(outsideFile, path.join(realTarget, 'index.html'));
 
   await assert.rejects(
-    () => deploy({ projectRoot, target: 'valid-target', skipBuild: true }),
+    () => deploy({ projectRoot, target: 'valid-target', skipBuild: true, noDelete: true }),
     (err) => err instanceof DeployError && err.code === 'SYMLINK_ESCAPE',
   );
   assert.equal(await fs.readFile(outsideFile, 'utf8'), 'do not overwrite');
 });
 
-test('folder adapter aborts cleanly mid-deploy, reports affectedFiles, leaves no temp files, and preserves prior state', async (t) => {
+test('folder adapter aborts cleanly during staging without modifying previous destination', async (t) => {
   const { root, projectRoot } = await createTempWorkspace(t);
   const destDir = path.join(root, 'abort-site');
 
@@ -208,55 +239,34 @@ test('folder adapter aborts cleanly mid-deploy, reports affectedFiles, leaves no
     },
   });
 
-  // Establish prior v1 state
   await writeFixtureBuild(projectRoot, { 'initial.html': '<h1>v1</h1>' });
   await deploy({ projectRoot, skipBuild: true });
-  const stateBefore = await fs.readFile(getDeployStatePath(projectRoot, 'default'), 'utf8');
 
-  // Prepare v2 with many sizable files and abort deterministically once the first page file is renamed into destDir (no fs.watch inotify handle needed)
-  /** @type {Record<string, string>} */
-  const v2Files = { 'initial.html': '<h1>v1</h1>' };
+  const v2Files = { 'initial.html': '<h1>v2</h1>' };
   for (let i = 0; i < 40; i += 1) {
     v2Files[`page-${String(i).padStart(2, '0')}.html`] = 'x'.repeat(65536);
   }
   await writeFixtureBuild(projectRoot, v2Files);
 
   const controller = new AbortController();
-  let sawTransferredPage = false;
   const progress = {
     start() {},
     update(metric) {
-      if (!controller.signal.aborted && metric?.current >= 1) {
-        const entries = readdirSync(destDir);
-        if (entries.some((name) => name.startsWith('page-') && !name.includes('.gutendocs-tmp-'))) {
-          sawTransferredPage = true;
-          controller.abort();
-        }
+      if (!controller.signal.aborted && metric?.current >= 2) {
+        controller.abort();
       }
     },
     done() {},
-    interrupt(fn) {
-      return fn();
-    },
   };
 
-  let caught;
-  try {
-    await deploy({ projectRoot, skipBuild: true, signal: controller.signal, progress });
-    assert.fail('Expected mid-deploy abort to throw');
-  } catch (err) {
-    caught = err;
-  }
+  await assert.rejects(
+    () => deploy({ projectRoot, skipBuild: true, signal: controller.signal, progress }),
+    (err) => err instanceof DeployError && err.code === 'DEPLOY_ABORTED',
+  );
 
-  assert.equal(sawTransferredPage, true);
-  assert.ok(caught instanceof DeployError);
-  assert.equal(caught.code, 'DEPLOY_ABORTED');
-  assert.ok(caught.affectedFiles.length >= 1, `Expected >= 1 affected file, got ${caught.affectedFiles.length}`);
-  assert.ok(caught.affectedFiles.length < 40, `Expected partial deploy (< 40), got ${caught.affectedFiles.length}`);
-
-  // Zero leftover temp files and prior deploy state completely unchanged
-  const remaining = await listFilesRecursive(destDir);
-  assert.ok(remaining.every((f) => !f.includes('.gutendocs-tmp-')));
-  const stateAfter = await fs.readFile(getDeployStatePath(projectRoot, 'default'), 'utf8');
-  assert.equal(stateAfter, stateBefore);
+  // Previous destination must stay completely intact and no staging dirs left behind
+  assert.deepEqual(await listFilesRecursive(destDir), ['initial.html']);
+  assert.equal(await fs.readFile(path.join(destDir, 'initial.html'), 'utf8'), '<h1>v1</h1>');
+  const parentEntries = await fs.readdir(root);
+  assert.ok(parentEntries.every((name) => !name.includes('.gutendocs-stage-')));
 });

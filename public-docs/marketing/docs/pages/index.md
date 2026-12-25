@@ -66,14 +66,10 @@ Read the [live documentation](https://docs.gutendocs.com) and the [Content block
 
 See [what changed in Gutendocs](https://docs.gutendocs.com/changelog/).
 
-## Source-available
+## Public domain (CC0 1.0)
 
-Gutendocs is source-available, not OSI-approved open source.
+All Gutendocs-owned code, WordPress bridge files, bundled theme and blocks, agent skill, documentation, and assets are dedicated to the public domain under **CC0 1.0 Universal (`CC0-1.0`)**.
 
-Production use is free if you are an individual using Gutendocs for personal or non-commercial projects, a registered non-profit organization, or a commercial organization that, together with its affiliates under common control, has less than EUR 1,000,000 in annual revenue and fewer than 10 employees.
+Use, modify, and distribute Gutendocs for personal, non-profit, or commercial projects without fees, thresholds, or commercial license terms. Third-party dependencies, WordPress Core, and WordPress Playground remain under their own licenses (including `GPL-2.0-or-later`).
 
-Free use does not include offering Gutendocs to third parties as a hosted or managed documentation service competing with EVERYWOW AG products or services. This exclusion applies in all cases.
-
-All other production use requires a commercial license. Each release converts to Apache-2.0 three years after its first public release date, or on the fourth anniversary of its first public distribution, whichever comes first.
-
-The [Licensing](licensing.md) page has the full terms, including the separate GPL-2.0-or-later license for `src/wp-bridge/`.
+See the [Licensing](licensing.md) page for scope and third-party boundaries.

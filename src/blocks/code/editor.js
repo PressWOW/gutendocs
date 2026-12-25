@@ -1,6 +1,7 @@
 (() => {
   const { createElement: h } = wp.element;
   const { PlainText, useBlockProps } = wp.blockEditor;
+
   wp.blocks.registerBlockType('gutendocs/code', {
     edit({ attributes, setAttributes }) {
       return h(
@@ -14,14 +15,14 @@
             'aria-label': 'Filename',
             placeholder: 'Filename',
             value: attributes.title ?? '',
-            onChange: (e) => setAttributes({ title: e.target.value }),
+            onChange: (event) => setAttributes({ title: event.target.value }),
           }),
           h('input', {
             className: 'gd-code__lang-input',
             'aria-label': 'Language',
             placeholder: 'Language',
             value: attributes.language ?? '',
-            onChange: (e) => setAttributes({ language: e.target.value }),
+            onChange: (event) => setAttributes({ language: event.target.value }),
           }),
         ),
         h(

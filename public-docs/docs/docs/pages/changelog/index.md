@@ -37,6 +37,7 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Changed
 
+- All Gutendocs-owned code, WordPress bridge files, bundled theme and blocks, agent skill, documentation, and assets are now dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`), replacing Business Source License 1.1 and the separate GPL-2.0-or-later designation on the WordPress bridge. WordPress, WordPress Playground, and other third-party packages remain under their respective licenses (including `GPL-2.0-or-later`).
 - Undeclared `style.css` and `view.js` files inside `blocks/<slug>/` now load automatically. Add `"style": []` or `"viewScript": []` to that block’s `block.json` to keep a present file disabled.
 - Static builds run faster by encoding responsive image sizes in parallel, lowering lossless PNG compression to level 6, and rendering pages concurrently on sites with 12 or more pages.
 

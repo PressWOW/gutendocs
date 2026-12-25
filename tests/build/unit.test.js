@@ -19,26 +19,18 @@ import * as parse5 from 'parse5';
 import sharp from 'sharp';
 import { validateConfig } from '../../src/config/index.js';
 import { verifyBuildManifest } from '../../src/deploy/manifest.js';
-import {
-  DocumentStore,
-  fallbackContentAdapter,
-  resolveWordPressVersion,
-  sha256Hex,
-} from '../../src/playground/index.js';
+import { resolveWordPressVersion } from '../../src/playground/wp-version.js';
 import {
   AssetPipeline,
   atomicSwapWithManifest,
   attachPlainCodeCopyScript,
   BuildError,
-  buildNavigation,
   buildPagefindIndex,
   createStagingDirectory,
   emitCodeViewScript,
   extractTocAndStampHeadings,
   hasOptedInPlainCodeBlock,
-  renderPrevNextHtml,
   renderSearchSlotHtml,
-  renderSidebarHtml,
   resolveSearchResultUrl,
   ResponsiveImageProcessor,
   runBuild,
@@ -152,57 +144,6 @@ test('relative URL helpers work identically at domain root / and nested subpath 
   }
 });
 
-test('navigation builds depth-first tree, promotes children past hidden draft parents, and sorts by order then stem', () => {
-  const docs = [
-    { key: 'pages/index', folder: 'pages', stem: 'index', route: '/', parentKey: null, metadata: { title: 'Home', order: 0, status: 'publish' } },
-    { key: 'pages/section/index', folder: 'pages', stem: 'section/index', route: '/section/', parentKey: 'pages/index', metadata: { title: 'Draft Section', order: 1, status: 'draft' } },
-    { key: 'pages/section/zeta', folder: 'pages', stem: 'section/zeta', route: '/section/zeta/', parentKey: 'pages/section/index', metadata: { title: 'Zeta', order: 5, status: 'publish' } },
-    { key: 'pages/section/alpha', folder: 'pages', stem: 'section/alpha', route: '/section/alpha/', parentKey: 'pages/section/index', metadata: { title: 'Alpha', order: 5, status: 'publish' } },
-    { key: 'pages/early', folder: 'pages', stem: 'early', route: '/early/', parentKey: 'pages/index', metadata: { title: 'Early', order: -1, status: 'publish' } },
-  ];
-
-  const navWithoutDrafts = buildNavigation(docs, {
-    contentTypes: [{ folder: 'pages', label: 'Pages' }],
-    includeDrafts: false,
-  });
-
-  // Draft parent `pages/section/index` is excluded; its children are promoted under `pages/index`
-  // Sibling order under `pages/index`: early (order -1), section/alpha (order 5, stem alpha), section/zeta (order 5, stem zeta)
-  assert.deepEqual(
-    navWithoutDrafts.flatOrder.map((n) => n.key),
-    ['pages/index', 'pages/early', 'pages/section/alpha', 'pages/section/zeta'],
-  );
-  assert.equal(navWithoutDrafts.effectiveParentByKey.get('pages/section/alpha'), 'pages/index');
-  assert.equal(navWithoutDrafts.effectiveParentByKey.get('pages/section/zeta'), 'pages/index');
-
-  const sidebarForAlpha = renderSidebarHtml(navWithoutDrafts, {
-    currentRoute: '/section/alpha/',
-    currentOutputRelPath: 'section/alpha/index.html',
-  });
-  assert.match(sidebarForAlpha, /href="\.\.\/\.\.\/"/);
-  assert.match(sidebarForAlpha, /href="\.\.\/\.\.\/early\/"/);
-  assert.match(sidebarForAlpha, /href="\.\/" aria-current="page"/);
-  assert.match(sidebarForAlpha, /href="\.\.\/zeta\/"/);
-  assert.doesNotMatch(sidebarForAlpha, /Draft Section/);
-
-  const prevNextAlpha = renderPrevNextHtml(navWithoutDrafts, {
-    currentKey: 'pages/section/alpha',
-    currentOutputRelPath: 'section/alpha/index.html',
-  });
-  assert.match(prevNextAlpha, /rel="prev" href="\.\.\/\.\.\/early\/"/);
-  assert.match(prevNextAlpha, /rel="next" href="\.\.\/zeta\/"/);
-
-  // With drafts included, `pages/section/index` stays parent of alpha and zeta
-  const navWithDrafts = buildNavigation(docs, {
-    contentTypes: [{ folder: 'pages', label: 'Pages' }],
-    includeDrafts: true,
-  });
-  assert.deepEqual(
-    navWithDrafts.flatOrder.map((n) => n.key),
-    ['pages/index', 'pages/early', 'pages/section/index', 'pages/section/alpha', 'pages/section/zeta'],
-  );
-});
-
 test('ToC preserves unique heading IDs, deduplicates collisions, and omits empty ToC cleanly', () => {
   const html = renderThemeTemplate('page', {
     siteTitle: 'Docs',
@@ -255,10 +196,10 @@ test('ToC preserves unique heading IDs, deduplicates collisions, and omits empty
   assert.equal(emptyToc.tocHtml, '');
 
   const slotInfo = applySlotsAndPagefind(noHeadingsAst, {
-    slots: { sidebar: '<ul><li><a href="./">Home</a></li></ul>', toc: '', 'prev-next': '', search: renderSearchSlotHtml() },
+    slots: { toc: '', search: renderSearchSlotHtml() },
     indexable: true,
   });
-  assert.deepEqual([...slotInfo.omitted].sort(), ['prev-next', 'toc']);
+  assert.deepEqual([...slotInfo.omitted].sort(), ['toc']);
   const tocSlot = findElements(noHeadingsAst, (n) => getAttr(n, 'data-gutendocs') === 'toc')[0];
   assert.equal(hasAttr(tocSlot, 'hidden'), true);
 });
@@ -1117,40 +1058,22 @@ test('AssetPipeline blocks symlink escapes, dotfiles/secrets, uppercase inline U
   });
 });
 
-test('read-only DocumentStore.initialize() never runs journal recovery or mutates docs/', async () => {
-  await withTempDir(async (dir) => {
-    const cfg = validateConfig({ version: 1, title: 'ReadOnly Test' }, { projectRoot: dir });
-    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
-    mkdirSync(path.join(dir, '.gutendocs', 'journal'), { recursive: true });
-
-    const oldFile = path.join(dir, 'docs', 'pages', 'old.md');
-    const newFile = path.join(dir, 'docs', 'pages', 'new.md');
-    const bytes = Buffer.from('---\ntitle: Same\n---\n\nBody.\n');
-    writeFileSync(oldFile, bytes);
-    writeFileSync(newFile, bytes);
-    const journalPath = path.join(dir, '.gutendocs', 'journal', 'rename-pending.json');
-    writeFileSync(
-      journalPath,
-      JSON.stringify({
-        op: 'rename',
-        oldPath: oldFile,
-        newPath: newFile,
-        oldHash: sha256Hex(bytes),
-        newHash: sha256Hex(bytes),
-      }),
-    );
-
-    const store = new DocumentStore({
-      config: cfg,
-      contentAdapter: fallbackContentAdapter,
-      readOnly: true,
-    });
-    store.initialize();
-
-    assert.equal(existsSync(oldFile), true, 'read-only build must never unlink files in docs/');
-    assert.equal(existsSync(newFile), true);
-    assert.equal(existsSync(journalPath), true, 'read-only build must leave pending journals untouched');
-  });
+test('stripWordPressCoreNoise removes private editor state scripts and nonces while keeping import maps', () => {
+  const html = [
+    '<!doctype html><html><head>',
+    '<link rel="https://api.w.org/" href="http://127.0.0.1:41234/wp-json/">',
+    '<script>window.gutendocsBridge = { nonce: "secret123" };</script>',
+    '<script>var wpApiSettings = {"root":"http://127.0.0.1:41234/wp-json/","nonce":"abc"};</script>',
+    '<script type="importmap">{"imports":{"demo":"./assets/demo.js"}}</script>',
+    '</head><body><main><p>Clean</p></main></body></html>',
+  ].join('\n');
+  const ast = parse5.parse(html);
+  stripWordPressCoreNoise(ast, 'http://127.0.0.1:41234');
+  const out = parse5.serialize(ast);
+  assert.doesNotMatch(out, /gutendocsBridge/);
+  assert.doesNotMatch(out, /wpApiSettings/);
+  assert.doesNotMatch(out, /api\.w\.org/);
+  assert.match(out, /type="importmap"/);
 });
 
 test('atomicSwapWithManifest rejects dangling symlink at outputDir', async () => {

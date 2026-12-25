@@ -1,45 +1,33 @@
 /* global wp, gutendocsEditorState */
-(function () {
+(() => {
   'use strict';
 
   if (typeof wp === 'undefined' || !wp.apiFetch || !wp.data || typeof gutendocsEditorState === 'undefined') {
     return;
   }
 
-  var CONFLICT_NOTICE_ID = 'gutendocs-disk-conflict-notice';
-  var INVALID_NOTICE_ID = 'gutendocs-invalid-file-notice';
-  var DELETED_NOTICE_ID = 'gutendocs-file-deleted-notice';
-  var OFFLINE_NOTICE_ID = 'gutendocs-offline-notice';
-  var RECOVERY_NOTICE_ID = 'gutendocs-refresh-recovery-notice';
+  const CONFLICT_ID = 'gutendocs-disk-conflict-notice';
+  const INVALID_ID = 'gutendocs-invalid-file-notice';
+  const DELETED_ID = 'gutendocs-file-deleted-notice';
+  const RECOVERY_ID = 'gutendocs-recovery-saved-notice';
+  const baseIntervalMs = Math.max(400, Number(gutendocsEditorState.pollInterval) || 1000);
 
-  var INVALID_LOCK_NAME = 'gutendocs-invalid-file';
-  var DELETED_LOCK_NAME = 'gutendocs-file-deleted';
-
-  var CONFLICT_WARNING_COPY =
-    'Reload from disk keeps the file and discards your unsaved editor edits. Overwrite file on disk keeps your editor edits and replaces the file.';
-  var DELETED_RESCUE_COPY =
-    'File deleted or moved. Copy your edits to rescue them.';
-
-  var baseIntervalMs = Math.max(250, Math.min(400, Number(gutendocsEditorState.pollInterval) || 350));
-  var hiddenIntervalMs = 2500;
-
-  var state = {
+  const state = {
     postId: Number(gutendocsEditorState.postId) || 0,
     postType: String(gutendocsEditorState.postType || 'page'),
     restBase: String(gutendocsEditorState.restBase || ''),
-    hierarchical: Boolean(gutendocsEditorState.hierarchical),
     key: String(gutendocsEditorState.key || ''),
+    slug: String(gutendocsEditorState.slug || ''),
     baseHash: String(gutendocsEditorState.baseHash || ''),
-    sourceGeneration: String(gutendocsEditorState.sourceGeneration || ''),
-    projectionHash: String(gutendocsEditorState.projectionHash || ''),
-    revision: Number(gutendocsEditorState.revision) || 0,
+    mediaStamp: typeof gutendocsEditorState.initialMediaStamp === 'string'
+      ? gutendocsEditorState.initialMediaStamp
+      : null,
     retired: Boolean(gutendocsEditorState.retired),
+    invalidActive: gutendocsEditorState.initialStatus === 'invalid',
     invalidDiagnostics: Array.isArray(gutendocsEditorState.initialDiagnostics)
       ? gutendocsEditorState.initialDiagnostics.slice()
       : [],
-    invalidActive: gutendocsEditorState.initialStatus === 'invalid',
-    pendingConflict: null, // { currentHash, sourceGeneration, projectionHash, reason, message }
-    pendingOverwrite: null, // { hash, generation }
+    pendingConflictHash: null,
     localInputRev: 0,
     baselineContent: null,
     hydrated: false,
@@ -47,774 +35,310 @@
     isComposing: false,
     saving: false,
     reloading: false,
+    recovering: false,
     pollTimer: null,
     pollInFlight: false,
-    pollGeneration: 0,
-    offlineBackoffMs: baseIntervalMs,
-    offlineNoticeActive: false,
     unloading: false,
     lastPollResult: null,
-    lastReloadError: null,
   };
 
-  function getEditorSelect() {
-    return wp.data.select('core/editor');
-  }
+  const sel = (store) => wp.data.select(store);
+  const disp = (store) => wp.data.dispatch(store);
+  const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
-  function getEditorDispatch() {
-    return wp.data.dispatch('core/editor');
-  }
+  const isEditorSaving = () => {
+    const ed = sel('core/editor');
+    return Boolean(ed?.isSavingPost?.() || ed?.isAutosavingPost?.());
+  };
 
-  function getCoreSelect() {
-    return wp.data.select('core');
-  }
-
-  function getCoreDispatch() {
-    return wp.data.dispatch('core');
-  }
-
-  function getNoticesDispatch() {
-    return wp.data.dispatch('core/notices');
-  }
-
-  function isEditorSavingOrAutosaving() {
-    var ed = getEditorSelect();
-    if (!ed) return false;
-    return Boolean(
-      (ed.isSavingPost && ed.isSavingPost()) ||
-      (ed.isAutosavingPost && ed.isAutosavingPost())
-    );
-  }
-
-  function hasPendingRenameMove() {
-    return Boolean(
-      typeof window !== 'undefined' &&
-      window.gutendocsRenameImpactBridge &&
-      typeof window.gutendocsRenameImpactBridge.hasPendingMove === 'function' &&
-      window.gutendocsRenameImpactBridge.hasPendingMove()
-    );
-  }
-
-  function safeGetEditedPostContent() {
-    var ed = getEditorSelect();
-    if (!ed || typeof ed.getEditedPostContent !== 'function') {
-      return null;
-    }
+  const safeGetContent = () => {
     try {
-      var val = ed.getEditedPostContent();
+      const val = sel('core/editor')?.getEditedPostContent?.();
       return typeof val === 'string' ? val : null;
-    } catch (_) {
+    } catch {
       return null;
     }
-  }
+  };
 
   function isEditorDirty() {
-    var ed = getEditorSelect();
-    var core = getCoreSelect();
-    if (ed && typeof ed.isEditedPostDirty === 'function' && ed.isEditedPostDirty()) {
+    if (sel('core/editor')?.isEditedPostDirty?.()) {
       return true;
     }
-    if (
-      core &&
-      typeof core.getEntityRecordNonTransientEdits === 'function' &&
-      state.postId > 0 &&
-      state.postType
-    ) {
-      var nonTransient = core.getEntityRecordNonTransientEdits('postType', state.postType, state.postId);
-      if (nonTransient && Object.keys(nonTransient).length > 0) {
+    const core = sel('core');
+    if (core && state.postId > 0) {
+      if (core.getEntityRecordNonTransientEdits) {
+        const edits = core.getEntityRecordNonTransientEdits('postType', state.postType, state.postId);
+        if (edits && Object.keys(edits).length > 0) {
+          return true;
+        }
+      } else if (core.hasEditsForEntityRecord?.('postType', state.postType, state.postId)) {
         return true;
       }
-    } else if (
-      core &&
-      typeof core.hasEditsForEntityRecord === 'function' &&
-      state.postId > 0 &&
-      state.postType &&
-      core.hasEditsForEntityRecord('postType', state.postType, state.postId)
-    ) {
-      return true;
-    }
-    if (hasPendingRenameMove()) {
-      return true;
     }
     if (state.isComposing) {
       return true;
     }
     if (state.baselineContent !== null && state.userTouchedDom) {
-      var liveContent = safeGetEditedPostContent();
-      if (liveContent !== null && liveContent !== state.baselineContent) {
+      const live = safeGetContent();
+      if (live !== null && live !== state.baselineContent) {
         return true;
       }
     }
     return false;
   }
 
-  function resolveRestBase() {
-    if (state.restBase) {
-      return state.restBase.replace(/\/+$/, '');
-    }
-    var core = getCoreSelect();
-    var cfg = core && core.getEntityConfig ? core.getEntityConfig('postType', state.postType) : null;
-    if (cfg && typeof cfg.baseURL === 'string' && cfg.baseURL) {
-      state.restBase = cfg.baseURL.replace(/\/+$/, '');
-      return state.restBase;
-    }
-    var fallback = state.postType === 'page' ? 'pages' : state.postType === 'post' ? 'posts' : state.postType;
-    return '/wp/v2/' + fallback;
-  }
-
-  function extractLogicalRestPath(options) {
-    if (!options) return '';
-    var raw = typeof options.path === 'string' ? options.path : typeof options.url === 'string' ? options.url : '';
-    if (!raw) return '';
-    try {
-      var parsed = new URL(raw, window.location.origin);
-      var restRoute = parsed.searchParams.get('rest_route');
-      if (restRoute) {
-        return restRoute.split('?')[0].replace(/\/+$/, '');
-      }
-      var pathname = parsed.pathname || '';
-      var wpJsonIdx = pathname.indexOf('/wp-json');
-      if (wpJsonIdx >= 0) {
-        pathname = pathname.slice(wpJsonIdx + '/wp-json'.length);
-      }
-      return pathname.replace(/\/+$/, '');
-    } catch (_) {
-      var qIdx = raw.indexOf('?');
-      if (qIdx >= 0) {
-        var qs = raw.slice(qIdx + 1);
-        var match = qs.match(/(?:^|&)rest_route=([^&]+)/);
-        if (match) {
-          try {
-            return decodeURIComponent(match[1]).split('?')[0].replace(/\/+$/, '');
-          } catch (__) {
-            // ignore
-          }
-        }
-        return raw.slice(0, qIdx).replace(/\/+$/, '');
-      }
-      return raw.replace(/\/+$/, '');
-    }
-  }
-
-  function isExcludedRestPath(logicalPath) {
-    if (!logicalPath) return true;
-    if (
-      logicalPath.indexOf('/gutendocs/v1/') === 0 ||
-      logicalPath.indexOf('/autosaves') !== -1 ||
-      logicalPath.indexOf('/revisions') !== -1 ||
-      logicalPath.indexOf('/wp/v2/media') === 0
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  function isTargetPostItemPath(logicalPath) {
-    if (!logicalPath || isExcludedRestPath(logicalPath) || state.postId <= 0) {
-      return false;
-    }
-    var base = resolveRestBase();
-    return logicalPath === base + '/' + String(state.postId);
-  }
-
-  function isTargetPostCreatePath(logicalPath) {
-    if (!logicalPath || isExcludedRestPath(logicalPath) || state.key) {
-      return false;
-    }
-    var base = resolveRestBase();
-    return logicalPath === base;
-  }
-
   function isTargetPostMutation(options) {
-    var method = (options && options.method ? options.method : 'GET').toUpperCase();
-    if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH' && method !== 'DELETE') {
+    const method = (options?.method || 'GET').toUpperCase();
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
       return false;
     }
-    var logicalPath = extractLogicalRestPath(options);
-    if (isTargetPostItemPath(logicalPath)) {
-      return true;
+    const raw = typeof options?.path === 'string' ? options.path : typeof options?.url === 'string' ? options.url : '';
+    if (!raw) {
+      return false;
     }
-    if (method === 'POST' && isTargetPostCreatePath(logicalPath)) {
-      return true;
-    }
-    return false;
-  }
-
-  function isPlainObject(val) {
-    return val !== null && typeof val === 'object' && !Array.isArray(val);
-  }
-
-  function buildCompleteTabSnapshotPayload(existingData) {
-    var ed = getEditorSelect();
-    var payload = isPlainObject(existingData) ? Object.assign({}, existingData) : {};
-    if (!ed || typeof ed.getEditedPostAttribute !== 'function') {
-      return payload;
-    }
-
-    var title = ed.getEditedPostAttribute('title');
-    if (typeof title === 'string') {
-      payload.title = title;
-    }
-    var content = safeGetEditedPostContent();
-    if (content !== null) {
-      payload.content = content;
-    }
-    var status = ed.getEditedPostAttribute('status');
-    if (typeof status === 'string' && status) {
-      payload.status = status;
-    }
-    var slug = ed.getEditedPostAttribute('slug');
-    if (typeof slug === 'string') {
-      payload.slug = slug;
-    }
-    var menuOrder = ed.getEditedPostAttribute('menu_order');
-    if (typeof menuOrder === 'number' && !isNaN(menuOrder)) {
-      payload.menu_order = menuOrder;
-    }
-    if (state.hierarchical) {
-      var parentVal = ed.getEditedPostAttribute('parent');
-      payload.parent = typeof parentVal === 'number' && parentVal > 0 ? parentVal : 0;
-    }
-    var featMedia = ed.getEditedPostAttribute('featured_media');
-    payload.featured_media = typeof featMedia === 'number' && featMedia > 0 ? featMedia : 0;
-
-    var rawMeta = ed.getEditedPostAttribute('meta');
-    var metaObj = isPlainObject(rawMeta) ? Object.assign({}, rawMeta) : {};
-    var overridesVal = isPlainObject(metaObj._gutendocs_overrides) ? metaObj._gutendocs_overrides : {};
-    payload.meta = Object.assign(
-      isPlainObject(payload.meta) ? payload.meta : {},
-      metaObj,
-      { _gutendocs_overrides: overridesVal }
-    );
-
-    if (state.postId > 0) {
-      payload.id = state.postId;
-    }
-    return payload;
-  }
-
-  function withUpdatedRequestPayload(options, updater) {
-    var nextOptions = Object.assign({}, options);
-    if (options.data && typeof options.data === 'object') {
-      nextOptions.data = updater(Object.assign({}, options.data));
-      return nextOptions;
-    }
-    if (typeof options.body === 'string' && options.body.trim().charAt(0) === '{') {
-      try {
-        var parsed = JSON.parse(options.body);
-        if (parsed && typeof parsed === 'object') {
-          nextOptions.body = JSON.stringify(updater(parsed));
-          return nextOptions;
-        }
-      } catch (_) {
-        // fall through
-      }
-    }
-    nextOptions.data = updater({});
-    return nextOptions;
-  }
-
-  function lockEditor(lockName) {
-    var ed = getEditorDispatch();
-    if (!ed) return;
+    let route = raw.split('?')[0];
     try {
-      if (typeof ed.lockPostSaving === 'function') ed.lockPostSaving(lockName);
-      if (typeof ed.lockPostAutosaving === 'function') ed.lockPostAutosaving(lockName);
-    } catch (_) {
-      // ignore
+      const parsed = new URL(raw, window.location.origin);
+      const restRoute = parsed.searchParams.get('rest_route');
+      const idx = parsed.pathname.indexOf('/wp-json');
+      route = restRoute ? restRoute.split('?')[0] : idx >= 0 ? parsed.pathname.slice(idx + 8) : parsed.pathname;
+    } catch {
+      // keep raw path
     }
+    route = route.replace(/\/+$/, '');
+    if (
+      !route ||
+      route.startsWith('/gutendocs/v1/') ||
+      route.includes('/autosaves') ||
+      route.includes('/revisions') ||
+      route.startsWith('/wp/v2/media')
+    ) {
+      return false;
+    }
+    const base = (
+      state.restBase ||
+      sel('core')?.getEntityConfig?.('postType', state.postType)?.baseURL ||
+      `/wp/v2/${state.postType === 'page' ? 'pages' : state.postType === 'post' ? 'posts' : state.postType}`
+    ).replace(/\/+$/, '');
+    return (state.postId > 0 && route === `${base}/${state.postId}`) || (method === 'POST' && !state.key && route === base);
   }
 
-  function unlockEditor(lockName) {
-    var ed = getEditorDispatch();
-    if (!ed) return;
-    try {
-      if (typeof ed.unlockPostSaving === 'function') ed.unlockPostSaving(lockName);
-      if (typeof ed.unlockPostAutosaving === 'function') ed.unlockPostAutosaving(lockName);
-    } catch (_) {
-      // ignore
-    }
+  function setLock(name, locked) {
+    const ed = disp('core/editor');
+    const prefix = locked ? 'lockPost' : 'unlockPost';
+    ed?.[`${prefix}Saving`]?.(name);
+    ed?.[`${prefix}Autosaving`]?.(name);
+  }
+
+  function notify(kind, message, opts) {
+    disp('core/notices')?.[`create${kind}Notice`]?.(message, opts);
   }
 
   function removeNotice(id) {
-    var notices = getNoticesDispatch();
-    if (notices && typeof notices.removeNotice === 'function') {
-      notices.removeNotice(id);
-    }
+    disp('core/notices')?.removeNotice?.(id);
   }
 
-  function clearConflictNotice() {
-    state.pendingConflict = null;
-    removeNotice(CONFLICT_NOTICE_ID);
-  }
-
-  function clearInvalidNotice() {
+  function clearNoticeState() {
+    state.pendingConflictHash = null;
     state.invalidActive = false;
     state.invalidDiagnostics = [];
-    unlockEditor(INVALID_LOCK_NAME);
-    removeNotice(INVALID_NOTICE_ID);
+    setLock('gutendocs-invalid', false);
+    removeNotice(CONFLICT_ID);
+    removeNotice(INVALID_ID);
   }
 
-  function clearOfflineNotice() {
-    if (state.offlineNoticeActive) {
-      state.offlineNoticeActive = false;
-      removeNotice(OFFLINE_NOTICE_ID);
-    }
-  }
-
-  function showOfflineNotice() {
-    if (state.offlineNoticeActive || state.retired) return;
-    state.offlineNoticeActive = true;
-    var notices = getNoticesDispatch();
-    if (notices && notices.createWarningNotice) {
-      notices.createWarningNotice(
-        'Connection to Gutendocs was interrupted. Your unsaved edits are preserved; polling will resume automatically when connection returns.',
-        {
-          id: OFFLINE_NOTICE_ID,
-          isDismissible: false,
-        }
-      );
+  function clearPollTimer() {
+    if (state.pollTimer !== null) {
+      window.clearTimeout(state.pollTimer);
+      state.pollTimer = null;
     }
   }
 
-  function formatDiagnosticsMessage(diagnostics, fallbackMessage) {
-    var list = Array.isArray(diagnostics) ? diagnostics : [];
-    if (list.length === 0) {
-      return (
-        'Showing last valid version because the Markdown file on disk is invalid: ' +
-        (fallbackMessage || 'Fix the syntax or frontmatter error on disk to resume saving.')
-      );
+  function scheduleNextPoll(delayMs) {
+    clearPollTimer();
+    if (state.unloading || state.retired || isHidden()) {
+      return;
     }
-    var parts = [];
-    for (var i = 0; i < Math.min(list.length, 4); i += 1) {
-      var d = list[i];
-      if (!d || typeof d !== 'object') continue;
-      var loc = (d.relativeFile || d.file || state.key || '') + ':' + (d.line || 1) + ':' + (d.column || 1);
-      parts.push(loc + ' - ' + (d.message || 'Validation error'));
+    state.pollTimer = window.setTimeout(() => {
+      state.pollTimer = null;
+      pollStatus();
+    }, Math.max(400, Number(delayMs) || baseIntervalMs));
+  }
+
+  async function saveMyCopyAndReload() {
+    if (state.recovering || !state.postId) {
+      return false;
     }
-    var extra = list.length > 4 ? ' (+' + String(list.length - 4) + ' more)' : '';
-    return (
-      'Showing last valid version. Fix the Markdown file on disk to resume saving: ' +
-      parts.join('; ') +
-      extra
+    const revAtStart = state.localInputRev;
+    const ed = sel('core/editor');
+    const rawMeta = ed?.getEditedPostAttribute?.('meta') || {};
+    const snapshot = {
+      title: String(ed?.getEditedPostAttribute?.('title') || ''),
+      content: safeGetContent() || '',
+      status: 'draft',
+      menu_order: Number(ed?.getEditedPostAttribute?.('menu_order') || 0),
+      overrides: isObj(rawMeta._gutendocs_overrides) ? rawMeta._gutendocs_overrides : {},
+    };
+
+    state.recovering = true;
+    try {
+      const res = await wp.apiFetch({
+        path: `/gutendocs/v1/recover/${state.postId}`,
+        method: 'POST',
+        headers: state.baseHash ? { 'X-Gutendocs-Base-Hash': state.baseHash } : {},
+        data: snapshot,
+      });
+      const rel = res?.relativePath || res?.recoveryPath || '.gutendocs/recovery/';
+      notify('Success', `Saved your copy to ${rel}.`, { id: RECOVERY_ID, isDismissible: true });
+      if (state.localInputRev === revAtStart && !state.retired && !state.invalidActive) {
+        await applyReloadFromDisk({ isManual: true });
+      }
+      return true;
+    } catch (err) {
+      notify('Error', `Could not save recovery copy (unsaved edits preserved): ${err?.message || String(err)}`);
+      return false;
+    } finally {
+      state.recovering = false;
+    }
+  }
+
+  function showConflictNotice(currentHash) {
+    if (state.retired) {
+      return;
+    }
+    const hash = currentHash ? String(currentHash) : 'changed';
+    if (state.pendingConflictHash === hash) {
+      return;
+    }
+    state.pendingConflictHash = hash;
+    notify(
+      'Warning',
+      'This file changed on disk while you have unsaved edits. Save your copy to keep both versions, or reload from disk.',
+      {
+        id: CONFLICT_ID,
+        isDismissible: false,
+        actions: [
+          {
+            label: 'Save my copy',
+            variant: 'primary',
+            className: 'gutendocs-save-copy-action',
+            onClick: saveMyCopyAndReload,
+          },
+          {
+            label: 'Reload from disk',
+            className: 'gutendocs-reload-disk-action',
+            onClick: () => applyReloadFromDisk({ isManual: true }),
+          },
+        ],
+      },
     );
   }
 
-  function enterInvalidState(diagnostics, fallbackMessage) {
+  function enterInvalidState(diagnostics, fallback) {
     state.invalidActive = true;
     state.invalidDiagnostics = Array.isArray(diagnostics) ? diagnostics.slice() : [];
-    clearConflictNotice();
-    lockEditor(INVALID_LOCK_NAME);
-    var notices = getNoticesDispatch();
-    if (notices && notices.createErrorNotice) {
-      notices.createErrorNotice(formatDiagnosticsMessage(state.invalidDiagnostics, fallbackMessage), {
-        id: INVALID_NOTICE_ID,
-        isDismissible: false,
-      });
-    }
+    state.pendingConflictHash = null;
+    removeNotice(CONFLICT_ID);
+    setLock('gutendocs-invalid', true);
+
+    const summary =
+      state.invalidDiagnostics.length > 0
+        ? state.invalidDiagnostics
+            .slice(0, 3)
+            .map((d) => `${d.relativeFile || d.file || ''}:${d.line || 1} - ${d.message || ''}`)
+            .join('; ')
+        : fallback || 'Fix the Markdown file on disk to resume saving.';
+    notify('Error', `Markdown file on disk is invalid: ${summary}`, {
+      id: INVALID_ID,
+      isDismissible: false,
+      actions: isEditorDirty() ? [{ label: 'Save my copy', onClick: saveMyCopyAndReload }] : [],
+    });
   }
 
   function enterDeletedState() {
     state.retired = true;
-    state.pendingOverwrite = null;
     clearPollTimer();
-    clearConflictNotice();
-    clearInvalidNotice();
-    clearOfflineNotice();
-    lockEditor(DELETED_LOCK_NAME);
-    var notices = getNoticesDispatch();
-    if (notices && notices.createErrorNotice) {
-      notices.createErrorNotice(DELETED_RESCUE_COPY, {
-        id: DELETED_NOTICE_ID,
-        isDismissible: false,
-      });
-    }
-  }
-
-  function showConflictNotice(conflict) {
-    if (state.retired) {
-      return;
-    }
-    var reviewedHash = conflict && conflict.currentHash ? String(conflict.currentHash) : '';
-    var reviewedGeneration =
-      conflict && conflict.sourceGeneration ? String(conflict.sourceGeneration) : state.sourceGeneration;
-
-    state.pendingConflict = {
-      currentHash: reviewedHash || null,
-      sourceGeneration: reviewedGeneration || null,
-      projectionHash: conflict && conflict.projectionHash ? String(conflict.projectionHash) : null,
-      reason: conflict && conflict.reason ? String(conflict.reason) : 'changed',
-      message: conflict && conflict.message ? String(conflict.message) : '',
-    };
-
-    var notices = getNoticesDispatch();
-    if (!notices || !notices.createWarningNotice) return;
-
-    var actions = [
-      {
-        label: 'Reload from disk',
-        onClick: function () {
-          return applyReloadFromDisk({ isManual: true });
-        },
-      },
-    ];
-
-    if (reviewedHash) {
-      actions.push({
-        label: 'Overwrite file on disk',
-        onClick: function () {
-          return triggerBoundOverwrite(reviewedHash, reviewedGeneration);
-        },
-      });
-    }
-
-    notices.createWarningNotice(CONFLICT_WARNING_COPY, {
-      id: CONFLICT_NOTICE_ID,
+    clearNoticeState();
+    setLock('gutendocs-deleted', true);
+    notify('Error', 'File deleted or moved on disk. Save your copy to rescue your unsaved edits.', {
+      id: DELETED_ID,
       isDismissible: false,
-      actions: actions,
+      actions: isEditorDirty() ? [{ label: 'Save my copy', onClick: saveMyCopyAndReload }] : [],
     });
   }
 
-  function triggerBoundOverwrite(reviewedHash, reviewedGeneration) {
-    if (state.retired || state.invalidActive || state.saving || state.reloading) {
-      return;
-    }
-    // Reject stale action closures if a newer disk version has already arrived
-    if (
-      !state.pendingConflict ||
-      state.pendingConflict.currentHash !== reviewedHash ||
-      (reviewedGeneration &&
-        state.pendingConflict.sourceGeneration &&
-        state.pendingConflict.sourceGeneration !== reviewedGeneration)
-    ) {
-      return;
-    }
-
-    // Never advance state.baseHash here — bind one-shot overwrite headers strictly to the reviewed disk V.
-    state.pendingOverwrite = {
-      hash: reviewedHash,
-      generation: reviewedGeneration || state.sourceGeneration || null,
-    };
-    state.pollGeneration += 1;
-
-    var ed = getEditorDispatch();
-    if (ed && typeof ed.savePost === 'function') {
-      var savePromise = ed.savePost();
-      if (savePromise && typeof savePromise.catch === 'function') {
-        savePromise.catch(function () {
-          state.pendingOverwrite = null;
-        });
-      }
-      return savePromise;
-    }
-    state.pendingOverwrite = null;
-  }
-
-  function captureEditorScrollPosition() {
-    var userScrolled = false;
-    var targets = [];
-
-    function trackTarget(el, getTop, setTop, eventTarget) {
-      if (!el || !eventTarget) return;
-      var initialTop = getTop();
-      var onScroll = function () {
-        if (Math.abs(getTop() - initialTop) > 2) {
-          userScrolled = true;
-        }
-      };
-      try {
-        eventTarget.addEventListener('scroll', onScroll, { passive: true });
-      } catch (_) {
-        // ignore
-      }
-      targets.push({
-        top: initialTop,
-        setTop: setTop,
-        cleanup: function () {
-          try {
-            eventTarget.removeEventListener('scroll', onScroll);
-          } catch (_) {
-            // ignore
-          }
-        },
-      });
-    }
-
-    var contentScroller = document.querySelector('.interface-interface-skeleton__content');
-    if (contentScroller) {
-      trackTarget(
-        contentScroller,
-        function () {
-          return contentScroller.scrollTop;
-        },
-        function (y) {
-          contentScroller.scrollTop = y;
-        },
-        contentScroller
-      );
-    }
-
-    var iframe = document.querySelector('iframe[name="editor-canvas"]');
-    if (iframe && iframe.contentWindow && iframe.contentDocument) {
-      var win = iframe.contentWindow;
-      var docEl = iframe.contentDocument.documentElement;
-      trackTarget(
-        docEl,
-        function () {
-          return win.scrollY || (docEl ? docEl.scrollTop : 0);
-        },
-        function (y) {
-          try {
-            win.scrollTo(win.scrollX || 0, y);
-          } catch (_) {
-            if (docEl) docEl.scrollTop = y;
-          }
-        },
-        win
-      );
-    }
-
-    return {
-      restoreIfUnmoved: function () {
-        var didUserScroll = userScrolled;
-        for (var i = 0; i < targets.length; i += 1) {
-          targets[i].cleanup();
-        }
-        if (didUserScroll) {
-          return;
-        }
-        window.requestAnimationFrame(function () {
-          if (userScrolled) return;
-          for (var j = 0; j < targets.length; j += 1) {
-            try {
-              targets[j].setTop(targets[j].top);
-            } catch (_) {
-              // ignore
-            }
-          }
-        });
-      },
-      cleanup: function () {
-        for (var i = 0; i < targets.length; i += 1) {
-          targets[i].cleanup();
-        }
-      },
-    };
-  }
-
-  function applyReceivedReloadData(data, opts) {
-    var isManual = Boolean(opts && opts.isManual);
-    var revAtStart = opts ? opts.revAtStart : state.localInputRev;
-    var scrollCapture = opts ? opts.scrollCapture : null;
-    var nextBaseHash = (data && (data.currentHash || data.baseHash)) ? String(data.currentHash || data.baseHash) : '';
-
-    if (state.localInputRev !== revAtStart || state.isComposing) {
-      // User typed during reload/poll -> abort auto-apply and preserve their new edits!
-      if (scrollCapture) scrollCapture.cleanup();
-      if (nextBaseHash && nextBaseHash !== state.baseHash) {
-        showConflictNotice({
-          currentHash: nextBaseHash,
-          sourceGeneration: data.sourceGeneration || state.sourceGeneration,
-          projectionHash: data.projectionHash || null,
-          reason: data.reason || 'changed',
-        });
+  function applyReceivedReloadData(data, { isManual = false, revAtStart = state.localInputRev } = {}) {
+    const nextHash = data && (data.currentHash || data.baseHash) ? String(data.currentHash || data.baseHash) : '';
+    if (state.localInputRev !== revAtStart || state.isComposing || (!isManual && isEditorDirty())) {
+      if (nextHash && nextHash !== state.baseHash) {
+        showConflictNotice(nextHash);
       }
       return false;
     }
-
-    if (!isManual && isEditorDirty()) {
-      if (scrollCapture) scrollCapture.cleanup();
-      if (nextBaseHash && nextBaseHash !== state.baseHash) {
-        showConflictNotice({
-          currentHash: nextBaseHash,
-          sourceGeneration: data.sourceGeneration || state.sourceGeneration,
-          projectionHash: data.projectionHash || null,
-          reason: data.reason || 'changed',
-        });
-      }
+    if (!data || !isObj(data.record)) {
       return false;
     }
 
-    if (!data || !data.record || typeof data.record !== 'object') {
-      if (scrollCapture) scrollCapture.cleanup();
-      return false;
-    }
-
-    var ownScrollCapture = scrollCapture || captureEditorScrollPosition();
-
-    // Apply complete entity record atomically using the 6th clearedEdits argument
-    // (no editPost(), no resetBlocks(), no context query -> leaves isEditedPostDirty() === false)
-    var coreSelect = getCoreSelect();
-    var coreDispatch = getCoreDispatch();
-    var capturedEdits =
-      coreSelect && typeof coreSelect.getEntityRecordEdits === 'function'
-        ? coreSelect.getEntityRecordEdits('postType', state.postType, state.postId)
-        : undefined;
-
-    var applyRecords = function () {
-      if (data.mediaRecord && typeof data.mediaRecord === 'object' && data.mediaRecord.id) {
-        coreDispatch.receiveEntityRecords('root', 'media', data.mediaRecord);
-      }
-      coreDispatch.receiveEntityRecords(
-        'postType',
-        state.postType,
-        data.record,
-        undefined,
-        false,
-        capturedEdits
-      );
-    };
-
-    var prevReloading = state.reloading;
+    const coreDisp = disp('core');
+    const edits = sel('core')?.getEntityRecordEdits?.('postType', state.postType, state.postId);
+    const prevReloading = state.reloading;
     state.reloading = true;
     try {
+      const apply = () => {
+        if (data.mediaRecord?.id) {
+          coreDisp.receiveEntityRecords('root', 'media', data.mediaRecord);
+        }
+        coreDisp.receiveEntityRecords('postType', state.postType, data.record, undefined, false, edits);
+      };
       if (typeof wp.data.batch === 'function') {
-        wp.data.batch(applyRecords);
+        wp.data.batch(apply);
       } else {
-        applyRecords();
+        apply();
       }
     } finally {
       state.reloading = prevReloading;
     }
 
-    state.pollGeneration += 1;
-    if (typeof data.key === 'string' && data.key) {
-      state.key = data.key;
-    }
-    if (nextBaseHash) {
-      state.baseHash = nextBaseHash;
-    }
-    if (typeof data.sourceGeneration === 'string' && data.sourceGeneration) {
-      state.sourceGeneration = data.sourceGeneration;
-    }
-    if (typeof data.projectionHash === 'string' && data.projectionHash) {
-      state.projectionHash = data.projectionHash;
-    }
-    if (typeof data.revision === 'number') {
-      state.revision = data.revision;
-    }
-
-    state.baselineContent = safeGetEditedPostContent();
+    if (data.key) state.key = String(data.key);
+    if (nextHash) state.baseHash = nextHash;
+    if (data.slug) state.slug = String(data.slug);
+    state.baselineContent = safeGetContent();
     state.userTouchedDom = false;
-    clearConflictNotice();
-    clearInvalidNotice();
-    clearOfflineNotice();
-    removeNotice(RECOVERY_NOTICE_ID);
-
+    clearNoticeState();
     window.dispatchEvent(
-      new CustomEvent('gutendocs:snapshot-updated', {
-        detail: Object.assign({}, data, {
-          baseHash: state.baseHash,
-          acceptedRefresh: true,
-        }),
-      })
+      new CustomEvent('gutendocs:snapshot-updated', { detail: { ...data, baseHash: state.baseHash } }),
     );
-
-    ownScrollCapture.restoreIfUnmoved();
-
-    // Verify clean invariant after render without ever force-clearing edits if it fails
-    var revAfterApply = state.localInputRev;
-    window.requestAnimationFrame(function () {
-      if (state.unloading || state.localInputRev !== revAfterApply) {
-        return;
-      }
-      state.baselineContent = safeGetEditedPostContent();
-      if (isEditorDirty()) {
-        var notices = getNoticesDispatch();
-        if (notices && notices.createWarningNotice) {
-          notices.createWarningNotice(
-            'Reloaded from disk, but the editor still reports unsaved changes. Refresh the page if you did not make edits.',
-            {
-              id: RECOVERY_NOTICE_ID,
-              isDismissible: true,
-            }
-          );
-        }
-      }
-    });
-
-    if (isManual) {
-      var notices = getNoticesDispatch();
-      if (notices && notices.createSuccessNotice) {
-        notices.createSuccessNotice('Reloaded latest changes from disk.', {
-          type: 'snackbar',
-        });
-      }
-    }
     return true;
   }
 
-  async function applyReloadFromDisk(opts) {
-    var isManual = Boolean(opts && opts.isManual);
-    if (state.reloading || state.saving || state.retired || !state.postId || !state.key) {
+  async function applyReloadFromDisk({ isManual = false } = {}) {
+    if (
+      state.reloading ||
+      state.saving ||
+      state.retired ||
+      !state.postId ||
+      !state.key ||
+      isEditorSaving() ||
+      (!isManual && isEditorDirty())
+    ) {
       return false;
     }
-    if (isEditorSavingOrAutosaving()) {
-      return false;
-    }
-    if (!isManual && isEditorDirty()) {
-      return false;
-    }
-
-    var idAtStart = state.postId;
-    var typeAtStart = state.postType;
-    var keyAtStart = state.key;
-    var revAtStart = state.localInputRev;
-    var genAtStart = state.pollGeneration;
-    var scrollCapture = captureEditorScrollPosition();
-
+    const revAtStart = state.localInputRev;
     state.reloading = true;
     try {
-      var headers = {};
-      if (state.sourceGeneration) {
-        headers['X-Gutendocs-Source-Generation'] = state.sourceGeneration;
-      }
-      var data = await wp.apiFetch({
-        path: '/gutendocs/v1/reload/' + String(idAtStart),
-        method: 'POST',
-        headers: headers,
-      });
-
-      // Re-verify identity, generation, in-flight save, and local edits after async I/O
-      if (
-        state.unloading ||
-        state.retired ||
-        state.saving ||
-        isEditorSavingOrAutosaving() ||
-        state.postId !== idAtStart ||
-        state.postType !== typeAtStart ||
-        state.key !== keyAtStart ||
-        state.pollGeneration !== genAtStart
-      ) {
-        scrollCapture.cleanup();
+      const data = await wp.apiFetch({ path: `/gutendocs/v1/reload/${state.postId}`, method: 'POST' });
+      if (state.unloading || state.retired || state.saving) {
         return false;
       }
-
-      return applyReceivedReloadData(data, {
-        isManual: isManual,
-        revAtStart: revAtStart,
-        scrollCapture: scrollCapture,
-      });
+      return applyReceivedReloadData(data, { isManual, revAtStart });
     } catch (err) {
-      state.lastReloadError = err && err.message ? String(err.message) : String(err);
-      scrollCapture.cleanup();
-      var status = err && (err.data && err.data.status ? err.data.status : err.status);
-      var gd = err && err.data && err.data.gutendocs ? err.data.gutendocs : null;
+      const status = err?.data ? err.data.status : err?.status;
+      const gd = err?.data?.gutendocs;
       if (status === 409 && gd && (gd.retired || gd.exists === false)) {
         enterDeletedState();
-        return false;
-      }
-      if (status === 422 && gd) {
+      } else if (status === 422 && gd) {
         enterInvalidState(gd.diagnostics, err.message);
-        return false;
-      }
-      if (isManual) {
-        var noticesErr = getNoticesDispatch();
-        if (noticesErr && noticesErr.createErrorNotice) {
-          noticesErr.createErrorNotice(
-            'Failed to reload from disk: ' + (err && err.message ? err.message : String(err))
-          );
-        }
       }
       return false;
     } finally {
@@ -822,142 +346,101 @@
     }
   }
 
-  function updateStateFromSaveResponse(result) {
-    if (!result || typeof result !== 'object') return;
-    if (typeof result.id === 'number' && result.id > 0) {
-      if (state.postId === 0) {
-        state.postId = result.id;
-      } else if (result.id !== state.postId) {
-        return;
+  function withTransientMediaStamp(rawSrc, stamp) {
+    if (!rawSrc || !stamp) {
+      return rawSrc;
+    }
+    try {
+      const parsed = new URL(rawSrc, window.location.origin);
+      if (!parsed.pathname.includes('/wp-content/gutendocs-media/')) {
+        return rawSrc;
       }
+      parsed.searchParams.set('_gd_m', stamp);
+      return /^https?:\/\//i.test(rawSrc)
+        ? parsed.href
+        : `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    } catch {
+      return rawSrc;
     }
-    var gd = result.gutendocs;
-    if (!gd || typeof gd !== 'object') return;
-
-    if (typeof gd.key === 'string' && gd.key.length > 0) {
-      state.key = gd.key;
-    }
-    if (typeof gd.baseHash === 'string' && gd.baseHash.length > 0) {
-      state.baseHash = gd.baseHash;
-    }
-    if (typeof gd.sourceGeneration === 'string' && gd.sourceGeneration.length > 0) {
-      state.sourceGeneration = gd.sourceGeneration;
-    }
-    if (typeof gd.projectionHash === 'string' && gd.projectionHash.length > 0) {
-      state.projectionHash = gd.projectionHash;
-    }
-    if (typeof gd.revision === 'number' && gd.revision > 0) {
-      state.revision = gd.revision;
-    }
-    state.baselineContent = safeGetEditedPostContent();
-    state.userTouchedDom = false;
-    clearConflictNotice();
-    clearInvalidNotice();
-    clearOfflineNotice();
-    removeNotice(RECOVERY_NOTICE_ID);
-
-    window.dispatchEvent(
-      new CustomEvent('gutendocs:snapshot-updated', {
-        detail: Object.assign({}, gd, { acceptedRefresh: true }),
-      })
-    );
   }
 
-  // API Fetch middleware:
-  // 1. Protect dirty tabs from unrelated background GET refetches replacing baseline.
-  // 2. Attach version tuple V = (key, sourceGeneration, baseHash) on every tracked mutation.
-  // 3. Attach one-shot overwrite headers + complete tab snapshot on explicit overwrite.
-  // 4. Advance V ONLY on matching successful mutation responses; handle 409/422 cleanly.
-  wp.apiFetch.use(async function (options, next) {
-    var method = (options && options.method ? options.method : 'GET').toUpperCase();
-    var logicalPath = extractLogicalRestPath(options);
-
-    // Filter unrelated background GET refetches while dirty with an active external change/error
-    if (
-      method === 'GET' &&
-      state.hydrated &&
-      isTargetPostItemPath(logicalPath) &&
-      isEditorDirty() &&
-      (state.pendingConflict || state.retired || state.invalidActive)
-    ) {
-      var coreSel = getCoreSelect();
-      var cachedRecord =
-        coreSel && typeof coreSel.getEntityRecord === 'function'
-          ? coreSel.getEntityRecord('postType', state.postType, state.postId)
-          : null;
-      if (cachedRecord) {
-        return cachedRecord;
+  function refreshVisibleMediaImages(stamp) {
+    if (!stamp) {
+      return;
+    }
+    const docs = [document];
+    const frame = document.querySelector?.('iframe[name="editor-canvas"]');
+    if (frame?.contentDocument) {
+      docs.push(frame.contentDocument);
+    }
+    for (const doc of docs) {
+      const imgs = doc.querySelectorAll?.('img[src*="/wp-content/gutendocs-media/"]') || [];
+      for (const img of imgs) {
+        const rawSrc = img.getAttribute('src');
+        if (rawSrc) {
+          const nextSrc = withTransientMediaStamp(rawSrc, stamp);
+          if (nextSrc !== rawSrc) {
+            img.setAttribute('src', nextSrc);
+          }
+        }
+        const rawSrcset = img.getAttribute('srcset');
+        if (rawSrcset && rawSrcset.includes('/wp-content/gutendocs-media/')) {
+          const nextSrcset = rawSrcset.replace(
+            /(https?:\/\/[^\s,]+|\/wp-content\/gutendocs-media\/[^\s,]+)/g,
+            (match) => withTransientMediaStamp(match, stamp),
+          );
+          if (nextSrcset !== rawSrcset) {
+            img.setAttribute('srcset', nextSrcset);
+          }
+        }
       }
     }
+  }
 
-    var isMutation = isTargetPostMutation(options);
-    if (!isMutation) {
+  wp.apiFetch.use(async (options, next) => {
+    if (!isTargetPostMutation(options)) {
       return next(options);
     }
-
     if (state.retired) {
-      var retiredErr = new Error(DELETED_RESCUE_COPY);
-      retiredErr.code = 'gutendocs_document_retired';
-      retiredErr.data = { status: 409, gutendocs: { retired: true, exists: false, key: state.key } };
-      throw retiredErr;
+      const err = new Error('File deleted or moved on disk.');
+      err.code = 'gutendocs_document_retired';
+      err.data = { status: 409, gutendocs: { retired: true, exists: false } };
+      throw err;
     }
 
-    var nextOptions = Object.assign({}, options);
-    var headers = Object.assign({}, nextOptions.headers || {});
-    if (state.key) {
-      headers['X-Gutendocs-Key'] = state.key;
-    }
-    if (state.baseHash) {
-      headers['X-Gutendocs-Base-Hash'] = state.baseHash;
-    }
-    if (state.sourceGeneration) {
-      headers['X-Gutendocs-Source-Generation'] = state.sourceGeneration;
-    }
-
-    // Consume one-shot overwrite intent strictly once on non-DELETE saves and send COMPLETE tab snapshot
-    var overwriteIntent = method !== 'DELETE' ? state.pendingOverwrite : null;
-    if (overwriteIntent && overwriteIntent.hash) {
-      state.pendingOverwrite = null;
-      headers['X-Gutendocs-Overwrite-Hash'] = overwriteIntent.hash;
-      if (overwriteIntent.generation) {
-        headers['X-Gutendocs-Overwrite-Generation'] = overwriteIntent.generation;
-      }
-      nextOptions = withUpdatedRequestPayload(nextOptions, function (existingData) {
-        return buildCompleteTabSnapshotPayload(existingData);
-      });
-    }
-    nextOptions.headers = headers;
+    const method = (options?.method || 'GET').toUpperCase();
+    const headers = { ...(options?.headers || {}) };
+    if (state.key) headers['X-Gutendocs-Key'] = state.key;
+    if (state.baseHash) headers['X-Gutendocs-Base-Hash'] = state.baseHash;
 
     state.saving = true;
-    state.pollGeneration += 1;
-
     try {
-      var result = await next(nextOptions);
-      state.pollGeneration += 1;
+      const result = await next({ ...options, headers });
       if (method === 'DELETE') {
         enterDeletedState();
-      } else {
-        updateStateFromSaveResponse(result);
+      } else if (isObj(result)) {
+        if (result.id > 0 && state.postId === 0) state.postId = result.id;
+        if (typeof result.slug === 'string' && result.slug) state.slug = result.slug;
+        if (result.gutendocs) {
+          if (result.gutendocs.key) state.key = result.gutendocs.key;
+          if (result.gutendocs.baseHash) state.baseHash = result.gutendocs.baseHash;
+          window.dispatchEvent(new CustomEvent('gutendocs:snapshot-updated', { detail: result.gutendocs }));
+        }
+        state.baselineContent = safeGetContent();
+        state.userTouchedDom = false;
+        clearNoticeState();
       }
       return result;
     } catch (err) {
-      state.pendingOverwrite = null;
-      var status = err && (err.data && err.data.status ? err.data.status : err.status);
-      var gd = err && err.data && err.data.gutendocs ? err.data.gutendocs : null;
-
+      const status = err?.data ? err.data.status : err?.status;
+      const gd = err?.data?.gutendocs;
       if (status === 409 && gd) {
         if (gd.retired || gd.exists === false) {
           enterDeletedState();
-        } else if (gd.code !== 'IMPACT_STALE' && gd.code !== 'RENAME_BLOCKED') {
-          showConflictNotice({
-            currentHash: gd.currentHash,
-            sourceGeneration: gd.sourceGeneration,
-            projectionHash: gd.projectionHash,
-            reason: 'changed',
-            message: err.message,
-          });
+        } else {
+          showConflictNotice(gd.currentHash);
         }
-      } else if (status === 422 && gd && Array.isArray(gd.diagnostics)) {
+      } else if (status === 422 && Array.isArray(gd?.diagnostics)) {
         enterInvalidState(gd.diagnostics, err.message);
       }
       throw err;
@@ -967,436 +450,200 @@
     }
   });
 
-  function clearPollTimer() {
-    if (state.pollTimer !== null) {
-      window.clearTimeout(state.pollTimer);
-      state.pollTimer = null;
-    }
-  }
-
-  function activePollIntervalMs() {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-      return hiddenIntervalMs;
-    }
-    return baseIntervalMs;
-  }
-
-  function scheduleNextPoll(delayMs) {
-    clearPollTimer();
-    if (state.unloading || state.retired) {
+  async function pollStatus() {
+    if (state.unloading || state.retired || isHidden()) {
+      clearPollTimer();
       return;
     }
-    var ms = Math.max(300, Number(delayMs) || activePollIntervalMs());
-    state.pollTimer = window.setTimeout(function () {
-      state.pollTimer = null;
-      pollStatus();
-    }, ms);
-  }
-
-  async function checkGatewayChangeHint(key, baseHash, sourceGeneration, projectionHash) {
-    if (typeof window.fetch !== 'function') {
-      return null;
-    }
-    var params = new URLSearchParams();
-    params.set('key', key);
-    if (baseHash) params.set('baseHash', baseHash);
-    if (sourceGeneration) params.set('sourceGeneration', sourceGeneration);
-    if (projectionHash) params.set('projectionHash', projectionHash);
-
-    var response = await window.fetch('/_gutendocs/poll?' + params.toString(), {
-      method: 'GET',
-      credentials: 'same-origin',
-      cache: 'no-store',
-    });
-    if (!response.ok) {
-      if (response.status === 404 || response.status === 405) {
-        return null; // Fallback to full WP REST status endpoint
-      }
-      throw new Error('Gateway poll failed with HTTP ' + String(response.status));
-    }
-    return response.json();
-  }
-
-  async function pollStatus(forceFull) {
-    if (state.unloading || state.retired) {
-      return;
-    }
-    if (state.pollInFlight || state.saving || state.reloading || isEditorSavingOrAutosaving()) {
-      scheduleNextPoll(activePollIntervalMs());
-      return;
-    }
-    if (!state.postId || !state.key) {
-      scheduleNextPoll(activePollIntervalMs());
+    if (state.pollInFlight || state.saving || state.reloading || isEditorSaving() || !state.postId || !state.key) {
+      scheduleNextPoll(baseIntervalMs);
       return;
     }
 
     state.pollInFlight = true;
-    var genAtStart = state.pollGeneration;
-    var idAtStart = state.postId;
-    var keyAtStart = state.key;
-    var revAtStart = state.localInputRev;
-    var cleanAtStart = !isEditorDirty() && !state.isComposing;
+    const revAtStart = state.localInputRev;
+    const cleanAtStart = !isEditorDirty() && !state.isComposing;
 
     try {
-      // Lightweight <2ms gateway check while idle so single-threaded PHP-WASM stays free
-      // until an actual disk change/error occurs (all document reads still go through WP REST).
-      if (!forceFull && !state.invalidActive && !state.pendingConflict) {
-        var hint = await checkGatewayChangeHint(
-          keyAtStart,
-          state.baseHash,
-          state.sourceGeneration,
-          state.projectionHash
-        );
-        if (hint && typeof hint === 'object') {
-          state.offlineBackoffMs = baseIntervalMs;
-          clearOfflineNotice();
-          if (hint.status === 'settling') {
-            scheduleNextPoll(150);
-            return;
-          }
-          if (!hint.changed) {
-            state.lastPollResult = {
-              status: 'ok',
-              reason: 'unchanged',
-              currentHash: state.baseHash,
-              projectionHash: state.projectionHash,
-              refreshed: false,
-            };
-            return;
-          }
-        }
-      }
-
-      // Re-check clean state right before firing the single WP REST status/refresh call
-      cleanAtStart = !isEditorDirty() && !state.isComposing && state.localInputRev === revAtStart;
-
-      var headers = {};
-      if (state.baseHash) {
-        headers['X-Gutendocs-Base-Hash'] = state.baseHash;
-      }
-      if (state.sourceGeneration) {
-        headers['X-Gutendocs-Source-Generation'] = state.sourceGeneration;
-      }
-      if (state.projectionHash) {
-        headers['X-Gutendocs-Projection-Hash'] = state.projectionHash;
-      }
-
-      // Clean tabs request inline record on change so clean auto-refresh completes in ONE PHP/WASM round-trip
-      var statusPath =
-        '/gutendocs/v1/status/' + String(idAtStart) + (cleanAtStart ? '?includeRecord=1' : '');
-
-      var res = await wp.apiFetch({
-        path: statusPath,
+      const query = cleanAtStart ? '?includeRecord=1' : '';
+      const res = await wp.apiFetch({
+        path: `/gutendocs/v1/status/${state.postId}${query}`,
         method: 'GET',
-        headers: headers,
+        headers: state.baseHash ? { 'X-Gutendocs-Base-Hash': state.baseHash } : {},
       });
-
-      state.lastPollResult = res
-        ? {
-            status: res.status,
-            reason: res.reason,
-            currentHash: res.currentHash,
-            projectionHash: res.projectionHash,
-            refreshed: Boolean(res.refreshed),
-          }
-        : null;
-
-      // Connection is healthy
-      state.offlineBackoffMs = baseIntervalMs;
-      clearOfflineNotice();
-
-      // Drop stale poll response if identity changed or a save/reload ran concurrently
-      if (
-        !res ||
-        state.unloading ||
-        state.saving ||
-        state.reloading ||
-        isEditorSavingOrAutosaving() ||
-        state.postId !== idAtStart ||
-        state.key !== keyAtStart ||
-        genAtStart !== state.pollGeneration
-      ) {
+      state.lastPollResult = res;
+      if (!res || state.unloading || state.saving || state.reloading) {
         return;
       }
-
+      if (typeof res.mediaStamp === 'string') {
+        if (state.mediaStamp !== null && res.mediaStamp !== state.mediaStamp) {
+          refreshVisibleMediaImages(res.mediaStamp);
+        }
+        state.mediaStamp = res.mediaStamp;
+      }
       if (res.status === 'missing' || res.retired || res.exists === false) {
         enterDeletedState();
         return;
       }
-
       if (res.status === 'invalid') {
         enterInvalidState(res.diagnostics, res.message);
         return;
       }
-
       if (res.status === 'settling') {
-        // File is actively mid-save on disk: retry quickly without flashing an error
-        scheduleNextPoll(Math.min(400, baseIntervalMs));
+        scheduleNextPoll(400);
         return;
       }
-
       if (res.status === 'ok') {
-        // Recover cleanly from prior invalid state even when repaired bytes match prior baseHash
-        if (state.invalidActive) {
-          clearInvalidNotice();
+        if (state.invalidActive || state.pendingConflictHash) {
+          clearNoticeState();
         }
-        if (state.pendingConflict) {
-          clearConflictNotice();
-        }
-        // Never advance baseHash from status; ok only confirms our accepted baseline matches disk.
         return;
       }
-
       if (res.status === 'conflict') {
         if (state.invalidActive) {
-          clearInvalidNotice();
+          state.invalidActive = false;
+          setLock('gutendocs-invalid', false);
+          removeNotice(INVALID_ID);
         }
-
-        var stillClean = !isEditorDirty() && !state.isComposing && state.localInputRev === revAtStart;
-
-        // Fast single-request clean auto-refresh when still clean and inline record was returned!
-        if (stillClean && res.refreshed && res.record && typeof res.record === 'object') {
-          applyReceivedReloadData(res, {
-            isManual: false,
-            revAtStart: revAtStart,
-            scrollCapture: null,
-          });
+        const stillClean = !isEditorDirty() && !state.isComposing && state.localInputRev === revAtStart;
+        if (stillClean && res.refreshed && res.record) {
+          applyReceivedReloadData(res, { isManual: false, revAtStart });
           return;
         }
-
-        // Fallback to explicit POST /reload if clean but inline record was not requested/returned
         if (stillClean) {
           await applyReloadFromDisk({ isManual: false });
           return;
         }
-
-        // Media/projection-only change (Markdown byte hash unchanged) while editor is dirty:
-        // do NOT raise a false Markdown conflict or authorize overwriting Markdown.
-        if (res.reason === 'projection-changed' && res.currentHash === state.baseHash) {
-          return;
-        }
-
-        // Dirty editor (including typing mid-request!) with changed Markdown bytes:
-        // preserve EVERY unsaved edit and show non-dismissible conflict warning.
-        if (
-          !state.pendingConflict ||
-          state.pendingConflict.currentHash !== res.currentHash ||
-          state.pendingConflict.sourceGeneration !== res.sourceGeneration
-        ) {
-          showConflictNotice({
-            currentHash: res.currentHash,
-            sourceGeneration: res.sourceGeneration,
-            projectionHash: res.projectionHash,
-            reason: res.reason || 'changed',
-            message: res.message,
-          });
-        }
+        showConflictNotice(res.currentHash);
       }
-    } catch (_) {
-      // Offline / transient disconnect: preserve unsaved work, back off, never retry saves
-      showOfflineNotice();
-      state.offlineBackoffMs = Math.min(15000, Math.max(baseIntervalMs * 2, state.offlineBackoffMs * 2));
+    } catch {
+      // Transient local failure; next visible poll retries automatically
     } finally {
       state.pollInFlight = false;
-      if (!state.unloading && !state.retired && state.pollTimer === null) {
-        scheduleNextPoll(state.offlineNoticeActive ? state.offlineBackoffMs : activePollIntervalMs());
+      if (!state.unloading && !state.retired && !isHidden() && state.pollTimer === null) {
+        scheduleNextPoll(baseIntervalMs);
       }
     }
   }
 
-  // Subscribe to tracked edit state changes (by value/reference diff, not every store dispatch)
-  var lastTrackedEditsRef = null;
-  var lastTrackedDirty = false;
-  var lastTrackedContent = null;
-  var lastTrackedPendingMove = false;
-
-  var unsubscribeStore = wp.data.subscribe(function () {
-    var ed = getEditorSelect();
-    var core = getCoreSelect();
-    if (!ed || !core) return;
-
+  let lastDirty = false;
+  const unsubscribe = wp.data.subscribe(() => {
+    const ed = sel('core/editor');
+    if (!ed) {
+      return;
+    }
     if (!state.hydrated) {
-      var currentPost = ed.getCurrentPost ? ed.getCurrentPost() : null;
-      if (currentPost && currentPost.id) {
+      const post = ed.getCurrentPost?.();
+      if (post?.id) {
         state.hydrated = true;
-        if (state.postId === 0) {
-          state.postId = Number(currentPost.id) || 0;
-        }
-        state.baselineContent = safeGetEditedPostContent();
-        lastTrackedContent = state.baselineContent;
-        lastTrackedDirty = isEditorDirty();
-        lastTrackedEditsRef =
-          core.getEntityRecordEdits && state.postId > 0
-            ? core.getEntityRecordEdits('postType', state.postType, state.postId)
-            : null;
-        lastTrackedPendingMove = hasPendingRenameMove();
-
-        // Apply initial retired or invalid state pinned on first load
+        if (!state.postId) state.postId = Number(post.id) || 0;
+        if (post.slug && !state.slug) state.slug = String(post.slug);
+        state.baselineContent = safeGetContent();
+        lastDirty = isEditorDirty();
         if (state.retired) {
           enterDeletedState();
         } else if (state.invalidActive) {
           enterInvalidState(state.invalidDiagnostics, gutendocsEditorState.initialMessage);
+        } else {
+          scheduleNextPoll(baseIntervalMs);
         }
       }
       return;
     }
-
-    var currentEditsRef =
-      core.getEntityRecordEdits && state.postId > 0
-        ? core.getEntityRecordEdits('postType', state.postType, state.postId)
-        : null;
-    var currentDirty = isEditorDirty();
-    var currentContent = safeGetEditedPostContent();
-    var currentPendingMove = hasPendingRenameMove();
-
-    // While clean and before user DOM interaction, keep baselineContent synced as Gutenberg finishes hydrating blocks
-    if (!currentDirty && !state.userTouchedDom && currentContent !== null) {
-      state.baselineContent = currentContent;
+    const curDirty = isEditorDirty();
+    if (!curDirty && !state.userTouchedDom) {
+      const live = safeGetContent();
+      if (live !== null) state.baselineContent = live;
     }
-
-    var changed =
-      currentEditsRef !== lastTrackedEditsRef ||
-      currentDirty !== lastTrackedDirty ||
-      (state.userTouchedDom && currentContent !== lastTrackedContent) ||
-      currentPendingMove !== lastTrackedPendingMove;
-
-    if (!changed) {
-      return;
-    }
-
-    var wasDirty = lastTrackedDirty;
-    lastTrackedEditsRef = currentEditsRef;
-    lastTrackedDirty = currentDirty;
-    lastTrackedContent = currentContent;
-    lastTrackedPendingMove = currentPendingMove;
-
-    if (!state.reloading && (currentDirty || state.userTouchedDom)) {
-      state.localInputRev += 1;
-    }
-
-    // If user undid all edits back to clean while a disk change was pending, re-evaluate immediately!
-    if (wasDirty && !currentDirty && state.pendingConflict && !state.saving && !state.reloading && !state.retired) {
-      applyReloadFromDisk({ isManual: false });
+    if (curDirty !== lastDirty) {
+      const wasDirty = lastDirty;
+      lastDirty = curDirty;
+      if (!state.reloading && curDirty) state.localInputRev += 1;
+      if (wasDirty && !curDirty && state.pendingConflictHash && !state.saving && !state.reloading && !state.retired) {
+        applyReloadFromDisk({ isManual: false });
+      }
     }
   });
 
-  // Track IME composition and live DOM input on both main document and editor canvas iframe
-  function attachCompositionListeners(doc) {
-    if (!doc || doc.__gutendocsCompositionBound) return;
-    doc.__gutendocsCompositionBound = true;
-    doc.addEventListener('compositionstart', function () {
+  function bindInputListeners(doc) {
+    if (!doc || doc.__gutendocsBound) {
+      return;
+    }
+    doc.__gutendocsBound = true;
+    doc.addEventListener('compositionstart', () => {
       state.isComposing = true;
       state.userTouchedDom = true;
       state.localInputRev += 1;
     });
-    doc.addEventListener('compositionend', function () {
+    doc.addEventListener('compositionend', () => {
       state.isComposing = false;
       state.localInputRev += 1;
     });
     doc.addEventListener(
       'input',
-      function () {
+      () => {
         if (!state.reloading) {
           state.userTouchedDom = true;
           state.localInputRev += 1;
         }
       },
-      true
+      true,
     );
   }
 
-  attachCompositionListeners(document);
-
-  var trackedCanvasIframe = null;
-  function bindCanvasIframeIfReady() {
-    if (
-      trackedCanvasIframe &&
-      trackedCanvasIframe.isConnected &&
-      trackedCanvasIframe.contentDocument &&
-      trackedCanvasIframe.contentDocument.__gutendocsCompositionBound
-    ) {
+  bindInputListeners(document);
+  let boundCanvasFrame = null;
+  const bindCanvasIframe = () => {
+    if (boundCanvasFrame?.isConnected && boundCanvasFrame.contentDocument?.__gutendocsBound) {
       return;
     }
-    var iframe = document.querySelector('iframe[name="editor-canvas"]');
-    if (!iframe) {
-      trackedCanvasIframe = null;
-      return;
+    boundCanvasFrame = document.querySelector?.('iframe[name="editor-canvas"]') || null;
+    if (boundCanvasFrame?.contentDocument) {
+      bindInputListeners(boundCanvasFrame.contentDocument);
     }
-    if (trackedCanvasIframe !== iframe) {
-      trackedCanvasIframe = iframe;
-      iframe.addEventListener('load', function () {
-        if (iframe.contentDocument) {
-          attachCompositionListeners(iframe.contentDocument);
-        }
-      });
-    }
-    if (iframe.contentDocument) {
-      attachCompositionListeners(iframe.contentDocument);
-    }
-  }
-
-  bindCanvasIframeIfReady();
-
-  var iframeObserver = null;
-  if (typeof MutationObserver !== 'undefined') {
-    iframeObserver = new MutationObserver(bindCanvasIframeIfReady);
-    iframeObserver.observe(document.body || document.documentElement, {
+  };
+  bindCanvasIframe();
+  let canvasObserver = null;
+  if (typeof MutationObserver !== 'undefined' && (document.body || document.documentElement)) {
+    canvasObserver = new MutationObserver(bindCanvasIframe);
+    canvasObserver.observe(document.body || document.documentElement, {
       childList: true,
       subtree: true,
     });
   }
 
-  function handleReconnectOrFocus() {
-    if (state.unloading || state.retired) return;
-    if (typeof document.visibilityState === 'string' && document.visibilityState === 'hidden') {
+  function onVisibilityOrFocus() {
+    if (state.unloading || state.retired) {
       return;
     }
-    state.offlineBackoffMs = baseIntervalMs;
     clearPollTimer();
-    pollStatus();
+    if (!isHidden()) {
+      pollStatus();
+    }
   }
 
-  window.addEventListener('online', handleReconnectOrFocus);
-  window.addEventListener('focus', handleReconnectOrFocus);
-  document.addEventListener('visibilitychange', handleReconnectOrFocus);
-
-  window.addEventListener('beforeunload', function () {
+  window.addEventListener('focus', onVisibilityOrFocus);
+  document.addEventListener('visibilitychange', onVisibilityOrFocus);
+  window.addEventListener('beforeunload', () => {
     state.unloading = true;
     clearPollTimer();
-    window.removeEventListener('online', handleReconnectOrFocus);
-    window.removeEventListener('focus', handleReconnectOrFocus);
-    document.removeEventListener('visibilitychange', handleReconnectOrFocus);
-    if (typeof unsubscribeStore === 'function') {
-      unsubscribeStore();
-    }
-    if (iframeObserver) {
-      iframeObserver.disconnect();
-    }
+    canvasObserver?.disconnect?.();
+    unsubscribe?.();
   });
 
-  // Expose read-only diagnostics/testing hook (no secrets, strictly tab sync metadata)
   window.gutendocsEditorSync = {
-    getState: function () {
-      return {
-        postId: state.postId,
-        postType: state.postType,
-        key: state.key,
-        baseHash: state.baseHash,
-        sourceGeneration: state.sourceGeneration,
-        projectionHash: state.projectionHash,
-        retired: state.retired,
-        invalidActive: state.invalidActive,
-        isDirty: isEditorDirty(),
-        pendingConflict: state.pendingConflict,
-        offline: state.offlineNoticeActive,
-        lastPollResult: state.lastPollResult,
-        lastReloadError: state.lastReloadError,
-      };
-    },
-    pollNow: function (forceFull) {
-      return pollStatus(Boolean(forceFull));
-    },
+    getState: () => ({
+      postId: state.postId,
+      postType: state.postType,
+      key: state.key,
+      baseHash: state.baseHash,
+      retired: state.retired,
+      invalidActive: state.invalidActive,
+      isDirty: isEditorDirty(),
+      pendingConflict: state.pendingConflictHash ? { currentHash: state.pendingConflictHash } : null,
+      lastPollResult: state.lastPollResult,
+    }),
+    pollNow: pollStatus,
+    saveMyCopy: saveMyCopyAndReload,
   };
-
-  scheduleNextPoll(baseIntervalMs);
 })();

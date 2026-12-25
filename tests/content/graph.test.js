@@ -9,7 +9,6 @@ import { extractTocAndStampHeadings } from '../../src/build/toc.js';
 import { validateConfig } from '../../src/config/index.js';
 import {
   buildContentGraph,
-  computeRenameImpact,
   DIAGNOSTIC_CODES,
   diagnoseRenderedLinks,
   extractHeadingsFromHtml,
@@ -301,45 +300,26 @@ test('validateContentGraph catches broken links, published-to-draft links, broke
 
 test('validateContentGraph validates config-level SEO image assets even when graph.documents is empty', () => {
   withProject({}, {}, ({ dir, config }) => {
-    // Missing defaults.seo.image & unsafe symlink contentTypes.pages.seo.image
     const outside = path.join(dir, 'outside.jpg');
     writeFileSync(outside, 'jpg');
     mkdirSync(path.join(dir, 'docs/assets'), { recursive: true });
     symlinkSync(outside, path.join(dir, 'docs/assets/sym-social.jpg'));
 
-    const extendedConfig = {
-      ...config,
-      defaults: { seo: { image: 'assets/missing-social.jpg' } },
-      contentTypes: {
-        pages: { seo: { image: 'assets/sym-social.jpg' } },
-        posts: { seo: { image: '../outside.jpg' } },
-      },
-    };
-
-    const graph = buildContentGraph(extendedConfig);
-    assert.equal(graph.documents.length, 0);
-
-    const res = validateContentGraph(graph, { config: extendedConfig });
-    assert.equal(res.ok, false);
-    assert.equal(res.errors.length, 3);
-    assert.ok(res.errors.every((d) => d.file === 'gutendocs.json' && d.line === 1 && d.column === 1));
-    assert.ok(
-      res.errors.some(
-        (d) =>
-          d.code === DIAGNOSTIC_CODES.MISSING_ASSET && d.target === 'assets/missing-social.jpg',
-      ),
-    );
-    assert.ok(
-      res.errors.some(
-        (d) =>
-          d.code === DIAGNOSTIC_CODES.UNSAFE_ASSET && d.target === 'assets/sym-social.jpg',
-      ),
-    );
-    assert.ok(
-      res.errors.some(
-        (d) => d.code === DIAGNOSTIC_CODES.UNSAFE_ASSET && d.target === '../outside.jpg',
-      ),
-    );
+    for (const [img, expectedCode] of [
+      ['assets/missing-social.jpg', DIAGNOSTIC_CODES.MISSING_ASSET],
+      ['assets/sym-social.jpg', DIAGNOSTIC_CODES.UNSAFE_ASSET],
+      ['../outside.jpg', DIAGNOSTIC_CODES.UNSAFE_ASSET],
+    ]) {
+      const extendedConfig = { ...config, defaults: { seo: { image: img } } };
+      const graph = buildContentGraph(extendedConfig);
+      assert.equal(graph.documents.length, 0);
+      const res = validateContentGraph(graph, { config: extendedConfig });
+      assert.equal(res.ok, false);
+      assert.equal(res.errors.length, 1);
+      assert.equal(res.errors[0].file, 'gutendocs.json');
+      assert.equal(res.errors[0].code, expectedCode);
+      assert.equal(res.errors[0].target, img);
+    }
 
     // Valid config SEO image passes cleanly
     writeFileSync(path.join(dir, 'docs/assets/valid-social.jpg'), 'jpg');
@@ -347,7 +327,7 @@ test('validateContentGraph validates config-level SEO image assets even when gra
       ...config,
       defaults: { seo: { image: 'assets/valid-social.jpg' } },
     };
-    const validRes = validateContentGraph(graph, { config: validConfig });
+    const validRes = validateContentGraph(buildContentGraph(validConfig), { config: validConfig });
     assert.equal(validRes.ok, true);
   });
 });
@@ -420,178 +400,6 @@ test('diagnoseRenderedLinks validates plugin-generated links and anchors against
       assert.ok(diags.some((d) => d.code === DIAGNOSTIC_CODES.BROKEN_ANCHOR && d.severity === 'error'));
       assert.ok(diags.some((d) => d.code === DIAGNOSTIC_CODES.BROKEN_LINK && d.severity === 'error'));
       assert.ok(diags.some((d) => d.code === DIAGNOSTIC_CODES.ALIAS_LINK && d.severity === 'warning'));
-    },
-  );
-});
-
-test('computeRenameImpact reports duplicate incoming links across folders, unrepairable .md/parent refs, outgoing asset shifts, blockers, and deterministic snapshotDigest', () => {
-  withProject(
-    {
-      'docs/pages/assets/diagram.png': Buffer.from('v1'),
-      'docs/pages/assets/hero.png': Buffer.from('hero-v1'),
-      'docs/pages/index.md': [
-        '---',
-        'title: Home',
-        '---',
-        'First [install](/install/) and second [install again](/install/#steps).',
-        'Relative md [src](./install.md#steps).',
-        'Via alias [legacy](/setup/).',
-        '',
-      ].join('\n'),
-      'docs/pages/install.md': [
-        '---',
-        'title: Install',
-        'featuredImage: ./assets/hero.png',
-        'aliases:',
-        '  - /setup/',
-        '---',
-        '## Steps',
-        'Self link [self](/install/#steps) and fragment [jump](#steps).',
-        'Outgoing md [home](./index.md) and image ![diag](./assets/diagram.png).',
-        '',
-      ].join('\n'),
-      'docs/posts/announcement.md': [
-        '---',
-        'title: Announcement',
-        'status: draft',
-        '---',
-        'Draft link [install](/install/) and [md](../pages/install.md).',
-        '',
-      ].join('\n'),
-    },
-    {},
-    ({ dir, config }) => {
-      const graph = buildContentGraph(config);
-      const installDoc = graph.byKey.get('pages/install');
-
-      const impact = computeRenameImpact(graph, {
-        oldKey: 'pages/install',
-        proposedKey: 'pages/guides/install',
-        baseHash: installDoc.baseHash,
-      });
-
-      assert.equal(impact.oldRoute, '/install/');
-      assert.equal(impact.proposedRoute, '/guides/install/');
-      assert.equal(impact.blockers.length, 0);
-      assert.equal(impact.canKeepAlias, true);
-      assert.match(impact.snapshotDigest, /^[0-9a-f]{64}$/);
-
-      // Incoming includes:
-      // - pages/index.md: 2 duplicate URL links + 1 relative .md link + 1 alias link = 4
-      // - pages/install.md: 1 explicit self URL link (fragment-only #steps excluded!) = 1
-      // - posts/announcement.md (draft): 1 URL link + 1 relative .md link = 2
-      assert.equal(impact.incoming.length, 7);
-
-      // Duplicate links in pages/index.md are both present on line 4 with different columns
-      const dupLinks = impact.incoming.filter(
-        (r) => r.file === 'pages/index.md' && r.line === 4 && r.kind === 'url',
-      );
-      assert.equal(dupLinks.length, 2);
-      assert.notEqual(dupLinks[0].column, dupLinks[1].column);
-      assert.equal(dupLinks[0].replacement, '/guides/install/');
-      assert.equal(dupLinks[1].replacement, '/guides/install/#steps');
-      assert.equal(dupLinks[0].aliasHelps, true);
-
-      // Relative .md links have aliasHelps: false and rebased replacement
-      const mdIncoming = impact.incoming.filter((r) => r.kind === 'markdown');
-      assert.equal(mdIncoming.length, 2);
-      assert.ok(mdIncoming.every((r) => r.aliasHelps === false));
-      assert.equal(
-        mdIncoming.find((r) => r.file === 'pages/index.md').replacement,
-        './guides/install.md#steps',
-      );
-      assert.equal(
-        mdIncoming.find((r) => r.file === 'posts/announcement.md').replacement,
-        '../pages/guides/install.md',
-      );
-
-      // Alias hit is included with canonical replacement and aliasHelps: true
-      const aliasHit = impact.incoming.find((r) => r.viaAlias === '/setup/');
-      assert.ok(aliasHit);
-      assert.equal(aliasHit.aliasHelps, true);
-      assert.equal(aliasHit.replacement, '/guides/install/');
-
-      // Outgoing includes featuredImage, relative markdown link, and relative image asset
-      assert.equal(impact.outgoing.length, 3);
-      assert.ok(impact.outgoing.every((r) => r.aliasHelps === false));
-      assert.equal(
-        impact.outgoing.find((r) => r.rawTarget === './assets/hero.png').replacement,
-        '../assets/hero.png',
-      );
-      assert.equal(
-        impact.outgoing.find((r) => r.rawTarget === './assets/diagram.png').replacement,
-        '../assets/diagram.png',
-      );
-      assert.equal(
-        impact.outgoing.find((r) => r.rawTarget === './index.md').replacement,
-        '../index.md',
-      );
-
-      // snapshotDigest is deterministic and changes when an asset file mutates on disk
-      const impactAgain = computeRenameImpact(graph, {
-        oldKey: 'pages/install',
-        proposedKey: 'pages/guides/install',
-        baseHash: installDoc.baseHash,
-      });
-      assert.equal(impactAgain.snapshotDigest, impact.snapshotDigest);
-
-      writeFileSync(path.join(dir, 'docs/pages/assets/diagram.png'), Buffer.from('v2-changed'));
-      const impactAfterAssetEdit = computeRenameImpact(graph, {
-        oldKey: 'pages/install',
-        proposedKey: 'pages/guides/install',
-        baseHash: installDoc.baseHash,
-      });
-      assert.notEqual(impactAfterAssetEdit.snapshotDigest, impact.snapshotDigest);
-    },
-  );
-});
-
-test('computeRenameImpact enforces hard blockers for explicit children, type changes, occupied/colliding routes', () => {
-  withProject(
-    {
-      'docs/pages/parent.md': '---\ntitle: Parent\n---\nBody\n',
-      'docs/pages/child.md': '---\ntitle: Child\nparent: parent\n---\nBody\n',
-      'docs/pages/other.md': '---\ntitle: Other\n---\nBody\n',
-    },
-    {},
-    ({ config }) => {
-      const graph = buildContentGraph(config);
-
-      // 1. Explicit child blocks move & appears in incoming with aliasHelps: false
-      const childBlocked = computeRenameImpact(graph, {
-        oldKey: 'pages/parent',
-        proposedKey: 'pages/renamed-parent',
-      });
-      assert.equal(childBlocked.canKeepAlias, false);
-      assert.ok(childBlocked.blockers.some((b) => b.code === DIAGNOSTIC_CODES.PARENT_INVALID));
-      const parentRef = childBlocked.incoming.find((r) => r.kind === 'parent');
-      assert.ok(parentRef);
-      assert.equal(parentRef.aliasHelps, false);
-      assert.equal(parentRef.replacement, 'renamed-parent');
-
-      // 2. Content-type folder change blocked
-      const typeChange = computeRenameImpact(graph, {
-        oldKey: 'pages/other',
-        proposedKey: 'posts/other',
-      });
-      assert.equal(typeChange.canKeepAlias, false);
-      assert.ok(typeChange.blockers.some((b) => b.code === DIAGNOSTIC_CODES.INVALID_TARGET));
-
-      // 3. Route collision (other -> parent/index collides with /parent/)
-      const routeCollision = computeRenameImpact(graph, {
-        oldKey: 'pages/other',
-        proposedKey: 'pages/parent/index',
-      });
-      assert.equal(routeCollision.canKeepAlias, false);
-      assert.ok(routeCollision.blockers.some((b) => b.code === DIAGNOSTIC_CODES.ROUTE_CONFLICT));
-
-      // 4. Reserved output path collision (other -> pagefind)
-      const reservedCollision = computeRenameImpact(graph, {
-        oldKey: 'pages/other',
-        proposedKey: 'pages/pagefind',
-      });
-      assert.equal(reservedCollision.canKeepAlias, false);
-      assert.ok(reservedCollision.blockers.some((b) => b.code === DIAGNOSTIC_CODES.ROUTE_CONFLICT));
     },
   );
 });
@@ -779,18 +587,6 @@ test('local blocks with declarative render.text (h2-h4) resolve section anchors,
           { level: 4, id: 'deep-heading' },
         ],
       );
-
-      // Rename impact preserves #fragment on local-block headings in suggested replacements
-      const impact = computeRenameImpact(graph, {
-        oldKey: 'pages/guide',
-        proposedKey: 'pages/manual/guide',
-      });
-      const urlRef = impact.incoming.find((r) => r.rawTarget === '/guide/#cafe-hooks');
-      assert.ok(urlRef);
-      assert.equal(urlRef.replacement, '/manual/guide/#cafe-hooks');
-      const mdRef = impact.incoming.find((r) => r.rawTarget === './guide.md#default-section');
-      assert.ok(mdRef);
-      assert.equal(mdRef.replacement, './manual/guide.md#default-section');
     },
   );
 });
@@ -1297,4 +1093,99 @@ test('buildContentGraph handles one-file inline render.text headings and preserv
       rmSync(dir, { recursive: true, force: true });
     }
   }
+});
+
+test('parseSrcsetCandidates preserves descriptors, whitespace/newlines, queries, commas, and data URLs with exact UTF-16 spans', async () => {
+  const { parseSrcsetCandidates } = await import('../../src/content/graph.js');
+  const raw =
+    'data:image/png;base64,iVBORw0KGgo= 1x,\n  ./assets/hero,v2.png?w=400&fmt=webp   400w,\t ./assets/hero-lg.png 2x, data:image/svg+xml,<svg/>, ./assets/last.png';
+  const spans = parseSrcsetCandidates(raw);
+  assert.deepEqual(
+    spans.map((s) => s.url),
+    [
+      'data:image/png;base64,iVBORw0KGgo=',
+      './assets/hero,v2.png?w=400&fmt=webp',
+      './assets/hero-lg.png',
+      'data:image/svg+xml,<svg/>',
+      './assets/last.png',
+    ],
+  );
+  for (const span of spans) {
+    assert.equal(raw.slice(span.offset, span.offset + span.url.length), span.url);
+  }
+  // Right-to-left patching of local URLs preserves every non-URL byte verbatim
+  let patched = raw;
+  for (let i = spans.length - 1; i >= 0; i -= 1) {
+    const { url, offset } = spans[i];
+    if (url.startsWith('./')) {
+      patched = patched.slice(0, offset) + '../' + url.slice(2) + patched.slice(offset + url.length);
+    }
+  }
+  assert.equal(
+    patched,
+    'data:image/png;base64,iVBORw0KGgo= 1x,\n  ../assets/hero,v2.png?w=400&fmt=webp   400w,\t ../assets/hero-lg.png 2x, data:image/svg+xml,<svg/>, ../assets/last.png',
+  );
+});
+
+test('public vs non-public statuses, shared doc.assets records, image restriction on cached non-image, and pre-parsed AST in diagnoseRenderedLinks', async () => {
+  const { scanProjectDocuments } = await import('../../src/content/discovery.js');
+  const content = await import('../../src/content/index.js');
+
+  withProject(
+    {
+      'docs/assets/shared.png': 'png-bytes',
+      'docs/assets/spec.pdf': 'pdf-bytes',
+      'docs/pages/index.md': [
+        '---',
+        'title: Home',
+        '---',
+        '',
+        '![Shared](../assets/shared.png)',
+        '[Spec](../assets/spec.pdf)',
+        '[Private](/secret/)',
+        '[Scheduled](/upcoming/)',
+        '',
+      ].join('\n'),
+      'docs/pages/other.md': [
+        '---',
+        'title: Other',
+        'featuredImage: ../assets/spec.pdf',
+        '---',
+        '',
+        '![Shared Again](../assets/shared.png)',
+        '',
+      ].join('\n'),
+      'docs/pages/secret.md': '---\ntitle: Secret\nstatus: private\n---\n\nPrivate.\n',
+      'docs/pages/upcoming.md': '---\ntitle: Upcoming\nstatus: future\n---\n\nScheduled.\n',
+      'docs/pages/review.md': '---\ntitle: Review\nstatus: pending\n---\n\nPending.\n',
+    },
+    {},
+    ({ config }) => {
+      // Public scan excludes private, future, and pending (only publish survives)
+      const publicScan = scanProjectDocuments(config, content, { includeDrafts: false, collectErrors: true });
+      assert.deepEqual(
+        publicScan.documents.map((d) => d.key),
+        ['pages/index', 'pages/other'],
+      );
+      // Shared { docsRelativePath, absPath } asset record across documents
+      const recA = publicScan.byKey.get('pages/index').assets.get('assets/shared.png');
+      const recB = publicScan.byKey.get('pages/other').assets.get('assets/shared.png');
+      assert.ok(recA && recB);
+      assert.strictEqual(recA, recB);
+
+      const graph = buildContentGraph(config, { includeDrafts: true, collectErrors: true });
+      const res = validateContentGraph(graph, { config });
+      // Published page linking to private & future targets flagged
+      assert.ok(res.errors.some((d) => d.code === 'draft-link' && d.target === '/secret/'));
+      assert.ok(res.errors.some((d) => d.code === 'draft-link' && d.target === '/upcoming/'));
+      // featuredImage pointing to cached .pdf still rejected as unsafe-asset (image restriction enforced!)
+      assert.ok(res.errors.some((d) => d.file === 'pages/other.md' && d.code === 'unsafe-asset' && d.target === '../assets/spec.pdf'));
+
+      // diagnoseRenderedLinks accepts pre-parsed parse5 AST directly
+      const ast = parse5.parseFragment('<p><a href="/missing-route/">Missing</a></p>', { sourceCodeLocationInfo: true });
+      const astDiags = diagnoseRenderedLinks(graph, { key: 'pages/index', ast });
+      assert.equal(astDiags.length, 1);
+      assert.equal(astDiags[0].code, 'broken-link');
+    },
+  );
 });

@@ -35,7 +35,6 @@ import {
   BUILD_MANIFEST_RELATIVE_PATH,
   createBuildManifest,
   verifyBuildManifest,
-  writeDeployState,
 } from '../../src/deploy/manifest.js';
 import {
   DEFAULT_PROTECTED_INSTALLER_FILES,
@@ -46,11 +45,9 @@ import {
   probeSiteStaticInstallers,
   probeStaticAbsence,
   probeStaticEndpoints,
-  validateDeletePlan,
   validateStaticScriptBytes,
-  verifyDeployDeleteSafety,
   verifyStaticDeliveryGuard,
-} from '../../src/deploy/static-delivery.js';
+} from './static-delivery.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BIN_DIR = path.join(REPO_ROOT, 'bin');
@@ -373,19 +370,14 @@ function createMinimalCheckRepo(repoDir) {
   symlinkSync('AGENTS.md', path.join(repoDir, 'CLAUDE.md'));
   writeFileSync(path.join(repoDir, 'paseo.json'), '{}\n', 'utf8');
   writeFileSync(path.join(repoDir, '.paseo', 'engineers.json'), '{}\n', 'utf8');
-  writeFileSync(path.join(repoDir, 'LICENSE'), 'Business Source License 1.1\n', 'utf8');
-  writeFileSync(
-    path.join(repoDir, 'src', 'wp-bridge', 'LICENSE'),
-    'GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\neither version 2 of the License, or (at your option) any later version.\n',
-    'utf8',
-  );
+  writeFileSync(path.join(repoDir, 'LICENSE'), 'Creative Commons Legal Code\nCC0 1.0 Universal\n', 'utf8');
   writeFileSync(path.join(repoDir, 'README.md'), '# Demo\n', 'utf8');
   writeFileSync(path.join(repoDir, 'skills', 'gutendocs', 'SKILL.md'), '# Skill\n', 'utf8');
   writeFileSync(path.join(repoDir, 'src', 'cli', 'index.js'), '#!/usr/bin/env node\n', 'utf8');
   chmodSync(path.join(repoDir, 'src', 'cli', 'index.js'), 0o755);
   writeFileSync(
     path.join(repoDir, 'package.json'),
-    `${JSON.stringify({ name: '@presswow/gutendocs', version: '0.0.0', bin: { gutendocs: 'src/cli/index.js' }, files: ['src/', 'skills/', 'LICENSE', 'README.md'] }, null, 2)}\n`,
+    `${JSON.stringify({ name: '@presswow/gutendocs', version: '0.0.0', license: 'CC0-1.0', bin: { gutendocs: 'src/cli/index.js' }, files: ['src/', 'skills/', 'LICENSE', 'README.md'] }, null, 2)}\n`,
     'utf8',
   );
   writeFileSync(path.join(repoDir, 'package-lock.json'), '{}\n', 'utf8');
@@ -400,14 +392,9 @@ function readCommitted(relPath) {
   return readFileSync(path.join(REPO_ROOT, ...relPath.split('/')));
 }
 
-function assertGpl2OrLater(text, label) {
-  assert.match(text, /GNU GENERAL PUBLIC LICENSE/, `${label}: missing GPL header`);
-  assert.match(text, /Version 2/, `${label}: missing GPL version 2`);
-  assert.match(
-    text,
-    /either version 2 of the License, or\s*\(at your option\) any later version/i,
-    `${label}: missing GPL-2.0-or-later grant`,
-  );
+function assertCc0License(text, label) {
+  assert.match(text, /Creative Commons Legal Code/, `${label}: missing Creative Commons Legal Code header`);
+  assert.match(text, /CC0 1\.0 Universal/, `${label}: missing CC0 1.0 Universal designation`);
 }
 
 function assertNoForbiddenStaticFiles(tree, label) {
@@ -1088,8 +1075,8 @@ test(
       assert.equal(existsSync(path.join(exportDir, 'bin')), false);
       assert.equal(existsSync(path.join(exportDir, 'bin/mac')), false);
 
-      assert.match(readFileSync(path.join(exportDir, 'LICENSE'), 'utf8'), /Business Source License 1\.1/);
-      assertGpl2OrLater(readFileSync(path.join(exportDir, 'src/wp-bridge/LICENSE'), 'utf8'), 'export src/wp-bridge/LICENSE');
+      assertCc0License(readFileSync(path.join(exportDir, 'LICENSE'), 'utf8'), 'export LICENSE');
+      assert.equal(existsSync(path.join(exportDir, 'src/wp-bridge/LICENSE')), false);
       assert.deepEqual(
         tree.files.filter((p) => PHP_EXT_RE.test(p) && !p.startsWith('src/wp-bridge/')),
         [],
@@ -1284,11 +1271,11 @@ test('npm pack --dry-run excludes static installer sources, prepared workflow, a
     assert.equal(paths.has(excluded), false, `npm pack must exclude ${excluded}`);
   }
   assert.equal(paths.has('LICENSE'), true);
-  assert.equal(paths.has('src/wp-bridge/LICENSE'), true);
-  assertGpl2OrLater(readFileSync(path.join(REPO_ROOT, 'src', 'wp-bridge', 'LICENSE'), 'utf8'), 'src/wp-bridge/LICENSE');
+  assert.equal(paths.has('src/wp-bridge/LICENSE'), false);
+  assertCc0License(readFileSync(path.join(REPO_ROOT, 'LICENSE'), 'utf8'), 'LICENSE');
 });
 
-// Group 3: src/deploy/static-delivery.js and bin/deploy guards and HTTP smoke rehearsals
+// Group 3: tests/installer/static-delivery.js and bin/deploy guards and HTTP smoke rehearsals
 
 test('validateStaticScriptBytes accepts clean LF/ASCII scripts and rejects empty, BOM, CR, bare CR, control bytes, and non-ASCII .ps1', () => {
   const okSh = validateStaticScriptBytes(SAMPLE_SH, 'install.sh');
@@ -1480,175 +1467,6 @@ test('verifyStaticDeliveryGuard validates digests and blocks exclusions, mismatc
       await assert.rejects(
         () => verifyStaticDeliveryGuard({ marketingRoot: mr3, docsRoot: dr3, target: 'live' }),
         (err) => err.code === 'OUTPUT_SYMLINK',
-      );
-    });
-  });
-});
-
-test('validateDeletePlan and verifyDeployDeleteSafety protect host rules, installers, normalization, and target state', async (t) => {
-  await t.test('validates path normalization, case folding, host rules, partial and scoped withdrawals', () => {
-    assert.deepEqual(validateDeletePlan({ deletePaths: [] }), {
-      ok: true,
-      allowedDeletes: [],
-      blockedDeletes: [],
-    });
-
-    assert.throws(
-      () => validateDeletePlan({ deletePaths: ['old.html'], priorStateFiles: null }),
-      (err) => err.code === 'DELETE_REQUIRES_PRIOR_STATE',
-    );
-    assert.throws(
-      () => validateDeletePlan({ deletePaths: ['unowned.html'], priorStateFiles: ['index.html'] }),
-      (err) => err.code === 'DELETE_UNOWNED_PATH',
-    );
-    assert.throws(
-      () =>
-        validateDeletePlan({
-          deletePaths: ['unowned.html'],
-          priorStateFiles: ['index.html'],
-          allowedWithdrawals: ['unowned.html'],
-        }),
-      (err) => err.code === 'DELETE_UNOWNED_PATH',
-    );
-
-    for (const unsafeRel of ['./install.sh', './.htaccess', 'sub/../.htaccess', 'sub/../install.sh', '/install.sh', 'install.sh/']) {
-      assert.throws(
-        () => validateDeletePlan({ deletePaths: [unsafeRel], priorStateFiles: [unsafeRel] }),
-        /unsafe|invalid|relative/i,
-        `expected unsafe relative path rejection for ${unsafeRel}`,
-      );
-    }
-
-    for (const protectedPath of ['install.sh', 'INSTALL.SH', 'install.ps1', 'INSTALL.PS1']) {
-      assert.throws(
-        () =>
-          validateDeletePlan({
-            deletePaths: [protectedPath],
-            priorStateFiles: ['index.html', protectedPath],
-            protectedPaths: DEFAULT_PROTECTED_INSTALLER_FILES,
-          }),
-        (err) => err.code === 'DELETE_PROTECTED_PATH',
-      );
-    }
-
-    assert.throws(
-      () =>
-        validateDeletePlan({
-          deletePaths: ['install.sh', 'install.ps1'],
-          priorStateFiles: ['index.html', 'install.sh', 'install.ps1'],
-          protectedPaths: DEFAULT_PROTECTED_INSTALLER_FILES,
-          allowedWithdrawals: ['install.sh'],
-        }),
-      (err) => err.code === 'DELETE_PROTECTED_PATH',
-    );
-
-    for (const htaccess of ['.htaccess', '.HTACCESS', 'sub/.htaccess']) {
-      assert.throws(
-        () =>
-          validateDeletePlan({
-            deletePaths: [htaccess],
-            priorStateFiles: [htaccess],
-            allowedWithdrawals: [htaccess],
-          }),
-        (err) => err.code === 'DELETE_PROTECTED_HOST_RULE',
-      );
-    }
-
-    assert.equal(
-      validateDeletePlan({
-        deletePaths: ['old/index.html'],
-        priorStateFiles: ['index.html', 'old/index.html', 'install.sh'],
-        protectedPaths: DEFAULT_PROTECTED_INSTALLER_FILES,
-      }).ok,
-      true,
-    );
-    assert.equal(
-      validateDeletePlan({
-        deletePaths: ['install.sh', 'install.ps1'],
-        priorStateFiles: ['index.html', 'install.sh', 'install.ps1'],
-        protectedPaths: DEFAULT_PROTECTED_INSTALLER_FILES,
-        allowedWithdrawals: ['install.sh', 'install.ps1'],
-      }).ok,
-      true,
-    );
-  });
-
-  await t.test('verifyDeployDeleteSafety enforces matching prior state across folder and rsync targets', async () => {
-    await withTempDir('gd-delete-safety-', async (tmp) => {
-      const projectRoot = path.join(tmp, 'marketing');
-      const folderOut = path.join(tmp, 'remote-folder');
-      mkdirSync(path.join(projectRoot, 'dist'), { recursive: true });
-      mkdirSync(folderOut, { recursive: true });
-      writeProjectConfig(projectRoot, {
-        version: 1,
-        title: 'Marketing',
-        siteUrl: 'https://gutendocs.com/',
-        deploy: {
-          live: { plugin: 'folder', options: { path: folderOut } },
-          remote: { plugin: 'rsync', options: { host: 'example.invalid', path: '~/public_html/gutendocs.com' } },
-        },
-      });
-      writeFileSync(path.join(projectRoot, 'dist', 'index.html'), '<html></html>\n', 'utf8');
-      await createBuildManifest({ projectRoot, outputDir: path.join(projectRoot, 'dist') });
-
-      await assert.rejects(
-        () => verifyDeployDeleteSafety({ projectRoot, target: 'live', protectedPaths: DEFAULT_PROTECTED_INSTALLER_FILES }),
-        (err) => err.code === 'DELETE_REQUIRES_PRIOR_STATE',
-      );
-
-      // Mismatched destinationKey fails closed
-      const resolvedLive = await resolveDeployTarget({ projectRoot, target: 'live' });
-      await writeDeployState({
-        projectRoot,
-        target: 'live',
-        plugin: resolvedLive.plugin,
-        destinationKey: 'folder:/different/destination',
-        files: [{ path: 'install.sh', size: SAMPLE_SH.length, sha256: sha256(SAMPLE_SH) }],
-      });
-      await assert.rejects(
-        () => verifyDeployDeleteSafety({ projectRoot, target: 'live', protectedPaths: DEFAULT_PROTECTED_INSTALLER_FILES }),
-        (err) => err.code === 'DELETE_REQUIRES_PRIOR_STATE',
-      );
-
-      // Matching state blocks unexpected removal and allows exact scoped withdrawal
-      await writeDeployState({
-        projectRoot,
-        target: 'live',
-        plugin: resolvedLive.plugin,
-        destinationKey: resolvedLive.destinationKey,
-        files: [
-          { path: 'index.html', size: 14, sha256: sha256(Buffer.from('<html></html>\n')) },
-          { path: 'install.sh', size: SAMPLE_SH.length, sha256: sha256(SAMPLE_SH) },
-          { path: 'install.ps1', size: SAMPLE_PS1.length, sha256: sha256(SAMPLE_PS1) },
-        ],
-      });
-      await assert.rejects(
-        () => verifyDeployDeleteSafety({ projectRoot, target: 'live', protectedPaths: DEFAULT_PROTECTED_INSTALLER_FILES }),
-        (err) => err.code === 'DELETE_PROTECTED_PATH',
-      );
-      const allowedLive = await verifyDeployDeleteSafety({
-        projectRoot,
-        target: 'live',
-        protectedPaths: DEFAULT_PROTECTED_INSTALLER_FILES,
-        allowedWithdrawals: ['install.sh', 'install.ps1'],
-      });
-      assert.deepEqual(allowedLive.deletePaths, ['install.ps1', 'install.sh']);
-
-      // rsync target also enforces delete safety without opening SSH
-      const resolvedRsync = await resolveDeployTarget({ projectRoot, target: 'remote' });
-      await writeDeployState({
-        projectRoot,
-        target: 'remote',
-        plugin: resolvedRsync.plugin,
-        destinationKey: resolvedRsync.destinationKey,
-        files: [
-          { path: 'index.html', size: 14, sha256: sha256(Buffer.from('<html></html>\n')) },
-          { path: 'install.sh', size: SAMPLE_SH.length, sha256: sha256(SAMPLE_SH) },
-        ],
-      });
-      await assert.rejects(
-        () => verifyDeployDeleteSafety({ projectRoot, target: 'remote', protectedPaths: DEFAULT_PROTECTED_INSTALLER_FILES }),
-        (err) => err.code === 'DELETE_PROTECTED_PATH',
       );
     });
   });
@@ -1879,7 +1697,7 @@ test(
 
     const mktRoutes = {
       '/': '<!doctype html><html><body>Gutendocs <a href="licensing/">Licensing</a><link rel="stylesheet" href="assets/a.css"></body></html>',
-      '/licensing/': '<!doctype html><html><body>Business Source License 1.1</body></html>',
+      '/licensing/': '<!doctype html><html><body>CC0 1.0 Universal</body></html>',
       '/assets/a.css': 'body{}',
       '/pagefind/pagefind.js': 'export {};',
       '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: 2 } } }),
@@ -1906,7 +1724,7 @@ test(
         assert.deepEqual(shim.readCalls(), [
           { cwd: marketingDir, args: [cliPath, 'build'] },
           { cwd: docsDir, args: [cliPath, 'build'] },
-          { cwd: marketingDir, args: [cliPath, 'deploy', 'live', '--skip-build', '--dry-run'] },
+          { cwd: marketingDir, args: [cliPath, 'deploy', 'live', '--skip-build', '--no-delete', '--dry-run'] },
           { cwd: docsDir, args: [cliPath, 'deploy', 'live', '--skip-build', '--dry-run'] },
         ]);
       });
@@ -1931,32 +1749,11 @@ test(
       });
     });
 
-    await t.test('--delete blocks unexpected installer removal and allows explicit scoped withdrawal', async () => {
+    await t.test('--delete is rejected cleanly with migration guidance before any deploy invocation', async () => {
       await withTempDir('gd-deploy-delete-', async (tmp) => {
-        const { sitesRoot, marketingDir, docsDir } = makeSites(tmp, { marketingStatic: [] });
+        const { sitesRoot, marketingDir, docsDir } = makeSites(tmp);
         await createBuildManifest({ projectRoot: marketingDir, outputDir: path.join(marketingDir, 'dist') });
         await createBuildManifest({ projectRoot: docsDir, outputDir: path.join(docsDir, 'dist') });
-
-        const resolvedMkt = await resolveDeployTarget({ projectRoot: marketingDir, target: 'live' });
-        const resolvedDocs = await resolveDeployTarget({ projectRoot: docsDir, target: 'live' });
-        await writeDeployState({
-          projectRoot: marketingDir,
-          target: 'live',
-          plugin: resolvedMkt.plugin,
-          destinationKey: resolvedMkt.destinationKey,
-          files: [
-            { path: 'index.html', size: 14, sha256: sha256(Buffer.from('<html></html>\n')) },
-            { path: 'install.sh', size: SAMPLE_SH.length, sha256: sha256(SAMPLE_SH) },
-            { path: 'install.ps1', size: SAMPLE_PS1.length, sha256: sha256(SAMPLE_PS1) },
-          ],
-        });
-        await writeDeployState({
-          projectRoot: docsDir,
-          target: 'live',
-          plugin: resolvedDocs.plugin,
-          destinationKey: resolvedDocs.destinationKey,
-          files: [{ path: 'index.html', size: 14, sha256: sha256(Buffer.from('<html></html>\n')) }],
-        });
 
         const shim = createNodePassthroughShim(tmp);
         const blocked = spawnSync(DEPLOY_SCRIPT, ['--dry-run', '--skip-build', '--delete'], {
@@ -1964,25 +1761,10 @@ test(
           env: shim.env({ GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot }),
           encoding: 'utf8',
         });
-        assert.notEqual(blocked.status, 0);
-        assert.match(blocked.stderr, /unexpected deletion|DELETE_PROTECTED_PATH/i);
+        assert.equal(blocked.status, 2);
+        assert.match(blocked.stderr, /--delete has been retired/i);
+        assert.match(blocked.stderr, /--no-delete/i);
         assert.equal(shim.readCalls().length, 0);
-
-        shim.resetLog();
-        const allowed = spawnSync(DEPLOY_SCRIPT, ['--dry-run', '--skip-build', '--delete'], {
-          cwd: REPO_ROOT,
-          env: shim.env({
-            GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
-            GUTENDOCS_ALLOW_SCOPED_DELETE: 'install.sh,install.ps1',
-          }),
-          encoding: 'utf8',
-        });
-        assert.equal(allowed.status, 0, allowed.stderr);
-        assert.match(allowed.stdout, /OK delete guard \(marketing=2 planned, docs=0 planned\)/);
-        assert.deepEqual(shim.readCalls(), [
-          { cwd: marketingDir, args: [cliPath, 'deploy', 'live', '--skip-build', '--dry-run', '--delete'] },
-          { cwd: docsDir, args: [cliPath, 'deploy', 'live', '--skip-build', '--dry-run', '--delete'] },
-        ]);
       });
     });
 
@@ -2034,7 +1816,7 @@ test(
             assert.match(liveOk.stdout, /OK installers \(install\.sh, install\.ps1; 4 negative probes returned 404\)/);
             assert.match(liveOk.stdout, /OK docs isolation \(install\.sh, install\.ps1 returned uncached 404\)/);
             assert.deepEqual(shim.readCalls(), [
-              { cwd: marketingDir, args: [cliPath, 'deploy', 'live', '--skip-build'] },
+              { cwd: marketingDir, args: [cliPath, 'deploy', 'live', '--skip-build', '--no-delete'] },
               { cwd: docsDir, args: [cliPath, 'deploy', 'live', '--skip-build'] },
             ]);
 

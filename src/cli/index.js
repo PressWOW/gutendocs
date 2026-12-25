@@ -8,83 +8,56 @@ import { resolveCliVersion } from './version.js';
 
 const MODULE_PATH = fileURLToPath(import.meta.url);
 
-/**
- * Format an error cleanly with stage, path/target, message, and corrective hint,
- * always redacting tokens, session credentials, and private paths.
- *
- * @param {any} err
- * @param {{ env?: Record<string, string | undefined>, projectRoot?: string }} [options]
- * @returns {string}
- */
-function flattenHeaderField(value) {
+function flatten(value) {
   return String(value).replace(/[\r\n]+/g, ' ').trim();
 }
 
-export function formatCliError(err, options = {}) {
-  const stage = flattenHeaderField(err?.stage || 'error') || 'error';
-  const contextParts = [];
-  if (err?.target) contextParts.push(`target=${flattenHeaderField(err.target)}`);
-  if (err?.key) contextParts.push(`key=${flattenHeaderField(err.key)}`);
-  if (err?.path) contextParts.push(`path=${flattenHeaderField(err.path)}`);
-  const context = contextParts.length > 0 ? ` (${contextParts.join(', ')})` : '';
-  const message = err?.message || String(err);
-  const lines = [`Error [${stage}]${context}: ${message}`];
-  if (err?.hint) {
-    lines.push(`Fix: ${err.hint}`);
+function resolveRealPathSafe(filePath) {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
   }
+}
+
+export function formatCliError(err, options = {}) {
+  const stage = flatten(err?.stage || 'error') || 'error';
+  const contextParts = ['target', 'key', 'path']
+    .filter((key) => err?.[key])
+    .map((key) => `${key}=${flatten(err[key])}`);
+  const contextSuffix = contextParts.length > 0 ? ` (${contextParts.join(', ')})` : '';
+  const lines = [`Error [${stage}]${contextSuffix}: ${err?.message || String(err)}`];
+  if (err?.hint) lines.push(`Fix: ${err.hint}`);
   return `${sanitizeCliText(lines.join('\n'), options)}\n`;
 }
 
 function attachStartupSignals(signalTarget, { progress, controller }) {
-  /** @type {'SIGINT' | 'SIGTERM' | null} */
-  let interruptedSignal = null;
+  let interrupted = null;
   let detached = false;
 
-  const onSigInt = () => handleSignal('SIGINT');
-  const onSigTerm = () => handleSignal('SIGTERM');
+  const onInt = () => handle('SIGINT');
+  const onTerm = () => handle('SIGTERM');
 
   function detach() {
     if (detached) return;
     detached = true;
-    signalTarget?.off?.('SIGINT', onSigInt);
-    signalTarget?.off?.('SIGTERM', onSigTerm);
+    signalTarget?.off?.('SIGINT', onInt);
+    signalTarget?.off?.('SIGTERM', onTerm);
   }
 
-  function handleSignal(sig) {
-    if (interruptedSignal) return;
-    interruptedSignal = sig;
+  function handle(signalName) {
+    if (interrupted) return;
+    interrupted = signalName;
     detach();
     progress.cancel();
-    controller.abort(new Error(`Interrupted by ${sig}`));
+    controller.abort(new Error(`Interrupted by ${signalName}`));
   }
 
-  signalTarget?.on?.('SIGINT', onSigInt);
-  signalTarget?.on?.('SIGTERM', onSigTerm);
-
-  return {
-    detach,
-    getInterruptedSignal: () => interruptedSignal,
-  };
+  signalTarget?.on?.('SIGINT', onInt);
+  signalTarget?.on?.('SIGTERM', onTerm);
+  return { detach, getInterruptedSignal: () => interrupted };
 }
 
-/**
- * Run the Gutendocs CLI programmatically or from process.argv.
- *
- * @param {string[]} argv Arguments after `gutendocs`
- * @param {{
- *   cwd?: string,
- *   stdout?: { write: Function },
- *   stderr?: { write: Function },
- *   env?: Record<string, string | undefined>,
- *   signalTarget?: { on?: Function, off?: Function } | null,
- *   buildHandler?: Function|null,
- *   deployHandler?: Function|null,
- *   editDeps?: object,
- *   checkDeps?: object,
- *   previewDeps?: object,
- * }} [deps]
- * @returns {Promise<number>} exit code (0 on success, 1 on error, 130/143 on SIGINT/SIGTERM)
- */
 export async function runCli(
   argv = process.argv.slice(2),
   {
@@ -101,24 +74,36 @@ export async function runCli(
   } = {},
 ) {
   const [command, ...rest] = argv;
-
   if (!command || command === '-h' || command === '--help' || command === 'help') {
     stdout.write(ROOT_HELP_TEXT);
     return 0;
   }
-
   if (command === '-v' || command === '--version') {
     stdout.write(`${resolveCliVersion({ env })}\n`);
     return 0;
   }
-
-  if (Object.prototype.hasOwnProperty.call(COMMAND_HELP_TEXT, command) && hasHelpFlag(rest)) {
+  if (Object.hasOwn(COMMAND_HELP_TEXT, command) && hasHelpFlag(rest)) {
     stdout.write(COMMAND_HELP_TEXT[command]);
     return 0;
   }
 
   let activeProgress = null;
   let signalBinding = null;
+
+  async function runTracked(quiet, fn) {
+    activeProgress = createProgress({ stream: stderr, env, quiet: Boolean(quiet), projectRoot: cwd });
+    const controller = new AbortController();
+    signalBinding = attachStartupSignals(signalTarget, { progress: activeProgress, controller });
+    await fn({
+      progress: activeProgress,
+      signal: controller.signal,
+      detachSignals: () => signalBinding?.detach(),
+    });
+    const interruptedSignal = signalBinding.getInterruptedSignal();
+    if (interruptedSignal) return interruptedSignal === 'SIGINT' ? 130 : 143;
+    activeProgress.finish();
+    return 0;
+  }
 
   try {
     switch (command) {
@@ -132,140 +117,52 @@ export async function runCli(
         return await runCheckCommand({ args: rest, cwd, stdout, stderr, ...checkDeps });
       }
       case 'preview': {
-        const { runPreviewCommand } = await import('./commands/preview.js');
-        await runPreviewCommand({ args: rest, cwd, stdout, stderr, ...previewDeps });
-        return 0;
+        const { parsePreviewArgs, runPreviewCommand } = await import('./commands/preview.js');
+        return await runTracked(parsePreviewArgs(rest).quiet, ({ progress, signal, detachSignals }) =>
+          runPreviewCommand({
+            args: rest, cwd, stdout, stderr, progress, signal, onReady: detachSignals, ...previewDeps,
+          }),
+        );
       }
       case 'build': {
         const { parseBuildArgs, runBuildCommand } = await import('./commands/build.js');
-        const parsed = parseBuildArgs(rest);
-        activeProgress = createProgress({
-          stream: stderr,
-          env,
-          quiet: parsed.quiet,
-          projectRoot: cwd,
-        });
-        const controller = new AbortController();
-        signalBinding = attachStartupSignals(signalTarget, {
-          progress: activeProgress,
-          controller,
-        });
-        await runBuildCommand({
-          args: rest,
-          cwd,
-          stdout,
-          stderr,
-          buildHandler,
-          progress: activeProgress,
-          signal: controller.signal,
-        });
-        const sig = signalBinding.getInterruptedSignal();
-        if (sig) {
-          return sig === 'SIGINT' ? 130 : 143;
-        }
-        activeProgress.finish();
-        return 0;
+        return await runTracked(parseBuildArgs(rest).quiet, ({ progress, signal }) =>
+          runBuildCommand({ args: rest, cwd, stdout, stderr, buildHandler, progress, signal }),
+        );
       }
       case 'edit': {
         const { parseEditArgs, runEditCommand } = await import('./commands/edit.js');
-        const parsed = parseEditArgs(rest);
-        activeProgress = createProgress({
-          stream: stderr,
-          env,
-          quiet: parsed.quiet,
-          projectRoot: cwd,
-        });
-        const controller = new AbortController();
-        signalBinding = attachStartupSignals(signalTarget, {
-          progress: activeProgress,
-          controller,
-        });
-        await runEditCommand({
-          args: rest,
-          cwd,
-          stdout,
-          ...editDeps,
-          progress: activeProgress,
-          signal: controller.signal,
-          onReady: () => signalBinding?.detach(),
-        });
-        const sig = signalBinding.getInterruptedSignal();
-        if (sig) {
-          return sig === 'SIGINT' ? 130 : 143;
-        }
-        activeProgress.finish();
-        return 0;
+        return await runTracked(parseEditArgs(rest).quiet, ({ progress, signal, detachSignals }) =>
+          runEditCommand({
+            args: rest, cwd, stdout, ...editDeps, progress, signal, onReady: detachSignals,
+          }),
+        );
       }
       case 'deploy': {
         const { parseDeployArgs, runDeployCommand } = await import('./commands/deploy.js');
-        const parsed = parseDeployArgs(rest);
-        activeProgress = createProgress({
-          stream: stderr,
-          env,
-          quiet: parsed.quiet,
-          projectRoot: cwd,
-        });
-        const controller = new AbortController();
-        signalBinding = attachStartupSignals(signalTarget, {
-          progress: activeProgress,
-          controller,
-        });
-        await runDeployCommand({
-          args: rest,
-          cwd,
-          stdout,
-          stderr,
-          deployHandler,
-          progress: activeProgress,
-          signal: controller.signal,
-        });
-        const sig = signalBinding.getInterruptedSignal();
-        if (sig) {
-          return sig === 'SIGINT' ? 130 : 143;
-        }
-        activeProgress.finish();
-        return 0;
+        return await runTracked(parseDeployArgs(rest).quiet, ({ progress, signal }) =>
+          runDeployCommand({ args: rest, cwd, stdout, stderr, deployHandler, progress, signal }),
+        );
       }
-      default: {
-        const err = new Error(`Unknown command "${command}".`);
-        err.stage = 'cli';
-        err.hint = 'Run "gutendocs --help" to see available commands (init, edit, check, build, preview, deploy).';
-        throw err;
-      }
+      default:
+        throw Object.assign(new Error(`Unknown command "${command}".`), {
+          stage: 'cli',
+          hint: 'Run "gutendocs --help" to see available commands (init, edit, check, build, preview, deploy).',
+        });
     }
   } catch (err) {
-    const sig = signalBinding?.getInterruptedSignal();
-    if (sig) {
-      return sig === 'SIGINT' ? 130 : 143;
-    }
+    const interruptedSignal = signalBinding?.getInterruptedSignal();
+    if (interruptedSignal) return interruptedSignal === 'SIGINT' ? 130 : 143;
     const formatted = formatCliError(err, { env, projectRoot: cwd });
-    if (activeProgress) {
-      activeProgress.fail(formatted);
-    } else {
-      stderr.write(formatted);
-    }
+    if (activeProgress) activeProgress.fail(formatted);
+    else stderr.write(formatted);
     return 1;
   } finally {
     signalBinding?.detach();
   }
 }
 
-// Execute when run directly as a CLI binary (resolving symlinks so npm/npx bin links work cleanly)
-function resolveRealPathSafe(filePath) {
-  try {
-    return realpathSync(filePath);
-  } catch {
-    return path.resolve(filePath);
-  }
-}
-
-const isMain =
-  Boolean(process.argv[1]) &&
-  resolveRealPathSafe(process.argv[1]) === resolveRealPathSafe(MODULE_PATH);
-
-if (isMain) {
+if (Boolean(process.argv[1]) && resolveRealPathSafe(process.argv[1]) === resolveRealPathSafe(MODULE_PATH)) {
   const exitCode = await runCli(process.argv.slice(2));
-  if (exitCode !== 0) {
-    process.exitCode = exitCode;
-  }
+  if (exitCode !== 0) process.exitCode = exitCode;
 }

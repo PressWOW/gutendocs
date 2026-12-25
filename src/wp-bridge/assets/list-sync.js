@@ -6,196 +6,222 @@
     return;
   }
 
-  var postType = String(gutendocsListSyncState.postType || 'post');
-  var typeLabel = String(gutendocsListSyncState.typeLabel || postType);
-  var initialDigest = String(gutendocsListSyncState.initialDigest || '');
-  var baseIntervalMs = Math.max(1500, Number(gutendocsListSyncState.pollInterval) || 3000);
-  var backoffMs = baseIntervalMs;
+  var postType = String(gutendocsListSyncState.postType || 'page');
+  var currentDigest = String(gutendocsListSyncState.initialDigest || '');
+  var baseIntervalMs = Math.max(1000, Number(gutendocsListSyncState.pollInterval) || 2000);
   var pollTimer = null;
   var inFlight = false;
+  var submitting = false;
+  var refreshSeq = 0;
   var unloading = false;
+  var pendingDigest = null;
 
-  function findNoticeAnchor() {
-    var wrap = document.querySelector('.wrap');
-    if (!wrap) return null;
-    var headerEnd = wrap.querySelector('.wp-header-end');
-    if (headerEnd) return { parent: headerEnd.parentNode, after: headerEnd };
-    var heading = wrap.querySelector('h1');
-    if (heading) return { parent: heading.parentNode, after: heading };
-    return { parent: wrap, after: null };
-  }
-
-  function insertNoticeElement(el) {
-    var anchor = findNoticeAnchor();
-    if (!anchor || !anchor.parent) return;
-    if (anchor.after && anchor.after.nextSibling) {
-      anchor.parent.insertBefore(el, anchor.after.nextSibling);
-    } else {
-      anchor.parent.appendChild(el);
-    }
-  }
-
-  function renderUpdateNotice(imported) {
-    var existing = document.getElementById('gutendocs-list-updates-notice');
-    if (!existing) {
-      existing = document.createElement('div');
-      existing.id = 'gutendocs-list-updates-notice';
-      existing.className = 'notice notice-info gutendocs-list-updates-notice';
-      existing.setAttribute('role', 'status');
-      insertNoticeElement(existing);
-    }
-
-    var p = document.createElement('p');
-    var labelLower = typeLabel.toLowerCase();
-    var textPrefix;
-    if (Array.isArray(imported) && imported.length > 0) {
-      textPrefix =
-        postType === 'page'
-          ? 'New pages available on disk. '
-          : postType === 'post'
-          ? 'New posts available on disk. '
-          : 'New ' + labelLower + ' available on disk. ';
-    } else {
-      textPrefix = 'Changes to ' + labelLower + ' on disk are available. ';
-    }
-    p.appendChild(document.createTextNode(textPrefix));
-
-    var link = document.createElement('a');
-    link.href = window.location.href;
-    link.textContent = 'Refresh list';
-    link.addEventListener('click', function (ev) {
-      ev.preventDefault();
-      window.location.reload();
+  var postsForm = document.getElementById('posts-filter');
+  if (postsForm) {
+    postsForm.addEventListener('submit', function () {
+      submitting = true;
     });
-    p.appendChild(link);
-
-    while (existing.firstChild) {
-      existing.removeChild(existing.firstChild);
-    }
-    existing.appendChild(p);
   }
 
-  function clearUpdateNotice() {
-    var existing = document.getElementById('gutendocs-list-updates-notice');
-    if (existing && existing.parentNode) {
-      existing.parentNode.removeChild(existing);
+  function isUserEditingList() {
+    if (submitting) return true;
+    if (document.querySelector('#the-list tr.inline-editor')) return true;
+    var bulk = document.getElementById('bulk-edit');
+    if (bulk && bulk.style.display !== 'none' && bulk.offsetParent !== null) return true;
+    var active = document.activeElement;
+    if (active && postsForm && postsForm.contains(active)) {
+      var tag = (active.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        var type = (active.type || '').toLowerCase();
+        if (type !== 'checkbox' && type !== 'button' && type !== 'submit') return true;
+      }
     }
+    return false;
   }
 
   function renderDiagnosticsNotice(diagnostics) {
     var list = Array.isArray(diagnostics) ? diagnostics : [];
     var existing = document.querySelector('.gutendocs-list-diagnostics-notice');
-
     if (list.length === 0) {
-      if (existing && existing.parentNode) {
-        existing.parentNode.removeChild(existing);
-      }
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
       return;
     }
-
     if (!existing) {
       existing = document.createElement('div');
       existing.className = 'notice notice-error gutendocs-list-diagnostics-notice';
       existing.setAttribute('data-gutendocs-diagnostics', '1');
-      insertNoticeElement(existing);
+      var anchor = document.querySelector('.wrap .wp-header-end') || document.querySelector('.wrap h1');
+      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(existing, anchor.nextSibling);
     }
-
-    while (existing.firstChild) {
-      existing.removeChild(existing.firstChild);
-    }
-
+    existing.textContent = '';
     var p = document.createElement('p');
     var strong = document.createElement('strong');
     strong.textContent = 'Markdown validation errors on disk (fix these files to publish or edit updates):';
     p.appendChild(strong);
     existing.appendChild(p);
-
     var ul = document.createElement('ul');
     ul.style.listStyle = 'disc';
     ul.style.marginLeft = '1.5em';
     for (var i = 0; i < list.length; i += 1) {
-      var diag = list[i];
-      if (!diag || typeof diag !== 'object') continue;
+      var d = list[i];
+      if (!d || typeof d !== 'object') continue;
       var li = document.createElement('li');
       var code = document.createElement('code');
-      var file = String(diag.relativeFile || diag.file || '');
-      var line = Number(diag.line) || 1;
-      var col = Number(diag.column) || 1;
-      code.textContent = file + ':' + String(line) + ':' + String(col);
+      code.textContent = String(d.relativeFile || d.file || '') + ':' + String(d.line || 1) + ':' + String(d.column || 1);
       li.appendChild(code);
-      li.appendChild(document.createTextNode(' - ' + String(diag.message || 'Validation error.')));
+      li.appendChild(document.createTextNode(' - ' + String(d.message || 'Validation error.')));
       ul.appendChild(li);
     }
     existing.appendChild(ul);
   }
 
-  function scheduleNext(ms) {
+  // Workflow 5: Fetch current filtered list URL, parse inert HTML, and swap native table/views/counts/pagination in place.
+  async function refreshListInPlace(targetDigest) {
+    if (unloading || isUserEditingList()) {
+      pendingDigest = targetDigest;
+      return false;
+    }
+    var seq = ++refreshSeq;
+    var response = await window.fetch(window.location.href, {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (!response.ok || unloading || seq !== refreshSeq || isUserEditingList()) {
+      pendingDigest = targetDigest;
+      return false;
+    }
+    var html = await response.text();
+    if (unloading || seq !== refreshSeq || isUserEditingList()) {
+      pendingDigest = targetDigest;
+      return false;
+    }
+
+    var doc = new DOMParser().parseFromString(html, 'text/html');
+    var nextTbody = doc.getElementById('the-list');
+    var curTbody = document.getElementById('the-list');
+    if (!nextTbody || !curTbody) return false;
+
+    // Preserve selected surviving checkbox IDs, focus, and scroll position
+    var selectedIds = {};
+    var checked = curTbody.querySelectorAll('input[name="post[]"]:checked');
+    for (var i = 0; i < checked.length; i += 1) {
+      selectedIds[String(checked[i].value)] = true;
+    }
+    var scrollX = window.scrollX;
+    var scrollY = window.scrollY;
+    var activeId = document.activeElement && document.activeElement.id ? document.activeElement.id : null;
+
+    // Preserve the existing #the-list element so WordPress core's delegated handlers (Quick Edit, etc.) stay attached
+    var frag = document.createDocumentFragment();
+    for (var k = 0; k < nextTbody.childNodes.length; k += 1) {
+      frag.appendChild(document.importNode(nextTbody.childNodes[k], true));
+    }
+    curTbody.replaceChildren(frag);
+
+    var nextBoxes = curTbody.querySelectorAll('input[name="post[]"]');
+    for (var j = 0; j < nextBoxes.length; j += 1) {
+      if (selectedIds[String(nextBoxes[j].value)]) {
+        nextBoxes[j].checked = true;
+      }
+    }
+
+    var selectors = ['.subsubsub', '.tablenav.top .tablenav-pages', '.tablenav.bottom .tablenav-pages'];
+    for (var s = 0; s < selectors.length; s += 1) {
+      var curEl = document.querySelector(selectors[s]);
+      var nextEl = doc.querySelector(selectors[s]);
+      if (curEl && nextEl && curEl.parentNode) {
+        curEl.parentNode.replaceChild(document.importNode(nextEl, true), curEl);
+      }
+    }
+
+    if (activeId) {
+      var restored = document.getElementById(activeId);
+      if (restored && typeof restored.focus === 'function') restored.focus({ preventScroll: true });
+    }
+    window.scrollTo(scrollX, scrollY);
+
+    currentDigest = targetDigest;
+    pendingDigest = null;
+    return true;
+  }
+
+  function isHidden() {
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  }
+
+  function clearTimer() {
     if (pollTimer !== null) {
       window.clearTimeout(pollTimer);
       pollTimer = null;
     }
-    if (unloading) return;
+  }
+
+  function scheduleNext(ms) {
+    clearTimer();
+    if (unloading || isHidden()) {
+      return;
+    }
+    var interval = Math.max(1000, ms || baseIntervalMs);
     pollTimer = window.setTimeout(function () {
       pollTimer = null;
       pollList();
-    }, Math.max(1000, ms));
+    }, interval);
   }
 
   async function pollList() {
-    if (unloading || inFlight) {
+    if (unloading || inFlight || isHidden()) {
+      if (isHidden()) clearTimer();
       return;
     }
     inFlight = true;
     try {
+      if (pendingDigest && !isUserEditingList()) {
+        await refreshListInPlace(pendingDigest);
+      }
       var res = await wp.apiFetch({
         path: '/gutendocs/v1/list/' + encodeURIComponent(postType),
         method: 'GET',
       });
-      backoffMs = baseIntervalMs;
       if (res && typeof res === 'object') {
-        if (Array.isArray(res.diagnostics)) {
-          renderDiagnosticsNotice(res.diagnostics);
-        }
-        if (res.status === 'ok' && typeof res.digest === 'string' && res.digest) {
-          if (initialDigest && res.digest !== initialDigest) {
-            renderUpdateNotice(res.imported);
-          } else {
-            clearUpdateNotice();
-          }
+        if (Array.isArray(res.diagnostics)) renderDiagnosticsNotice(res.diagnostics);
+        if (res.status === 'ok' && typeof res.digest === 'string' && res.digest && res.digest !== currentDigest) {
+          await refreshListInPlace(res.digest);
         }
       }
     } catch (_) {
-      backoffMs = Math.min(15000, backoffMs * 2);
+      // Transient local failure; next visible poll retries automatically
     } finally {
       inFlight = false;
-      if (!unloading) {
-        scheduleNext(backoffMs);
-      }
+      if (!unloading && !isHidden()) scheduleNext(baseIntervalMs);
     }
   }
 
-  function onResume() {
+  function onVisibilityOrFocus() {
     if (unloading) return;
-    if (typeof document.visibilityState === 'string' && document.visibilityState === 'hidden') {
+    if (isHidden()) {
+      clearTimer();
       return;
     }
-    backoffMs = baseIntervalMs;
-    scheduleNext(250);
+    clearTimer();
+    pollList();
   }
 
-  window.addEventListener('online', onResume);
-  window.addEventListener('focus', onResume);
-  document.addEventListener('visibilitychange', onResume);
+  window.addEventListener('focus', onVisibilityOrFocus);
+  document.addEventListener('visibilitychange', onVisibilityOrFocus);
   window.addEventListener('beforeunload', function () {
     unloading = true;
-    window.removeEventListener('online', onResume);
-    window.removeEventListener('focus', onResume);
-    document.removeEventListener('visibilitychange', onResume);
-    if (pollTimer !== null) {
-      window.clearTimeout(pollTimer);
-      pollTimer = null;
-    }
+    clearTimer();
   });
+
+  window.gutendocsListSync = {
+    pollNow: function () {
+      return pollList();
+    },
+    getDigest: function () {
+      return currentDigest;
+    },
+  };
 
   scheduleNext(baseIntervalMs);
 })();

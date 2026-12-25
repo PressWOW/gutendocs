@@ -6,10 +6,10 @@ import {
   findElements,
   getAttr,
   hasClass,
+  isNestedContentArticle,
   setAttr,
   walkElements,
 } from './html-utils.js';
-import { isNestedContentArticle } from './slots.js';
 
 export { slugifyHeading };
 

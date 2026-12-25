@@ -204,7 +204,7 @@ test('style.css defines valid WordPress headers, zero-specificity prose fallback
 
   assert.equal(headers['Theme Name'], 'Gutendocs');
   assert.equal(headers['Text Domain'], 'gutendocs');
-  assert.equal(headers.License, 'Business Source License 1.1');
+  assert.equal(headers.License, 'CC0-1.0');
   assert.ok(headers.Description && headers.Description.length > 20);
   assert.match(headers.Version ?? '', /^\d+\.\d+\.\d+$/);
   assert.ok(
@@ -407,7 +407,7 @@ test('all templates and parts are Site Editor valid (balanced blocks, no data-* 
   assert.equal(footerInner.attrs?.layout?.type, 'flex', 'gd-footer-inner must use flex layout');
 });
 
-test('rendered documentation templates provide semantic landmarks, single skip link, single h1, all four slots, and Pagefind boundaries', () => {
+test('rendered documentation templates provide semantic landmarks, single skip link, single h1, native navigation, export slots, and Pagefind boundaries', () => {
   for (const templateName of DOC_READING_TEMPLATES) {
     const rawHtml = renderThemeTemplate(templateName, {
       siteTitle: 'Gutendocs',
@@ -424,7 +424,12 @@ test('rendered documentation templates provide semantic landmarks, single skip l
     assert.equal(findElements(doc, (n) => n.tagName === 'article').length, 1, `${templateName}: <article>`);
     assert.equal(findElements(doc, (n) => n.tagName === 'footer').length, 1, `${templateName}: <footer>`);
     assert.ok(findElements(doc, (n) => n.tagName === 'aside').length >= 2, `${templateName}: sidebar + toc <aside>`);
-    assert.ok(findElements(doc, (n) => n.tagName === 'nav').length >= 3, `${templateName}: sidebar + toc + prev-next <nav>`);
+    assert.ok(findElements(doc, (n) => n.tagName === 'nav').length >= 2, `${templateName}: native sidebar + toc <nav>`);
+    assert.equal(
+      findElements(doc, (n) => n.tagName === 'nav' && (getAttr(n, 'class') ?? '').includes('gd-sidebar-nav')).length,
+      1,
+      `${templateName}: native WordPress sidebar navigation rendered`,
+    );
 
     // Single H1 heading hierarchy
     assert.equal(findElements(doc, (n) => n.tagName === 'h1').length, 1, `${templateName}: single <h1>`);
@@ -456,7 +461,7 @@ test('rendered documentation templates provide semantic landmarks, single skip l
       `${templateName}: sidebar toggle aria-controls="${controlsId}" exists`,
     );
 
-    // All four data-gutendocs slots present exactly once
+    // Export-only data-gutendocs slots (search + toc) present exactly once
     for (const slot of GUTENDOCS_SLOTS) {
       const slotNodes = findElements(doc, (n) => getAttr(n, 'data-gutendocs') === slot);
       assert.equal(
@@ -544,7 +549,7 @@ test('archive, index, and 404 templates each have a single h1, semantic landmark
       1,
     );
     assert.equal(
-      findElements(doc, (n) => getAttr(n, 'data-gutendocs') === 'sidebar').length,
+      findElements(doc, (n) => n.tagName === 'nav' && (getAttr(n, 'class') ?? '').includes('gd-sidebar-nav')).length,
       1,
     );
     assert.equal(

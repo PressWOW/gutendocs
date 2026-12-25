@@ -4,15 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after, describe, it } from 'node:test';
 import * as parse5 from 'parse5';
+import { discoverBlocks } from '../../src/blocks/index.js';
 import { BuildError, runBuild } from '../../src/build/index.js';
 import { findElements, getAttr, getTextContent, hasAttr } from '../../src/build/html-utils.js';
 import { loadConfig } from '../../src/config/index.js';
-import { startEditGateway, startPlaygroundSession } from '../../src/playground/index.js';
+import * as content from '../../src/content/index.js';
+import { scanProjectDocuments, startPlaygroundSession } from '../../src/playground/index.js';
 import {
   assertHtmlAssetLink,
   assertPopulatedGutendocsSlots,
   assertWordPressVersionConsistency,
-  authenticateEditSession,
+  collectCookieJar,
   createBufferStream,
   createReusableBuildSession,
   formatCookieHeader,
@@ -47,6 +49,49 @@ function assertEditorStylesheetLink(editorHtml, filenameRe) {
     return filenameRe.test(getAttr(node, 'href') || '');
   });
   assert.ok(found.length >= 1, `Expected editor <link rel="stylesheet"> matching ${filenameRe}`);
+}
+
+async function startDirectEditSession(config) {
+  const blockRegistry = discoverBlocks({ blocks: config.paths.blocks });
+  const { documents } = scanProjectDocuments(config, content, {
+    includeDrafts: true,
+    parseOptions: { directives: blockRegistry.directives, fencedCode: blockRegistry.fencedCode },
+    collectErrors: false,
+  });
+  return startPlaygroundSession({
+    config,
+    documents,
+    blockRegistry,
+    mode: 'edit',
+    host: '127.0.0.1',
+    port: 0,
+  });
+}
+
+async function openDirectEditSession(session, postId) {
+  const origin = session.playgroundOrigin;
+  const editorRes = await fetch(`${origin}/wp-admin/post.php?post=${postId}&action=edit`, {
+    redirect: 'manual',
+  });
+  assert.equal(editorRes.status, 200, `Expected block editor for post ${postId} to return HTTP 200`);
+  const cookieJar = collectCookieJar(new Map(), editorRes);
+  const editorHtml = await editorRes.text();
+  const nonceMatch =
+    editorHtml.match(/wpApiSettings\s*=\s*\{[^}]*"nonce"\s*:\s*"([a-f0-9]+)"/i) ||
+    editorHtml.match(/createNonceMiddleware\(\s*"([a-f0-9]+)"\s*\)/i);
+  assert.ok(nonceMatch, 'Expected WP REST nonce in block editor HTML');
+  const restNonce = nonceMatch[1];
+  return {
+    origin,
+    cookieJar,
+    restNonce,
+    editorHtml,
+    authHeaders: {
+      Cookie: formatCookieHeader(cookieJar),
+      Origin: origin,
+      'X-WP-Nonce': restNonce,
+    },
+  };
 }
 
 function writeConfig(projectDir, { title = 'Theme Compat Docs', theme }) {
@@ -193,7 +238,8 @@ describe('classic-php theme compatibility', () => {
   }
 
   function setClassicMode(reusable, overrides = {}) {
-    writeTestModeFile(reusable.assetRoots.themes['classic-php'], {
+    void reusable;
+    writeTestModeFile(path.join(classicConfig.paths.themes, 'classic-php'), {
       ...BASE_CLASSIC_MODE,
       ...overrides,
     });
@@ -220,26 +266,24 @@ describe('classic-php theme compatibility', () => {
       const { dir, config } = await ensureClassicProject();
 
       let session = null;
-      let gateway = null;
       let sessionVersion = null;
       try {
-        session = await startPlaygroundSession({ config, mode: 'edit', includeDrafts: true });
+        session = await startDirectEditSession(config);
         sessionVersion = session.wordpressVersion;
         assert.equal(session.theme, 'classic-php');
 
-        gateway = await startEditGateway({ session, host: '127.0.0.1', port: 0 });
         const homeId = session.keyToPostId['pages/index'];
-        const { cookieJar, editorHtml, authHeaders } = await authenticateEditSession(gateway, homeId);
+        const { origin, cookieJar, editorHtml, authHeaders } = await openDirectEditSession(session, homeId);
 
         assertEditorStylesheetLink(editorHtml, /classic-editor\.css/);
         const editorCssRes = await fetch(
-          `${gateway.localOrigin}/wp-content/themes/classic-php/assets/classic-editor.css`,
+          `${origin}/wp-content/themes/classic-php/assets/classic-editor.css`,
           { headers: { Cookie: formatCookieHeader(cookieJar) } },
         );
         assert.equal(editorCssRes.status, 200);
 
         const types = await (
-          await fetch(`${gateway.localOrigin}/wp-json/wp/v2/types?context=edit`, {
+          await fetch(`${origin}/wp-json/wp/v2/types?context=edit`, {
             headers: authHeaders,
           })
         ).json();
@@ -247,19 +291,18 @@ describe('classic-php theme compatibility', () => {
         assert.equal(types.post?.supports?.thumbnail, true);
 
         const homeEdit = await (
-          await fetch(`${gateway.localOrigin}/wp-json/wp/v2/pages/${homeId}?context=edit`, {
+          await fetch(`${origin}/wp-json/wp/v2/pages/${homeId}?context=edit`, {
             headers: authHeaders,
           })
         ).json();
         assert.ok(homeEdit.featured_media > 0);
 
-        const saveRes = await fetch(`${gateway.localOrigin}/wp-json/wp/v2/pages/${homeId}`, {
+        const saveRes = await fetch(`${origin}/wp-json/wp/v2/pages/${homeId}`, {
           method: 'POST',
           headers: {
             ...authHeaders,
             'Content-Type': 'application/json',
             'X-Gutendocs-Key': 'pages/index',
-            'X-Gutendocs-Source-Generation': homeEdit.gutendocs.sourceGeneration,
             'X-Gutendocs-Base-Hash': homeEdit.gutendocs.baseHash,
           },
           body: JSON.stringify({ title: 'Home Classic Saved' }),
@@ -270,7 +313,6 @@ describe('classic-php theme compatibility', () => {
           /Home Classic Saved/,
         );
       } finally {
-        if (gateway) await gateway.stop().catch(() => {});
         if (session) await session.stop().catch(() => {});
       }
 
@@ -555,37 +597,34 @@ describe('hybrid-docs theme compatibility', () => {
       const { dir, config } = await ensureHybridProject();
 
       let session = null;
-      let gateway = null;
       let sessionVersion = null;
       try {
-        session = await startPlaygroundSession({ config, mode: 'edit', includeDrafts: true });
+        session = await startDirectEditSession(config);
         sessionVersion = session.wordpressVersion;
         assert.equal(session.theme, 'hybrid-docs');
 
-        gateway = await startEditGateway({ session, host: '127.0.0.1', port: 0 });
         const homeId = session.keyToPostId['pages/index'];
-        const { cookieJar, editorHtml, authHeaders } = await authenticateEditSession(gateway, homeId);
+        const { origin, cookieJar, editorHtml, authHeaders } = await openDirectEditSession(session, homeId);
 
         assertEditorStylesheetLink(editorHtml, /hybrid-editor\.css/);
         const editorCssRes = await fetch(
-          `${gateway.localOrigin}/wp-content/themes/hybrid-docs/assets/hybrid-editor.css`,
+          `${origin}/wp-content/themes/hybrid-docs/assets/hybrid-editor.css`,
           { headers: { Cookie: formatCookieHeader(cookieJar) } },
         );
         assert.equal(editorCssRes.status, 200);
 
         const homeEdit = await (
-          await fetch(`${gateway.localOrigin}/wp-json/wp/v2/pages/${homeId}?context=edit`, {
+          await fetch(`${origin}/wp-json/wp/v2/pages/${homeId}?context=edit`, {
             headers: authHeaders,
           })
         ).json();
         assert.ok(homeEdit.featured_media > 0);
-        const saveRes = await fetch(`${gateway.localOrigin}/wp-json/wp/v2/pages/${homeId}`, {
+        const saveRes = await fetch(`${origin}/wp-json/wp/v2/pages/${homeId}`, {
           method: 'POST',
           headers: {
             ...authHeaders,
             'Content-Type': 'application/json',
             'X-Gutendocs-Key': 'pages/index',
-            'X-Gutendocs-Source-Generation': homeEdit.gutendocs.sourceGeneration,
             'X-Gutendocs-Base-Hash': homeEdit.gutendocs.baseHash,
           },
           body: JSON.stringify({ title: 'Home Hybrid Saved' }),
@@ -596,13 +635,12 @@ describe('hybrid-docs theme compatibility', () => {
           /Home Hybrid Saved/,
         );
       } finally {
-        if (gateway) await gateway.stop().catch(() => {});
         if (session) await session.stop().catch(() => {});
       }
 
       // Pass 1: without slots (imports the edited title from disk)
       const { reusable } = await ensureHybridBuildSession();
-      await applyHybridMode(reusable.assetRoots.themes['hybrid-docs'], false);
+      await applyHybridMode(path.join(config.paths.themes, 'hybrid-docs'), false);
       const summary1 = await runBuild({
         config,
         includeDrafts: false,
@@ -641,7 +679,7 @@ describe('hybrid-docs theme compatibility', () => {
     { timeout: 120_000 },
     async () => {
       const { dir, config, reusable, sessionVersion } = await ensureHybridBuildSession();
-      await applyHybridMode(reusable.assetRoots.themes['hybrid-docs'], true);
+      await applyHybridMode(path.join(config.paths.themes, 'hybrid-docs'), true);
 
       const summary = await runBuild({
         config,

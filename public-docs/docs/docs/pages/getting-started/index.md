@@ -13,7 +13,7 @@ If you only have a browser and someone else runs the project, go to [Edit in Gut
 
 ## Install the CLI
 
-Gutendocs is source-available. It is not published as a stable npm package yet, and it is not OSI-approved open source.
+Gutendocs is not published as a stable npm package yet. All Gutendocs-owned work is dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`).
 
 ### Prerequisites
 

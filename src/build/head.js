@@ -165,7 +165,10 @@ export async function applyDocumentHead(
   const effective = resolvedMeta?.effective ?? {};
   const seo = effective.seo ?? {};
 
-  const seoTitle = seo.title ?? effective.title ?? doc?.metadata?.title ?? config?.title ?? '';
+  const seoTitle =
+    typeof seo.title === 'string' && seo.title.trim().length > 0
+      ? seo.title
+      : (effective.title ?? doc?.metadata?.title ?? config?.title ?? '');
   const seoDescription =
     typeof seo.description === 'string' && seo.description.trim().length > 0
       ? seo.description

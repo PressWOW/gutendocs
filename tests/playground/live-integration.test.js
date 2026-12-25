@@ -2,796 +2,242 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { after, before, describe, it } from 'node:test';
-import { parse as parseYaml } from 'yaml';
+import test from 'node:test';
+import { discoverBlocks } from '../../src/blocks/index.js';
+import { runBuild } from '../../src/build/index.js';
+import { runEditCommand } from '../../src/cli/commands/edit.js';
 import { loadConfig } from '../../src/config/index.js';
-import {
-  computeBasePostId,
-  startEditGateway,
-  startPlaygroundSession,
-} from '../../src/playground/index.js';
+import * as content from '../../src/content/index.js';
+import { startPlaygroundSession } from '../../src/playground/runner.js';
 
-function createTempProject() {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-live-test-'));
+const SKIP_LIVE = process.env.GUTENDOCS_SKIP_LIVE_PLAYGROUND === '1';
 
-  writeFileSync(
-    path.join(dir, 'gutendocs.json'),
-    JSON.stringify(
-      {
-        version: 1,
-        title: 'Live Integration Docs',
-        wordpress: 'latest',
-        postTypes: {
-          guides: { type: 'guide', label: 'Guides', hierarchical: true },
-        },
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-
-  // Nested docs + custom post type + post
-  mkdirSync(path.join(dir, 'docs', 'pages', 'getting-started'), { recursive: true });
-  mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
-  mkdirSync(path.join(dir, 'docs', 'guides'), { recursive: true });
-
-  writeFileSync(
-    path.join(dir, 'docs', 'pages', 'index.md'),
-    `---\ntitle: Home\norder: 1\n---\n\n<!-- wp:html -->\n<div data-gutendocs-keep="yes">Welcome to Gutendocs.</div>\n<!-- /wp:html -->\n`,
-    'utf8',
-  );
-  writeFileSync(
-    path.join(dir, 'docs', 'pages', 'getting-started', 'index.md'),
-    `---\ntitle: Getting Started\norder: 2\n---\n\nStart here.\n`,
-    'utf8',
-  );
-  writeFileSync(
-    path.join(dir, 'docs', 'pages', 'getting-started', 'install.md'),
-    `---\ntitle: Install\norder: 10\n---\n\nRun npm install.\n`,
-    'utf8',
-  );
-  writeFileSync(
-    path.join(dir, 'docs', 'posts', 'release-notes.md'),
-    `---\ntitle: Release Notes\n---\n\nFirst release.\n`,
-    'utf8',
-  );
-  writeFileSync(
-    path.join(dir, 'docs', 'guides', 'quickstart.md'),
-    `---\ntitle: Quickstart Guide\n---\n\nFollow the guide.\n`,
-    'utf8',
-  );
-
-  // Two third-party WordPress plugins testing:
-  // 1) Dependency order (`child-plugin` requires `base-plugin`)
-  // 2) Top-level plugin admin menu (`base-plugin`)
-  // 3) Nested plugin submenu under hidden core parent Settings (`child-plugin` under `options-general.php`)
-  mkdirSync(path.join(dir, 'plugins', 'base-plugin'), { recursive: true });
-  writeFileSync(
-    path.join(dir, 'plugins', 'base-plugin', 'base-plugin.php'),
-    `<?php
-/**
- * Plugin Name: Base Test Plugin
- * Version: 1.0.0
- */
-defined( 'ABSPATH' ) || exit;
-define( 'GD_BASE_PLUGIN_LOADED', true );
-add_action( 'admin_menu', function () {
-	add_menu_page(
-		'Base Plugin Page',
-		'Base Plugin Menu',
-		'manage_options',
-		'gd-base-plugin-page',
-		function () { echo '<div class="wrap"><h1>Base Plugin Works</h1></div>'; },
-		'dashicons-admin-generic',
-		80
-	);
-} );
-`,
-    'utf8',
-  );
-
-  mkdirSync(path.join(dir, 'plugins', 'child-plugin'), { recursive: true });
-  writeFileSync(
-    path.join(dir, 'plugins', 'child-plugin', 'child-plugin.php'),
-    `<?php
-/**
- * Plugin Name: Child Nested Plugin
- * Requires Plugins: base-plugin
- * Version: 1.0.0
- */
-defined( 'ABSPATH' ) || exit;
-add_action( 'admin_menu', function () {
-	add_options_page(
-		'Nested Plugin Settings',
-		'Nested Plugin Settings',
-		'manage_options',
-		'gd-nested-settings',
-		function () { echo '<div class="wrap"><h1>Nested Plugin Settings Works</h1></div>'; }
-	);
-} );
-`,
-    'utf8',
-  );
-
-  return dir;
+function extractCookieHeader(res) {
+  const cookies = res.headers.getSetCookie?.() || [];
+  return cookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
 }
 
-function collectCookieJar(existingJar, response) {
-  const jar = new Map(existingJar);
-  const setCookies = response.headers.getSetCookie?.() ?? [];
-  for (const header of setCookies) {
-    const firstPart = header.split(';')[0];
-    const eq = firstPart.indexOf('=');
-    if (eq > 0) {
-      const name = firstPart.slice(0, eq).trim();
-      const val = firstPart.slice(eq + 1).trim();
-      jar.set(name, val);
-    }
-  }
-  return jar;
-}
+test(
+  'Project-local WP lifecycle: empty-folder edit, direct Pages/View, all statuses, direct media, simultaneous build, warm vs clean build parity, and recovery',
+  { skip: SKIP_LIVE, timeout: 240_000 },
+  async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'gd50-live-int-'));
+    const cleanDir = mkdtempSync(path.join(os.tmpdir(), 'gd50-clean-parity-'));
+    try {
+      // Row 1: First edit in empty folder -> 1 install, auto-init, zero gutendocs.json
+      const edit1 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      try {
+        assert.equal(edit1.session.installed, true, 'first run must perform 1 core install');
+        assert.equal(existsSync(path.join(dir, 'gutendocs.json')), false, 'Workflow 2: must not create gutendocs.json');
+        assert.equal(edit1.links.localUrl, `${edit1.session.playgroundOrigin}/wp-admin/edit.php?post_type=page`);
 
-function formatCookieHeader(jar) {
-  return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
-}
+        // Direct Pages without login screen or redirects
+        const pagesRes = await fetch(edit1.links.localUrl, { redirect: 'manual' });
+        assert.equal(pagesRes.status, 200);
+        const pagesHtml = await pagesRes.text();
+        assert.ok(pagesHtml.includes('id="the-list"'));
+        const cookieHeader = extractCookieHeader(pagesRes);
+        assert.ok(cookieHeader.includes('wordpress_logged_in_'), 'native WP auth cookie must be issued');
 
-async function authenticateSession(gateway, homePostId) {
-  const origin = gateway.localOrigin;
-  const { token } = gateway.issueLaunchUrl(origin);
-  const loginRes = await fetch(`${origin}/_gutendocs/session`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Origin: origin,
-    },
-    body: JSON.stringify({ token }),
-  });
-  assert.equal(loginRes.status, 200);
-  const cookieJar = collectCookieJar(new Map(), loginRes);
-  const editorRes = await fetch(`${origin}/wp-admin/post.php?post=${homePostId}&action=edit`, {
-    redirect: 'manual',
-    headers: { Cookie: formatCookieHeader(cookieJar) },
-  });
-  assert.equal(editorRes.status, 200);
-  const editorHtml = await editorRes.text();
-  const nonceMatch =
-    editorHtml.match(/wpApiSettings\s*=\s*\{[^}]*"nonce"\s*:\s*"([a-f0-9]+)"/i) ||
-    editorHtml.match(/createNonceMiddleware\(\s*"([a-f0-9]+)"\s*\)/i);
-  assert.ok(nonceMatch, 'Expected WP REST nonce in block editor HTML');
-  return { origin, cookieJar, restNonce: nonceMatch[1] };
-}
+        // Native REST nonce security preserved (unauthenticated context=edit rejected)
+        const unauthRest = await fetch(`${edit1.session.playgroundOrigin}/wp-json/wp/v2/pages?context=edit`, { redirect: 'manual' });
+        assert.ok(unauthRest.status === 401 || unauthRest.status === 403);
 
-describe('live Playground edit subprocess integration', { concurrency: false }, () => {
-  let projectDir = null;
-  let session = null;
-  let gateway = null;
-  let expectedHomeId = null;
-  let expectedInstallId = null;
-  let expectedGuideId = null;
+        // Security boundary: bad Origin rejected with 403
+        const badOrigin = await fetch(`${edit1.session.playgroundOrigin}/`, { headers: { Origin: 'http://evil.example:9999' } });
+        assert.equal(badOrigin.status, 403);
 
-  before(
-    async () => {
-      projectDir = createTempProject();
-      const config = loadConfig(projectDir);
-      session = await startPlaygroundSession({
-        config,
-        mode: 'edit',
-        includeDrafts: true,
-      });
-      gateway = await startEditGateway({
-        session,
-        host: '127.0.0.1',
-        port: 0,
-      });
-      expectedHomeId = computeBasePostId('page', 'index');
-      expectedInstallId = computeBasePostId('page', 'getting-started/install');
-      expectedGuideId = computeBasePostId('guide', 'quickstart');
-    },
-    { timeout: 120_000 },
-  );
+        // Direct project media + live agent replacement without restart + query busting + .md blocked
+        const assetsDir = path.join(dir, 'docs', 'pages', 'assets');
+        mkdirSync(assetsDir, { recursive: true });
+        writeFileSync(path.join(assetsDir, 'live.png'), Buffer.from('IMG_V1'));
+        const m1 = await fetch(`${edit1.session.playgroundOrigin}/wp-content/gutendocs-media/pages/assets/live.png`);
+        assert.equal(m1.status, 200);
+        assert.equal(await m1.text(), 'IMG_V1');
 
-  after(
-    async () => {
-      if (gateway) await gateway.stop().catch(() => {});
-      if (session) await session.stop().catch(() => {});
-      if (projectDir) rmSync(projectDir, { recursive: true, force: true });
-    },
-    { timeout: 30_000 },
-  );
+        writeFileSync(path.join(assetsDir, 'live.png'), Buffer.from('IMG_V2_REPLACED'));
+        const m2 = await fetch(`${edit1.session.playgroundOrigin}/wp-content/gutendocs-media/pages/assets/live.png?_gd_m=abc123`);
+        assert.equal(m2.status, 200);
+        assert.equal(await m2.text(), 'IMG_V2_REPLACED');
 
-  it(
-    'bootstrap isolation, gateway auth/CSRF/replay security, wp-admin decluttering, plugin menus, posts permalink, and KSES preservation',
-    { timeout: 120_000 },
-    async () => {
-      // 1. Verify bootstrap invariants & deterministic IDs
-      assert.equal(session.importedCount, 5);
-      assert.equal(session.theme, 'gutendocs');
-      assert.deepEqual(session.plugins, ['base-plugin', 'child-plugin']);
+        const rawMd = await fetch(`${edit1.session.playgroundOrigin}/wp-content/gutendocs-media/pages/index.md`);
+        assert.equal(rawMd.status, 403);
 
-      assert.equal(session.homePostId, expectedHomeId);
-      assert.equal(session.keyToPostId['pages/index'], expectedHomeId);
-      assert.equal(session.keyToPostId['pages/getting-started/install'], expectedInstallId);
-      assert.equal(session.keyToPostId['guides/quickstart'], expectedGuideId);
+        // Seed all non-published statuses (draft, private, pending, future) + a page to trash + recovery file
+        writeFileSync(path.join(dir, 'docs', 'pages', 'draft-note.md'), '---\ntitle: Draft Note\nstatus: draft\n---\n\nDRAFT_ONLY_BODY.\n');
+        writeFileSync(path.join(dir, 'docs', 'pages', 'private-note.md'), '---\ntitle: Private Note\nstatus: private\n---\n\nPRIVATE_ONLY_BODY.\n');
+        writeFileSync(path.join(dir, 'docs', 'pages', 'pending-note.md'), '---\ntitle: Pending Note\nstatus: pending\n---\n\nPENDING_ONLY_BODY.\n');
+        writeFileSync(path.join(dir, 'docs', 'pages', 'sched-note.md'), '---\ntitle: Scheduled Note\nstatus: future\n---\n\nFUTURE_ONLY_BODY.\n');
+        writeFileSync(path.join(dir, 'docs', 'pages', 'trash-me.md'), '---\ntitle: Trash Me\n---\n\nTRASH_BODY.\n');
+        mkdirSync(path.join(dir, '.gutendocs', 'recovery'), { recursive: true });
+        writeFileSync(path.join(dir, '.gutendocs', 'recovery', 'keep.md'), '---\ntitle: Recovery Draft\nstatus: draft\n---\n\nKEEP_RECOVERY.\n');
 
-      // 2. Verify private IPC exchange dir is NOT served over HTTP
-      const directIpcRes = await fetch(`${session.playgroundOrigin}/gutendocs-ipc/bridge-config.json`);
-      assert.equal(directIpcRes.status, 404);
-      const directIpcBody = await directIpcRes.text();
-      assert.doesNotMatch(directIpcBody, new RegExp(session.sessionId));
-      assert.doesNotMatch(directIpcBody, new RegExp(session.loginSecret));
+        // Row 2: Simultaneous build while edit is running -> 0 additional installs, published-only!
+        const cfg = loadConfig(dir);
+        const br = discoverBlocks({ blocks: cfg.paths.blocks });
+        const pubScan = content.scanProjectDocuments(cfg, content, {
+          includeDrafts: false,
+          parseOptions: { directives: br.directives, fencedCode: br.fencedCode },
+          collectErrors: false,
+        });
+        const buildSess = await startPlaygroundSession({ config: cfg, documents: pubScan.documents, blockRegistry: br, mode: 'build' });
+        try {
+          assert.equal(buildSess.installed, false, 'simultaneous build must reuse project-local WP core');
+          assert.equal(buildSess.ipcServer, null, 'build mode must not start FileIpcServer');
+          assert.equal((await fetch(`${buildSess.playgroundOrigin}/`)).status, 200);
+          for (const hiddenRoute of ['/draft-note/', '/private-note/', '/pending-note/', '/sched-note/']) {
+            const res = await fetch(`${buildSess.playgroundOrigin}${hiddenRoute}`);
+            assert.equal(res.status, 404, `public build must exclude ${hiddenRoute}`);
+          }
+        } finally {
+          await buildSess.stop();
+        }
+      } finally {
+        await edit1.stop();
+      }
 
-      // 3. Verify direct Playground internal login without secret is rejected (403)
-      const noSecretLogin = await fetch(`${session.playgroundOrigin}/?gutendocs_internal_login=1`, {
-        method: 'POST',
-        redirect: 'manual',
-      });
-      assert.equal(noSecretLogin.status, 403);
+      const port1 = edit1.session.playgroundPort;
 
-      const origin = gateway.localOrigin;
+      // Row 3: Restart edit -> 0 installs, port reused, active-theme View shows publish/draft/private/pending/future, excludes trashed!
+      const edit2 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      try {
+        assert.equal(edit2.session.installed, false, 'second edit must reuse project-local WP core');
+        assert.equal(edit2.session.playgroundPort, port1, 'Workflow 4: remembered port must be reused');
 
-      // 5. Unauthenticated request to gateway is rejected (401)
-      const unauthRes = await fetch(`${origin}/wp-admin/`, { redirect: 'manual' });
-      assert.equal(unauthRes.status, 401);
+        for (const [route, marker] of [
+          ['/draft-note/', /DRAFT_ONLY_BODY/],
+          ['/private-note/', /PRIVATE_ONLY_BODY/],
+          ['/pending-note/', /PENDING_ONLY_BODY/],
+          ['/sched-note/', /FUTURE_ONLY_BODY/],
+        ]) {
+          const res = await fetch(`${edit2.session.playgroundOrigin}${route}`);
+          assert.equal(res.status, 200, `local View must render ${route}`);
+          assert.match(await res.text(), marker);
+        }
+        assert.match(readFileSync(path.join(dir, 'docs', 'pages', 'sched-note.md'), 'utf8'), /status:\s*future/);
 
-      // 6. Launch page renders with Cache-Control: no-store
-      const launchPage = await fetch(`${origin}/_gutendocs/launch`, { redirect: 'manual' });
-      assert.equal(launchPage.status, 200);
-      assert.match(launchPage.headers.get('cache-control') || '', /no-store/);
+        // Trash trash-me.md via authenticated REST DELETE -> local View must exclude trashed page (404)
+        const trashId = edit2.session.keyToPostId['pages/trash-me'];
+        assert.ok(trashId > 0);
+        const edPage = await fetch(`${edit2.session.playgroundOrigin}/wp-admin/post.php?post=${trashId}&action=edit`, { redirect: 'manual' });
+        const edHtml = await edPage.text();
+        const edCookies = extractCookieHeader(edPage);
+        const nonceMatch = edHtml.match(/wpApiSettings\s*=\s*\{[^}]*"nonce"\s*:\s*"([^"]+)"/) || edHtml.match(/createNonceMiddleware\(\s*"([^"]+)"\s*\)/);
+        assert.ok(nonceMatch);
+        const delRes = await fetch(`${edit2.session.playgroundOrigin}/wp-json/wp/v2/pages/${trashId}`, {
+          method: 'DELETE',
+          headers: { Cookie: edCookies, 'X-WP-Nonce': nonceMatch[1] },
+        });
+        assert.equal(delRes.status, 200);
+        assert.equal((await fetch(`${edit2.session.playgroundOrigin}/trash-me/`)).status, 404, 'trashed page must be excluded from local View');
+      } finally {
+        await edit2.stop();
+      }
 
-      // 7. Issue single-use launch token & exchange over same-origin POST
-      const { token } = gateway.issueLaunchUrl(origin);
+      // Verify deleted/trashed page NEVER resurrects from reused SQLite on next edit restart
+      const edit3 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      try {
+        assert.equal(edit3.session.installed, false);
+        assert.equal(edit3.session.keyToPostId['pages/trash-me'], undefined, 'trashed page must not resurrect from SQLite');
+        assert.equal((await fetch(`${edit3.session.playgroundOrigin}/trash-me/`)).status, 404);
+      } finally {
+        await edit3.stop();
+      }
 
-      // Cross-origin POST must be rejected (403)
-      const crossOriginRes = await fetch(`${origin}/_gutendocs/session`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: 'http://evil.example',
-        },
-        body: JSON.stringify({ token }),
-      });
-      assert.equal(crossOriginRes.status, 403);
+      // Warm static build excludes ALL non-published pages and .gutendocs/recovery/ and matches a clean checkout build
+      const warmCfg = loadConfig(dir);
+      await runBuild({ config: warmCfg });
+      const warmDist = path.join(dir, 'dist');
+      assert.equal(existsSync(path.join(warmDist, 'index.html')), true);
+      for (const excluded of ['draft-note', 'private-note', 'pending-note', 'sched-note', 'trash-me']) {
+        assert.equal(existsSync(path.join(warmDist, excluded, 'index.html')), false, `static build must exclude ${excluded}`);
+      }
+      assert.doesNotMatch(readFileSync(path.join(warmDist, 'index.html'), 'utf8'), /KEEP_RECOVERY|DRAFT_ONLY_BODY|PRIVATE_ONLY_BODY|PENDING_ONLY_BODY|FUTURE_ONLY_BODY/);
 
-      // Valid same-origin POST exchanges token for HttpOnly SameSite gateway cookie + WP admin cookie
-      const loginRes = await fetch(`${origin}/_gutendocs/session`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: origin,
-        },
-        body: JSON.stringify({ token }),
-      });
-      assert.equal(loginRes.status, 200);
-      const loginJson = await loginRes.json();
-      assert.equal(loginJson.ok, true);
-      assert.equal(loginJson.redirect, `/wp-admin/post.php?post=${expectedHomeId}&action=edit`);
-
-      const setCookies = loginRes.headers.getSetCookie?.() ?? [];
-      const gwCookieHeader = setCookies.find((c) => c.startsWith('gutendocs_gateway_session='));
-      assert.ok(gwCookieHeader, 'gateway cookie must be set');
-      assert.match(gwCookieHeader, /HttpOnly/i);
-      assert.match(gwCookieHeader, /SameSite=Lax/i);
-      assert.ok(
-        setCookies.some((c) => c.startsWith('wordpress_logged_in_')),
-        'native WordPress auth cookie must be set',
-      );
-
-      const cookieJar = collectCookieJar(new Map(), loginRes);
-
-      // 8. Replaying the same launch token MUST fail (401)
-      const replayRes = await fetch(`${origin}/_gutendocs/session`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: origin,
-        },
-        body: JSON.stringify({ token }),
-      });
-      assert.equal(replayRes.status, 401);
-
-      // 9. Second unauthenticated client MUST still be rejected (401)
-      const secondClientRes = await fetch(`${origin}/wp-admin/post.php?post=${expectedHomeId}&action=edit`, {
-        redirect: 'manual',
-      });
-      assert.equal(secondClientRes.status, 401);
-
-      // 10. Authenticated browser loads the home document editor directly without wp-login redirect
-      const editorRes = await fetch(`${origin}${loginJson.redirect}`, {
-        redirect: 'manual',
-        headers: { Cookie: formatCookieHeader(cookieJar) },
-      });
-      assert.equal(editorRes.status, 200);
-      const editorHtml = await editorRes.text();
-      assert.match(editorHtml, /gutendocsEditorState/);
-      assert.match(editorHtml, /gutendocs-editor-sync/);
-
-      // 11. Verify wp-admin decluttering + top-level & nested third-party plugin menus + ephemeral notice
-      const pagesListRes = await fetch(`${origin}/wp-admin/edit.php?post_type=page`, {
-        redirect: 'manual',
-        headers: { Cookie: formatCookieHeader(cookieJar) },
-      });
-      assert.equal(pagesListRes.status, 200);
-      const adminHtml = await pagesListRes.text();
-
-      // Clutter removed
-      assert.doesNotMatch(adminHtml, /id="menu-comments"/);
-      assert.doesNotMatch(adminHtml, /id="menu-tools"/);
-      assert.doesNotMatch(adminHtml, /id="menu-users"/);
-      assert.doesNotMatch(adminHtml, /href="options-reading\.php"/);
-      assert.doesNotMatch(adminHtml, /href="options-discussion\.php"/);
-      assert.doesNotMatch(adminHtml, /href="options-permalink\.php"/);
-      assert.doesNotMatch(adminHtml, /href="update-core\.php"/);
-
-      // Core docs + plugin menus retained
-      assert.match(adminHtml, /id="menu-pages"/);
-      assert.match(adminHtml, /id="menu-posts"/);
-      assert.match(adminHtml, /id="menu-posts-guide"/);
-      assert.match(adminHtml, /id="menu-media"/);
-      assert.match(adminHtml, /id="menu-appearance"/);
-      assert.match(adminHtml, /Base Plugin Menu/);
-      assert.match(adminHtml, /gd-base-plugin-page/);
-      assert.match(adminHtml, /id="menu-settings"/, 'Settings parent must be retained because child-plugin attaches under it');
-      assert.match(adminHtml, /Nested Plugin Settings/);
-      assert.match(adminHtml, /gd-nested-settings/);
-      assert.match(adminHtml, /gutendocs-ephemeral-notice/);
-
-      // Verify nested plugin page actually loads cleanly
-      const nestedPluginRes = await fetch(`${origin}/wp-admin/options-general.php?page=gd-nested-settings`, {
-        redirect: 'manual',
-        headers: { Cookie: formatCookieHeader(cookieJar) },
-      });
-      assert.equal(nestedPluginRes.status, 200);
-      assert.match(await nestedPluginRes.text(), /Nested Plugin Settings Works/);
-
-      // 11b. Verify canonical posts permalink (`/posts/release-notes/`) and KSES preservation on home page
-      const postUrlRes = await fetch(`${origin}/posts/release-notes/`, {
-        redirect: 'manual',
-        headers: { Cookie: formatCookieHeader(cookieJar) },
-      });
-      assert.equal(postUrlRes.status, 200, 'posts must resolve at /posts/<slug>/');
-      assert.match(await postUrlRes.text(), /First release\./);
-
-      const homeFrontRes = await fetch(`${origin}/`, {
-        redirect: 'manual',
-        headers: { Cookie: formatCookieHeader(cookieJar) },
-      });
-      assert.equal(homeFrontRes.status, 200);
-      assert.match(
-        await homeFrontRes.text(),
-        /data-gutendocs-keep="yes"/,
-        'KSES must not strip valid custom HTML attributes during bootstrap import',
-      );
-    },
-  );
-
-  it(
-    'IPC write-through REST save with exact v1 frontmatter keys, media upload staging, stale 409 conflict guard, and disk reload',
-    { timeout: 120_000 },
-    async () => {
-      const { origin, cookieJar, restNonce } = await authenticateSession(gateway, expectedHomeId);
-
-      // 12. Write-through update via WP REST API -> writes directly to docs/pages/index.md on disk
-      //     and returns updated gutendocs.baseHash directly on the save response (zero post-save self-conflict!)
-      const initialStatusRes = await fetch(`${origin}/wp-json/gutendocs/v1/status/${expectedHomeId}`, {
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          'X-WP-Nonce': restNonce,
-        },
-      });
-      assert.equal(initialStatusRes.status, 200);
-      const initialStatus = await initialStatusRes.json();
-      assert.equal(initialStatus.status, 'ok');
-      const originalHash = initialStatus.currentHash;
-      const homeGen = initialStatus.sourceGeneration;
-      assert.match(originalHash, /^[a-f0-9]{64}$/);
-      assert.match(homeGen || '', /^g[1-9][0-9]*$/);
-
-      const updateRes = await fetch(`${origin}/wp-json/wp/v2/pages/${expectedHomeId}`, {
-        method: 'POST',
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          Origin: origin,
-          'Content-Type': 'application/json',
-          'X-WP-Nonce': restNonce,
-          'X-Gutendocs-Key': 'pages/index',
-          'X-Gutendocs-Source-Generation': homeGen,
-          'X-Gutendocs-Base-Hash': originalHash,
-        },
-        body: JSON.stringify({
-          title: 'Home Updated',
-          content: '<!-- wp:paragraph -->\n<p>Updated from Gutenberg REST.</p>\n<!-- /wp:paragraph -->',
-        }),
-      });
-      assert.equal(updateRes.status, 200);
-      const updatedPostJson = await updateRes.json();
-      const postSaveHash = updatedPostJson.gutendocs?.baseHash;
-      assert.match(postSaveHash || '', /^[a-f0-9]{64}$/);
-      assert.notEqual(postSaveHash, originalHash);
-      assert.equal(updateRes.headers.get('x-gutendocs-base-hash'), postSaveHash);
-
-      // Polling immediately after save with the hash returned by the save response MUST report 'ok' (no self-conflict)
-      const afterSavePoll = await (
-        await fetch(`${origin}/wp-json/gutendocs/v1/status/${expectedHomeId}`, {
-          headers: {
-            Cookie: formatCookieHeader(cookieJar),
-            'X-WP-Nonce': restNonce,
-            'X-Gutendocs-Base-Hash': postSaveHash,
-          },
-        })
-      ).json();
-      assert.equal(afterSavePoll.status, 'ok');
-
-      const diskAfterUpdate = readFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), 'utf8');
-      assert.match(diskAfterUpdate, /Home Updated/);
-      assert.match(diskAfterUpdate, /Updated from Gutenberg REST\./);
-      const fmMatch = diskAfterUpdate.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
-      assert.ok(fmMatch, 'plain v1 save must preserve YAML frontmatter block');
-      assert.deepEqual(
-        Object.keys(parseYaml(fmMatch[1])),
-        ['title', 'order'],
-        'unmodified v1 project edit must preserve exact frontmatter keys without materializing v1.1 fields or omitted defaults',
-      );
-
-      // 12b. Media upload via WP REST API -> stages into docs/pages/assets/ and returns /wp-content/gutendocs-media/... source_url
-      const tinyPng = Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-        'base64',
-      );
-      const mediaUploadRes = await fetch(`${origin}/wp-json/wp/v2/media?post=${expectedHomeId}`, {
-        method: 'POST',
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          Origin: origin,
-          'X-WP-Nonce': restNonce,
-          'Content-Type': 'image/png',
-          'Content-Disposition': 'attachment; filename="pixel.png"',
-        },
-        body: tinyPng,
-      });
-      assert.equal(mediaUploadRes.status, 201);
-      const mediaJson = await mediaUploadRes.json();
-      assert.match(
-        mediaJson.source_url,
-        /\/wp-content\/gutendocs-media\/pages\/assets\/pixel\.png$/,
-        `Expected staged media source_url, got: ${mediaJson.source_url}`,
-      );
-      assert.equal(existsSync(path.join(projectDir, 'docs', 'pages', 'assets', 'pixel.png')), true);
-      const fetchedMediaRes = await fetch(mediaJson.source_url, {
-        headers: { Cookie: formatCookieHeader(cookieJar) },
-      });
-      assert.equal(fetchedMediaRes.status, 200);
-      assert.deepEqual(Buffer.from(await fetchedMediaRes.arrayBuffer()), tinyPng);
-
-      // 13. Conflict guard: external edit on disk -> stale save returns HTTP 409 without overwriting disk
-      const externalDiskContent = `---\ntitle: External Edit\norder: 1\n---\n\nEdited by git or coding agent.\n`;
-      writeFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), externalDiskContent, 'utf8');
-
-      const conflictSaveRes = await fetch(`${origin}/wp-json/wp/v2/pages/${expectedHomeId}`, {
-        method: 'POST',
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          Origin: origin,
-          'Content-Type': 'application/json',
-          'X-WP-Nonce': restNonce,
-          'X-Gutendocs-Key': 'pages/index',
-          'X-Gutendocs-Source-Generation': homeGen,
-          'X-Gutendocs-Base-Hash': originalHash, // stale hash!
-        },
-        body: JSON.stringify({
-          title: 'Stale Tab Overwrite Attempt',
-          content: '<!-- wp:paragraph -->\n<p>Must NOT overwrite external edit.</p>\n<!-- /wp:paragraph -->',
-        }),
-      });
-      assert.equal(conflictSaveRes.status, 409);
-      const conflictJson = await conflictSaveRes.json();
-      assert.equal(conflictJson.code, 'gutendocs_disk_conflict');
-      assert.ok(conflictJson.data?.gutendocs?.currentHash);
-
-      // Confirm disk file was NOT overwritten
+      // Clean checkout parity: copy docs/ only into cleanDir (no .gutendocs/) and build -> same published pages
+      mkdirSync(path.join(cleanDir, 'docs', 'pages'), { recursive: true });
+      writeFileSync(path.join(cleanDir, 'docs', 'pages', 'index.md'), readFileSync(path.join(dir, 'docs', 'pages', 'index.md'), 'utf8'));
+      const cleanCfg = loadConfig(cleanDir);
+      await runBuild({ config: cleanCfg });
+      assert.equal(existsSync(path.join(cleanDir, 'dist', 'index.html')), true);
+      const extractMain = (html) => (html.match(/<main[\s\S]*?<\/main>/i)?.[0] || '').replace(/\s+/g, ' ').trim();
       assert.equal(
-        readFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), 'utf8'),
-        externalDiskContent,
+        extractMain(readFileSync(path.join(warmDist, 'index.html'), 'utf8')),
+        extractMain(readFileSync(path.join(cleanDir, 'dist', 'index.html'), 'utf8')),
+        'warm project build must match clean checkout build output',
       );
 
-      // 14. Reload from disk via /gutendocs/v1/reload/{id}
-      const reloadRes = await fetch(`${origin}/wp-json/gutendocs/v1/reload/${expectedHomeId}`, {
-        method: 'POST',
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          Origin: origin,
-          'X-WP-Nonce': restNonce,
-        },
-      });
-      assert.equal(reloadRes.status, 200);
-      const reloadJson = await reloadRes.json();
-      assert.equal(reloadJson.title, 'External Edit');
-      assert.equal(reloadJson.baseHash, conflictJson.data.gutendocs.currentHash);
-    },
-  );
+      // Row 6: Corrupt marker -> recreates cleanly without touching docs/ or .gutendocs/recovery/
+      writeFileSync(path.join(dir, '.gutendocs', 'wordpress', 'install.json'), '{broken');
+      const edit4 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      try {
+        assert.equal(edit4.session.installed, true, 'corrupt WP state must recreate cleanly');
+        assert.match(readFileSync(path.join(dir, '.gutendocs', 'recovery', 'keep.md'), 'utf8'), /KEEP_RECOVERY/);
+      } finally {
+        await edit4.stop();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(cleanDir, { recursive: true, force: true });
+    }
+  },
+);
 
-  it(
-    'impact-checked rename with alias, REST page creation, collision rollback, stale delete 409 veto, and recoverable delete',
-    { timeout: 120_000 },
-    async () => {
-      const { origin, cookieJar, restNonce } = await authenticateSession(gateway, expectedHomeId);
+test(
+  'Cut 3: project theme sharing stock slug completely hides stock-only sentinel and leaves no stale files after removal',
+  { skip: SKIP_LIVE, timeout: 120_000 },
+  async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'gd50-cut3-theme-'));
+    try {
+      mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+      writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nTheme shadow check.\n');
 
-      // 15. Sibling rename on slug change (`getting-started/install` -> `getting-started/setup`)
-      //     requires confirmed impact snapshotDigest via POST /gutendocs/v1/impact/{id} + gutendocs_move
-      const installStatusRes = await fetch(`${origin}/wp-json/gutendocs/v1/status/${expectedInstallId}`, {
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          'X-WP-Nonce': restNonce,
-        },
-      });
-      const installStatus = await installStatusRes.json();
+      // First boot establishes .gutendocs/wordpress/core with stock themes
+      const boot1 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      await boot1.stop();
 
-      // Unconfirmed rename (without gutendocs_move) must return 409 IMPACT_STALE with fresh report
-      const unconfirmedRenameRes = await fetch(`${origin}/wp-json/wp/v2/pages/${expectedInstallId}`, {
-        method: 'POST',
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          Origin: origin,
-          'Content-Type': 'application/json',
-          'X-WP-Nonce': restNonce,
-          'X-Gutendocs-Key': 'pages/getting-started/install',
-          'X-Gutendocs-Source-Generation': installStatus.sourceGeneration,
-          'X-Gutendocs-Base-Hash': installStatus.currentHash,
-        },
-        body: JSON.stringify({
-          slug: 'setup',
-          title: 'Setup Guide',
-        }),
-      });
-      assert.equal(unconfirmedRenameRes.status, 409);
-      const staleJson = await unconfirmedRenameRes.json();
-      assert.equal(staleJson.data?.gutendocs?.code, 'IMPACT_STALE');
-      assert.ok(staleJson.data?.gutendocs?.report?.snapshotDigest);
+      // Shadow a real stock theme shipped with WP core (e.g. twentytwentyfive) if present, else gutendocs
+      const stockThemesDir = path.join(dir, '.gutendocs', 'wordpress', 'core', 'wp-content', 'themes');
+      const stockSlugs = existsSync(stockThemesDir)
+        ? readdirSync(stockThemesDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
+        : [];
+      const slug = stockSlugs.includes('twentytwentyfive') ? 'twentytwentyfive' : (stockSlugs[0] || 'gutendocs');
+      mkdirSync(path.join(stockThemesDir, slug), { recursive: true });
+      writeFileSync(path.join(stockThemesDir, slug, 'stock-sentinel.txt'), 'STOCK_LEAK');
 
-      const impactRes = await fetch(`${origin}/wp-json/gutendocs/v1/impact/${expectedInstallId}`, {
-        method: 'POST',
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          Origin: origin,
-          'Content-Type': 'application/json',
-          'X-WP-Nonce': restNonce,
-          'X-Gutendocs-Base-Hash': installStatus.currentHash,
-        },
-        body: JSON.stringify({
-          proposedKey: 'pages/getting-started/setup',
-          baseHash: installStatus.currentHash,
-        }),
-      });
-      assert.equal(impactRes.status, 200);
-      const impactJson = await impactRes.json();
-      assert.equal(impactJson.status, 'ok');
-      assert.equal(impactJson.report.oldRoute, '/getting-started/install/');
-      assert.equal(impactJson.report.proposedRoute, '/getting-started/setup/');
+      // Configure project to select that theme slug and mount project-owned themes/<slug>/
+      if (slug !== 'gutendocs') {
+        writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Shadow Test', theme: slug }, null, 2));
+      }
+      const projThemeDir = path.join(dir, 'themes', slug);
+      mkdirSync(path.join(projThemeDir, 'templates'), { recursive: true });
+      writeFileSync(path.join(projThemeDir, 'style.css'), `/*\nTheme Name: Project Override ${slug}\n*/\n`);
+      writeFileSync(path.join(projThemeDir, 'theme.json'), JSON.stringify({ version: 3 }));
+      writeFileSync(path.join(projThemeDir, 'templates', 'index.html'), '<!-- wp:post-content /-->');
+      writeFileSync(path.join(projThemeDir, 'proj-only.txt'), 'PROJECT_FILE');
 
-      const renameRes = await fetch(`${origin}/wp-json/wp/v2/pages/${expectedInstallId}`, {
-        method: 'POST',
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          Origin: origin,
-          'Content-Type': 'application/json',
-          'X-WP-Nonce': restNonce,
-          'X-Gutendocs-Key': 'pages/getting-started/install',
-          'X-Gutendocs-Source-Generation': installStatus.sourceGeneration,
-          'X-Gutendocs-Base-Hash': installStatus.currentHash,
-        },
-        body: JSON.stringify({
-          slug: 'setup',
-          title: 'Setup Guide',
-          gutendocs_move: {
-            proposedKey: 'pages/getting-started/setup',
-            snapshotDigest: impactJson.report.snapshotDigest,
-            keepOldUrlAsAlias: true,
-          },
-        }),
-      });
-      assert.equal(renameRes.status, 200);
-      const renamedJson = await renameRes.json();
-      assert.equal(renamedJson.gutendocs?.key, 'pages/getting-started/setup');
-      assert.deepEqual(renamedJson.gutendocs?.aliases, ['/getting-started/install/']);
-      assert.equal(existsSync(path.join(projectDir, 'docs', 'pages', 'getting-started', 'install.md')), false);
-      assert.equal(existsSync(path.join(projectDir, 'docs', 'pages', 'getting-started', 'setup.md')), true);
-      const setupDiskContent = readFileSync(
-        path.join(projectDir, 'docs', 'pages', 'getting-started', 'setup.md'),
-        'utf8',
-      );
-      assert.match(setupDiskContent, /Setup Guide/);
-      assert.match(setupDiskContent, /\/getting-started\/install\//);
+      const boot2 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      try {
+        const sentinelRes = await fetch(`${boot2.session.playgroundOrigin}/wp-content/themes/${slug}/stock-sentinel.txt`);
+        assert.equal(sentinelRes.status, 404, `project theme "${slug}" mount must completely hide stock-only sentinel`);
+        const projRes = await fetch(`${boot2.session.playgroundOrigin}/wp-content/themes/${slug}/proj-only.txt`);
+        assert.equal(projRes.status, 200);
+        assert.equal(await projRes.text(), 'PROJECT_FILE');
+      } finally {
+        await boot2.stop();
+      }
 
-      // 16. Create a new page via WP REST API -> writes a brand new Markdown file on disk
-      const createRes = await fetch(`${origin}/wp-json/wp/v2/pages`, {
-        method: 'POST',
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          Origin: origin,
-          'Content-Type': 'application/json',
-          'X-WP-Nonce': restNonce,
-        },
-        body: JSON.stringify({
-          title: 'Fresh Page',
-          slug: 'fresh-page',
-          status: 'publish',
-          content: '<!-- wp:paragraph -->\n<p>Created inside Gutenberg.</p>\n<!-- /wp:paragraph -->',
-        }),
-      });
-      assert.equal(createRes.status, 201);
-      const createdPage = await createRes.json();
-      assert.equal(createdPage.gutendocs?.key, 'pages/fresh-page');
-      assert.match(createdPage.gutendocs?.baseHash || '', /^[a-f0-9]{64}$/);
-      assert.equal(existsSync(path.join(projectDir, 'docs', 'pages', 'fresh-page.md')), true);
-      assert.match(
-        readFileSync(path.join(projectDir, 'docs', 'pages', 'fresh-page.md'), 'utf8'),
-        /Created inside Gutenberg\./,
-      );
-
-      // 17. Rename collision rollback: renaming `fresh-page` to occupied `index` fails with 409 AND rolls back SQLite
-      const badRenameRes = await fetch(`${origin}/wp-json/wp/v2/pages/${createdPage.id}`, {
-        method: 'POST',
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          Origin: origin,
-          'Content-Type': 'application/json',
-          'X-WP-Nonce': restNonce,
-          'X-Gutendocs-Key': createdPage.gutendocs.key,
-          'X-Gutendocs-Source-Generation': createdPage.gutendocs.sourceGeneration,
-          'X-Gutendocs-Base-Hash': createdPage.gutendocs.baseHash,
-        },
-        body: JSON.stringify({ slug: 'index', title: 'Should Roll Back' }),
-      });
-      assert.equal(badRenameRes.status, 409);
-      // Confirm SQLite rolled back to original title/slug
-      const afterRollback = await (
-        await fetch(`${origin}/wp-json/wp/v2/pages/${createdPage.id}`, {
-          headers: { Cookie: formatCookieHeader(cookieJar), 'X-WP-Nonce': restNonce },
-        })
-      ).json();
-      assert.equal(afterRollback.slug, 'fresh-page');
-      assert.equal(afterRollback.title.rendered, 'Fresh Page');
-
-      // 17b. Failed delete veto: DELETE with stale X-Gutendocs-Base-Hash returns 409 AND preserves both SQLite and disk
-      const staleDeleteRes = await fetch(`${origin}/wp-json/wp/v2/pages/${createdPage.id}`, {
-        method: 'DELETE',
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          Origin: origin,
-          'X-WP-Nonce': restNonce,
-          'X-Gutendocs-Base-Hash': '0'.repeat(64),
-        },
-      });
-      assert.equal(staleDeleteRes.status, 409);
-      assert.equal(existsSync(path.join(projectDir, 'docs', 'pages', 'fresh-page.md')), true);
-      const stillExistsInWp = await fetch(`${origin}/wp-json/wp/v2/pages/${createdPage.id}`, {
-        headers: { Cookie: formatCookieHeader(cookieJar), 'X-WP-Nonce': restNonce },
-      });
-      assert.equal(stillExistsInWp.status, 200);
-
-      // 18. Delete via REST API -> removes file on disk AND saves recoverable copy under .gutendocs/recovery/
-      const deleteRes = await fetch(`${origin}/wp-json/wp/v2/pages/${expectedInstallId}`, {
-        method: 'DELETE',
-        headers: {
-          Cookie: formatCookieHeader(cookieJar),
-          Origin: origin,
-          'X-WP-Nonce': restNonce,
-        },
-      });
-      assert.equal(deleteRes.status, 200);
-      assert.equal(existsSync(path.join(projectDir, 'docs', 'pages', 'getting-started', 'setup.md')), false);
-      const recoveryFiles = readdirSync(path.join(projectDir, '.gutendocs', 'recovery'));
-      assert.ok(
-        recoveryFiles.some((f) => f.includes('setup') && f.endsWith('.md')),
-        'Expected recoverable deleted copy in .gutendocs/recovery/',
-      );
-    },
-  );
-});
-
-test('live Playground build mode disables internal login, respects custom paths overrides, and excludes drafts by default', { timeout: 120_000 }, async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-build-mode-'));
-  let session = null;
-
-  try {
-    writeFileSync(
-      path.join(dir, 'gutendocs.json'),
-      JSON.stringify(
-        {
-          version: 1,
-          title: 'Custom Path Build',
-          paths: {
-            docs: 'content/manual',
-            plugins: 'wp/plugins',
-            themes: 'wp/themes',
-            blocks: 'ext/blocks',
-            output: 'build/site',
-          },
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
-    mkdirSync(path.join(dir, 'content', 'manual', 'pages'), { recursive: true });
-    writeFileSync(
-      path.join(dir, 'content', 'manual', 'pages', 'index.md'),
-      '---\ntitle: Custom Home\nstatus: publish\n---\n\nPublished content.\n',
-    );
-    writeFileSync(
-      path.join(dir, 'content', 'manual', 'pages', 'wip.md'),
-      '---\ntitle: Work In Progress\nstatus: draft\n---\n\nDraft content.\n',
-    );
-
-    const config = loadConfig(dir);
-    session = await startPlaygroundSession({
-      config,
-      mode: 'build',
-      includeDrafts: false,
-    });
-
-    assert.equal(session.importedCount, 1, 'build mode without --include-drafts must exclude draft documents');
-    assert.equal(session.loginSecret, null, 'build mode must not issue a login secret');
-
-    // Internal login route MUST return 403 in build mode
-    const buildLoginRes = await fetch(`${session.playgroundOrigin}/?gutendocs_internal_login=1`, {
-      method: 'POST',
-      redirect: 'manual',
-    });
-    assert.equal(buildLoginRes.status, 403);
-
-    // Anonymous frontend GET renders the home page cleanly
-    const homeRes = await fetch(`${session.playgroundOrigin}/`, { redirect: 'manual' });
-    assert.equal(homeRes.status, 200);
-    const homeHtml = await homeRes.text();
-    assert.match(homeHtml, /Published content\./);
-  } finally {
-    if (session) await session.stop();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('live Playground startup detects CPT conflicts registered by active third-party plugins', { timeout: 120_000 }, async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-cpt-conflict-'));
-  try {
-    writeFileSync(
-      path.join(dir, 'gutendocs.json'),
-      JSON.stringify(
-        {
-          version: 1,
-          title: 'CPT Conflict Test',
-          postTypes: {
-            guides: { type: 'guide', label: 'Guides', hierarchical: false },
-          },
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
-    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
-    writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHi\n');
-    mkdirSync(path.join(dir, 'plugins', 'clashing-cpt'), { recursive: true });
-    writeFileSync(
-      path.join(dir, 'plugins', 'clashing-cpt', 'clashing-cpt.php'),
-      `<?php
-/*
- * Plugin Name: Clashing CPT Plugin
- */
-defined( 'ABSPATH' ) || exit;
-add_action( 'init', function () {
-	register_post_type( 'guide', array( 'label' => 'Plugin Guides', 'public' => true ) );
-} );
-`,
-      'utf8',
-    );
-
-    const config = loadConfig(dir);
-    await assert.rejects(
-      () => startPlaygroundSession({ config, mode: 'build', includeDrafts: false }),
-      (err) => err.stage === 'postTypes' && /guide/.test(err.message),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+      // Remove proj-only.txt and restart -> must return 404 (no stale staged file)
+      rmSync(path.join(projThemeDir, 'proj-only.txt'));
+      const boot3 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      try {
+        const goneRes = await fetch(`${boot3.session.playgroundOrigin}/wp-content/themes/${slug}/proj-only.txt`);
+        assert.equal(goneRes.status, 404, 'removed project theme file must not remain after restart');
+      } finally {
+        await boot3.stop();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

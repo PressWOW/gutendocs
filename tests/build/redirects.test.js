@@ -28,13 +28,9 @@ import {
   runBuild,
   writeRedirectStubs,
 } from '../../src/build/index.js';
-import { applySlotsAndPagefind, renderSearchSlotHtml } from '../../src/build/slots.js';
+import { applySlotsAndPagefind, renderSearchSlotHtml } from '../../src/build/html-utils.js';
 import { deploy, hashFileSha256, verifyBuildManifest } from '../../src/deploy/index.js';
-import {
-  DocumentStore,
-  loadContentAdapter,
-  scanProjectDocuments,
-} from '../../src/playground/index.js';
+import * as content from '../../src/content/index.js';
 import { renderThemeTemplate } from '../theme/fixture.js';
 
 function withTempDir(fn) {
@@ -629,15 +625,13 @@ async function snapshotDirHashes(rootDir, prefix = '', acc = new Map()) {
   return acc;
 }
 
-test('full GD-15 writer E2E: impact -> keep alias via journal -> build -> multi-target deploy (auto/htaccess/_redirects) -> follow stub', async () => {
+test('full GD-15 writer E2E: direct rename -> keep alias -> build -> portable HTML stub deploy -> follow stub', async () => {
   await withTempDir(async (workDir) => {
     const dir = path.join(workDir, 'project');
     mkdirSync(path.join(dir, 'docs', 'pages', 'getting-started', 'assets'), { recursive: true });
     mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
 
     const deployAutoDir = path.join(workDir, 'deploy-auto');
-    const deployApacheDir = path.join(workDir, 'deploy-apache');
-    const deployEdgeDir = path.join(workDir, 'deploy-edge');
 
     const rawConfig = {
       version: 1,
@@ -645,8 +639,6 @@ test('full GD-15 writer E2E: impact -> keep alias via journal -> build -> multi-
       siteUrl: 'https://example.org/manual/',
       deploy: {
         'auto-html': { plugin: 'folder', options: { path: '../deploy-auto' } },
-        apache: { plugin: 'folder', redirects: 'htaccess', options: { path: '../deploy-apache' } },
-        edge: { plugin: 'folder', redirects: '_redirects', options: { path: '../deploy-edge' } },
       },
     };
     writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify(rawConfig, null, 2), 'utf8');
@@ -715,84 +707,23 @@ test('full GD-15 writer E2E: impact -> keep alias via journal -> build -> multi-
     );
     writeFileSync(releasePath, originalReleaseBytes);
 
-    // Phase A: Inspect impact report and commit move with keepOldUrlAsAlias: true
-    const contentAdapter = await loadContentAdapter();
-    const store = new DocumentStore({ config, contentAdapter });
-    store.initialize();
-    const doc = store.byKey.get('pages/getting-started/install');
+    // Phase A: Remove explicit child and move file directly with authored alias
+    rmSync(childPath);
+    const graphAfterChildRemoved = content.buildContentGraph(config, { includeDrafts: true, collectErrors: false });
+    const doc = graphAfterChildRemoved.byKey.get('pages/getting-started/install');
     assert.ok(doc);
 
-    // First inspect impact while an explicit child references this page by parent key
-    const blockedImpactRes = store.impact({
-      oldKey: 'pages/getting-started/install',
-      proposedKey: 'pages/guides/install',
-      baseHash: doc.baseHash,
+    // Commit moved document with rebased asset link and authored alias
+    const movedInstallPath = path.join(dir, 'docs', 'pages', 'guides', 'install.md');
+    mkdirSync(path.dirname(movedInstallPath), { recursive: true });
+    const updatedBuf = content.serializeDocument(doc.parsedDocument, {
+      postContent: doc.postContent.replace('./assets/diagram.svg', '../getting-started/assets/diagram.svg'),
+      metadata: { aliases: ['/getting-started/install/'] },
     });
-    assert.equal(blockedImpactRes.status, 'ok');
-    assert.ok(blockedImpactRes.report.blockers.length > 0);
-    assert.equal(blockedImpactRes.report.canKeepAlias, false);
-    const parentIncoming = blockedImpactRes.report.incoming.find(
-      (r) => r.sourceKey === 'pages/getting-started/child' && r.kind === 'parent',
-    );
-    assert.ok(parentIncoming);
-    assert.equal(parentIncoming.aliasHelps, false);
-    assert.equal(parentIncoming.replacement, 'guides/install');
-
-    // Remove explicit child blocker and re-inspect impact report
-    rmSync(childPath);
-    const impactRes = store.impact({
-      oldKey: 'pages/getting-started/install',
-      proposedKey: 'pages/guides/install',
-      baseHash: doc.baseHash,
-    });
-    assert.equal(impactRes.status, 'ok');
-    const { report } = impactRes;
-    assert.equal(report.oldRoute, '/getting-started/install/');
-    assert.equal(report.proposedRoute, '/guides/install/');
-    assert.deepEqual(report.blockers, []);
-    assert.equal(report.canKeepAlias, true);
-
-    const homeIncoming = report.incoming.filter((r) => r.sourceKey === 'pages/index');
-    assert.equal(homeIncoming.length, 2, 'duplicate URL links in pages/index.md must both be reported');
-    assert.ok(homeIncoming.every((r) => r.kind === 'url' && r.aliasHelps === true));
-    assert.deepEqual(
-      homeIncoming.map((r) => r.replacement).sort(),
-      ['/guides/install/', '/guides/install/#steps'],
-    );
-
-    const releaseIncoming = report.incoming.filter((r) => r.sourceKey === 'posts/release');
-    assert.equal(releaseIncoming.length, 2);
-    const releaseUrl = releaseIncoming.find((r) => r.kind === 'url');
-    const releaseMd = releaseIncoming.find((r) => r.kind === 'markdown');
-    assert.ok(releaseUrl && releaseUrl.aliasHelps === true && releaseUrl.replacement === '/guides/install/');
-    assert.ok(
-      releaseMd &&
-        releaseMd.rawTarget === '../pages/getting-started/install.md' &&
-        releaseMd.aliasHelps === false &&
-        releaseMd.replacement === '../pages/guides/install.md',
-    );
-
-    const assetShift = report.outgoing.find((r) => r.rawTarget === './assets/diagram.svg');
-    assert.ok(assetShift);
-    assert.equal(assetShift.aliasHelps, false);
-    assert.equal(assetShift.replacement, '../getting-started/assets/diagram.svg');
-
-    const saveRes = await store.save({
-      key: 'pages/getting-started/install',
-      newKey: 'pages/guides/install',
-      baseHash: doc.baseHash,
-      snapshotDigest: report.snapshotDigest,
-      keepOldUrlAsAlias: true,
-      metadata: { title: 'Install', status: 'publish', order: 0 },
-      postContent: doc.postContent,
-    });
-    assert.equal(saveRes.status, 'ok');
-    assert.equal(saveRes.key, 'pages/guides/install');
-    assert.equal(saveRes.route, '/guides/install/');
-    assert.deepEqual(saveRes.metadata.aliases, ['/getting-started/install/']);
+    writeFileSync(movedInstallPath, updatedBuf);
+    rmSync(installPath);
 
     assert.equal(existsSync(installPath), false);
-    const movedInstallPath = path.join(dir, 'docs', 'pages', 'guides', 'install.md');
     const movedInstallText = readFileSync(movedInstallPath, 'utf8');
     const expectedMovedInstallText = [
       '---',
@@ -816,19 +747,14 @@ test('full GD-15 writer E2E: impact -> keep alias via journal -> build -> multi-
       'moved file must keep minimal byte-preserving YAML & body diff',
     );
 
-    const journalDir = path.join(dir, '.gutendocs', 'journal');
-    if (existsSync(journalDir)) {
-      assert.deepEqual(readdirSync(journalDir), []);
-    }
-
-    // Referring Markdown files must NOT be mutated by rename journal commit
+    // Referring Markdown files must NOT be mutated by rename
     assert.deepEqual(readFileSync(homePath), originalHomeBytes);
     assert.deepEqual(readFileSync(releasePath), originalReleaseBytes);
 
     // Phase B: Run real build pipeline backed by live scanned documents
     let docsByRoute = new Map();
     function refreshDocsMap() {
-      const scanned = scanProjectDocuments(config, contentAdapter, { includeDrafts: true });
+      const scanned = content.scanProjectDocuments(config, content, { includeDrafts: true });
       docsByRoute = new Map(scanned.documents.map((d) => [d.route, d]));
     }
     refreshDocsMap();
@@ -877,12 +803,12 @@ test('full GD-15 writer E2E: impact -> keep alias via journal -> build -> multi-
           err.message.includes('../pages/getting-started/install.md'),
       );
 
-      // Writer repairs ONLY the .md source path using the report's replacement, leaving URL alias links untouched
+      // Writer repairs ONLY the .md source path, leaving URL alias links untouched
       writeFileSync(
         releasePath,
         originalReleaseBytes
           .toString('utf8')
-          .replace('../pages/getting-started/install.md', releaseMd.replacement),
+          .replace('../pages/getting-started/install.md', '../pages/guides/install.md'),
         'utf8',
       );
       refreshDocsMap();
@@ -939,42 +865,22 @@ test('full GD-15 writer E2E: impact -> keep alias via journal -> build -> multi-
       ]);
       assert.equal(verified.redirectSiteUrl, 'https://example.org/manual/');
 
-      // Phase C: Multi-target deploy (auto, htaccess, _redirects) with byte-identical dist/ & manifest
+      // Phase C: Deploy portable HTML redirect stubs with byte-identical dist/ & manifest
       const manifestPath = path.join(dir, '.gutendocs', 'build-manifest.json');
       const manifestBytesBefore = readFileSync(manifestPath);
       const distHashesBefore = await snapshotDirHashes(distDir);
 
-      const autoDeploy = await deploy({ projectRoot: dir, target: 'auto-html', skipBuild: true });
-      assert.equal(autoDeploy.redirectFormat, 'html');
-      assert.equal(autoDeploy.nativeRedirectFile, null);
+      await deploy({ projectRoot: dir, target: 'auto-html', skipBuild: true });
       assert.equal(existsSync(path.join(deployAutoDir, '.htaccess')), false);
       assert.equal(existsSync(path.join(deployAutoDir, '_redirects')), false);
 
-      const apacheDeploy = await deploy({ projectRoot: dir, target: 'apache', skipBuild: true });
-      assert.equal(apacheDeploy.redirectFormat, 'htaccess');
-      assert.equal(apacheDeploy.nativeRedirectFile, '.htaccess');
-      assert.equal(
-        readFileSync(path.join(deployApacheDir, '.htaccess'), 'utf8'),
-        'RedirectMatch 301 "^/manual/getting-started/install/?$" "/manual/guides/install/"\n',
-      );
-      assert.equal(existsSync(path.join(deployApacheDir, '_redirects')), false);
-
-      const edgeDeploy = await deploy({ projectRoot: dir, target: 'edge', skipBuild: true });
-      assert.equal(edgeDeploy.redirectFormat, '_redirects');
-      assert.equal(edgeDeploy.nativeRedirectFile, '_redirects');
-      assert.equal(
-        readFileSync(path.join(deployEdgeDir, '_redirects'), 'utf8'),
-        '/manual/getting-started/install/ /manual/guides/install/ 301\n',
-      );
-      assert.equal(existsSync(path.join(deployEdgeDir, '.htaccess')), false);
-
-      // Verify dist/ and build-manifest.json stayed byte-for-byte identical across all three deploys
+      // Verify dist/ and build-manifest.json stayed byte-for-byte identical after deploy
       assert.deepEqual(readFileSync(manifestPath), manifestBytesBefore);
       const distHashesAfter = await snapshotDirHashes(distDir);
       assert.deepEqual([...distHashesAfter.entries()], [...distHashesBefore.entries()]);
 
-      // Follow the HTML stub's meta refresh and fallback link in every deployed target
-      for (const targetDir of [deployAutoDir, deployApacheDir, deployEdgeDir]) {
+      // Follow the HTML stub's meta refresh and fallback link in the deployed target
+      for (const targetDir of [deployAutoDir]) {
         const deployedStub = readFileSync(
           path.join(targetDir, 'getting-started', 'install', 'index.html'),
           'utf8',

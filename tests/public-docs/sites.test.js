@@ -7,7 +7,7 @@ import test from 'node:test';
 import { planDiscovery } from '../../src/build/discovery.js';
 import { serializeDocument } from '../../src/content/index.js';
 import { resolveDeployTarget } from '../../src/deploy/index.js';
-import { createBuildManifest, writeDeployState } from '../../src/deploy/manifest.js';
+import { createBuildManifest } from '../../src/deploy/manifest.js';
 import { discoverThemes } from '../../src/playground/plugins.js';
 import {
   assertCleanBuiltHtmlAndLinks,
@@ -51,7 +51,7 @@ for (const site of SITES) {
       assert.deepEqual(config.staticFiles, ['install.sh', 'install.ps1']);
     }
     if (site.name === 'docs') {
-      assert.equal(config.contentTypes?.pages?.feed, true);
+      assert.equal(config.defaults?.feed, true);
       assert.deepEqual(config.staticFiles, []);
     }
     assert.deepEqual(Object.keys(config.deploy), ['live']);
@@ -67,7 +67,6 @@ for (const site of SITES) {
     });
     assert.equal(resolved.target, 'live');
     assert.equal(resolved.plugin, 'rsync');
-    assert.equal(resolved.builtin, true);
     assert.equal(resolved.options.host, 'hetzner');
     assert.equal(resolved.options.path, site.deployPath);
   });
@@ -89,18 +88,22 @@ for (const site of SITES) {
     }
   });
 
-  test(`${site.name}: public copy never mislabels Gutendocs as open source`, () => {
+  test(`${site.name}: public copy reflects CC0-1.0 and has no retired BSL or placeholder copy`, () => {
     const files = [
       path.join(site.root, 'gutendocs.json'),
       ...listFiles(path.join(site.root, 'docs'), '.md'),
     ];
     for (const file of files) {
-      for (const line of readFileSync(file, 'utf8').split('\n')) {
-        if (/open[- ]source/i.test(line)) {
-          assert.match(line, /not OSI-approved|never/i, `${file}: unqualified "open source" claim`);
-        }
+      const content = readFileSync(file, 'utf8');
+      const isChangelog = file.replace(/\\/g, '/').endsWith('/changelog/index.md');
+      if (!isChangelog) {
+        assert.doesNotMatch(
+          content,
+          /Business Source License 1\.1|\bBSL 1\.1\b|\bBUSL-1\.1\b/i,
+          `${file}: retired BSL reference`,
+        );
       }
-      assert.doesNotMatch(readFileSync(file, 'utf8'), /lorem ipsum/i, `${file}: placeholder copy`);
+      assert.doesNotMatch(content, /lorem ipsum/i, `${file}: placeholder copy`);
     }
   });
 
@@ -308,7 +311,7 @@ test('marketing: site-local zero-PHP landing theme is valid, synced, accessible,
     const pair = line.match(/^\s*([A-Za-z ]+):\s*(.+?)\s*$/);
     if (pair) headers[pair[1].trim()] = pair[2].trim();
   }
-  assert.equal(headers.License, 'Business Source License 1.1');
+  assert.equal(headers.License, 'CC0-1.0');
   assert.ok(Number.parseFloat(headers['Requires at least']) >= 6.6);
   assert.doesNotMatch(styleCss, /@import\s+url\(/i);
   assert.doesNotMatch(styleCss, /https?:\/\/fonts\./i);
@@ -629,30 +632,14 @@ test(
         writeFileSync(path.join(mktStage, 'dist', name), bytes);
       }
       writeFileSync(path.join(mktStage, 'dist', 'index.html'), '<!doctype html><html lang="en"><head><title>Marketing</title></head><body>Gutendocs</body></html>');
-      const mktManifest = await createBuildManifest({ projectRoot: mktStage, outputDir: path.join(mktStage, 'dist') });
-      const mktTarget = await resolveDeployTarget({ projectRoot: mktStage, target: 'live' });
-      await writeDeployState({
-        projectRoot: mktStage,
-        target: 'live',
-        plugin: mktTarget.plugin,
-        destinationKey: mktTarget.destinationKey,
-        files: mktManifest.files,
-      });
+      await createBuildManifest({ projectRoot: mktStage, outputDir: path.join(mktStage, 'dist') });
 
       mkdirSync(path.join(docsStage, 'dist'), { recursive: true });
       writeFileSync(path.join(docsStage, 'gutendocs.json'), readFileSync(path.join(SITES[1].root, 'gutendocs.json')));
       writeFileSync(path.join(docsStage, 'dist', 'index.html'), '<!doctype html><html lang="en"><head><title>Docs</title></head><body>Gutendocs</body></html>');
-      const docsManifest = await createBuildManifest({ projectRoot: docsStage, outputDir: path.join(docsStage, 'dist') });
-      const docsTarget = await resolveDeployTarget({ projectRoot: docsStage, target: 'live' });
-      await writeDeployState({
-        projectRoot: docsStage,
-        target: 'live',
-        plugin: docsTarget.plugin,
-        destinationKey: docsTarget.destinationKey,
-        files: docsManifest.files,
-      });
+      await createBuildManifest({ projectRoot: docsStage, outputDir: path.join(docsStage, 'dist') });
 
-      // 4. bin/deploy --dry-run builds both sites, passes static guard, deploys with --skip-build, and skips smoke checks
+      // 4. bin/deploy --dry-run builds both sites, passes static guard, deploys marketing with --no-delete, and skips smoke checks
       shim.resetLog();
       const dryRunOut = execFileSync(deployBin, ['--dry-run'], {
         cwd: repoRoot,
@@ -672,23 +659,20 @@ test(
       assert.equal(calls[1].cwd, docsStage);
       assert.deepEqual(calls[1].args, [cliPath, 'build']);
       assert.equal(calls[2].cwd, mktStage);
-      assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build', '--dry-run']);
+      assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build', '--no-delete', '--dry-run']);
       assert.equal(calls[3].cwd, docsStage);
       assert.deepEqual(calls[3].args, [cliPath, 'deploy', 'live', '--skip-build', '--dry-run']);
 
-      // 5. bin/deploy --dry-run --skip-build --delete runs static & delete guards and forwards flags to both sites
-      shim.resetLog();
-      const deleteOut = execFileSync(deployBin, ['--dry-run', '--skip-build', '--delete'], {
-        cwd: repoRoot,
-        env: shim.env({ GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot }),
-        encoding: 'utf8',
-      });
-      assert.match(deleteOut, /OK static guard \(install\.sh, install\.ps1\)/);
-      assert.match(deleteOut, /OK delete guard/);
-      calls = shim.readCalls();
-      assert.equal(calls.length, 2);
-      assert.deepEqual(calls[0].args, [cliPath, 'deploy', 'live', '--skip-build', '--dry-run', '--delete']);
-      assert.deepEqual(calls[1].args, [cliPath, 'deploy', 'live', '--skip-build', '--dry-run', '--delete']);
+      // 5. bin/deploy rejects retired --delete cleanly with exit 2
+      assert.throws(
+        () =>
+          execFileSync(deployBin, ['--dry-run', '--skip-build', '--delete'], {
+            cwd: repoRoot,
+            env: shim.env({ GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot }),
+            stdio: 'pipe',
+          }),
+        (err) => err.status === 2,
+      );
 
       // 6. bin/deploy rejects unknown options cleanly
       assert.throws(
@@ -723,7 +707,6 @@ test('assertCleanBuiltHtmlAndLinks allows documented endpoint names in code span
       ['non-code body text', '<p>See /wp-admin/ directly</p>', /outside code blocks/i],
       ['loopback 127.0.0.1 code span', '<code>http://127.0.0.1:8080/</code>', /leaked session\/WP URL in index\.html/i],
       ['loopback localhost code span', '<code>http://localhost:8080/</code>', /leaked session\/WP URL in index\.html/i],
-      ['session token code span', '<code>?gutendocs_login=secret</code>', /leaked session\/WP URL in index\.html/i],
       ['gutendocs-media code span', '<code>/wp-content/gutendocs-media/pic.png</code>', /leaked session\/WP URL in index\.html/i],
     ]) {
       writeFileSync(path.join(workDir, 'index.html'), makePage(snippet), 'utf8');
