@@ -1,0 +1,303 @@
+/* Install Option block - stacked no-JS fallback, compact accessible OS tabs when JS-enhanced */
+
+.gd-install-tabs__list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+  margin: 1.25rem 0 0;
+  padding: 0.25rem;
+  border: 1px solid var(--wp--preset--color--border, #dfe4ec);
+  border-bottom: 0;
+  border-radius: var(--wp--custom--radius--md, 0.5rem) var(--wp--custom--radius--md, 0.5rem) 0 0;
+  background-color: var(--wp--preset--color--surface, #f7f8fa);
+  box-sizing: border-box;
+}
+
+.gd-install-tabs__tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-height: 2.25rem;
+  padding: 0.375rem 0.875rem;
+  border: 1px solid transparent;
+  border-radius: calc(var(--wp--custom--radius--md, 0.5rem) - 0.125rem);
+  background-color: transparent;
+  color: var(--wp--preset--color--muted, #4d5768);
+  font-family: var(
+    --wp--preset--font-family--sans,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    sans-serif
+  );
+  font-size: var(--wp--preset--font-size--sm, 0.875rem);
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.gd-install-tabs__tab:hover {
+  color: var(--wp--preset--color--ink, #12161f);
+}
+
+.gd-install-tabs__tab[aria-selected='true'] {
+  border-color: var(--wp--preset--color--border, #dfe4ec);
+  background-color: var(--wp--preset--color--paper, #ffffff);
+  color: var(--wp--preset--color--accent-strong, #0a3d8f);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(18, 22, 31, 0.06);
+}
+
+.gd-install-tabs__tab[data-gd-suggested='true'] {
+  color: var(--wp--preset--color--accent-strong, #0a3d8f);
+}
+
+.gd-install-tabs__tab:focus-visible {
+  outline: var(--wp--custom--focus-ring, 2px solid var(--wp--preset--color--accent, #0f52ba));
+  outline-offset: var(--wp--custom--focus-offset, 2px);
+}
+
+.gd-install-option {
+  --gd-install-bg: var(--wp--preset--color--paper, #ffffff);
+  --gd-install-surface: var(--wp--preset--color--surface, #f7f8fa);
+  --gd-install-border: var(--wp--preset--color--border, #dfe4ec);
+  --gd-install-border-strong: var(--wp--preset--color--border-strong, #64748b);
+  --gd-install-ink: var(--wp--preset--color--ink, #12161f);
+  --gd-install-muted: var(--wp--preset--color--muted, #4d5768);
+  --gd-install-accent: var(--wp--preset--color--accent, #0f52ba);
+  --gd-install-accent-strong: var(--wp--preset--color--accent-strong, #0a3d8f);
+  --gd-install-accent-soft: var(--wp--preset--color--accent-soft, #edf3fc);
+  --gd-install-sans: var(
+    --wp--preset--font-family--sans,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    sans-serif
+  );
+  --gd-install-mono: var(
+    --wp--preset--font-family--mono,
+    ui-monospace,
+    "SFMono-Regular",
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace
+  );
+  --gd-install-radius: var(--wp--custom--radius--md, 0.5rem);
+
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin-block: 1.25rem;
+  padding: 1.125rem 1.25rem;
+  border: 1px solid var(--gd-install-border);
+  border-radius: var(--gd-install-radius);
+  background-color: var(--gd-install-bg);
+  color: var(--gd-install-ink);
+  font-family: var(--gd-install-sans);
+  overflow-wrap: break-word;
+}
+
+.gd-install-option[hidden] {
+  display: none;
+}
+
+.gd-install-option.gd-install-option--panel {
+  margin-top: 0;
+  border-top-left-radius: 0;
+}
+
+.gd-install-option[data-gd-suggested='true']:not(.gd-install-option--panel),
+.gd-install-option.gd-install-option--suggested:not(.gd-install-option--panel) {
+  border-color: var(--gd-install-accent);
+  box-shadow: 0 0 0 1px var(--gd-install-accent);
+}
+
+.gd-install-option h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.625rem;
+  margin: 0 0 0.75rem;
+  font-family: var(--gd-install-sans);
+  font-size: var(--wp--preset--font-size--xl, 1.25rem);
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--gd-install-ink);
+}
+
+.gd-install-option__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--gd-install-accent);
+  border-radius: 999px;
+  background-color: var(--gd-install-accent-soft);
+  color: var(--gd-install-accent-strong);
+  font-family: var(--gd-install-sans);
+  font-size: var(--wp--preset--font-size--xs, 0.8125rem);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+}
+
+.gd-install-option p {
+  margin-block: 0 0.875rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.gd-install-option p:last-child {
+  margin-bottom: 0;
+}
+
+/* Exclude nested paragraphs from landing hero lead and primary CTA overrides */
+.gd-landing-home .gd-landing-prose .gd-install-option p:first-of-type,
+.gd-landing-home .gd-landing-prose .gd-install-option p:nth-of-type(2) {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  margin-block: 0 0.875rem;
+}
+
+.gd-landing-home .gd-landing-prose .gd-install-option p:last-child {
+  margin-bottom: 0;
+}
+
+.gd-landing-home .gd-landing-prose .gd-install-option p:nth-of-type(2) a {
+  display: inline;
+  min-height: 0;
+  border: 0;
+  box-shadow: none;
+  background-color: transparent;
+  color: var(--gd-install-accent);
+  padding: 0;
+  border-radius: 0;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  font-weight: inherit;
+  line-height: inherit;
+}
+
+.gd-landing-home .gd-landing-prose .gd-install-option p:nth-of-type(2) a:hover {
+  background-color: transparent;
+  color: var(--gd-install-accent-strong);
+}
+
+/* Code blocks inside install options: wrap visually, keep exact text selectable */
+.gd-install-option .gd-code {
+  margin-block: 0.75rem 0.875rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.gd-install-option .gd-code__header {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.gd-install-option .gd-code__pre {
+  max-width: 100%;
+  min-width: 0;
+  padding: 0.875rem 1rem;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-family: var(--gd-install-mono);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.gd-install-option .gd-code__body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-family: var(--gd-install-mono);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Hide inert copy controls until view.js initializes */
+.gd-install-option .gd-code__copy {
+  display: none;
+}
+
+.gd-install-option[data-gd-install-js='true'] .gd-code__copy,
+.gd-install-option.gd-install-option--enhanced .gd-code__copy {
+  display: inline-flex;
+}
+
+.gd-install-option:focus-visible,
+.gd-install-option a:focus-visible,
+.gd-install-option button:focus-visible,
+.gd-install-option pre:focus-visible,
+.gd-install-option [tabindex]:focus-visible {
+  outline: var(--wp--custom--focus-ring, 2px solid var(--gd-install-accent));
+  outline-offset: var(--wp--custom--focus-offset, 2px);
+  border-radius: var(--wp--custom--radius--sm, 0.25rem);
+}
+
+/* Editor controls */
+.gd-install-option__editor-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.gd-install-option__editor-select,
+.gd-install-option__editor-title {
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--gd-install-border-strong);
+  border-radius: 0.25rem;
+  background-color: var(--gd-install-bg);
+  color: var(--gd-install-ink);
+  font-family: var(--gd-install-sans);
+  font-size: 0.875rem;
+}
+
+.gd-install-option__editor-title {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+@media (max-width: 26rem) {
+  .gd-install-tabs__list {
+    width: 100%;
+  }
+
+  .gd-install-tabs__tab {
+    flex: 1 1 auto;
+    padding: 0.375rem 0.625rem;
+  }
+
+  .gd-install-option {
+    padding: 0.875rem 0.875rem;
+  }
+
+  .gd-install-option .gd-code__pre {
+    padding: 0.75rem 0.75rem;
+    font-size: 0.8125rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gd-install-tabs__tab {
+    transition: none;
+  }
+}

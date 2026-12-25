@@ -1704,7 +1704,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   ]) {
     assert.ok(!gd39.tier2.includes(excluded), `GD-39 replay must omit ${excluded}`);
   }
-  assert.equal(gd39.tier1.length, 8, `expected 8 Tier 1 files, got: ${gd39.tier1.join(', ')}`);
+  assert.equal(gd39.tier1.length, 9, `expected 9 Tier 1 files, got: ${gd39.tier1.join(', ')}`);
   for (const required of [
     'tests/baseline.test.js',
     'tests/hygiene.test.js',
@@ -1713,6 +1713,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/theme/theme.test.js',
     'tests/build/unit.test.js',
     'tests/build/redirects.test.js',
+    'tests/installer/website-ui.test.js',
     'tests/public-docs/sites.test.js',
   ]) {
     assert.ok(gd39.tier1.includes(required), `GD-39 replay missing Tier 1 ${required}`);
@@ -2031,4 +2032,146 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
       'tests/installer/website-ui.test.js',
     ),
   );
+});
+
+test('selectTests classifies tests/installer as Tier 1 and routes GD-42 installer paths accurately', () => {
+  const installerTests = [
+    'tests/installer/delivery.test.js',
+    'tests/installer/install-ps1.test.js',
+    'tests/installer/install-sh.test.js',
+    'tests/installer/website-ui.test.js',
+  ];
+  const withInstaller = [
+    ...POST_SPLIT_TESTS,
+    'tests/blocks/code-copy-browser.test.js',
+    'tests/cli/distribution.test.js',
+    ...installerTests,
+  ];
+  const classified = classifyTests(withInstaller);
+  for (const t of installerTests) {
+    assert.ok(classified.tier1.includes(t), `${t} must classify as Tier 1`);
+    assert.equal(classified.tier2.includes(t), false, `${t} must not classify as Tier 2`);
+  }
+
+  const g = emptyGraph();
+  const sel = (files, allTests = withInstaller) =>
+    selectTests({ mode: 'select', changedFiles: files, allTests, importGraph: g });
+
+  // Changed installer test runs itself + baseline + hygiene only (0 Tier 2)
+  for (const t of installerTests) {
+    const r = sel([t]);
+    assert.equal(r.mode, 'select', t);
+    assert.deepEqual(r.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js', t], t);
+    assert.deepEqual(r.tier2, [], t);
+  }
+
+  // public-docs/marketing/static/ selects full installer Tier 1 set + distribution + sites + marketing E2E
+  for (const p of [
+    'public-docs/marketing/static/install.sh',
+    'public-docs/marketing/static/install.ps1',
+    'public-docs/marketing/static/.gitattributes',
+  ]) {
+    const r = sel([p]);
+    assert.equal(r.mode, 'select', p);
+    assert.deepEqual(
+      r.tier1,
+      [
+        'tests/baseline.test.js',
+        'tests/cli/distribution.test.js',
+        'tests/hygiene.test.js',
+        'tests/installer/delivery.test.js',
+        'tests/installer/install-ps1.test.js',
+        'tests/installer/install-sh.test.js',
+        'tests/installer/website-ui.test.js',
+        'tests/public-docs/sites.test.js',
+      ],
+      p,
+    );
+    assert.deepEqual(r.tier2, ['tests/public-docs/marketing-build.e2e.test.js'], p);
+  }
+
+  // Pre-Wave-2 (when tests/installer/*.test.js do not exist yet) skips missing files cleanly without FULL fallback
+  const preWave2 = sel(['public-docs/marketing/static/install.sh'], POST_SPLIT_TESTS);
+  assert.equal(preWave2.mode, 'select');
+  assert.equal(preWave2.fallback, false);
+  assert.deepEqual(preWave2.tier1, [
+    'tests/baseline.test.js',
+    'tests/hygiene.test.js',
+    'tests/public-docs/sites.test.js',
+  ]);
+  assert.deepEqual(preWave2.tier2, ['tests/public-docs/marketing-build.e2e.test.js']);
+
+  // Marketing blocks and pages include website-ui.test.js and delivery.test.js plus existing tests
+  // (GD-43 also runs code-copy-browser.test.js for landing theme and marketing index.md)
+  for (const [p, expectedTier2] of [
+    ['public-docs/marketing/blocks/install-option/view.js', ['tests/public-docs/marketing-build.e2e.test.js']],
+    ['public-docs/marketing/docs/pages/index.md', ['tests/public-docs/marketing-build.e2e.test.js', 'tests/blocks/code-copy-browser.test.js']],
+  ]) {
+    const r = sel([p]);
+    assert.equal(r.mode, 'select', p);
+    assert.ok(r.tier1.includes('tests/public-docs/sites.test.js'), p);
+    assert.ok(r.tier1.includes('tests/cli/check.test.js'), p);
+    assert.ok(r.tier1.includes('tests/installer/website-ui.test.js'), p);
+    assert.ok(r.tier1.includes('tests/installer/delivery.test.js'), p);
+    assert.deepEqual(r.tier2, expectedTier2, p);
+  }
+
+  // Cross-surface docs, README, and skill include website-ui.test.js; LICENSE does not
+  const docsSel = sel(['public-docs/docs/docs/pages/getting-started/index.md']);
+  assert.ok(docsSel.tier1.includes('tests/installer/website-ui.test.js'));
+  assert.ok(docsSel.tier1.includes('tests/public-docs/sites.test.js'));
+  assert.ok(docsSel.tier1.includes('tests/skill/skill.test.js'));
+
+  const readmeSel = sel(['README.md']);
+  assert.ok(readmeSel.tier1.includes('tests/installer/website-ui.test.js'));
+  assert.ok(readmeSel.tier1.includes('tests/public-docs/sites.test.js'));
+
+  const licenseSel = sel(['LICENSE']);
+  assert.equal(licenseSel.tier1.includes('tests/installer/website-ui.test.js'), false);
+
+  const skillSel = sel(['skills/gutendocs/SKILL.md']);
+  assert.ok(skillSel.tier1.includes('tests/installer/website-ui.test.js'));
+  assert.ok(skillSel.tier1.includes('tests/skill/skill.test.js'));
+
+  // bin/deploy, src/deploy/static-delivery.js, and src/build/static-files.js include delivery.test.js
+  const deployBinSel = sel(['bin/deploy']);
+  assert.ok(deployBinSel.tier1.includes('tests/installer/delivery.test.js'));
+  assert.ok(deployBinSel.tier1.includes('tests/public-docs/sites.test.js'));
+  assert.deepEqual(deployBinSel.tier2, [
+    'tests/public-docs/docs-build.e2e.test.js',
+    'tests/public-docs/marketing-build.e2e.test.js',
+  ]);
+
+  const deployModSel = sel(['src/deploy/static-delivery.js']);
+  assert.ok(deployModSel.tier1.includes('tests/installer/delivery.test.js'));
+  assert.ok(deployModSel.tier1.includes('tests/deploy/orchestrator.test.js'));
+  assert.deepEqual(deployModSel.tier2, []);
+
+  const buildModSel = sel(['src/build/static-files.js']);
+  assert.ok(buildModSel.tier1.includes('tests/installer/delivery.test.js'));
+  assert.ok(buildModSel.tier1.includes('tests/build/unit.test.js'));
+  assert.ok(buildModSel.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
+
+  // All .github/* files fall back conservatively to FULL
+  for (const ghPath of [
+    '.github/workflows/verify-windows-install.yml',
+    '.github/workflows/other.yml',
+    '.github/CODEOWNERS',
+  ]) {
+    const r = sel([ghPath]);
+    assert.equal(r.mode, 'full', ghPath);
+  }
+
+  // Conservative FULL fallback preserved for infra files and unmapped bin/mac
+  for (const infra of [
+    'bin/check',
+    'bin/sync-public',
+    'package.json',
+    'package-lock.json',
+    'tests/runner/select-tests.js',
+    'bin/mac',
+  ]) {
+    const r = sel([infra]);
+    assert.equal(r.mode, 'full', infra);
+  }
 });

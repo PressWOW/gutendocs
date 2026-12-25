@@ -9,59 +9,11 @@ import {
   rmSync,
 } from 'node:fs';
 import path from 'node:path';
+import { findForbiddenArtifactReason } from '../config/index.js';
 import { createBuildManifest } from '../deploy/manifest.js';
 import { BuildError } from './errors.js';
 
-const FORBIDDEN_FILENAMES = new Set([
-  'llms.txt',
-  'llms-full.txt',
-  '.env',
-  'bridge-config.json',
-  'blueprint.json',
-  'id_rsa',
-  'id_ed25519',
-  'id_ecdsa',
-]);
-
-const FORBIDDEN_EXTS = new Set(['.md', '.php', '.pem', '.key', '.p12', '.pfx']);
-
-/**
- * Check whether a relative POSIX path / basename is a forbidden static output artifact
- * (Markdown sources, llms.txt twins, .gutendocs/.git state, dotfiles, PHP, or secret/key material).
- * Shared by both `AssetPipeline` (before content-addressed hashing) and `validateStagingTree`.
- *
- * @param {string} relPosix
- * @param {string} [basename]
- * @returns {string|null} reason if forbidden, otherwise null
- */
-export function findForbiddenArtifactReason(relPosix, basename = path.posix.basename(relPosix)) {
-  const lowerBase = basename.toLowerCase();
-  const segments = String(relPosix || '')
-    .replace(/\\/g, '/')
-    .split('/')
-    .filter(Boolean);
-
-  if (segments.some((seg) => seg.toLowerCase() === '.gutendocs' || seg.toLowerCase() === '.git')) {
-    return 'runtime state directory (.gutendocs/ or .git/) is forbidden inside static output';
-  }
-
-  if (FORBIDDEN_FILENAMES.has(lowerBase) || lowerBase.startsWith('.env.')) {
-    return `forbidden file "${basename}" must never be published in static output`;
-  }
-
-  if (segments.some((seg) => seg.startsWith('.'))) {
-    return `hidden dotfile or dot-directory "${relPosix}" is forbidden in static output`;
-  }
-
-  const ext = path.posix.extname(lowerBase);
-  if (FORBIDDEN_EXTS.has(ext)) {
-    if (ext === '.md') return 'source Markdown (.md) files are forbidden in static output';
-    if (ext === '.php') return 'PHP files are forbidden in static output';
-    return `secret/key material (${ext}) is forbidden in static output`;
-  }
-
-  return null;
-}
+export { findForbiddenArtifactReason };
 
 /**
  * Strictly validate the fresh staging tree before touching the live output directory.

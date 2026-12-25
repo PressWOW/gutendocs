@@ -959,6 +959,7 @@ function addDeployRule(selected, classified) {
   for (const f of classified.all) {
     if (f.startsWith('tests/deploy/') && f.endsWith('.test.js')) selected.add(f);
   }
+  addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
   addResolved(selected, classified.allSet, [
     'tests/cli/cli.test.js',
     'tests/cli/help.test.js',
@@ -1001,18 +1002,40 @@ function matchManifestRule(file) {
       reason: `Root public/legal file (${file})`,
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        if (file === 'README.md') {
+          addFastTarget(selected, classified, 'tests/installer/website-ui.test.js');
+        }
         addResolved(selected, classified.allSet, ['tests/playground/ids-plugins-ipc.test.js']);
       },
     };
   }
 
   // 4. Dogfooded sites and bundled skill
+  if (file.startsWith('public-docs/marketing/static/')) {
+    return {
+      kind: 'ruled',
+      reason: `Marketing static installer asset (${file})`,
+      apply(selected, classified) {
+        addFastTarget(selected, classified, 'tests/installer/install-sh.test.js');
+        addFastTarget(selected, classified, 'tests/installer/install-ps1.test.js');
+        addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
+        addFastTarget(selected, classified, 'tests/installer/website-ui.test.js');
+        addFastTarget(selected, classified, 'tests/cli/distribution.test.js');
+        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        addResolved(selected, classified.allSet, [
+          'tests/public-docs/marketing-build.e2e.test.js',
+        ]);
+      },
+    };
+  }
   if (file.startsWith('public-docs/marketing/')) {
     return {
       kind: 'ruled',
       reason: `Marketing site content (${file})`,
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        addFastTarget(selected, classified, 'tests/installer/website-ui.test.js');
+        addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
         addResolved(selected, classified.allSet, [
           'tests/cli/check.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
@@ -1033,6 +1056,7 @@ function matchManifestRule(file) {
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addFastTarget(selected, classified, 'tests/skill/skill.test.js');
+        addFastTarget(selected, classified, 'tests/installer/website-ui.test.js');
         addResolved(selected, classified.allSet, [
           'tests/cli/check.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
@@ -1047,6 +1071,7 @@ function matchManifestRule(file) {
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/skill/skill.test.js');
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        addFastTarget(selected, classified, 'tests/installer/website-ui.test.js');
         addResolved(selected, classified.allSet, [
           'tests/cli/cli.test.js',
           'tests/skill/skill-build.e2e.test.js',
@@ -1071,6 +1096,7 @@ function matchManifestRule(file) {
       reason: 'Deploy wrapper script (bin/deploy)',
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
         addResolved(selected, classified.allSet, [
           'tests/public-docs/marketing-build.e2e.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
@@ -1078,7 +1104,6 @@ function matchManifestRule(file) {
       },
     };
   }
-
   // 6. CLI subcommand isolation
   if (file === 'src/cli/help.js') {
     return {
@@ -1454,6 +1479,7 @@ function matchManifestRule(file) {
         for (const f of getTier1ByPrefix(classified, 'tests/build/')) selected.add(f);
         addFastTarget(selected, classified, 'tests/skill/skill.test.js');
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
         addResolved(selected, classified.allSet, [
           'tests/deploy/redirects.test.js',
           'tests/cli/preview.test.js',

@@ -762,7 +762,7 @@ export async function startStaticServer(rootDir, { mutateHtml = null, dropPaths 
     const rawPath = (req.url || '/').split('?')[0];
     const cleanRel = rawPath.replace(/^\/+/, '');
     if (dropped.has(cleanRel)) {
-      res.writeHead(404);
+      res.writeHead(404, { 'Cache-Control': 'no-store' });
       res.end('Not Found');
       return;
     }
@@ -771,7 +771,7 @@ export async function startStaticServer(rootDir, { mutateHtml = null, dropPaths 
       full = path.join(full, 'index.html');
     }
     if (!existsSync(full) || !statSync(full).isFile()) {
-      res.writeHead(404);
+      res.writeHead(404, { 'Cache-Control': 'no-store' });
       res.end('Not Found');
       return;
     }
@@ -815,14 +815,35 @@ export async function createSmokePeerStubServer(siteKind) {
           '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: EXPECTED_DOCS_PAGES.length } } }),
         };
 
+  const staticInstallers =
+    siteKind === 'marketing'
+      ? new Map(
+          ['install.sh', 'install.ps1'].map((name) => [
+            `/${name}`,
+            readFileSync(path.join(repoRoot, 'public-docs', 'marketing', 'static', name)),
+          ]),
+        )
+      : null;
+
   const server = http.createServer((req, res) => {
     const reqPath = (req.url || '/').split('?')[0];
+    if (staticInstallers?.has(reqPath)) {
+      const body = staticInstallers.get(reqPath);
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store, no-transform',
+        'Content-Length': String(body.length),
+      });
+      res.end(body);
+      return;
+    }
     if (Object.prototype.hasOwnProperty.call(routes, reqPath)) {
       res.writeHead(200);
       res.end(routes[reqPath]);
       return;
     }
-    res.writeHead(404);
+    res.writeHead(404, { 'Cache-Control': 'no-store' });
     res.end('Not Found');
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

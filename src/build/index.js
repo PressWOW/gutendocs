@@ -6,6 +6,7 @@ import {
   extractConfigAssets,
   getContentTypes,
   resolveMetadataAsset,
+  resolveStaticFiles,
 } from '../config/index.js';
 import { extractMetadataAssets } from '../content/metadata.js';
 import {
@@ -57,6 +58,7 @@ import {
   createStagingDirectory,
   validateStagingTree,
 } from './staging.js';
+import { validateStaticFileCollisions, writeStaticFiles } from './static-files.js';
 import { extractTocAndStampHeadings, slugifyHeading } from './toc.js';
 
 function normalizeBuildErrorPath(file, config) {
@@ -319,6 +321,8 @@ export async function runBuild({
     }
   }
   validateReservedOutputCollisions(config, allDocuments);
+  validateStaticFileCollisions(config, allDocuments, activeRedirects);
+  resolveStaticFiles(config);
 
   const resolvedByKey = new Map();
   for (const doc of includedDocuments) {
@@ -642,6 +646,7 @@ export async function runBuild({
     // 8. Validate staging tree, swap atomically into paths.output with rollback, and write .gutendocs/build-manifest.json
     progress?.start?.('output', 'Writing output');
     writeRedirectStubs(stagingDir, activeRedirects, redirectSiteUrl);
+    writeStaticFiles(stagingDir, config);
 
     const manifest = await atomicSwapWithManifest({
       projectRoot: config.projectRoot,
@@ -747,6 +752,8 @@ export {
   stripWordPressCoreNoise,
   validateReservedOutputCollisions,
   validateStagingTree,
+  validateStaticFileCollisions,
   writeDiscovery,
   writeRedirectStubs,
+  writeStaticFiles,
 };

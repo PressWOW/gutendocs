@@ -765,6 +765,27 @@ function isDynamicGeneratedRoute(rawNormalizedPath, reservedPaths) {
   return false;
 }
 
+function buildStaticFileSet(config) {
+  const set = new Set();
+  if (Array.isArray(config?.staticFiles)) {
+    for (const entry of config.staticFiles) {
+      if (typeof entry === 'string' && entry.length > 0) {
+        set.add(entry);
+      }
+    }
+  }
+  return set;
+}
+
+function matchConfiguredStaticFile(decodedPath, rawNormalizedPath, staticFiles) {
+  if (!staticFiles || staticFiles.size === 0) return null;
+  if (!decodedPath || decodedPath.endsWith('/')) return null;
+  if (!rawNormalizedPath || !rawNormalizedPath.startsWith('/')) return null;
+  if (rawNormalizedPath.indexOf('/', 1) !== -1) return null;
+  const name = rawNormalizedPath.slice(1);
+  return staticFiles.has(name) ? name : null;
+}
+
 function classifyAndResolveReference({
   doc,
   raw,
@@ -773,6 +794,7 @@ function classifyAndResolveReference({
   byRoute,
   aliasMap,
   reservedPaths,
+  staticFiles = null,
   realDocsRoot = null,
   assetCache = null,
 }) {
@@ -1224,6 +1246,31 @@ function classifyAndResolveReference({
     };
   }
 
+  // Configured root static files (e.g. `/install.sh`, `https://gutendocs.com/install.sh`)
+  const effectiveStaticFiles = staticFiles ?? buildStaticFileSet(config);
+  const matchedStaticFile = matchConfiguredStaticFile(
+    decodedPath,
+    routeCheck.rawNormalizedPath,
+    effectiveStaticFiles,
+  );
+  if (matchedStaticFile) {
+    return {
+      ref: {
+        sourceKey: doc.key,
+        file: doc.relPath,
+        line,
+        column,
+        rawTarget,
+        kind: 'static',
+        resolvedTarget: `/${matchedStaticFile}`,
+        fragment: decodedFragment,
+        viaAlias: null,
+        _query: query,
+        _matchedSiteUrl: matchedSiteUrl,
+      },
+    };
+  }
+
   // Dynamic / build-generated route (e.g. `/sitemap.xml`, `/robots.txt`, `/feed.xml`, `/wp-content/...`, `/pagefind/`)
   if (isDynamicGeneratedRoute(routeCheck.rawNormalizedPath, reservedPaths)) {
     return {
@@ -1470,6 +1517,7 @@ export function buildContentGraph(
   }
 
   const sortedDocs = [...documents].sort((a, b) => compareUtf8Bytes(a.relPath, b.relPath));
+  const staticFiles = buildStaticFileSet(config);
   const realDocsRoot = resolveRealDocsRoot(config?.paths?.docs ?? null);
   const assetCache = new Map();
 
@@ -1516,6 +1564,7 @@ export function buildContentGraph(
         byRoute,
         aliasMap,
         reservedPaths,
+        staticFiles,
         realDocsRoot,
         assetCache,
       });
@@ -1526,7 +1575,7 @@ export function buildContentGraph(
       const pubRef = toPublicReference(internalRef);
       references.push(pubRef);
 
-      if (internalRef.kind !== 'asset' && internalRef.resolvedTarget) {
+      if (internalRef.kind !== 'asset' && internalRef.kind !== 'static' && internalRef.resolvedTarget) {
         pushReverse(internalRef.resolvedTarget, pubRef);
       }
     }
@@ -1705,7 +1754,7 @@ export function validateContentGraph(graph, { config } = {}) {
       continue;
     }
 
-    if (ref.kind === 'asset') {
+    if (ref.kind === 'asset' || ref.kind === 'static') {
       continue;
     }
 
@@ -1854,6 +1903,7 @@ export function diagnoseRenderedLinks(graph, { key, html, allRenderedAnchors } =
   const cfg = graph.config;
   const siteUrl = cfg?.siteUrl ?? null;
   const reservedPaths = getReservedOutputPaths(cfg);
+  const staticFiles = buildStaticFileSet(cfg);
   const byRouteLower =
     graph._byRouteLower ??
     new Map([...graph.byRoute.entries()].map(([route, d]) => [route.toLowerCase(), d]));
@@ -2035,11 +2085,12 @@ export function diagnoseRenderedLinks(graph, { key, html, allRenderedAnchors } =
                 } else {
                   const normPath = routeCheck.rawNormalizedPath;
                   const lowerNorm = normPath.toLowerCase();
-                  // Skip already-exported static assets & build-generated reserved files
+                  // Skip already-exported static assets, configured staticFiles, & build-generated reserved files
                   const isStaticExportAsset =
                     lowerNorm.startsWith('/assets/') ||
                     lowerNorm.startsWith('/pagefind/') ||
-                    isDynamicGeneratedRoute(normPath, reservedPaths);
+                    isDynamicGeneratedRoute(normPath, reservedPaths) ||
+                    matchConfiguredStaticFile(decodedPath, normPath, staticFiles) !== null;
 
                   if (!isStaticExportAsset) {
                     const candidateRoute = routeCheck.route;
@@ -2483,6 +2534,7 @@ export function computeRenameImpact(graph, { oldKey, proposedKey, baseHash = nul
       oldDoc &&
       ref.resolvedTarget === oldKey &&
       ref.kind !== 'asset' &&
+      ref.kind !== 'static' &&
       !(ref.sourceKey === oldKey && ref._fragmentOnly) &&
       (routeChanged || ref.kind !== 'url')
     ) {

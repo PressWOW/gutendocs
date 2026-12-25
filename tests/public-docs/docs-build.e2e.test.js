@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,6 +8,7 @@ import sharp from 'sharp';
 import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
 import { runCli } from '../../src/cli/index.js';
 import { BUILD_MANIFEST_RELATIVE_PATH, verifyBuildManifest } from '../../src/deploy/index.js';
+import { createBuildManifest } from '../../src/deploy/manifest.js';
 import {
   assertCleanBuiltHtmlAndLinks,
   assertPageHeadSeo,
@@ -484,6 +485,28 @@ test(
       if (hasRepoBinScripts) {
         const cliPath = path.join(repoRoot, 'src', 'cli', 'index.js');
         const deployBin = path.join(repoRoot, 'bin', 'deploy');
+        const sitesRoot = path.join(workDir, 'sites-root');
+        const stagedDocs = path.join(sitesRoot, 'public-docs', 'docs');
+        const stagedMarketing = path.join(sitesRoot, 'public-docs', 'marketing');
+        cpSync(docsProject, stagedDocs, { recursive: true });
+        mkdirSync(path.join(stagedMarketing, 'static'), { recursive: true });
+        mkdirSync(path.join(stagedMarketing, 'dist'), { recursive: true });
+        writeFileSync(path.join(stagedMarketing, 'gutendocs.json'), readFileSync(path.join(SITES[0].root, 'gutendocs.json')));
+        for (const name of ['install.sh', 'install.ps1']) {
+          const bytes = readFileSync(path.join(SITES[0].root, 'static', name));
+          writeFileSync(path.join(stagedMarketing, 'static', name), bytes);
+          writeFileSync(path.join(stagedMarketing, 'dist', name), bytes);
+        }
+        writeFileSync(
+          path.join(stagedMarketing, 'dist', 'index.html'),
+          '<!doctype html><html lang="en"><head><title>Marketing</title></head><body>Gutendocs</body></html>',
+          'utf8',
+        );
+        await createBuildManifest({
+          projectRoot: stagedMarketing,
+          outputDir: path.join(stagedMarketing, 'dist'),
+        });
+
         const shim = createNodeShim(workDir);
         const marketingStub = await createSmokePeerStubServer('marketing');
         const docsServer = await startStaticServer(distDir);
@@ -495,16 +518,22 @@ test(
           const { stdout: liveOut } = await execFileAsync(deployBin, [], {
             cwd: repoRoot,
             env: shim.env({
+              GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
               GUTENDOCS_SMOKE_MARKETING_URL: marketingStub.url,
               GUTENDOCS_SMOKE_DOCS_URL: docsServer.url,
             }),
             encoding: 'utf8',
           });
+          assert.match(liveOut, /OK static guard \(install\.sh, install\.ps1\)/);
+          assert.match(liveOut, /OK installers \(install\.sh, install\.ps1;/);
+          assert.match(liveOut, /OK docs isolation \(install\.sh, install\.ps1 returned uncached 404\)/);
           assert.match(liveOut, /Deploy and live smoke checks passed/);
           const calls = shim.readCalls();
-          assert.equal(calls.length, 2);
-          assert.deepEqual(calls[0].args, [cliPath, 'deploy', 'live']);
-          assert.deepEqual(calls[1].args, [cliPath, 'deploy', 'live']);
+          assert.equal(calls.length, 4);
+          assert.deepEqual(calls[0].args, [cliPath, 'build']);
+          assert.deepEqual(calls[1].args, [cliPath, 'build']);
+          assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build']);
+          assert.deepEqual(calls[3].args, [cliPath, 'deploy', 'live', '--skip-build']);
 
           // bin/deploy smoke check FAILS when Pagefind index is missing
           await assert.rejects(
@@ -512,6 +541,7 @@ test(
               execFileAsync(deployBin, [], {
                 cwd: repoRoot,
                 env: shim.env({
+                  GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
                   GUTENDOCS_SMOKE_MARKETING_URL: marketingStub.url,
                   GUTENDOCS_SMOKE_DOCS_URL: brokenDocsServer.url,
                 }),

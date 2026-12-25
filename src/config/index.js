@@ -26,6 +26,18 @@ export const DEFAULT_PATHS = Object.freeze({
   output: 'dist',
 });
 
+export const STATIC_DIR_NAME = 'static';
+
+export const RESERVED_STATIC_FILENAMES = new Set([
+  'index.html',
+  '404.html',
+  'sitemap.xml',
+  'robots.txt',
+  'feed.xml',
+  'assets',
+  'pagefind',
+]);
+
 export const ALLOWED_TOP_LEVEL_KEYS = Object.freeze([
   'version',
   'title',
@@ -33,6 +45,7 @@ export const ALLOWED_TOP_LEVEL_KEYS = Object.freeze([
   'wordpress',
   'theme',
   'paths',
+  'staticFiles',
   'postTypes',
   'defaults',
   'contentTypes',
@@ -85,6 +98,80 @@ const WINDOWS_DRIVE_RE = /^[a-zA-Z]:/;
 const UNC_OR_ROOT_RE = /^(?:[\\/]|\\\\)/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const SITEMAP_DIRECTIVE_RE = /^\s*sitemap\s*:/i;
+const FORBIDDEN_ARTIFACT_FILENAMES = new Set([
+  'llms.txt',
+  'llms-full.txt',
+  '.env',
+  'bridge-config.json',
+  'blueprint.json',
+  'id_rsa',
+  'id_ed25519',
+  'id_ecdsa',
+]);
+const FORBIDDEN_ARTIFACT_EXTS = new Set(['.md', '.php', '.pem', '.key', '.p12', '.pfx']);
+
+/**
+ * Check whether a relative POSIX path / basename is a forbidden static output artifact
+ * (Markdown sources, llms.txt twins, .gutendocs/.git state, dotfiles, PHP, or secret/key material).
+ * Shared by `src/config`, `AssetPipeline`, `writeStaticFiles`, and `validateStagingTree`.
+ *
+ * @param {string} relPosix
+ * @param {string} [basename]
+ * @returns {string|null} reason if forbidden, otherwise null
+ */
+export function findForbiddenArtifactReason(relPosix, basename = path.posix.basename(relPosix)) {
+  const lowerBase = basename.toLowerCase();
+  const segments = String(relPosix || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean);
+
+  if (segments.some((seg) => seg.toLowerCase() === '.gutendocs' || seg.toLowerCase() === '.git')) {
+    return 'runtime state directory (.gutendocs/ or .git/) is forbidden inside static output';
+  }
+
+  if (FORBIDDEN_ARTIFACT_FILENAMES.has(lowerBase) || lowerBase.startsWith('.env.')) {
+    return `forbidden file "${basename}" must never be published in static output`;
+  }
+
+  if (segments.some((seg) => seg.startsWith('.'))) {
+    return `hidden dotfile or dot-directory "${relPosix}" is forbidden in static output`;
+  }
+
+  const ext = path.posix.extname(lowerBase);
+  if (FORBIDDEN_ARTIFACT_EXTS.has(ext)) {
+    if (ext === '.md') return 'source Markdown (.md) files are forbidden in static output';
+    if (ext === '.php') return 'PHP files are forbidden in static output';
+    return `secret/key material (${ext}) is forbidden in static output`;
+  }
+
+  return null;
+}
+const STATIC_FILENAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$/;
+const WINDOWS_RESERVED_DEVICE_NAMES = new Set([
+  'CON',
+  'PRN',
+  'AUX',
+  'NUL',
+  'COM1',
+  'COM2',
+  'COM3',
+  'COM4',
+  'COM5',
+  'COM6',
+  'COM7',
+  'COM8',
+  'COM9',
+  'LPT1',
+  'LPT2',
+  'LPT3',
+  'LPT4',
+  'LPT5',
+  'LPT6',
+  'LPT7',
+  'LPT8',
+  'LPT9',
+]);
 
 const configLocationsMap = new WeakMap();
 
@@ -787,6 +874,11 @@ export function resolveProjectPaths(
       rel: 'deploy-plugins',
       real: resolveRealPathWithMissingLeaves(path.join(realProjectRoot, 'deploy-plugins')),
     },
+    {
+      key: STATIC_DIR_NAME,
+      rel: STATIC_DIR_NAME,
+      real: resolveRealPathWithMissingLeaves(path.join(realProjectRoot, STATIC_DIR_NAME)),
+    },
   ];
 
   for (const input of inputDirs) {
@@ -804,7 +896,7 @@ export function resolveProjectPaths(
           target: relative.output,
           line: loc.line,
           column: loc.column,
-          hint: 'Keep paths.output disjoint from all input directories (docs, plugins, themes, blocks, deploy-plugins).',
+          hint: 'Keep paths.output disjoint from all input directories (docs, plugins, themes, blocks, deploy-plugins, static).',
         },
       );
     }
@@ -978,6 +1070,339 @@ function validateConfigLayer(rawLayer, scope, keyPrefix, configPath, locations) 
   }
 
   return normalized;
+}
+
+/**
+ * Validate the optional top-level `staticFiles` array of flat portable basenames
+ * copied verbatim from project-root `static/` into the build output root.
+ *
+ * @param {unknown} rawStaticFiles
+ * @param {string} [configPath=CONFIG_FILENAME]
+ * @param {Map<string, { line: number, column: number }> | null} [locations=null]
+ * @returns {string[]}
+ */
+export function validateStaticFilesList(rawStaticFiles, configPath = CONFIG_FILENAME, locations = null) {
+  if (rawStaticFiles === undefined) {
+    return [];
+  }
+  if (!Array.isArray(rawStaticFiles)) {
+    const loc = lookupLoc(locations, 'staticFiles');
+    throw new ConfigError('Invalid "staticFiles": expected an array of flat file basenames under static/.', {
+      code: 'config-invalid',
+      key: 'staticFiles',
+      path: configPath,
+      line: loc.line,
+      column: loc.column,
+      hint: 'Set "staticFiles" to an array such as ["install.sh", "install.ps1"], or omit it.',
+    });
+  }
+
+  const seenLower = new Set();
+  const normalized = [];
+
+  for (let i = 0; i < rawStaticFiles.length; i += 1) {
+    const rawName = rawStaticFiles[i];
+    const entryKey = `staticFiles[${i}]`;
+    const loc = lookupLoc(locations, entryKey);
+
+    if (
+      typeof rawName !== 'string' ||
+      rawName.trim().length === 0 ||
+      rawName !== rawName.trim() ||
+      CONTROL_CHAR_RE.test(rawName)
+    ) {
+      throw new ConfigError(
+        `Invalid "${entryKey}": expected a nonblank portable filename without surrounding whitespace or control characters.`,
+        {
+          code: 'config-invalid',
+          key: entryKey,
+          path: configPath,
+          target: typeof rawName === 'string' ? rawName : String(rawName),
+          line: loc.line,
+          column: loc.column,
+          hint: 'Use a simple basename inside static/, such as "install.sh".',
+        },
+      );
+    }
+
+    if (
+      rawName.includes('/') ||
+      rawName.includes('\\') ||
+      WINDOWS_DRIVE_RE.test(rawName) ||
+      UNC_OR_ROOT_RE.test(rawName)
+    ) {
+      throw new ConfigError(
+        `Invalid "${entryKey}" ("${rawName}"): path separators, drive-qualified names, and UNC/root paths are not allowed.`,
+        {
+          code: 'config-invalid',
+          key: entryKey,
+          path: configPath,
+          target: rawName,
+          line: loc.line,
+          column: loc.column,
+          hint: 'List only flat file basenames located directly inside project-root static/.',
+        },
+      );
+    }
+
+    if (rawName === '.' || rawName === '..' || rawName.startsWith('.')) {
+      throw new ConfigError(
+        `Invalid "${entryKey}" ("${rawName}"): dotfiles and dot segments are not allowed in "staticFiles".`,
+        {
+          code: 'config-invalid',
+          key: entryKey,
+          path: configPath,
+          target: rawName,
+          line: loc.line,
+          column: loc.column,
+          hint: 'Do not list hidden files or traversal segments in "staticFiles".',
+        },
+      );
+    }
+
+    if (!STATIC_FILENAME_RE.test(rawName)) {
+      throw new ConfigError(
+        `Invalid "${entryKey}" ("${rawName}"): expected a simple portable ASCII basename ([A-Za-z0-9._-], no spaces or trailing dot).`,
+        {
+          code: 'config-invalid',
+          key: entryKey,
+          path: configPath,
+          target: rawName,
+          line: loc.line,
+          column: loc.column,
+          hint: 'Rename the file to a portable ASCII basename such as "install.sh".',
+        },
+      );
+    }
+
+    const stemUpper = rawName.split('.')[0].toUpperCase();
+    if (WINDOWS_RESERVED_DEVICE_NAMES.has(stemUpper)) {
+      throw new ConfigError(
+        `Invalid "${entryKey}" ("${rawName}"): "${stemUpper}" is a reserved Windows device name.`,
+        {
+          code: 'config-invalid',
+          key: entryKey,
+          path: configPath,
+          target: rawName,
+          line: loc.line,
+          column: loc.column,
+          hint: 'Choose a non-reserved filename for "staticFiles".',
+        },
+      );
+    }
+
+    const lowerName = rawName.toLowerCase();
+    if (RESERVED_STATIC_FILENAMES.has(lowerName)) {
+      throw new ConfigError(
+        `Invalid "${entryKey}" ("${rawName}"): "${rawName}" is a reserved Gutendocs output name.`,
+        {
+          code: 'config-invalid',
+          key: entryKey,
+          path: configPath,
+          target: rawName,
+          line: loc.line,
+          column: loc.column,
+          hint: 'Choose a filename that does not collide with reserved Gutendocs outputs.',
+        },
+      );
+    }
+
+    const forbiddenReason = findForbiddenArtifactReason(rawName, rawName);
+    if (forbiddenReason) {
+      throw new ConfigError(
+        `Invalid "${entryKey}" ("${rawName}"): ${forbiddenReason}.`,
+        {
+          code: 'config-invalid',
+          key: entryKey,
+          path: configPath,
+          target: rawName,
+          line: loc.line,
+          column: loc.column,
+          hint: 'Remove forbidden artifacts from "staticFiles".',
+        },
+      );
+    }
+
+    if (seenLower.has(lowerName)) {
+      throw new ConfigError(
+        `Duplicate entry "${rawName}" in "staticFiles" (case-insensitive collision).`,
+        {
+          code: 'config-invalid',
+          key: entryKey,
+          path: configPath,
+          target: rawName,
+          line: loc.line,
+          column: loc.column,
+          hint: 'Remove duplicate or case-conflicting names from "staticFiles".',
+        },
+      );
+    }
+
+    seenLower.add(lowerName);
+    normalized.push(rawName);
+  }
+
+  return normalized;
+}
+
+/**
+ * Resolve and validate configured `staticFiles` on disk directly under project-root `static/`.
+ * Never walks `static/`; rejects missing directory/files, symlinks, and non-regular files.
+ *
+ * @param {ReturnType<typeof validateConfig>} config
+ * @returns {Array<{ name: string, sourcePath: string, relativeSourcePath: string }>}
+ */
+export function resolveStaticFiles(config) {
+  if (!config || typeof config.projectRoot !== 'string' || config.projectRoot.length === 0) {
+    throw new ConfigError('resolveStaticFiles requires a config with a projectRoot string.');
+  }
+
+  const configPath = config.configPath ?? CONFIG_FILENAME;
+  const locations = configLocationsMap.get(config) ?? null;
+  const names = validateStaticFilesList(config.staticFiles, configPath, locations);
+  if (names.length === 0) {
+    return [];
+  }
+
+  const absRoot = path.resolve(config.projectRoot);
+  const realRoot = existsSync(absRoot) ? realpathSync(absRoot) : absRoot;
+  const staticDir = path.join(realRoot, STATIC_DIR_NAME);
+  const rootLoc = lookupLoc(locations, 'staticFiles');
+
+  const dirStat = lstatSync(staticDir, { throwIfNoEntry: false });
+  if (!dirStat) {
+    throw new ConfigError(
+      `Missing "${STATIC_DIR_NAME}/" directory required by "staticFiles" in ${CONFIG_FILENAME}.`,
+      {
+        code: 'missing-static-file',
+        key: 'staticFiles',
+        path: configPath,
+        target: STATIC_DIR_NAME,
+        line: rootLoc.line,
+        column: rootLoc.column,
+        hint: `Create "${STATIC_DIR_NAME}/" at the project root containing the listed static files.`,
+      },
+    );
+  }
+  if (dirStat.isSymbolicLink()) {
+    throw new ConfigError(
+      `Unsafe "${STATIC_DIR_NAME}/" directory: symbolic links are not allowed for "staticFiles".`,
+      {
+        code: 'unsafe-static-file',
+        key: 'staticFiles',
+        path: configPath,
+        target: STATIC_DIR_NAME,
+        line: rootLoc.line,
+        column: rootLoc.column,
+        hint: `Replace "${STATIC_DIR_NAME}" with a real directory at the project root.`,
+      },
+    );
+  }
+  if (!dirStat.isDirectory()) {
+    throw new ConfigError(
+      `Unsafe "${STATIC_DIR_NAME}" path: expected a real directory for "staticFiles".`,
+      {
+        code: 'unsafe-static-file',
+        key: 'staticFiles',
+        path: configPath,
+        target: STATIC_DIR_NAME,
+        line: rootLoc.line,
+        column: rootLoc.column,
+        hint: `Ensure "${STATIC_DIR_NAME}" at the project root is a directory.`,
+      },
+    );
+  }
+
+  const realStaticDir = realpathSync(staticDir);
+  if (realStaticDir !== staticDir) {
+    throw new ConfigError(
+      `Unsafe "${STATIC_DIR_NAME}/" directory: resolved path escapes expected project-root directory.`,
+      {
+        code: 'unsafe-static-file',
+        key: 'staticFiles',
+        path: configPath,
+        target: STATIC_DIR_NAME,
+        line: rootLoc.line,
+        column: rootLoc.column,
+        hint: `Keep "${STATIC_DIR_NAME}/" as a real directory inside the project root.`,
+      },
+    );
+  }
+
+  const resolved = [];
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i];
+    const entryKey = `staticFiles[${i}]`;
+    const loc = lookupLoc(locations, entryKey);
+    const candidate = path.join(realStaticDir, name);
+    const stat = lstatSync(candidate, { throwIfNoEntry: false });
+
+    if (!stat) {
+      throw new ConfigError(
+        `Missing static file "${STATIC_DIR_NAME}/${name}" listed in ${entryKey}.`,
+        {
+          code: 'missing-static-file',
+          key: entryKey,
+          path: configPath,
+          target: name,
+          line: loc.line,
+          column: loc.column,
+          hint: `Create "${STATIC_DIR_NAME}/${name}" or remove "${name}" from "staticFiles".`,
+        },
+      );
+    }
+    if (stat.isSymbolicLink()) {
+      throw new ConfigError(
+        `Unsafe static file "${STATIC_DIR_NAME}/${name}": symbolic links are not allowed.`,
+        {
+          code: 'unsafe-static-file',
+          key: entryKey,
+          path: configPath,
+          target: name,
+          line: loc.line,
+          column: loc.column,
+          hint: `Replace "${STATIC_DIR_NAME}/${name}" with a regular file.`,
+        },
+      );
+    }
+    if (!stat.isFile()) {
+      throw new ConfigError(
+        `Unsafe static file "${STATIC_DIR_NAME}/${name}": expected a regular file.`,
+        {
+          code: 'unsafe-static-file',
+          key: entryKey,
+          path: configPath,
+          target: name,
+          line: loc.line,
+          column: loc.column,
+          hint: `Replace "${STATIC_DIR_NAME}/${name}" with a regular file.`,
+        },
+      );
+    }
+    const realCandidate = realpathSync(candidate);
+    if (realCandidate !== candidate) {
+      throw new ConfigError(
+        `Unsafe static file "${STATIC_DIR_NAME}/${name}": resolved path escapes "${STATIC_DIR_NAME}/".`,
+        {
+          code: 'unsafe-static-file',
+          key: entryKey,
+          path: configPath,
+          target: name,
+          line: loc.line,
+          column: loc.column,
+          hint: `Ensure "${STATIC_DIR_NAME}/${name}" stays directly inside "${STATIC_DIR_NAME}/".`,
+        },
+      );
+    }
+
+    resolved.push({
+      name,
+      sourcePath: realCandidate,
+      relativeSourcePath: `${STATIC_DIR_NAME}/${name}`,
+    });
+  }
+
+  return resolved;
 }
 
 /**
@@ -1507,6 +1932,9 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
     }
   }
 
+  // staticFiles
+  const staticFiles = validateStaticFilesList(rawConfig.staticFiles, resolvedConfigPath, locations);
+
   // paths
   const resolvedPaths = resolveProjectPaths(rawConfig.paths, projectRoot, resolvedConfigPath, locations);
 
@@ -1516,6 +1944,7 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
     siteUrl,
     wordpress,
     theme,
+    staticFiles,
     postTypes,
     defaults,
     contentTypes,

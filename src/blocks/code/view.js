@@ -49,7 +49,16 @@
 
   function bindCopyButton(button, code, status, scrollContainer = null) {
     if (!button || !code || !status || boundButtons.has(button)) return;
+    if (
+      typeof button.getAttribute === 'function' &&
+      button.getAttribute('data-gd-copy-bound') === 'true'
+    ) {
+      return;
+    }
     boundButtons.add(button);
+    if (typeof button.setAttribute === 'function') {
+      button.setAttribute('data-gd-copy-bound', 'true');
+    }
     let timer;
     button.addEventListener('click', async () => {
       status.textContent = '';

@@ -3,6 +3,10 @@
   "title": "Gutendocs",
   "siteUrl": "https://gutendocs.com/",
   "theme": "landing",
+  "staticFiles": [
+    "install.sh",
+    "install.ps1"
+  ],
   "defaults": {
     "seo": {
       "description": "Write documentation in Gutenberg or Markdown, edit the same files either way, and publish a searchable static site.",

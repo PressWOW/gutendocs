@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "directive": "install-option",
+  "required": [
+    "slug",
+    "title"
+  ],
+  "render": {
+    "tag": "section",
+    "className": "gd-install-option",
+    "text": {
+      "tag": "h3",
+      "attribute": "title"
+    },
+    "data": {
+      "os": "slug"
+    }
+  }
+}

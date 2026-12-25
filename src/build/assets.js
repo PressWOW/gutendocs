@@ -468,6 +468,7 @@ export class AssetPipeline {
     this.playgroundOrigin = playgroundOrigin.replace(/\/+$/, '');
     this.imageProcessor = imageProcessor;
     this.fetchImpl = fetchImpl;
+    this.staticFiles = new Set(Array.isArray(config?.staticFiles) ? config.staticFiles : []);
 
     /** @type {Map<string, object>} normalized route -> included doc */
     this.docByRoute = new Map();
@@ -1095,6 +1096,17 @@ export class AssetPipeline {
         );
       }
 
+      const normStaticPath = path.posix.normalize(pathname);
+      if (
+        !pathname.endsWith('/') &&
+        !pathname.split('/').includes('..') &&
+        normStaticPath.startsWith('/') &&
+        normStaticPath.indexOf('/', 1) === -1 &&
+        this.staticFiles.has(normStaticPath.slice(1))
+      ) {
+        return `${relativeFileHref(fromOutputRelPath, normStaticPath.slice(1))}${query}${hash}`;
+      }
+
       // Check root-relative static file under docs/ or Playground wp-content/
       if (pathname.startsWith('/wp-content/') || pathname.startsWith('/wp-includes/')) {
         const assetRel = await this.collectStaticAsset(trimmed, {
@@ -1182,6 +1194,17 @@ export class AssetPipeline {
 
     // 2c. Relative route link (e.g. `../getting-started/` or `./` or `install/`)
     const routeBaseDir = path.posix.dirname(fromOutputRelPath);
+    const relFromRoot = path.posix.normalize(
+      path.posix.join(routeBaseDir === '.' ? '' : routeBaseDir, decodedPath),
+    );
+    if (
+      !decodedPath.endsWith('/') &&
+      !relFromRoot.startsWith('..') &&
+      !relFromRoot.includes('/') &&
+      this.staticFiles.has(relFromRoot)
+    ) {
+      return `${relativeFileHref(fromOutputRelPath, relFromRoot)}${query}${hash}`;
+    }
     const resolvedRoutePath = path.posix.normalize(
       path.posix.join('/', routeBaseDir === '.' ? '' : routeBaseDir, decodedPath),
     );

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "gutendocs/install-option",
+  "version": "1.0.0",
+  "title": "Install Option",
+  "category": "design",
+  "icon": "download",
+  "description": "Display an operating-system install option with progressive OS suggestion and copyable command.",
+  "attributes": {
+    "slug": {
+      "type": "string",
+      "enum": [
+        "macos",
+        "linux",
+        "windows"
+      ]
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "supports": {
+    "html": false,
+    "customClassName": false
+  },
+  "editorScript": "file:./editor.js",
+  "style": "file:./style.css",
+  "viewScript": "file:./view.js"
+}

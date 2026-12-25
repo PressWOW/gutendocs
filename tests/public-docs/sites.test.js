@@ -10,6 +10,7 @@ import { planDiscovery } from '../../src/build/discovery.js';
 import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
 import { serializeDocument } from '../../src/content/index.js';
 import { resolveDeployTarget } from '../../src/deploy/index.js';
+import { createBuildManifest, writeDeployState } from '../../src/deploy/manifest.js';
 import { discoverThemes } from '../../src/playground/plugins.js';
 import {
   assertCleanBuiltHtmlAndLinks,
@@ -56,9 +57,11 @@ for (const site of SITES) {
     if (site.name === 'marketing') {
       assert.equal(config.theme, 'landing');
       assert.equal(config.defaults?.feed, false);
+      assert.deepEqual(config.staticFiles, ['install.sh', 'install.ps1']);
     }
     if (site.name === 'docs') {
       assert.equal(config.contentTypes?.pages?.feed, true);
+      assert.deepEqual(config.staticFiles, []);
     }
     assert.deepEqual(Object.keys(config.deploy), ['live']);
     assert.equal(config.deploy.live.plugin, 'rsync');
@@ -307,6 +310,7 @@ test('marketing: links to docs site and public source repository', () => {
   assert.doesNotMatch(home, /\bgit clone\b/i, 'marketing home must not duplicate git clone install steps');
   assert.doesNotMatch(home, /\bgutendocs init\b/i, 'marketing home must not duplicate gutendocs init steps');
   assert.doesNotMatch(home, /\bgutendocs deploy\b/i, 'marketing home must not duplicate gutendocs deploy steps');
+  assert.doesNotMatch(home, /--allow-git=root/i, 'marketing home must not repeat raw --allow-git=root npm install command');
   assert.doesNotMatch(home, /\btwo minutes\b/i, 'marketing home must not promise a "two minutes" setup time');
 
   const workflowSvg = readFileSync(path.join(marketing.root, 'docs', 'pages', 'workflow.svg'), 'utf8');
@@ -892,7 +896,9 @@ test('marketing: shared built-in block assets exist, resolve landing theme token
     const walk = (node) => {
       if (node?.name?.startsWith('gutendocs/')) {
         names.add(node.name);
-        usedBuiltinBlocks.add(node.name);
+        if (registry.blocks.get(node.name)?.builtin) {
+          usedBuiltinBlocks.add(node.name);
+        }
       }
       for (const child of node?.children ?? []) walk(child);
     };
@@ -1030,7 +1036,7 @@ test('public-docs SVG diagrams include role="img", <title>, and <desc>', () => {
 test(
   'bin/dev and bin/deploy offline CLI argument and dry-run behavioral tests',
   { skip: !hasRepoBinScripts },
-  () => {
+  async () => {
     const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-bin-offline-'));
     try {
       const cliPath = path.join(repoRoot, 'src', 'cli', 'index.js');
@@ -1080,35 +1086,80 @@ test(
         (err) => err.status === 1,
       );
 
-      // 4. bin/deploy --dry-run invokes deploy live --dry-run on both sites & skips smoke checks
+      // Stage isolated sitesRoot with valid static-installer build manifests & prior deploy state
+      // so bin/deploy's GD-42 build-first, static guard, and --delete safety checks execute offline.
+      const sitesRoot = path.join(workDir, 'sites-root');
+      const mktStage = path.join(sitesRoot, 'public-docs', 'marketing');
+      const docsStage = path.join(sitesRoot, 'public-docs', 'docs');
+      mkdirSync(path.join(mktStage, 'static'), { recursive: true });
+      mkdirSync(path.join(mktStage, 'dist'), { recursive: true });
+      writeFileSync(path.join(mktStage, 'gutendocs.json'), readFileSync(path.join(SITES[0].root, 'gutendocs.json')));
+      for (const name of ['install.sh', 'install.ps1']) {
+        const bytes = readFileSync(path.join(SITES[0].root, 'static', name));
+        writeFileSync(path.join(mktStage, 'static', name), bytes);
+        writeFileSync(path.join(mktStage, 'dist', name), bytes);
+      }
+      writeFileSync(path.join(mktStage, 'dist', 'index.html'), '<!doctype html><html lang="en"><head><title>Marketing</title></head><body>Gutendocs</body></html>');
+      const mktManifest = await createBuildManifest({ projectRoot: mktStage, outputDir: path.join(mktStage, 'dist') });
+      const mktTarget = await resolveDeployTarget({ projectRoot: mktStage, target: 'live' });
+      await writeDeployState({
+        projectRoot: mktStage,
+        target: 'live',
+        plugin: mktTarget.plugin,
+        destinationKey: mktTarget.destinationKey,
+        files: mktManifest.files,
+      });
+
+      mkdirSync(path.join(docsStage, 'dist'), { recursive: true });
+      writeFileSync(path.join(docsStage, 'gutendocs.json'), readFileSync(path.join(SITES[1].root, 'gutendocs.json')));
+      writeFileSync(path.join(docsStage, 'dist', 'index.html'), '<!doctype html><html lang="en"><head><title>Docs</title></head><body>Gutendocs</body></html>');
+      const docsManifest = await createBuildManifest({ projectRoot: docsStage, outputDir: path.join(docsStage, 'dist') });
+      const docsTarget = await resolveDeployTarget({ projectRoot: docsStage, target: 'live' });
+      await writeDeployState({
+        projectRoot: docsStage,
+        target: 'live',
+        plugin: docsTarget.plugin,
+        destinationKey: docsTarget.destinationKey,
+        files: docsManifest.files,
+      });
+
+      // 4. bin/deploy --dry-run builds both sites, passes static guard, deploys with --skip-build, and skips smoke checks
       shim.resetLog();
       const dryRunOut = execFileSync(deployBin, ['--dry-run'], {
         cwd: repoRoot,
         env: shim.env({
+          GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
           GUTENDOCS_SMOKE_MARKETING_URL: 'http://127.0.0.1:1/',
           GUTENDOCS_SMOKE_DOCS_URL: 'http://127.0.0.1:1/',
         }),
         encoding: 'utf8',
       });
+      assert.match(dryRunOut, /OK static guard \(install\.sh, install\.ps1\)/);
       assert.match(dryRunOut, /live HTTP smoke checks skipped/);
       calls = shim.readCalls();
-      assert.equal(calls.length, 2);
-      assert.equal(calls[0].cwd, SITES[0].root);
-      assert.deepEqual(calls[0].args, [cliPath, 'deploy', 'live', '--dry-run']);
-      assert.equal(calls[1].cwd, SITES[1].root);
-      assert.deepEqual(calls[1].args, [cliPath, 'deploy', 'live', '--dry-run']);
+      assert.equal(calls.length, 4);
+      assert.equal(calls[0].cwd, mktStage);
+      assert.deepEqual(calls[0].args, [cliPath, 'build']);
+      assert.equal(calls[1].cwd, docsStage);
+      assert.deepEqual(calls[1].args, [cliPath, 'build']);
+      assert.equal(calls[2].cwd, mktStage);
+      assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build', '--dry-run']);
+      assert.equal(calls[3].cwd, docsStage);
+      assert.deepEqual(calls[3].args, [cliPath, 'deploy', 'live', '--skip-build', '--dry-run']);
 
-      // 5. bin/deploy forwards --skip-build and --delete flags to both sites
+      // 5. bin/deploy --dry-run --skip-build --delete runs static & delete guards and forwards flags to both sites
       shim.resetLog();
-      execFileSync(deployBin, ['--dry-run', '--skip-build', '--delete'], {
+      const deleteOut = execFileSync(deployBin, ['--dry-run', '--skip-build', '--delete'], {
         cwd: repoRoot,
-        env: shim.env(),
+        env: shim.env({ GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot }),
         encoding: 'utf8',
       });
+      assert.match(deleteOut, /OK static guard \(install\.sh, install\.ps1\)/);
+      assert.match(deleteOut, /OK delete guard/);
       calls = shim.readCalls();
       assert.equal(calls.length, 2);
-      assert.deepEqual(calls[0].args, [cliPath, 'deploy', 'live', '--dry-run', '--skip-build', '--delete']);
-      assert.deepEqual(calls[1].args, [cliPath, 'deploy', 'live', '--dry-run', '--skip-build', '--delete']);
+      assert.deepEqual(calls[0].args, [cliPath, 'deploy', 'live', '--skip-build', '--dry-run', '--delete']);
+      assert.deepEqual(calls[1].args, [cliPath, 'deploy', 'live', '--skip-build', '--dry-run', '--delete']);
 
       // 6. bin/deploy rejects unknown options cleanly
       assert.throws(

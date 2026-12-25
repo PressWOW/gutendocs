@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -7,6 +8,14 @@ import * as parse5 from 'parse5';
 import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
 import { runCli } from '../../src/cli/index.js';
 import { BUILD_MANIFEST_RELATIVE_PATH, verifyBuildManifest } from '../../src/deploy/index.js';
+import { createBuildManifest } from '../../src/deploy/manifest.js';
+import {
+  EXPECTED_INSTALLER_CACHE_CONTROL,
+  EXPECTED_INSTALLER_CONTENT_TYPE,
+  EXPECTED_INSTALLER_XCTO,
+  probeSiteStaticInstallers,
+  verifyStaticDeliveryGuard,
+} from '../../src/deploy/static-delivery.js';
 import {
   assertCleanBuiltHtmlAndLinks,
   assertPageHeadSeo,
@@ -22,9 +31,59 @@ import {
   resolveSitePageMetadata,
   sha256File,
   SITES,
-  startStaticServer,
   textContent,
 } from './helpers.js';
+
+const PS_ONE_LINER_RE =
+  /\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[\s\S]{0,160}(?:\||`|\n|\)\s*)\s*(?:iex|Invoke-Expression)\b|\b(?:iex|Invoke-Expression)\b[\s\S]{0,160}\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString)\b|install\.ps1[\s\S]{0,80}\|\s*(?:iex|pwsh|powershell)/i;
+
+async function startMarketingStaticServer(distDir, { mutateHtml = null } = {}) {
+  const installerPaths = new Set(['install.sh', 'install.ps1']);
+  const server = http.createServer((req, res) => {
+    const rawPath = (req.url || '/').split('?')[0];
+    const cleanRel = rawPath.replace(/^\/+/, '');
+    if (installerPaths.has(cleanRel)) {
+      const full = path.join(distDir, cleanRel);
+      if (!existsSync(full) || !statSync(full).isFile()) {
+        res.writeHead(404, { 'Cache-Control': 'no-store' });
+        res.end('Not Found');
+        return;
+      }
+      const body = readFileSync(full);
+      res.writeHead(200, {
+        'Content-Type': EXPECTED_INSTALLER_CONTENT_TYPE,
+        'X-Content-Type-Options': EXPECTED_INSTALLER_XCTO,
+        'Cache-Control': EXPECTED_INSTALLER_CACHE_CONTROL,
+        'Content-Length': String(body.length),
+      });
+      res.end(body);
+      return;
+    }
+
+    let full = path.join(distDir, ...cleanRel.split('/'));
+    if (!cleanRel || cleanRel.endsWith('/') || (existsSync(full) && statSync(full).isDirectory())) {
+      full = path.join(full, 'index.html');
+    }
+    if (!existsSync(full) || !statSync(full).isFile()) {
+      res.writeHead(404, { 'Cache-Control': 'no-store' });
+      res.end('Not Found');
+      return;
+    }
+    let body = readFileSync(full);
+    if (full.endsWith('.html') && typeof mutateHtml === 'function') {
+      const relHtml = path.relative(distDir, full).split(path.sep).join('/');
+      body = Buffer.from(mutateHtml(relHtml, body.toString('utf8')), 'utf8');
+    }
+    res.writeHead(200);
+    res.end(body);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}/`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
 
 test(
   'marketing: live gutendocs build verifies landing theme, routes, single H1, SVG asset, Pagefind search, and bin/deploy smoke checks',
@@ -87,11 +146,40 @@ test(
       assert.equal(verified.preview, false);
       assert.equal(verified.files.length, emittedFiles.length);
 
+      // Static installer scripts copied byte-for-byte with matching build-manifest digests (.gitattributes excluded)
+      assert.equal(existsSync(path.join(distDir, '.gitattributes')), false, 'dist/.gitattributes must not be emitted');
+      const manifestByPath = new Map(verified.files.map((entry) => [entry.path, entry]));
+      for (const scriptName of ['install.sh', 'install.ps1']) {
+        const srcScript = path.join(SITES[0].root, 'static', scriptName);
+        const distScript = path.join(distDir, scriptName);
+        assert.equal(existsSync(distScript), true, `marketing dist/${scriptName} must exist`);
+        const srcBytes = readFileSync(srcScript);
+        const srcSha = sha256File(srcScript);
+        assert.equal(sha256File(distScript), srcSha, `dist/${scriptName} must match static source SHA-256 byte-for-byte`);
+        const entry = manifestByPath.get(scriptName);
+        assert.ok(entry, `build-manifest.json must record ${scriptName}`);
+        assert.equal(entry.size, srcBytes.length, `build-manifest size mismatch for ${scriptName}`);
+        assert.equal(entry.sha256, srcSha, `build-manifest sha256 mismatch for ${scriptName}`);
+      }
+
       // Source SVG untouched & emitted without raster srcset
       assert.equal(sha256File(origSvgPath), origSvgHash);
-      const homeAst = parse5.parse(readFileSync(path.join(distDir, 'index.html'), 'utf8'));
+      const homeHtml = readFileSync(path.join(distDir, 'index.html'), 'utf8');
+      const homeAst = parse5.parse(homeHtml);
       const licensingAst = parse5.parse(
         readFileSync(path.join(distDir, 'licensing', 'index.html'), 'utf8'),
+      );
+
+      // Stage 1 keeps marketing home free of unpromoted installer commands/one-liners
+      assert.equal(
+        PS_ONE_LINER_RE.test(homeHtml),
+        false,
+        'dist/index.html must not advertise an unverified PowerShell one-liner',
+      );
+      assert.equal(
+        /gutendocs\.com\/install\.(?:sh|ps1)/i.test(homeHtml),
+        false,
+        'Stage 1 dist/index.html must not promote website installer URLs yet',
       );
 
       // GD-14 <head> SEO, canonical, social card PNG, and absence of RSS discovery links
@@ -232,8 +320,26 @@ test(
         0,
       );
       assert.equal(indexedPages, 2, 'marketing Pagefind index has 2 pages');
+      assert.equal(
+        readdirSync(path.join(distDir, 'pagefind', 'fragment')).length,
+        2,
+        'marketing Pagefind fragment directory must contain only the 2 HTML pages',
+      );
+      assert.ok(
+        readFileSync(path.join(SITES[0].root, 'static', 'install.sh'), 'utf8').includes('extract_json_top_sha'),
+        'expected negative Pagefind probe token in install.sh',
+      );
+      assert.ok(
+        readFileSync(path.join(SITES[0].root, 'static', 'install.ps1'), 'utf8').includes('PSSecurityException'),
+        'expected negative Pagefind probe token in install.ps1',
+      );
 
-      const search = await queryBuiltPagefind(distDir, ['Business Source License', 'Gutenberg']);
+      const search = await queryBuiltPagefind(distDir, [
+        'Business Source License',
+        'Gutenberg',
+        'extract_json_top_sha',
+        'PSSecurityException',
+      ]);
       assert.ok(
         search['Business Source License'].some((item) => item.url.includes('/licensing/')),
         'Pagefind search for "Business Source License" returns licensing page',
@@ -242,14 +348,80 @@ test(
         search.Gutenberg.some((item) => item.url === '/' || item.url === '/index.html'),
         'Pagefind search for "Gutenberg" returns marketing home page',
       );
+      assert.deepEqual(
+        search.extract_json_top_sha,
+        [],
+        'Pagefind must not index install.sh contents',
+      );
+      assert.deepEqual(
+        search.PSSecurityException,
+        [],
+        'Pagefind must not index install.ps1 contents',
+      );
+      for (const hits of Object.values(search)) {
+        for (const item of hits) {
+          assert.equal(
+            /\/install\.(?:sh|ps1)(?:[?#]|$)/i.test(item.url || ''),
+            false,
+            `Pagefind hit must not point at installer script: ${item.url}`,
+          );
+        }
+      }
+
+      // verifyStaticDeliveryGuard passes on real built marketing output
+      const guardResult = await verifyStaticDeliveryGuard({
+        marketingRoot: marketingProject,
+        docsRoot: null,
+        target: 'live',
+      });
+      assert.equal(guardResult.ok, true);
+      assert.equal(guardResult.skipped, false);
+      assert.deepEqual(
+        guardResult.verified.map((v) => v.name),
+        ['install.sh', 'install.ps1'],
+      );
+
+      // Local static HTTP server check via probeSiteStaticInstallers (headers, bytes, uncached 404s)
+      const directServer = await startMarketingStaticServer(distDir);
+      try {
+        const probeResult = await probeSiteStaticInstallers({
+          marketingRoot: marketingProject,
+          baseUrl: directServer.url,
+          requireHttps: false,
+        });
+        assert.equal(probeResult.ok, true);
+        assert.deepEqual(
+          probeResult.positive.map((p) => p.name),
+          ['install.sh', 'install.ps1'],
+        );
+        assert.ok(probeResult.negative.length >= 4);
+      } finally {
+        await directServer.close();
+      }
 
       if (hasRepoBinScripts) {
         const cliPath = path.join(repoRoot, 'src', 'cli', 'index.js');
         const deployBin = path.join(repoRoot, 'bin', 'deploy');
+        const sitesRoot = path.join(workDir, 'sites-root');
+        const stagedMarketing = path.join(sitesRoot, 'public-docs', 'marketing');
+        const stagedDocs = path.join(sitesRoot, 'public-docs', 'docs');
+        cpSync(marketingProject, stagedMarketing, { recursive: true });
+        mkdirSync(path.join(stagedDocs, 'dist'), { recursive: true });
+        writeFileSync(path.join(stagedDocs, 'gutendocs.json'), readFileSync(path.join(SITES[1].root, 'gutendocs.json')));
+        writeFileSync(
+          path.join(stagedDocs, 'dist', 'index.html'),
+          '<!doctype html><html lang="en"><head><title>Docs</title></head><body>Gutendocs</body></html>',
+          'utf8',
+        );
+        await createBuildManifest({
+          projectRoot: stagedDocs,
+          outputDir: path.join(stagedDocs, 'dist'),
+        });
+
         const shim = createNodeShim(workDir);
         const docsStub = await createSmokePeerStubServer('docs');
-        const marketingServer = await startStaticServer(distDir);
-        const leakyMarketingServer = await startStaticServer(distDir, {
+        const marketingServer = await startMarketingStaticServer(distDir);
+        const leakyMarketingServer = await startMarketingStaticServer(distDir, {
           mutateHtml: (relHtml, html) =>
             relHtml === 'licensing/index.html'
               ? `${html}\n<!-- leaked http://127.0.0.1:9400/wp-admin/ -->`
@@ -260,16 +432,21 @@ test(
           const { stdout: liveOut } = await execFileAsync(deployBin, [], {
             cwd: repoRoot,
             env: shim.env({
+              GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
               GUTENDOCS_SMOKE_MARKETING_URL: marketingServer.url,
               GUTENDOCS_SMOKE_DOCS_URL: docsStub.url,
             }),
             encoding: 'utf8',
           });
+          assert.match(liveOut, /OK static guard \(install\.sh, install\.ps1\)/);
+          assert.match(liveOut, /OK installers \(install\.sh, install\.ps1;/);
           assert.match(liveOut, /Deploy and live smoke checks passed/);
           const calls = shim.readCalls();
-          assert.equal(calls.length, 2);
-          assert.deepEqual(calls[0].args, [cliPath, 'deploy', 'live']);
-          assert.deepEqual(calls[1].args, [cliPath, 'deploy', 'live']);
+          assert.equal(calls.length, 4);
+          assert.deepEqual(calls[0].args, [cliPath, 'build']);
+          assert.deepEqual(calls[1].args, [cliPath, 'build']);
+          assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build']);
+          assert.deepEqual(calls[3].args, [cliPath, 'deploy', 'live', '--skip-build']);
 
           // bin/deploy smoke check FAILS when navHtml leaks a local/WP URL
           await assert.rejects(
@@ -277,6 +454,7 @@ test(
               execFileAsync(deployBin, [], {
                 cwd: repoRoot,
                 env: shim.env({
+                  GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
                   GUTENDOCS_SMOKE_MARKETING_URL: leakyMarketingServer.url,
                   GUTENDOCS_SMOKE_DOCS_URL: docsStub.url,
                 }),
