@@ -653,6 +653,7 @@ test('bin/check --retry-run and --retry-failed never stamp .git/check-passed and
       'tests/runner/select-tests.js',
       'tests/runner/run-tests.js',
       'tests/runner/run-store.js',
+      'tests/runner/check-cache.js',
       'tests/runner/case-reporter.mjs',
       'tests/runner/case-filter.mjs',
     ]) {

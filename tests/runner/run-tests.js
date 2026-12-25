@@ -94,6 +94,7 @@ Options:
   --hard-timeout-ms <ms>        Hard wall-clock cap per file (env: GUTENDOCS_TEST_HARD_TIMEOUT_MS)
   --slow-case-ms <ms>           Review threshold per individual case (env: GUTENDOCS_SLOW_CASE_MS, default: 60000; never fails/kills)
   --timing-json <path>          Write structured JSON timing report
+  --skip-files-file <path>      Internal: JSON array of already-verified files to skip
   --repo-root <dir>             Override repository root (default: repo containing runner)
   -h, --help                    Show help
 `;
@@ -239,6 +240,7 @@ export function parseRunnerArgs(argv = [], env = process.env) {
   const caseIds = [];
   const onlySpecs = [];
   let timingJson = null;
+  let skipFilesFile = null;
   let repoRoot = DEFAULT_REPO_ROOT;
   let help = false;
   const passthroughArgs = [];
@@ -416,6 +418,16 @@ export function parseRunnerArgs(argv = [], env = process.env) {
       if (!timingJson) throw new Error('Missing value for --timing-json');
       continue;
     }
+    if (arg === '--skip-files-file') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --skip-files-file');
+      skipFilesFile = argv[++i];
+      continue;
+    }
+    if (arg.startsWith('--skip-files-file=')) {
+      skipFilesFile = arg.slice('--skip-files-file='.length);
+      if (!skipFilesFile) throw new Error('Missing value for --skip-files-file');
+      continue;
+    }
     if (arg === '--repo-root') {
       if (i + 1 >= argv.length) throw new Error('Missing value for --repo-root');
       repoRoot = path.resolve(argv[++i]);
@@ -436,6 +448,9 @@ export function parseRunnerArgs(argv = [], env = process.env) {
 
   if (explain && (retryRun || retryFailed || onlySpecs.length > 0)) {
     throw new Error('--explain cannot be combined with --retry-run, --retry-failed, or --only');
+  }
+  if (skipFilesFile && (explain || mode === 'fast' || retryRun || retryFailed || onlySpecs.length > 0)) {
+    throw new Error('--skip-files-file can only be used with --select or --full');
   }
   if (caseIds.length > 0 && !retryRun) {
     throw new Error('--case can only be used together with --retry-run <run-id>');
@@ -477,6 +492,7 @@ export function parseRunnerArgs(argv = [], env = process.env) {
     caseIds,
     onlySpecs,
     timingJson,
+    skipFilesFile,
     repoRoot,
     help,
     passthroughArgs,
@@ -1675,6 +1691,7 @@ export async function runTestsCli(
   let retryOf = null;
   let tier1Tasks = [];
   let tier2Tasks = [];
+  let skippedCachedFiles = [];
   let selectionMeta = {
     mode: opts.mode,
     requestedMode: opts.mode,
@@ -1774,6 +1791,31 @@ export async function runTestsCli(
     };
     tier1Tasks = selection.tier1.map((file) => ({ file, scope: 'full', targets: [] }));
     tier2Tasks = selection.tier2.map((file) => ({ file, scope: 'full', targets: [] }));
+    if (opts.skipFilesFile && !opts.explain) {
+      let skipList;
+      try {
+        skipList = JSON.parse(readFileSync(path.resolve(opts.skipFilesFile), 'utf8'));
+      } catch (err) {
+        stderr.write(`run-tests: could not read --skip-files-file '${opts.skipFilesFile}': ${err?.message || String(err)}\n`);
+        return 2;
+      }
+      if (!Array.isArray(skipList) || skipList.some((f) => typeof f !== 'string' || !f)) {
+        stderr.write(`run-tests: --skip-files-file '${opts.skipFilesFile}' must contain a JSON array of repo-relative file paths\n`);
+        return 2;
+      }
+      const skipSet = new Set(skipList);
+      const nextTier1 = tier1Tasks.filter((t) => !skipSet.has(t.file));
+      const nextTier2 = tier2Tasks.filter((t) => !skipSet.has(t.file));
+      skippedCachedFiles = [
+        ...tier1Tasks.filter((t) => skipSet.has(t.file)).map((t) => t.file),
+        ...tier2Tasks.filter((t) => skipSet.has(t.file)).map((t) => t.file),
+      ];
+      tier1Tasks = nextTier1;
+      tier2Tasks = nextTier2;
+      stdout.write(
+        `==> Skipping ${skippedCachedFiles.length} already-verified test file(s) from check cache (${tier1Tasks.length} Tier 1, ${tier2Tasks.length} Tier 2 remaining)\n`,
+      );
+    }
   }
 
   const timing = {
@@ -1814,6 +1856,7 @@ export async function runTestsCli(
     },
     cancelledFiles: [],
     unrunFiles: [],
+    skippedCachedFiles,
     totalDurationMs: 0,
     resourceErrors: [],
     exitCode: 0,

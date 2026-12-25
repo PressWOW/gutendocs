@@ -1360,6 +1360,7 @@ test('bin/check --explain is read-only while --fast and failed re-check clear .g
       'tests/runner/select-tests.js',
       'tests/runner/run-tests.js',
       'tests/runner/run-store.js',
+      'tests/runner/check-cache.js',
       'tests/runner/case-reporter.mjs',
       'tests/runner/case-filter.mjs',
     ]) {
@@ -1547,6 +1548,7 @@ test('bin/check forbids stamping on any manual scope override while stamping aut
       'tests/runner/select-tests.js',
       'tests/runner/run-tests.js',
       'tests/runner/run-store.js',
+      'tests/runner/check-cache.js',
       'tests/runner/case-reporter.mjs',
       'tests/runner/case-filter.mjs',
     ]) {
