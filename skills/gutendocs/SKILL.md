@@ -16,7 +16,7 @@ Check whether `gutendocs.json` exists at the project root. It is optional: when 
 ## Workflow
 
 1. Ground every documented product claim in project evidence before writing. State only commands, flags, options, outputs, and behavior verified from the user's prompt or project files. Omit unsupported flags, subcommands, exit codes, config options, or sample outputs. If essential facts are missing, ask the user and leave published pages untouched. Create a `status: draft` page (unlinked from published pages) only when explicitly requested. Never put editorial questions, TODOs, placeholders, or links to draft pages where `gutendocs build` would publish them.
-2. Edit only the requested files and sections under `paths.docs`. Preserve untouched Markdown, Gutenberg block comments and wrapper HTML, existing frontmatter style and unknown YAML keys, and unrelated local edits.
+2. For content edits, change only the requested files and sections under `paths.docs`. When explicitly asked to configure or extend the project, edit only the requested files under `blocks/`, `themes/`, `plugins/`, or `gutendocs.json` (see `### Custom blocks: blocks/<slug>/` when creating a custom block). Preserve untouched Markdown, Gutenberg block comments and wrapper HTML, existing frontmatter style and unknown YAML keys, and unrelated local edits.
 3. Verify your edits: run `gutendocs check` for fast offline feedback (no WordPress, writes, or network), or `gutendocs build` to validate once and verify rendered HTML, dynamic heading anchors, search, and assets. Fix errors caused by your edits; leave pre-existing errors in unrelated files untouched and report their file, line, and error.
 4. For release preparation or verification, run `gutendocs build` and `gutendocs deploy [target|path] --dry-run --skip-build` (or `gutendocs deploy [target|path] --dry-run`), then stop and report the plan. Run a live `gutendocs deploy` only when expressly asked to publish.
 5. Use `gutendocs edit` only when a human needs the visual Gutenberg editor. Gutendocs is turn-based and does not merge simultaneous edits: confirm the writer has saved in Gutenberg before editing the same file, and write complete valid files atomically. External Markdown and media edits work without restarting `gutendocs edit`:
@@ -88,12 +88,12 @@ gutendocs preview [--host HOST] [--port N] [--no-open] [--include-drafts] [-q|--
 gutendocs deploy [target|path] [--dry-run] [--skip-build] [--no-delete] [-q|--quiet]
 ```
 
-- `gutendocs edit`: initializes an empty folder (same scaffold as `init`, no `gutendocs.json`), auto-refreshes an unchanged bundled `.agents/skills/gutendocs/SKILL.md` on existing projects (preserving local customizations), installs WordPress once under `.gutendocs/wordpress/core` and reuses it across `edit`, `build`, and restarts (reinstalling only on a resolved WordPress version change or broken local state), remembers the last available host/port in `.gutendocs/edit-address.json`, and opens direct `/wp-admin/edit.php?post_type=page` signed in as the local default administrator (no login, no launch tokens, no gateway). Native menus, plugin screens, deep links, and active-theme **View** work in the running editor; View shows saved `publish`, `draft`, `private`, `pending`, and `future` (scheduled) entries (excluding trash) without building or deploying.
+- `gutendocs edit`: binds `127.0.0.1` by default, accepts `--no-open` for headless/agent runs, and stays running until stopped. Initializes an empty folder (same scaffold as `init`, no `gutendocs.json`), auto-refreshes an unchanged bundled `.agents/skills/gutendocs/SKILL.md` on existing projects (preserving local customizations), installs WordPress once under `.gutendocs/wordpress/core` and reuses it across `edit`, `build`, and restarts (reinstalling only on a resolved WordPress version change or broken local state), remembers the last available host/port in `.gutendocs/edit-address.json`, and opens direct `/wp-admin/edit.php?post_type=page` signed in as the local default administrator (no login, no launch tokens, no gateway). Native menus, plugin screens, deep links, and active-theme **View** work in the running editor; View shows saved `publish`, `draft`, `private`, `pending`, and `future` (scheduled) entries (excluding trash) without building or deploying.
 - `gutendocs init [directory]`: idempotent setup that scaffolds `docs/pages/index.md`, `docs/posts/`, `.agents/skills/gutendocs/SKILL.md`, and `.gitignore` (`dist/`, `.gutendocs/`), without creating `gutendocs.json`. On rerun it adds missing files and refreshes an unchanged bundled skill while preserving existing files and customized skills.
 - `gutendocs check`: optional fast offline validator (zero WordPress, writes, or network) checking config, frontmatter, links, heading anchors, local images, aliases, local blocks, and round-trip integrity. Exits `0` on pass/warnings, `1` on errors.
 - `gutendocs build`: validates once (stopping before WordPress on errors) and exports the static site to `dist/` (or `paths.output`). Normal builds include only `status: publish`. `--include-drafts` includes all non-trash entries for preview only and cannot be deployed.
-- `gutendocs preview`: checks the build manifest's input inventory, auto-builds when output is missing, stale, or in another mode, and serves the static output over HTTP (zero WordPress when fresh). Honors `siteUrl` subpath, serves HTML redirect stubs and real HTTP `404` responses, warns on `--include-drafts`, and binds `0.0.0.0` by default (use `--host 127.0.0.1` for local-only draft preview).
-- `gutendocs deploy`: builds once by default (unless `--skip-build`) and performs a full fresh replacement of the dedicated destination directory for a configured target or direct local folder path (such as `gutendocs deploy ../site`). `--skip-build` verifies `.gutendocs/build-manifest.json` hashes on existing public output without WordPress and rejects `--include-drafts` builds. `--dry-run` previews planned changes. `--no-delete` (on `folder` and `rsync` targets only; rejected on `command` targets) overwrites matching files while retaining destination-only files (such as `.htaccess`) with a stale-files warning. `--delete` is retired and rejected before transfer.
+- `gutendocs preview`: checks the build manifest's input inventory, auto-builds when output is missing, stale, or in another mode, and serves the static output over HTTP (zero WordPress when fresh), staying running until stopped (pass `--no-open` for headless/agent runs). Honors `siteUrl` subpath, serves HTML redirect stubs and real HTTP `404` responses, warns on `--include-drafts`, and binds `0.0.0.0` by default (use `--host 127.0.0.1` for local-only draft preview).
+- `gutendocs deploy`: builds once by default (unless `--skip-build`) and performs a full fresh replacement of the dedicated destination directory for a configured target or direct local folder path (such as `gutendocs deploy ../site`). `--dry-run` previews planned changes and builds first unless `--skip-build` is passed. `--skip-build` requires an existing non-draft `.gutendocs/build-manifest.json`, verifies hashes on existing public output without WordPress, and rejects `--include-drafts` builds. `--no-delete` (on `folder` and `rsync` targets only; rejected on `command` targets) overwrites matching files while retaining destination-only files (such as `.htaccess`) with a stale-files warning. `--delete` is retired and rejected before transfer.
 - `-q` / `--quiet`: `edit`, `build`, `preview`, and `deploy` write progress milestones to `stderr` and reserve `stdout` for summaries; `-q`/`--quiet` suppresses progress while keeping warnings, errors, exit codes, and `stdout`. `init` and `check` do not accept `-q`/`--quiet`.
 
 ### Installing, updating, and removing the CLI
@@ -214,7 +214,7 @@ Follow the steps below.
 
 - `title` (optional): nonblank string. When omitted, Gutendocs infers title from the first top-level `# H1` heading, then from the filename (`Home` for `docs/pages/index.md`, folder name for other `index.md`, or filename stem). The effective title renders once as `<h1>` (an inferred H1 is not duplicated in the body); when `title` is set in frontmatter, start body headings at `##`.
 - `order` (optional, default `0`): signed integer. Siblings sort by `order`, then stem.
-- `parent` (optional): same-type stem without `.md` (include `/index` for folder index pages, such as `parent: guide/index`). Omitting `parent` on a root sibling under `docs/pages/` infers `parent: index` (nested under home); set `parent: null` for a top-level sibling. Missing parents and cycles fail validation. `parent` affects navigation only, never URLs.
+- `parent` (optional): same-type stem without `.md` (include `/index` for folder index pages, such as `parent: guide/index`). Omitting `parent` in a subfolder infers the nearest ancestor `<folder>/index` and falls back to root `index` (as do root siblings under `docs/pages/`), so use `parent: null` for a top-level entry even inside a subfolder without an `index.md`. Missing parents and cycles fail validation. `parent` affects navigation only, never URLs.
 - `status` (optional, default `publish`): `publish`, `draft`, `private`, `pending`, or `future` (scheduled). Normal `gutendocs build` publishes only `publish` entries; local View shows all five non-trash statuses; `--include-drafts` includes all non-trash entries for preview only.
 - `seo` (optional): overrides for `seo.title`, `seo.description` (single-line plain text, no HTML), `seo.noindex` (boolean), and `seo.image` (relative local image path inside `docs/`).
 - `featuredImage` (optional): relative path from the document to a regular local image inside `docs/` (`.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.gif`, `.svg`). Never store database attachment IDs, absolute paths, external URLs, or symlinks.
@@ -222,7 +222,7 @@ Follow the steps below.
 - `aliases` (optional): distinct literal site-root-relative routes with leading and trailing `/` (for example `aliases: [/old-guide/]`), independent of `siteUrl` subpath. Validated on all entries and emitted only when published. Rejects external URLs, queries, fragments, dot segments, wildcards, cycles/chains, and collisions with live or reserved paths.
 - Never add duplicate keys, YAML tags, YAML anchors/aliases (`&name` / `*name`), database IDs, or `null` except `parent: null`.
 
-In `gutendocs edit`, writers edit `seo.*`, `aliases`, and `feed` in the **Gutendocs** sidebar panel and Featured Image in the native WordPress control (clearing it removes `featuredImage` without deleting the file). Renaming or moving a page applies directly without an interactive rename-impact review; add the old route to `aliases` if published URLs should redirect, and run `gutendocs check` or `gutendocs build` to find broken relative `.md` links or `parent` keys.
+In `gutendocs edit`, writers edit `seo.*`, `aliases`, and `feed` in the **Gutendocs** sidebar panel and Featured Image in the native WordPress control (clearing it removes `featuredImage` without deleting the file). Renaming or moving a page applies directly without an interactive rename-impact review; add the old route to `aliases` if published URLs should redirect, and run `gutendocs check` or `gutendocs build` to find broken relative `.md` links or `parent` keys. When asked to move a page and keep links and media working, move or update co-located relative image paths (body, `featuredImage`, `seo.image`), add the old route to `aliases`, update inbound `.md` links and `parent` keys, and run `gutendocs check`.
 
 ## Authoring Markdown
 
@@ -348,7 +348,7 @@ Balance every opening and closing comment (or use `/-->`). Unknown blocks stay o
 
 Lightweight blocks use thin native WordPress registration (`block.json` + conventional assets + optional Markdown mapping): one lowercase slug folder per block, no PHP, no symlinks, no build step.
 
-Minimal mapped block (`blocks/hint/block.json` and `blocks/hint/editor.js`, no `$schema` required):
+Working titled block with editable children and styling (`blocks/hint/block.json`, `blocks/hint/editor.js`, `blocks/hint/style.css`; no `$schema` or explicit asset fields needed):
 
 ```json
 {
@@ -356,10 +356,16 @@ Minimal mapped block (`blocks/hint/block.json` and `blocks/hint/editor.js`, no `
   "name": "demo/hint",
   "title": "Hint",
   "category": "text",
+  "attributes": {
+    "title": { "type": "string", "default": "" }
+  },
   "gutendocs": {
     "version": 1,
     "directive": "hint",
-    "render": {}
+    "render": {
+      "tag": "aside",
+      "text": { "tag": "strong", "attribute": "title" }
+    }
   }
 }
 ```
@@ -367,15 +373,47 @@ Minimal mapped block (`blocks/hint/block.json` and `blocks/hint/editor.js`, no `
 ```js
 (() => {
   const { createElement: h } = wp.element;
-  const { InnerBlocks, useBlockProps } = wp.blockEditor;
+  const { InnerBlocks, RichText, useBlockProps } = wp.blockEditor;
   wp.blocks.registerBlockType('demo/hint', {
-    edit: () => h('div', useBlockProps(), h(InnerBlocks)),
+    edit: ({ attributes, setAttributes }) =>
+      h('aside', useBlockProps(),
+        h(RichText, {
+          tagName: 'strong',
+          allowedFormats: [],
+          placeholder: 'Hint title',
+          value: attributes.title || '',
+          onChange: (title) => setAttributes({ title }),
+        }),
+        h(InnerBlocks),
+      ),
     save: () => h(InnerBlocks.Content),
   });
 })();
 ```
 
-- Conventional assets: omitting `editorScript` requires `editor.js`; omitting `style` or `viewScript` auto-loads `style.css` or `view.js` whenever present. Explicit `file:./...` overrides replace auto-discovery; `"style": []` or `"viewScript": []` opts out (`"editorScript": []` is rejected):
+```css
+.wp-block-demo-hint {
+  margin: 1.5rem 0;
+  padding: 1rem 1.25rem;
+  border-left: 4px solid currentColor;
+  background: rgba(127, 127, 127, 0.08);
+}
+.wp-block-demo-hint > strong {
+  display: block;
+  margin-bottom: 0.5rem;
+}
+```
+
+Markdown usage (`[Title]` shorthand maps directly to `attributes.title`; `aliasAttribute` maps `aliases` slugs to an attribute):
+
+```markdown
+:::hint[Keep media nearby]
+Store images next to the page and link them with relative paths.
+:::
+```
+
+- `save()` and static rendering: mapped blocks MUST return `h(InnerBlocks.Content)` in `save()` with no wrapper HTML or `useBlockProps.save()`. `gutendocs.render` builds the static wrapper (`<tag class="wp-block-<namespace>-<name> [className]"><text.tag>...</text.tag>...</tag>`, where `render.text` is `{ "tag": "...", "attribute": "..." }` and emits an unclassed `<tag>` before inner content, and `render.className` appends extra classes alongside `wp-block-<namespace>-<name>`). Raw wrapper HTML in `save()` triggers a build warning and causes Gutenberg block recovery after Markdown edits.
+- Editor globals and conventional assets: without `.asset.php`, Gutendocs auto-enqueues `wp.blocks`, `wp.element`, `wp.blockEditor`, `wp.components`, and `wp.i18n`. Omitting `editorScript` requires `editor.js`; omitting `style` or `viewScript` auto-loads `style.css` or `view.js` whenever present. Explicit `file:./...` overrides replace auto-discovery; `"style": []` or `"viewScript": []` opts out (`"editorScript": []` is rejected):
 
 ```json
 {
@@ -394,7 +432,9 @@ Minimal mapped block (`blocks/hint/block.json` and `blocks/hint/editor.js`, no `
 }
 ```
 
-- Rules: `apiVersion: 3`, unique `namespace/name` (not `core/*` or `core-embed/*`, unique `<ns>-<name>` handle), nonblank `title` and `category`, no `"source"` attributes on mapped blocks. Put mapping keys inside `"gutendocs"` (or legacy sibling `gutendocs.json`, never both): `version: 1`, unique lowercase `directive`, optional `aliases`, `aliasAttribute`, `required`, and `render` (`tag` in `div`/`aside`/`section`/`article`/`blockquote`, `className`, `text` in `strong`/`span`/`em`/`small`/`p`/`h2`-`h6`, `data` without `gd`/`gutendocs`/`wp`/`pagefind` prefixes; `"render": {}` silences the default warning). Root `render`, `script`, `editorStyle`, `viewStyle`, `viewScriptModule`, and non-array `variations` are rejected. Put PHP in `plugins/`, never `blocks/`.
+- Rules: `apiVersion: 3`, unique `namespace/name` (not `core/*` or `core-embed/*`, unique `<ns>-<name>` handle), nonblank `title` and `category`, no `"source"` attributes on mapped blocks. Put mapping keys inside `"gutendocs"` (or legacy sibling `gutendocs.json`, never both): `version: 1`, unique lowercase slug `directive` (hyphens allowed), optional `aliases`, `aliasAttribute`, `required`, and `render` (`tag` in `div`/`aside`/`section`/`article`/`blockquote`, `className`, `text` as `{ "tag": "<strong|span|em|small|p|h2-h6>", "attribute": "<attr>" }`, `data` without `gd`/`gutendocs`/`wp`/`pagefind` prefixes; `"render": {}` silences the default warning). Root `render`, `script`, `editorStyle`, `viewStyle`, `viewScriptModule`, and non-array `variations` are rejected. Put PHP in `plugins/`, never `blocks/`.
+- Markup-only blocks: omit `"gutendocs"` and any sibling `gutendocs.json` when you do not need a Markdown directive. Return wrapper markup via `useBlockProps.save()` in `save()` and author the block in Markdown using Gutenberg block comments.
+- Verify a custom block: (1) run `gutendocs check`; (2) run `gutendocs build` and confirm zero warnings plus one rendered block instance and block CSS (inlined `<style>` or `dist/assets/`) in `dist/`; (3) in Gutenberg, insert the block, save, edit the Markdown on disk, and reopen without block recovery.
 
 ### Themes: themes/<slug>/
 

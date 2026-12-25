@@ -20,7 +20,7 @@ const REQUIRED_GITIGNORE_RULES = ['dist/', '.gutendocs/'];
 const NO_FOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 
 // Known SHA-256 digests of prior bundled skills/gutendocs/SKILL.md releases for pre-marker upgrades.
-const KNOWN_PRIOR_BUNDLED_SKILL_SHA256 = new Set([
+export const KNOWN_PRIOR_BUNDLED_SKILL_SHA256 = new Set([
   '7cecd24d9c47dca752a20490b7b2458e096e446b8f75e18b5773616b77657082',
   '3cd5ab15f063e4ea2cfe6f875fbff612ecf16069fa9c7cd9aeff37301b2cc728',
   'f8383efa6b29eb60f46937da93f05bfe71c23018ce0964bd64177bb150fdc3d8',
@@ -44,6 +44,7 @@ const KNOWN_PRIOR_BUNDLED_SKILL_SHA256 = new Set([
   '60bb251735e3da36db7477d542ab1d5587dd18d735c15cb812f2bedca3fab44b',
   '0e747e40a61ef1cfa7c5e5b1cf0a1d5c54251e16f09aac021363e42c13584886',
   '5e7a5d7b097f8b0506f882a6bdeab391c74c301d80f498acf27cbf9724393b89',
+  'a015cf51c2c79282bf89694836ae310eb35c4bf5ee0ba058fca837a50fa4c7fa',
 ]);
 
 const FALLBACK_SKILL = `---
@@ -232,7 +233,7 @@ function tryWriteSkillState(targetDir, sha256) {
   }
 }
 
-export function refreshBundledSkill(targetDir) {
+export function refreshBundledSkill(targetDir, { knownPriorDigests = KNOWN_PRIOR_BUNDLED_SKILL_SHA256 } = {}) {
   const root = path.resolve(targetDir);
   const bundled = readRealBundledSkill();
   const current = readInstalledSkillSafe(root);
@@ -247,7 +248,7 @@ export function refreshBundledSkill(targetDir) {
     return 'unchanged';
   }
 
-  const isKnownBundled = currentHash === readSkillStateHash(root) || KNOWN_PRIOR_BUNDLED_SKILL_SHA256.has(currentHash);
+  const isKnownBundled = currentHash === readSkillStateHash(root) || knownPriorDigests.has(currentHash);
   if (!isKnownBundled) return 'preserved';
 
   const skillPath = path.join(root, ...SKILL_REL_PARTS);

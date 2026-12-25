@@ -34,6 +34,7 @@ These changes are available from the [source repository](https://github.com/Pres
 - The extension and configuration guides now describe which themes and plugins work in the static build, what resets between sessions, and which static alternatives replace search, forms, comments, and login pages.
 - The build now rejects local links, forms, and assets that point to WordPress backend endpoints, including `wp-comments-post.php`, `admin-ajax.php`, `?rest_route=`, and `formaction` targets, instead of publishing pages that fail on a static host.
 - Create a custom block with one metadata file: put the Markdown mapping in `block.json` under `gutendocs`, with only `block.json` and `editor.js` required. Gutendocs finds `editor.js`, `style.css`, and `view.js` in the block folder automatically when they are present and undeclared. See [Extending Gutendocs](../extending/index.md).
+- The bundled coding-agent skill now includes a working custom block example with an editable title, child blocks, styling, and Gutenberg/build verification, and explicitly permits editing extension files when requested.
 
 ### Changed
 

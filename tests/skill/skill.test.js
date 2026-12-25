@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
-import { discoverBlocks, stageLightweightBlocks } from '../../src/blocks/index.js';
+import { buildPostContent, discoverBlocks, stageLightweightBlocks } from '../../src/blocks/index.js';
 import { loadConfig, validateConfig } from '../../src/config/index.js';
+import { KNOWN_PRIOR_BUNDLED_SKILL_SHA256, refreshBundledSkill } from '../../src/cli/commands/init.js';
 import { runCli } from '../../src/cli/index.js';
 import { parseDocument, serializeDocument, validateTree } from '../../src/content/index.js';
 
@@ -149,21 +151,64 @@ test('skill is included in the npm package files', () => {
   assert.ok(files.includes('skills/gutendocs/SKILL.md'), `npm pack must include the skill, got: ${files.join(', ')}`);
 });
 
-test('gutendocs init scaffolds the bundled skill and preserves a customized skill', async () => {
+test('skill Workflow #2 allows requested extension/config files and points to Custom blocks', () => {
+  const workflowSection = extractSection(skill, '## Workflow');
+  const step2Match = /^2\.\s+(.+)$/m.exec(workflowSection);
+  assert.ok(step2Match, '## Workflow must contain step 2');
+  const step2 = step2Match[1];
+  assert.match(step2, /`paths\.docs`/);
+  assert.match(step2, /`blocks\/`/);
+  assert.match(step2, /`themes\/`/);
+  assert.match(step2, /`plugins\/`/);
+  assert.match(step2, /`gutendocs\.json`/);
+  assert.match(step2, /### Custom blocks: blocks\/<slug>\//);
+});
+
+test('gutendocs init scaffolds the bundled skill, auto-refreshes known prior digests, and preserves a customized skill', async () => {
+  const priorBundledSha = 'a015cf51c2c79282bf89694836ae310eb35c4bf5ee0ba058fca837a50fa4c7fa';
+  const currentSha = createHash('sha256').update(Buffer.from(skill, 'utf8')).digest('hex');
+  assert.equal(
+    KNOWN_PRIOR_BUNDLED_SKILL_SHA256.has(priorBundledSha),
+    true,
+    'KNOWN_PRIOR_BUNDLED_SKILL_SHA256 must contain the pre-edit bundled SKILL.md SHA-256',
+  );
+  assert.notEqual(currentSha, priorBundledSha, 'updated SKILL.md digest must differ from prior bundled SHA-256');
+
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-skill-init-'));
   try {
     const stdout = { write() {} };
     const stderr = { write() {} };
     const code = await runCli(['init', 'site'], { cwd: dir, stdout, stderr });
     assert.equal(code, 0);
-    const scaffolded = path.join(dir, 'site', '.agents', 'skills', 'gutendocs', 'SKILL.md');
+    const siteDir = path.join(dir, 'site');
+    const scaffolded = path.join(siteDir, '.agents', 'skills', 'gutendocs', 'SKILL.md');
+    const statePath = path.join(siteDir, '.gutendocs', 'skill-state.json');
     assert.equal(readFileSync(scaffolded, 'utf8'), skill);
 
+    // Without .gutendocs/skill-state.json, a file matching a known prior digest refreshes automatically.
+    const priorContent = Buffer.from('# Prior bundled skill snapshot\n', 'utf8');
+    const priorDigest = createHash('sha256').update(priorContent).digest('hex');
+    rmSync(statePath, { force: true });
+    writeFileSync(scaffolded, priorContent);
+    assert.equal(
+      refreshBundledSkill(siteDir, { knownPriorDigests: new Set([priorDigest]) }),
+      'updated',
+      'known prior bundled digest must auto-refresh even without skill-state.json',
+    );
+    assert.equal(readFileSync(scaffolded, 'utf8'), skill);
+    assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).sha256, currentSha);
+
+    // Customized skill is preserved verbatim by both refreshBundledSkill and gutendocs init.
     const customized = `${skill}\nLocal project note.\n`;
     writeFileSync(scaffolded, customized, 'utf8');
+    assert.equal(
+      refreshBundledSkill(siteDir, { knownPriorDigests: new Set([priorDigest]) }),
+      'preserved',
+      'customized skill must not be overwritten',
+    );
     let rerunOut = '';
     const again = await runCli(['init'], {
-      cwd: path.join(dir, 'site'),
+      cwd: siteDir,
       stdout: { write(chunk) { rerunOut += String(chunk); } },
       stderr,
     });
@@ -201,21 +246,41 @@ test('every config example in the skill validates with loadConfig/validateConfig
   }
 });
 
-test('custom block examples in the skill discover, auto-discover assets, override/opt-out, and stage cleanly', () => {
+test('custom block examples in the skill discover, auto-discover assets, override/opt-out, render, and stage cleanly', () => {
   const section = extractSection(skill, '### Custom blocks: blocks/<slug>/');
   const sectionFences = extractFences(section);
   const jsonBlocks = sectionFences.filter((fence) => fence.info === 'json');
   const jsBlocks = sectionFences.filter((fence) => fence.info === 'js');
-  assert.ok(jsonBlocks.length >= 2, 'custom blocks section must include minimal and override/opt-out JSON examples');
+  const cssBlocks = sectionFences.filter((fence) => fence.info === 'css');
+  const markdownBlocks = sectionFences.filter((fence) => fence.info === 'markdown');
+  assert.ok(jsonBlocks.length >= 2, 'custom blocks section must include worked and override/opt-out JSON examples');
   assert.ok(jsBlocks.length >= 1, 'custom blocks section must include a copyable editor.js example');
+  assert.ok(cssBlocks.length >= 1, 'custom blocks section must include a copyable style.css example');
+  assert.ok(markdownBlocks.length >= 1, 'custom blocks section must include a :::hint[...] Markdown directive example');
 
-  const minimalManifest = JSON.parse(jsonBlocks[0].body);
-  assert.equal(Object.hasOwn(minimalManifest, '$schema'), false, 'minimal block.json must not require $schema');
-  assert.equal(Object.hasOwn(minimalManifest, 'editorScript'), false, 'minimal block.json must omit editorScript');
-  assert.equal(Object.hasOwn(minimalManifest, 'style'), false, 'minimal block.json must omit style');
-  assert.equal(Object.hasOwn(minimalManifest, 'viewScript'), false, 'minimal block.json must omit viewScript');
-  assert.equal(minimalManifest.gutendocs?.version, 1);
-  assert.equal(minimalManifest.gutendocs?.directive, 'hint');
+  const workedManifest = JSON.parse(jsonBlocks[0].body);
+  assert.equal(Object.hasOwn(workedManifest, '$schema'), false, 'worked block.json must not require $schema');
+  assert.equal(Object.hasOwn(workedManifest, 'editorScript'), false, 'worked block.json must omit editorScript');
+  assert.equal(Object.hasOwn(workedManifest, 'style'), false, 'worked block.json must omit style');
+  assert.equal(Object.hasOwn(workedManifest, 'viewScript'), false, 'worked block.json must omit viewScript');
+  assert.equal(workedManifest.apiVersion, 3);
+  assert.equal(workedManifest.name, 'demo/hint');
+  assert.deepEqual(workedManifest.attributes?.title, { type: 'string', default: '' });
+  assert.equal(workedManifest.gutendocs?.version, 1);
+  assert.equal(workedManifest.gutendocs?.directive, 'hint');
+  assert.equal(workedManifest.gutendocs?.render?.tag, 'aside');
+  assert.deepEqual(workedManifest.gutendocs?.render?.text, { tag: 'strong', attribute: 'title' });
+
+  const editorJs = jsBlocks[0].body;
+  assert.doesNotThrow(() => new Function(editorJs), 'worked editor.js must be valid JavaScript');
+  assert.match(editorJs, /\bRichText\b/);
+  assert.match(editorJs, /\bInnerBlocks\b/);
+  assert.match(editorJs, /\buseBlockProps\b/);
+  assert.match(editorJs, /save:\s*\(\)\s*=>\s*h\(InnerBlocks\.Content\)/);
+
+  const styleCss = cssBlocks[0].body;
+  assert.match(styleCss, /\.wp-block-demo-hint\s*\{/);
+  assert.match(styleCss, /\.wp-block-demo-hint\s*>\s*strong\s*\{/);
 
   const overrideManifest = JSON.parse(jsonBlocks[1].body);
   assert.equal(overrideManifest.editorScript, 'file:./js/edit.js');
@@ -224,23 +289,47 @@ test('custom block examples in the skill discover, auto-discover assets, overrid
 
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-skill-blocks-'));
   try {
-    // 1. Minimal one-file block with only block.json + editor.js auto-discovers editorScript and stages cleanly.
+    // 1. Minimal block with only block.json + editor.js auto-discovers editorScript and stages cleanly.
     const minimalBlocksRoot = path.join(dir, 'minimal-blocks');
     const hintDir = path.join(minimalBlocksRoot, 'hint');
     mkdirSync(hintDir, { recursive: true });
     writeFileSync(path.join(hintDir, 'block.json'), jsonBlocks[0].body, 'utf8');
-    writeFileSync(path.join(hintDir, 'editor.js'), jsBlocks[0].body, 'utf8');
+    writeFileSync(path.join(hintDir, 'editor.js'), editorJs, 'utf8');
 
     const minimalRegistry = discoverBlocks({ blocks: minimalBlocksRoot });
     const minimalPlugin = minimalRegistry.blocks.get('demo/hint');
-    assert.ok(minimalPlugin, 'minimal block example must be discovered');
+    assert.ok(minimalPlugin, 'worked block example must be discovered');
     assert.equal(minimalPlugin.mappingSource, 'inline');
     assert.equal(minimalPlugin.metadata.editorScript, 'file:./editor.js');
     assert.equal(Object.hasOwn(minimalPlugin.metadata, 'style'), false);
     assert.equal(Object.hasOwn(minimalPlugin.metadata, 'viewScript'), false);
     assert.equal(Object.hasOwn(minimalPlugin.metadata, 'gutendocs'), false);
     assert.equal(Object.hasOwn(minimalPlugin.metadata, '$schema'), false);
+    assert.equal(minimalPlugin.renderPlan?.tag, 'aside');
+    assert.deepEqual(minimalPlugin.renderPlan?.text, { tag: 'strong', attribute: 'title' });
     assert.ok(minimalRegistry.directives.has('hint'));
+
+    // Verify :::hint[...] directive example parses to demo/hint with title, round-trips byte-for-byte, and renders cleanly.
+    const hintSnippet = markdownBlocks[0].body;
+    assert.match(hintSnippet, /^:::hint\[.+\]/m, 'custom blocks markdown snippet must use :::hint[Title] shorthand');
+    const hintSource = `---\ntitle: Hint Demo\n---\n\n${hintSnippet}`;
+    const hintDoc = parseDocument(Buffer.from(hintSource), { path: 'docs/pages/hint-demo.md', ...minimalRegistry });
+    assert.equal(serializeDocument(hintDoc).toString(), hintSource, ':::hint[...] snippet must round-trip byte-for-byte');
+    const hintNode = hintDoc.tree.children.find((child) => child.name === 'demo/hint');
+    assert.ok(hintNode, ':::hint[...] must parse to a demo/hint block node');
+    assert.equal(typeof hintNode.attrs.title, 'string');
+    assert.ok(hintNode.attrs.title.trim().length > 0, 'demo/hint title attribute must be populated from [Title]');
+
+    const renderWarnings = [];
+    const renderedPostContent = buildPostContent(hintDoc, {
+      blocks: minimalRegistry.blocks,
+      onWarning: (warning) => renderWarnings.push(warning),
+    });
+    assert.deepEqual(renderWarnings, [], 'worked demo/hint block must render with zero warnings');
+    assert.match(
+      renderedPostContent,
+      new RegExp(`<aside class="wp-block-demo-hint"><strong>${hintNode.attrs.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</strong>`),
+    );
 
     const stagedMinimalDir = path.join(dir, 'staged-minimal');
     const [stagedMinimal] = stageLightweightBlocks(
@@ -252,8 +341,8 @@ test('custom block examples in the skill discover, auto-discover assets, overrid
     assert.equal(Object.hasOwn(stagedMinimalJson, 'gutendocs'), false);
     assert.equal(readFileSync(path.join(hintDir, 'block.json'), 'utf8'), jsonBlocks[0].body);
 
-    // 2. Adding style.css and view.js alongside block.json and editor.js auto-discovers both without editing block.json.
-    writeFileSync(path.join(hintDir, 'style.css'), '.wp-block-demo-hint { padding: 1rem; }\n', 'utf8');
+    // 2. Adding style.css (from the skill) and view.js auto-discovers both without editing block.json.
+    writeFileSync(path.join(hintDir, 'style.css'), styleCss, 'utf8');
     writeFileSync(path.join(hintDir, 'view.js'), 'document.querySelectorAll(".wp-block-demo-hint");\n', 'utf8');
     const autoAssetRegistry = discoverBlocks({ blocks: minimalBlocksRoot });
     const autoAssetPlugin = autoAssetRegistry.blocks.get('demo/hint');
@@ -266,7 +355,7 @@ test('custom block examples in the skill discover, auto-discover assets, overrid
     mkdirSync(path.join(overrideDir, 'js'), { recursive: true });
     mkdirSync(path.join(overrideDir, 'css'), { recursive: true });
     writeFileSync(path.join(overrideDir, 'block.json'), jsonBlocks[1].body, 'utf8');
-    writeFileSync(path.join(overrideDir, 'js', 'edit.js'), jsBlocks[0].body, 'utf8');
+    writeFileSync(path.join(overrideDir, 'js', 'edit.js'), editorJs, 'utf8');
     writeFileSync(path.join(overrideDir, 'css', 'base.css'), '.wp-block-demo-hint { display: block; }\n', 'utf8');
     writeFileSync(path.join(overrideDir, 'css', 'hint.css'), '.wp-block-demo-hint { border: 1px solid; }\n', 'utf8');
     writeFileSync(path.join(overrideDir, 'view.js'), 'console.log("opted out");\n', 'utf8');
@@ -293,7 +382,14 @@ test('every Markdown and directive example in the skill parses and round-trips',
     writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Skill Examples' }), 'utf8');
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
     mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
-    mkdirSync(path.join(dir, 'blocks'), { recursive: true });
+
+    // Install the worked demo/hint custom block from SKILL.md so :::hint[...] parses and round-trips cleanly.
+    const customBlockFences = extractFences(extractSection(skill, '### Custom blocks: blocks/<slug>/'));
+    const hintDir = path.join(dir, 'blocks', 'hint');
+    mkdirSync(hintDir, { recursive: true });
+    writeFileSync(path.join(hintDir, 'block.json'), customBlockFences.find((f) => f.info === 'json').body, 'utf8');
+    writeFileSync(path.join(hintDir, 'editor.js'), customBlockFences.find((f) => f.info === 'js').body, 'utf8');
+    writeFileSync(path.join(hintDir, 'style.css'), customBlockFences.find((f) => f.info === 'css').body, 'utf8');
 
     const config = loadConfig(dir);
     const registry = discoverBlocks({ blocks: config.paths.blocks });
@@ -354,10 +450,11 @@ test('every Markdown and directive example in the skill parses and round-trips',
       'gutendocs/cards',
       'gutendocs/card',
       'gutendocs/since',
+      'demo/hint',
     ]) {
       assert.ok(
         parsedBlockNames.has(blockName),
-        `parsed skill examples must cover built-in block ${blockName}, saw: ${[...parsedBlockNames].join(', ')}`,
+        `parsed skill examples must cover block ${blockName}, saw: ${[...parsedBlockNames].join(', ')}`,
       );
     }
   } finally {

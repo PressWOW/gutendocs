@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as parse5 from 'parse5';
 import sharp from 'sharp';
-import { findElements, getAttr } from '../../src/build/html-utils.js';
+import { findElements, getAttr, hasAttr } from '../../src/build/html-utils.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI_PATH = path.join(REPO_ROOT, 'src', 'cli', 'index.js');
@@ -102,6 +102,28 @@ function extractSection(markdown, heading) {
   return lines.slice(start, end).join('\n');
 }
 
+function textOf(node) {
+  if (node.nodeName === '#text') return node.value;
+  return (node.childNodes ?? []).map(textOf).join('');
+}
+
+function collectPageCss(distDir, pageRel, htmlAst) {
+  const pageDir = path.dirname(path.join(distDir, ...pageRel.split('/')));
+  const inlineStyles = findElements(htmlAst, (n) => n.tagName === 'style').map(textOf).join('\n');
+  const linkedCss = findElements(
+    htmlAst,
+    (n) => n.tagName === 'link' && getAttr(n, 'rel') === 'stylesheet' && hasAttr(n, 'href'),
+  )
+    .map((n) => getAttr(n, 'href'))
+    .filter((href) => href && !/^https?:/i.test(href))
+    .map((href) => {
+      const target = path.resolve(pageDir, href);
+      return existsSync(target) ? readFileSync(target, 'utf8') : '';
+    })
+    .join('\n');
+  return `${inlineStyles}\n${linkedCss}`;
+}
+
 const fences = extractFences(skill);
 
 test(
@@ -127,6 +149,18 @@ test(
       writeFileSync(path.join(dir, 'gutendocs.json'), configJsonBlocks[0].body, 'utf8');
       mkdirSync(path.join(dir, 'docs', 'pages', 'guide'), { recursive: true });
       mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
+
+      // Install the worked demo/hint custom block directly from SKILL.md under blocks/hint/.
+      const customBlockFences = extractFences(extractSection(skill, '### Custom blocks: blocks/<slug>/'));
+      const hintBlockJson = customBlockFences.find((fence) => fence.info === 'json');
+      const hintEditorJs = customBlockFences.find((fence) => fence.info === 'js');
+      const hintStyleCss = customBlockFences.find((fence) => fence.info === 'css');
+      assert.ok(hintBlockJson && hintEditorJs && hintStyleCss, 'SKILL.md Custom blocks section must include block.json, editor.js, and style.css');
+      const hintBlockDir = path.join(dir, 'blocks', 'hint');
+      mkdirSync(hintBlockDir, { recursive: true });
+      writeFileSync(path.join(hintBlockDir, 'block.json'), hintBlockJson.body, 'utf8');
+      writeFileSync(path.join(hintBlockDir, 'editor.js'), hintEditorJs.body, 'utf8');
+      writeFileSync(path.join(hintBlockDir, 'style.css'), hintStyleCss.body, 'utf8');
 
       // Companion pages and diagram asset referenced by the skill's relative links.
       writeFileSync(
@@ -237,6 +271,29 @@ test(
         'inline since example must render <span class="wp-block-gutendocs-since"> inside <p>',
       );
 
+      const hintFragment = renderedFragments.find((entry) => entry.body.includes(':::hint['));
+      assert.ok(hintFragment, 'skill must include the :::hint[...] directive example');
+      const hintAst = parse5.parse(hintFragment.html);
+      const hintAsides = findElements(
+        hintAst,
+        (node) => node.tagName === 'aside' && (getAttr(node, 'class') || '').split(/\s+/).includes('wp-block-demo-hint'),
+      );
+      assert.equal(hintAsides.length, 1, ':::hint[...] page must render one <aside class="wp-block-demo-hint">');
+      const hintStrongs = findElements(hintAsides[0], (node) => node.tagName === 'strong');
+      assert.equal(hintStrongs.length, 1, 'demo/hint must render a single <strong> title element');
+      assert.equal(textOf(hintStrongs[0]).trim(), 'Keep media nearby');
+      const hintParagraphs = findElements(hintAsides[0], (node) => node.tagName === 'p');
+      assert.equal(hintParagraphs.length, 1, 'demo/hint must render inner child paragraph content');
+      assert.match(textOf(hintParagraphs[0]), /Store images next to the page/);
+
+      const hintPageCss = collectPageCss(distDir, hintFragment.htmlRel, hintAst);
+      assert.match(hintPageCss, /\.wp-block-demo-hint\s*\{/, 'demo/hint CSS rule must be emitted and active on rendered page');
+      assert.match(
+        hintPageCss,
+        /\.wp-block-demo-hint\s*>\s*strong\s*\{/,
+        'demo/hint title CSS rule must be emitted and active on rendered page',
+      );
+
       for (const expectedClass of [
         'wp-block-gutendocs-callout',
         'wp-block-gutendocs-tabs',
@@ -246,6 +303,7 @@ test(
         'wp-block-gutendocs-card',
         'wp-block-gutendocs-since',
         'wp-block-group',
+        'wp-block-demo-hint',
       ]) {
         assert.ok(
           combinedFragmentHtml.includes(expectedClass),
