@@ -75,7 +75,7 @@ function gutendocs_preregister_lightweight_block_scripts( string $block_path, st
 	$base_url       = defined( 'WPMU_PLUGIN_URL' )
 		? rtrim( (string) WPMU_PLUGIN_URL, '/' ) . '/gutendocs-blocks'
 		: '/wp-content/mu-plugins/gutendocs-blocks';
-	$deps           = array( 'wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n' );
+	$deps           = array( 'wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-data', 'wp-rich-text', 'wp-i18n' );
 
 	foreach ( $scripts as $index => $entry ) {
 		if ( ! is_string( $entry ) || 0 !== strpos( $entry, 'file:' ) ) {
@@ -108,21 +108,363 @@ function gutendocs_preregister_lightweight_block_scripts( string $block_path, st
 	}
 }
 
+function gutendocs_bundled_block_names(): array {
+	return array(
+		'gutendocs/callout',
+		'gutendocs/tabs',
+		'gutendocs/tab',
+		'gutendocs/code',
+		'gutendocs/steps',
+		'gutendocs/cards',
+		'gutendocs/card',
+		'gutendocs/since',
+	);
+}
+
+function gutendocs_escape_text( string $text ): string {
+	return htmlspecialchars( $text, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8', true );
+}
+
+function gutendocs_escape_attr( string $text ): string {
+	return htmlspecialchars( $text, ENT_COMPAT | ENT_SUBSTITUTE, 'UTF-8', true );
+}
+
+function gutendocs_block_has_saved_wrapper( $block ): bool {
+	if ( ! is_object( $block ) || ! isset( $block->parsed_block ) || ! is_array( $block->parsed_block ) ) {
+		return false;
+	}
+	return '' !== trim( (string) ( $block->parsed_block['innerHTML'] ?? '' ) );
+}
+
+function gutendocs_stable_json_value( $value ) {
+	if ( ! is_array( $value ) ) {
+		return $value;
+	}
+	if ( array_is_list( $value ) ) {
+		return array_map( 'gutendocs_stable_json_value', $value );
+	}
+	ksort( $value, SORT_STRING );
+	$sorted = array();
+	foreach ( $value as $k => $v ) {
+		$sorted[ $k ] = gutendocs_stable_json_value( $v );
+	}
+	return $sorted;
+}
+
+function gutendocs_filter_tabs_block_data( array $parsed_block ): array {
+	if ( 'gutendocs/tabs' !== ( $parsed_block['blockName'] ?? '' ) ) {
+		return $parsed_block;
+	}
+	if ( '' !== trim( (string) ( $parsed_block['innerHTML'] ?? '' ) ) ) {
+		return $parsed_block;
+	}
+
+	static $group_counter = 0;
+	$group                = $group_counter++;
+	$tabs_meta            = array();
+
+	if ( isset( $parsed_block['innerBlocks'] ) && is_array( $parsed_block['innerBlocks'] ) ) {
+		foreach ( $parsed_block['innerBlocks'] as $idx => $child ) {
+			if ( ! is_array( $child ) || 'gutendocs/tab' !== ( $child['blockName'] ?? '' ) ) {
+				continue;
+			}
+			if ( '' !== trim( (string) ( $child['innerHTML'] ?? '' ) ) ) {
+				continue;
+			}
+			$child_attrs = isset( $child['attrs'] ) && is_array( $child['attrs'] ) ? $child['attrs'] : array();
+			$tab_index   = count( $tabs_meta );
+			$key         = isset( $child_attrs['key'] ) && is_string( $child_attrs['key'] ) ? trim( $child_attrs['key'] ) : '';
+			$raw_label   = isset( $child_attrs['label'] ) && is_string( $child_attrs['label'] ) ? trim( $child_attrs['label'] ) : '';
+			$label       = '' !== $raw_label ? $raw_label : ( '' !== $key ? $key : 'Tab ' . ( $tab_index + 1 ) );
+			$tab_meta    = array(
+				'group' => $group,
+				'index' => $tab_index,
+				'key'   => $key,
+				'label' => $label,
+			);
+			$parsed_block['innerBlocks'][ $idx ]['gutendocsTabMeta'] = $tab_meta;
+			$tabs_meta[] = $tab_meta;
+		}
+	}
+
+	$parsed_block['gutendocsTabsMeta'] = array(
+		'group' => $group,
+		'tabs'  => $tabs_meta,
+	);
+	return $parsed_block;
+}
+
+function gutendocs_render_card_title( array $attrs ): string {
+	$href      = isset( $attrs['href'] ) && is_string( $attrs['href'] ) ? trim( $attrs['href'] ) : '';
+	$raw_title = isset( $attrs['title'] ) && is_string( $attrs['title'] ) && '' !== $attrs['title'] ? $attrs['title'] : $href;
+	$escaped   = gutendocs_escape_text( $raw_title );
+	if ( '' === $href ) {
+		return $escaped;
+	}
+	$cleaned   = preg_replace( '/[\x00-\x20]+/', '', $href );
+	$has_proto = is_string( $cleaned ) && 1 === preg_match( '/^([a-z][a-z0-9+.-]*:)/i', $cleaned, $matches );
+	if ( $has_proto && 1 !== preg_match( '/^(?:https?|mailto|tel):$/i', $matches[1] ) ) {
+		return $escaped;
+	}
+	return '<a href="' . gutendocs_escape_attr( $href ) . '">' . $escaped . '</a>';
+}
+
+function gutendocs_render_bundled_block( string $block_name, array $attrs, string $content, $block ): string {
+	if ( gutendocs_block_has_saved_wrapper( $block ) ) {
+		return $content;
+	}
+
+	switch ( $block_name ) {
+		case 'gutendocs/callout':
+			$tone  = isset( $attrs['tone'] ) && is_string( $attrs['tone'] ) && '' !== $attrs['tone'] ? $attrs['tone'] : 'note';
+			$title = isset( $attrs['title'] ) && is_string( $attrs['title'] ) && '' !== $attrs['title']
+				? $attrs['title']
+				: strtoupper( substr( $tone, 0, 1 ) ) . substr( $tone, 1 );
+			return '<div class="wp-block-gutendocs-callout" role="note" data-tone="' . gutendocs_escape_attr( $tone ) . '">'
+				. '<strong>' . gutendocs_escape_text( $title ) . '</strong>'
+				. $content
+				. '</div>';
+
+		case 'gutendocs/cards':
+			return '<div class="wp-block-gutendocs-cards">' . $content . '</div>';
+
+		case 'gutendocs/steps':
+			return '<div class="wp-block-gutendocs-steps">' . $content . '</div>';
+
+		case 'gutendocs/card':
+			return '<article class="wp-block-gutendocs-card">'
+				. '<strong>' . gutendocs_render_card_title( $attrs ) . '</strong>'
+				. $content
+				. '</article>';
+
+		case 'gutendocs/since':
+			$version = isset( $attrs['version'] ) && is_string( $attrs['version'] ) ? $attrs['version'] : '';
+			return '<span class="wp-block-gutendocs-since"><span>' . gutendocs_escape_text( $version ) . '</span></span>' . $content;
+
+		case 'gutendocs/code':
+			$language   = isset( $attrs['language'] ) && is_string( $attrs['language'] ) ? trim( $attrs['language'] ) : '';
+			$title      = isset( $attrs['title'] ) && is_string( $attrs['title'] ) ? trim( $attrs['title'] ) : '';
+			$code_text  = isset( $attrs['content'] ) && is_string( $attrs['content'] ) ? $attrs['content'] : '';
+			$token      = preg_replace( '/[^a-z0-9_-]+/', '', strtolower( $language ) );
+			$token      = is_string( $token ) ? $token : '';
+			$label      = '' !== $title ? 'Copy code from ' . $title : 'Copy code';
+			$lang_attr  = '' !== $language ? ' data-language="' . gutendocs_escape_attr( $language ) . '"' : '';
+			$title_html = '' !== $title ? '<span class="gd-code__title">' . gutendocs_escape_text( $title ) . '</span>' : '';
+			$lang_html  = '' !== $language ? '<span class="gd-code__lang">' . gutendocs_escape_text( $language ) . '</span>' : '';
+			$body_class = 'gd-code__body' . ( '' !== $token ? ' language-' . $token : '' );
+
+			return implode(
+				"\n",
+				array(
+					'<div class="wp-block-gutendocs-code gd-code" data-gd-code' . $lang_attr . '>',
+					'<div class="gd-code__header">',
+					$title_html,
+					'<div class="gd-code__actions" data-pagefind-ignore="">',
+					$lang_html,
+					'<button type="button" class="gd-code__copy" data-gd-copy aria-label="' . gutendocs_escape_attr( $label ) . '" data-pagefind-ignore="">Copy</button>',
+					'</div>',
+					'<span class="gd-code__status gd-sr-only" role="status" aria-live="polite" aria-atomic="true" data-pagefind-ignore=""></span>',
+					'</div>',
+					'<pre class="gd-code__pre" tabindex="0"><code class="' . $body_class . '">' . gutendocs_escape_text( $code_text ) . '</code></pre>',
+					'</div>',
+				)
+			);
+
+		case 'gutendocs/tab':
+			$meta = ( is_object( $block ) && isset( $block->parsed_block['gutendocsTabMeta'] ) && is_array( $block->parsed_block['gutendocsTabMeta'] ) )
+				? $block->parsed_block['gutendocsTabMeta']
+				: null;
+			if ( null === $meta ) {
+				return '<div class="wp-block-gutendocs-tab gd-tabs__panel">' . $content . '</div>';
+			}
+			$id          = $meta['group'] . '-' . $meta['index'];
+			$key         = (string) ( $meta['key'] ?? '' );
+			$label       = (string) ( $meta['label'] ?? '' );
+			$key_attr    = '' !== $key ? ' data-gd-tab-key="' . gutendocs_escape_attr( $key ) . '"' : '';
+			$data_attrs  = 'data-gd-tab-label="' . gutendocs_escape_attr( $label ) . '"' . $key_attr;
+			$hidden_attr = ( (int) $meta['index'] ) > 0 ? ' hidden' : '';
+			return '<div class="wp-block-gutendocs-tab gd-tabs__panel" role="tabpanel" id="gd-panel-' . gutendocs_escape_attr( $id ) . '" aria-labelledby="gd-tab-' . gutendocs_escape_attr( $id ) . '" tabindex="0" ' . $data_attrs . $hidden_attr . '>' . $content . '</div>';
+
+		case 'gutendocs/tabs':
+			$meta    = ( is_object( $block ) && isset( $block->parsed_block['gutendocsTabsMeta'] ) && is_array( $block->parsed_block['gutendocsTabsMeta'] ) )
+				? $block->parsed_block['gutendocsTabsMeta']
+				: null;
+			$tabs    = is_array( $meta['tabs'] ?? null ) ? $meta['tabs'] : array();
+			$buttons = array();
+			foreach ( $tabs as $tab ) {
+				$id         = $tab['group'] . '-' . $tab['index'];
+				$key        = (string) ( $tab['key'] ?? '' );
+				$label      = (string) ( $tab['label'] ?? '' );
+				$key_attr   = '' !== $key ? ' data-gd-tab-key="' . gutendocs_escape_attr( $key ) . '"' : '';
+				$data_attrs = 'data-gd-tab-label="' . gutendocs_escape_attr( $label ) . '"' . $key_attr;
+				$selected   = 0 === (int) $tab['index'] ? 'true' : 'false';
+				$tabindex   = 0 === (int) $tab['index'] ? '0' : '-1';
+				$buttons[]  = '<button type="button" class="gd-tabs__tab" role="tab" id="gd-tab-' . gutendocs_escape_attr( $id ) . '" aria-selected="' . $selected . '" aria-controls="gd-panel-' . gutendocs_escape_attr( $id ) . '" tabindex="' . $tabindex . '" ' . $data_attrs . '>' . gutendocs_escape_text( $label ) . '</button>';
+			}
+			$list = ! empty( $buttons )
+				? '<div class="gd-tabs__list" role="tablist" aria-label="Tabs">' . implode( '', $buttons ) . '</div>'
+				: '';
+			return '<div class="wp-block-gutendocs-tabs gd-tabs" data-gd-tabs>' . $list . $content . '</div>';
+	}
+
+	return $content;
+}
+
+function gutendocs_render_local_plan_block( array $plan, array $attrs, string $content, $block ): string {
+	if ( gutendocs_block_has_saved_wrapper( $block ) ) {
+		return $content;
+	}
+
+	$allowed_tags      = array( 'div', 'aside', 'section', 'article', 'blockquote' );
+	$allowed_text_tags = array( 'strong', 'span', 'em', 'small', 'p', 'h2', 'h3', 'h4', 'h5', 'h6' );
+	$tag               = isset( $plan['tag'] ) && is_string( $plan['tag'] ) && in_array( $plan['tag'], $allowed_tags, true )
+		? $plan['tag']
+		: 'div';
+	$class_attr        = isset( $plan['classAttr'] ) && is_string( $plan['classAttr'] ) ? $plan['classAttr'] : '';
+	$open              = ' class="' . gutendocs_escape_attr( $class_attr ) . '"';
+	$attr_schemas      = ( is_object( $block ) && isset( $block->block_type ) && is_object( $block->block_type ) && is_array( $block->block_type->attributes ?? null ) )
+		? $block->block_type->attributes
+		: array();
+
+	$data_entries = isset( $plan['data'] ) && is_array( $plan['data'] ) ? $plan['data'] : array();
+	foreach ( $data_entries as $entry ) {
+		if ( ! is_array( $entry ) ) {
+			continue;
+		}
+		$attr   = isset( $entry['attr'] ) && is_string( $entry['attr'] ) ? $entry['attr'] : '';
+		$suffix = isset( $entry['suffix'] ) && is_string( $entry['suffix'] ) ? $entry['suffix'] : '';
+		if ( '' === $attr || '' === $suffix || 1 !== preg_match( '/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/', $suffix ) ) {
+			continue;
+		}
+		if ( array_key_exists( $attr, $attrs ) ) {
+			$val = $attrs[ $attr ];
+		} elseif ( isset( $attr_schemas[ $attr ] ) && is_array( $attr_schemas[ $attr ] ) && array_key_exists( 'default', $attr_schemas[ $attr ] ) ) {
+			$val = $attr_schemas[ $attr ]['default'];
+		} else {
+			continue;
+		}
+		if ( is_string( $val ) ) {
+			$raw_value = $val;
+		} elseif ( is_array( $val ) && empty( $val ) && 'object' === ( $attr_schemas[ $attr ]['type'] ?? '' ) ) {
+			$raw_value = '{}';
+		} else {
+			$encoded   = json_encode( gutendocs_stable_json_value( $val ), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+			$raw_value = is_string( $encoded ) ? $encoded : '';
+		}
+		$open .= ' data-' . $suffix . '="' . gutendocs_escape_attr( $raw_value ) . '"';
+	}
+
+	$text_html = '';
+	if ( isset( $plan['text'] ) && is_array( $plan['text'] ) ) {
+		$text_tag  = isset( $plan['text']['tag'] ) && is_string( $plan['text']['tag'] ) ? $plan['text']['tag'] : '';
+		$text_attr = isset( $plan['text']['attribute'] ) && is_string( $plan['text']['attribute'] ) ? $plan['text']['attribute'] : '';
+		if ( in_array( $text_tag, $allowed_text_tags, true ) && '' !== $text_attr && array_key_exists( $text_attr, $attrs ) ) {
+			$text_val = $attrs[ $text_attr ];
+			if ( is_string( $text_val ) && '' !== $text_val ) {
+				$text_html = '<' . $text_tag . '>' . gutendocs_escape_text( $text_val ) . '</' . $text_tag . '>';
+			}
+		}
+	}
+
+	return '<' . $tag . $open . '>' . $text_html . $content . '</' . $tag . '>';
+}
+
+function gutendocs_enqueue_inline_since_styles( string $block_content ): string {
+	if ( false === strpos( $block_content, 'gd-since-inline' ) ) {
+		return $block_content;
+	}
+	if ( class_exists( 'WP_Block_Type_Registry' ) && function_exists( 'wp_enqueue_style' ) ) {
+		$since_type = WP_Block_Type_Registry::get_instance()->get_registered( 'gutendocs/since' );
+		if ( is_object( $since_type ) && ! empty( $since_type->style_handles ) && is_array( $since_type->style_handles ) ) {
+			foreach ( $since_type->style_handles as $handle ) {
+				if ( is_string( $handle ) && '' !== $handle ) {
+					wp_enqueue_style( $handle );
+				}
+			}
+		}
+	}
+	return $block_content;
+}
+
 function gutendocs_register_blocks(): void {
 	$config     = gutendocs_bridge_config();
 	$blocks_dir = isset( $config['blocksDir'] ) ? rtrim( (string) $config['blocksDir'], '/' ) : '';
 	$blocks     = isset( $config['blocks'] ) && is_array( $config['blocks'] ) ? $config['blocks'] : array();
+	$is_edit    = 'edit' === ( $config['mode'] ?? 'build' );
 	if ( '' === $blocks_dir || empty( $blocks ) ) {
 		return;
 	}
+
+	if ( function_exists( 'add_filter' ) ) {
+		static $paragraph_filter_added = false;
+		if ( ! $paragraph_filter_added ) {
+			$paragraph_filter_added = true;
+			add_filter( 'render_block_core/paragraph', 'gutendocs_enqueue_inline_since_styles', 10, 1 );
+		}
+	}
+
+	$bundled_names = gutendocs_bundled_block_names();
+	if ( $is_edit && function_exists( 'add_filter' ) ) {
+		static $edit_filters_added = false;
+		if ( ! $edit_filters_added ) {
+			$edit_filters_added = true;
+			add_filter( 'render_block_data', 'gutendocs_filter_tabs_block_data', 10, 1 );
+			add_filter(
+				'render_block_core/code',
+				static function ( string $block_content ): string {
+					if ( ! is_admin() && function_exists( 'wp_script_is' ) && wp_script_is( 'gutendocs-code-view-script', 'registered' ) ) {
+						wp_enqueue_script( 'gutendocs-code-view-script' );
+					}
+					return $block_content;
+				},
+				10,
+				1
+			);
+		}
+	}
+
 	foreach ( $blocks as $block ) {
 		$slug = (string) ( $block['slug'] ?? '' );
 		if ( '' === $slug ) {
 			continue;
 		}
 		$block_path = $blocks_dir . '/' . $slug;
-		if ( is_file( $block_path . '/block.json' ) ) {
-			gutendocs_preregister_lightweight_block_scripts( $block_path, $blocks_dir, (string) ( $block['name'] ?? '' ) );
+		if ( ! is_file( $block_path . '/block.json' ) ) {
+			continue;
+		}
+		$block_name = (string) ( $block['name'] ?? '' );
+		gutendocs_preregister_lightweight_block_scripts( $block_path, $blocks_dir, $block_name );
+
+		if ( $is_edit && in_array( $block_name, $bundled_names, true ) ) {
+			register_block_type(
+				$block_path,
+				array(
+					'render_callback' => static function ( $attrs, $content = '', $wp_block = null ) use ( $block_name ): string {
+						return gutendocs_render_bundled_block(
+							$block_name,
+							is_array( $attrs ) ? $attrs : array(),
+							(string) $content,
+							$wp_block
+						);
+					},
+				)
+			);
+		} elseif ( $is_edit && isset( $block['renderPlan'] ) && is_array( $block['renderPlan'] ) ) {
+			$plan = $block['renderPlan'];
+			register_block_type(
+				$block_path,
+				array(
+					'render_callback' => static function ( $attrs, $content = '', $wp_block = null ) use ( $plan ): string {
+						return gutendocs_render_local_plan_block(
+							$plan,
+							is_array( $attrs ) ? $attrs : array(),
+							(string) $content,
+							$wp_block
+						);
+					},
+				)
+			);
+		} else {
 			register_block_type( $block_path );
 		}
 	}

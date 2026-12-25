@@ -47,6 +47,7 @@ const POST_SPLIT_TESTS = [
   'tests/blocks/code-copy-browser.test.js',
   'tests/blocks/content.test.js',
   'tests/blocks/custom-block-browser.e2e.test.js',
+  'tests/blocks/editor-blocks-browser.test.js',
   'tests/blocks/local-e2e.test.js',
   'tests/blocks/registry.test.js',
   'tests/blocks/schema.test.js',
@@ -115,6 +116,7 @@ const PRE_SPLIT_TESTS = POST_SPLIT_TESTS.filter(
   (t) =>
     t !== 'tests/hygiene.test.js' &&
     t !== 'tests/blocks/code-copy-browser.test.js' &&
+    t !== 'tests/blocks/editor-blocks-browser.test.js' &&
     t !== 'tests/cli/help.test.js' &&
     t !== 'tests/cli/progress.test.js' &&
     t !== 'tests/cli/progress-wiring.test.js' &&
@@ -155,10 +157,10 @@ function makeBufStream() {
 
 test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
-  assert.equal(post.all.length, 66);
+  assert.equal(post.all.length, 67);
   assert.equal(post.tier1.length, 46);
   assert.equal(post.tier2.length, 14);
-  assert.equal(post.tier3.length, 6);
+  assert.equal(post.tier3.length, 7);
   assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
   assert.deepEqual(post.tier2, [...TIER2_LPT_ORDER]);
   assert.deepEqual(post.tier3, [...TIER3_LPT_ORDER]);
@@ -219,8 +221,8 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   assert.deepEqual(tier2.tier3, []);
   assert.deepEqual(tier3.tier1, []);
   assert.deepEqual(tier3.tier2, []);
-  assert.equal(tier3.tier3.length, 6);
-  assert.equal(full.selected.length, 66);
+  assert.equal(tier3.tier3.length, 7);
+  assert.equal(full.selected.length, 67);
   assert.equal(sel.mode, 'select');
   assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
   assert.deepEqual(sel.tier2, []);
@@ -417,14 +419,20 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/theme/theme-live.e2e.test.js',
   ]);
-  assert.deepEqual(theme.tier3, ['tests/blocks/code-copy-browser.test.js']);
+  assert.deepEqual(theme.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
+    'tests/blocks/code-copy-browser.test.js',
+  ]);
 
   // Blocks (editor-browser moved to Tier 3)
   const blocks = sel(['src/blocks/callout/editor.js']);
   assert.ok(blocks.tier1.includes('tests/blocks/content.test.js'));
   assert.ok(blocks.tier1.includes('tests/wp-bridge/bridge.test.js'));
   assert.deepEqual(blocks.tier2, []);
-  assert.deepEqual(blocks.tier3, ['tests/playground/editor-browser.test.js']);
+  assert.deepEqual(blocks.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
+    'tests/playground/editor-browser.test.js',
+  ]);
 
   const blockSchema = sel(['src/blocks/block.schema.json']);
   assert.equal(blockSchema.mode, 'select');
@@ -1591,7 +1599,10 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/theme/theme-live.e2e.test.js',
   ]);
-  assert.deepEqual(gd39.tier3, ['tests/blocks/code-copy-browser.test.js']);
+  assert.deepEqual(gd39.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
+    'tests/blocks/code-copy-browser.test.js',
+  ]);
 
   // 2. GD-39 replay on simulated 1-sided merge path
   await withTempDirAsync('gutendocs-gd39-merge-', async (dir) => {
@@ -1626,7 +1637,10 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
       'tests/public-docs/docs-build.e2e.test.js',
       'tests/theme/theme-live.e2e.test.js',
     ]);
-    assert.deepEqual(mergedSel.tier3, ['tests/blocks/code-copy-browser.test.js']);
+    assert.deepEqual(mergedSel.tier3, [
+      'tests/blocks/editor-blocks-browser.test.js',
+      'tests/blocks/code-copy-browser.test.js',
+    ]);
   });
 
   // 3. Site isolation
@@ -1646,21 +1660,27 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   // 4. Reader-only block view scripts
   const codeView = sel(['src/blocks/code/view.js']);
   assert.deepEqual(codeView.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
-  assert.deepEqual(codeView.tier3, ['tests/blocks/code-copy-browser.test.js']);
+  assert.deepEqual(codeView.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
+    'tests/blocks/code-copy-browser.test.js',
+  ]);
   assert.ok(!codeView.tier1.includes('tests/wp-bridge/bridge.test.js'));
 
   const tabsView = sel(['src/blocks/tabs/view.js']);
   assert.deepEqual(tabsView.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
-  assert.deepEqual(tabsView.tier3, []);
+  assert.deepEqual(tabsView.tier3, ['tests/blocks/editor-blocks-browser.test.js']);
 
   // 5. Block styles
   const codeStyle = sel(['src/blocks/code/style.css']);
   assert.deepEqual(codeStyle.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
-  assert.deepEqual(codeStyle.tier3, ['tests/blocks/code-copy-browser.test.js']);
+  assert.deepEqual(codeStyle.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
+    'tests/blocks/code-copy-browser.test.js',
+  ]);
 
   const calloutStyle = sel(['src/blocks/callout/style.css']);
   assert.deepEqual(calloutStyle.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
-  assert.deepEqual(calloutStyle.tier3, []);
+  assert.deepEqual(calloutStyle.tier3, ['tests/blocks/editor-blocks-browser.test.js']);
 
   // 6. Theme presentation vs unknown bundled theme file
   for (const themePath of [
@@ -1675,7 +1695,10 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
       'tests/public-docs/docs-build.e2e.test.js',
       'tests/theme/theme-live.e2e.test.js',
     ], themePath);
-    assert.deepEqual(r.tier3, ['tests/blocks/code-copy-browser.test.js'], themePath);
+    assert.deepEqual(r.tier3, [
+      'tests/blocks/editor-blocks-browser.test.js',
+      'tests/blocks/code-copy-browser.test.js',
+    ], themePath);
   }
   for (const unknownThemePath of ['src/theme/extra.php', 'src/theme/assets/logo.svg']) {
     const r = sel([unknownThemePath]);
@@ -1686,11 +1709,15 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   // 7. Editor-only & mixed edits
   const codeEditor = sel(['src/blocks/code/editor.js']);
   assert.deepEqual(codeEditor.tier2, []);
-  assert.deepEqual(codeEditor.tier3, ['tests/playground/editor-browser.test.js']);
+  assert.deepEqual(codeEditor.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
+    'tests/playground/editor-browser.test.js',
+  ]);
 
   const mixedViewEditor = sel(['src/blocks/code/view.js', 'src/blocks/code/editor.js']);
   assert.deepEqual(mixedViewEditor.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
   assert.deepEqual(mixedViewEditor.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/blocks/code-copy-browser.test.js',
   ]);
@@ -1700,7 +1727,10 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'src/blocks/code/editor.js',
   ]);
   assert.deepEqual(mixedMarketingEditor.tier2, ['tests/public-docs/marketing-build.e2e.test.js']);
-  assert.deepEqual(mixedMarketingEditor.tier3, ['tests/playground/editor-browser.test.js']);
+  assert.deepEqual(mixedMarketingEditor.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
+    'tests/playground/editor-browser.test.js',
+  ]);
 
   // 8. Block metadata, schema, render.js, index.js, and unknown block paths
   const codeMeta = sel(['src/blocks/code/block.json']);
@@ -1712,6 +1742,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/public-docs/marketing-build.e2e.test.js',
   ]);
   assert.deepEqual(codeMeta.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
@@ -1719,6 +1750,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
 
   const calloutMeta = sel(['src/blocks/callout/gutendocs.json']);
   assert.deepEqual(calloutMeta.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
   ]);
@@ -1726,6 +1758,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   const tabsMeta = sel(['src/blocks/tabs/block.json']);
   assert.ok(!tabsMeta.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
   assert.deepEqual(tabsMeta.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
   ]);
@@ -1743,12 +1776,14 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/public-docs/marketing-build.e2e.test.js',
   ]);
   assert.deepEqual(renderSel.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
   ]);
 
   const indexSel = sel(['src/blocks/index.js']);
   assert.deepEqual(indexSel.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/playground/gd29-refresh-handoff-browser.test.js',
     'tests/playground/gd29-admin-network-browser.test.js',
@@ -1797,6 +1832,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/theme/theme-live.e2e.test.js',
   ]);
   assert.deepEqual(renameSel.tier3, [
+    'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/blocks/code-copy-browser.test.js',
   ]);

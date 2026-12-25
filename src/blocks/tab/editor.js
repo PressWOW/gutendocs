@@ -1,29 +1,41 @@
 (() => {
-  const { createElement: h } = wp.element;
-  const { InnerBlocks, useBlockProps } = wp.blockEditor;
+  const { createContext, createElement: h, Fragment, useContext } = wp.element;
+  const { InnerBlocks, InspectorControls, useBlockProps, useInnerBlocksProps } = wp.blockEditor;
+  const { PanelBody, TextControl } = wp.components;
+
+  const TabsContext =
+    window.__gutendocsTabsContext || (window.__gutendocsTabsContext = createContext(null));
+
   wp.blocks.registerBlockType('gutendocs/tab', {
-    edit({ attributes, setAttributes }) {
+    edit({ attributes, clientId, setAttributes }) {
+      const activeTabId = useContext(TabsContext);
+      const isActive = activeTabId === null || activeTabId === clientId;
+      const blockProps = useBlockProps({
+        className: 'gd-tabs__panel',
+        hidden: !isActive,
+      });
+      const { children, ...innerProps } = useInnerBlocksProps(blockProps, {});
+
       return h(
-        'section',
-        useBlockProps({ className: 'gd-tab-editor' }),
+        Fragment,
+        null,
         h(
-          'div',
-          { className: 'gd-tab-editor__header' },
-          h('input', {
-            className: 'gd-tab-editor__label-input',
-            'aria-label': 'Tab label',
-            placeholder: 'Tab label',
-            value: attributes.label ?? '',
-            onChange: (e) => setAttributes({ label: e.target.value }),
-          }),
-          h('input', {
-            'aria-label': 'Sync key',
-            placeholder: 'Optional sync key',
-            value: attributes.key ?? '',
-            onChange: (e) => setAttributes({ key: e.target.value || undefined }),
-          }),
+          InspectorControls,
+          null,
+          h(
+            PanelBody,
+            { title: 'Tab settings', initialOpen: true },
+            h(TextControl, {
+              label: 'Sync key',
+              help: 'Optional key to synchronize matching tabs across the page.',
+              placeholder: 'e.g. npm, unix',
+              value: attributes.key ?? '',
+              onChange: (value) => setAttributes({ key: value || undefined }),
+              __nextHasNoMarginBottom: true,
+            }),
+          ),
         ),
-        h(InnerBlocks),
+        h('div', innerProps, children),
       );
     },
     save: () => h(InnerBlocks.Content),

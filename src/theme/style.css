@@ -398,7 +398,7 @@ body[data-sidebar-open="true"] .gd-sidebar {
   background-color: var(--wp--preset--color--accent-soft);
 }
 
-:where(.gd-prose code) {
+:where(.gd-prose code, .editor-styles-wrapper code:not(pre code)) {
   font-family: var(--wp--preset--font-family--mono);
   font-size: 0.875em;
   background-color: var(--wp--preset--color--surface-subtle);
@@ -422,7 +422,7 @@ body[data-sidebar-open="true"] .gd-sidebar {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
-.gd-prose pre code, pre.wp-block-code code, pre.wp-block-preformatted code {
+.gd-prose pre code, pre.wp-block-code code, pre.wp-block-preformatted code, .editor-styles-wrapper pre code {
   display: block;
   padding: 0;
   background-color: transparent;
@@ -430,6 +430,15 @@ body[data-sidebar-open="true"] .gd-sidebar {
   font-size: inherit;
   overflow-wrap: normal;
   white-space: pre;
+}
+
+/* Editor spacing parity for bundled documentation blocks */
+.editor-styles-wrapper :is(.wp-block-gutendocs-callout, .wp-block-gutendocs-card, .gd-tabs__panel) :is(p, ul, ol) {
+  margin-block: 0 0.75rem;
+}
+.editor-styles-wrapper :is(.wp-block-gutendocs-callout, .wp-block-gutendocs-card, .gd-tabs__panel) :is(p, ul, ol):last-child,
+.editor-styles-wrapper :is(.wp-block-gutendocs-callout, .wp-block-gutendocs-card, .gd-tabs__panel) :has(+ .block-list-appender) {
+  margin-block-end: 0;
 }
 
 /* Plain core/code progressive copy enhancement */

@@ -263,12 +263,12 @@ test(
             node,
             (child) =>
               child.tagName === 'span' &&
-              (getAttr(child, 'class') || '').split(/\s+/).includes('wp-block-gutendocs-since'),
+              (getAttr(child, 'class') || '').split(/\s+/).includes('gd-since-inline'),
           ).length > 0,
       );
       assert.ok(
         inlineSinceParagraphs.length >= 1,
-        'inline since example must render <span class="wp-block-gutendocs-since"> inside <p>',
+        'inline since example must render <span class="gd-since-inline"> inside <p>',
       );
 
       const hintFragment = renderedFragments.find((entry) => entry.body.includes(':::hint['));

@@ -1,4 +1,4 @@
-import { block, literalHTML, rewrite, surround } from './blocks.js';
+import { block, escape, literalHTML, rewrite, surround } from './blocks.js';
 import { markdown } from './markdown.js';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 
@@ -186,6 +186,24 @@ function slot(ctx, start, end) {
   return markdown(ctx, start + prefix.length, end - suffix.length);
 }
 
+function isInlineSinceNode(child) {
+  if (
+    child.kind !== 'block' ||
+    child.name !== 'gutendocs/since' ||
+    !child.single ||
+    child.children.length > 0
+  ) {
+    return false;
+  }
+  const keys = Object.keys(child.attrs);
+  return (
+    keys.length === 1 &&
+    keys[0] === 'version' &&
+    typeof child.attrs.version === 'string' &&
+    child.attrs.version.length > 0
+  );
+}
+
 /** Parse source Markdown or serialized editor markup into the same ordered tree. */
 export function parseTree(ctx, start = 0, editor = false) {
   const root = scan(ctx, start, editor);
@@ -218,6 +236,23 @@ export function parseTree(ctx, start = 0, editor = false) {
       node.parts[0] = node.parts[0].replace(/^\r?\n/, '');
       const last = node.parts.length - 1;
       node.parts[last] = node.parts[last].replace(/\r?\n$/, '');
+      if (node.name === 'core/paragraph' && node.children.some(isInlineSinceNode)) {
+        const nextChildren = [];
+        const nextParts = [node.parts[0]];
+        for (let i = 0; i < node.children.length; i += 1) {
+          const child = node.children[i];
+          const trailing = node.parts[i + 1];
+          if (isInlineSinceNode(child)) {
+            nextParts[nextParts.length - 1] +=
+              '<span class="gd-since-inline">' + escape(child.attrs.version) + '</span>' + trailing;
+          } else {
+            nextChildren.push(child);
+            nextParts.push(trailing);
+          }
+        }
+        node.children = nextChildren;
+        node.parts = nextParts;
+      }
     } else node.parts = surround('', '', children);
   }
   expand(root);

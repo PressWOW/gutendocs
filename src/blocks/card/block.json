@@ -12,9 +12,6 @@
       "type": "string"
     }
   },
-  "parent": [
-    "gutendocs/cards"
-  ],
   "supports": {
     "html": false,
     "reusable": false,

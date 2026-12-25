@@ -1,8 +1,84 @@
-.wp-block-gutendocs-since > span {
-  display: inline-block;
-  padding: .15em .7em;
+.wp-block-gutendocs-since {
+  display: block;
+}
+p .wp-block-gutendocs-since,
+li .wp-block-gutendocs-since,
+h1 .wp-block-gutendocs-since,
+h2 .wp-block-gutendocs-since,
+h3 .wp-block-gutendocs-since,
+h4 .wp-block-gutendocs-since,
+h5 .wp-block-gutendocs-since,
+h6 .wp-block-gutendocs-since,
+td .wp-block-gutendocs-since,
+th .wp-block-gutendocs-since,
+figcaption .wp-block-gutendocs-since {
+  display: inline;
+}
+.wp-block-gutendocs-since > span,
+.gd-since-inline {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 0.15em 0.7em;
   border-radius: 1em;
   background: color-mix(in srgb, currentColor 10%, transparent);
-  font-size: .85em;
+  font-size: 0.85em;
   font-weight: 600;
+  line-height: 1.4;
+}
+.wp-block-gutendocs-since > span {
+  display: inline-block;
+}
+.gd-since-inline {
+  display: inline;
+  white-space: nowrap;
+}
+.wp-block-gutendocs-since > .gd-since__badge {
+  display: inline-grid;
+  align-items: center;
+}
+.gd-since__badge:focus-within {
+  outline: 2px solid var(--wp--preset--color--accent, #0f52ba);
+  outline-offset: 2px;
+}
+.gd-since__sizer,
+.gd-since__input {
+  grid-area: 1 / 1;
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  min-width: 2.5ch;
+  white-space: pre;
+}
+.gd-since__sizer {
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+}
+.gd-since__badge .gd-since__input {
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  resize: none;
+  box-shadow: none;
+  outline: none;
+  overflow: hidden;
+}
+.gd-since__badge .gd-since__input::placeholder {
+  color: var(--wp--preset--color--muted, #4d5768);
+  opacity: 0.75;
+}
+.gd-since__badge .gd-since__input:focus,
+.gd-since__badge .gd-since__input:focus-visible {
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+}
+.wp-block-gutendocs-since > :not(span):not(.block-list-appender) {
+  margin-top: 0.5rem;
 }

@@ -7,6 +7,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { FileIpcServer } from '../../src/playground/ipc.js';
+import { buildPostContent, discoverBlocks } from '../../src/blocks/index.js';
+import { parseDocument } from '../../src/content/index.js';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -224,6 +226,406 @@ test('Arch #10: gutendocs_register_blocks pre-registers lightweight block editor
     assert.ok(parsed.scripts['demo-custom-hint-editor-script']);
     assert.equal(parsed.scripts['demo-custom-hint-editor-script'].footer, true);
     assert.ok(parsed.scripts['demo-custom-hint-editor-script'].deps.includes('wp-blocks'));
+  } finally {
+    rmSync(stageRoot, { recursive: true, force: true });
+  }
+});
+
+test('GD-46: gutendocs_register_blocks registers render_callback in edit mode only for exact 8 bundled blocks and local renderPlan blocks with saved-wrapper pass-through', () => {
+  const stageRoot = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-register-callbacks-'));
+  const bundledSlugs = ['callout', 'tabs', 'tab', 'code', 'steps', 'cards', 'card', 'since'];
+  const blocksConfig = [];
+
+  const writeBlock = (slug, name, attrs = {}) => {
+    const dir = path.join(stageRoot, slug);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, 'block.json'),
+      JSON.stringify({ apiVersion: 3, name, title: slug, attributes: attrs, editorScript: 'file:./editor.js' }),
+    );
+    writeFileSync(path.join(dir, 'editor.js'), '// editor');
+  };
+
+  for (const slug of bundledSlugs) {
+    const name = `gutendocs/${slug}`;
+    writeBlock(slug, name);
+    blocksConfig.push({ slug, name });
+  }
+
+  // Local block sharing the gutendocs/ prefix but WITHOUT renderPlan -> must NOT get render_callback
+  writeBlock('custom-no-plan', 'gutendocs/custom-no-plan');
+  blocksConfig.push({ slug: 'custom-no-plan', name: 'gutendocs/custom-no-plan' });
+
+  // Local block sharing the gutendocs/ prefix WITH renderPlan -> must use renderPlan
+  writeBlock('install-option', 'gutendocs/install-option', {
+    slug: { type: 'string' },
+    title: { type: 'string' },
+  });
+  blocksConfig.push({
+    slug: 'install-option',
+    name: 'gutendocs/install-option',
+    renderPlan: {
+      tag: 'section',
+      classAttr: 'wp-block-gutendocs-install-option gd-install-option',
+      text: { tag: 'h3', attribute: 'title' },
+      data: [{ attr: 'slug', suffix: 'os' }],
+    },
+  });
+
+  // Local block demo/hint WITH renderPlan -> must get render_callback
+  writeBlock('hint', 'demo/hint', { title: { type: 'string', default: '' } });
+  blocksConfig.push({
+    slug: 'hint',
+    name: 'demo/hint',
+    renderPlan: {
+      tag: 'aside',
+      classAttr: 'wp-block-demo-hint',
+      text: { tag: 'strong', attribute: 'title' },
+      data: [],
+    },
+  });
+
+  // Local markup-only block WITHOUT renderPlan -> must NOT get render_callback
+  writeBlock('markup-only', 'demo/markup-only');
+  blocksConfig.push({ slug: 'markup-only', name: 'demo/markup-only' });
+
+  try {
+    const runMode = (mode) => {
+      const phpScript = `
+        define('ABSPATH', '/tmp/');
+        define('WPMU_PLUGIN_URL', 'http://127.0.0.1:4123/wp-content/mu-plugins');
+        $GLOBALS['filters'] = array();
+        $GLOBALS['registered'] = array();
+        $GLOBALS['callbacks'] = array();
+        function gutendocs_bridge_config() {
+          return array(
+            'mode' => ${JSON.stringify(mode)},
+            'blocksDir' => ${JSON.stringify(stageRoot)},
+            'blocks' => json_decode(${JSON.stringify(JSON.stringify(blocksConfig))}, true),
+          );
+        }
+        function wp_register_script($h, $src, $deps, $ver, $footer) {}
+        function add_filter($hook, $cb, $prio = 10, $args = 1) {
+          $GLOBALS['filters'][] = array('hook' => $hook, 'cb' => is_string($cb) ? $cb : 'closure');
+        }
+        function register_block_type($p, $args = array()) {
+          $slug = basename($p);
+          $has_cb = is_array($args) && array_key_exists('render_callback', $args) && is_callable($args['render_callback']);
+          $GLOBALS['registered'][$slug] = array('hasRenderCallback' => $has_cb);
+          if ($has_cb) {
+            $GLOBALS['callbacks'][$slug] = $args['render_callback'];
+          }
+        }
+        require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+        gutendocs_register_blocks();
+
+        $out = array(
+          'filters' => $GLOBALS['filters'],
+          'registered' => $GLOBALS['registered'],
+        );
+
+        if (${JSON.stringify(mode)} === 'edit') {
+          $saved_wrapper = '<div class="saved-wrap"><p>Keep</p></div>';
+          $passthrough = array();
+          foreach ($GLOBALS['callbacks'] as $slug => $cb) {
+            $wp_block = (object) array('parsed_block' => array('innerHTML' => $saved_wrapper));
+            $passthrough[$slug] = $cb(array('title' => 'Ignored', 'tone' => 'danger', 'slug' => 'linux'), $saved_wrapper, $wp_block);
+          }
+
+          $tabs_saved = array(
+            'blockName' => 'gutendocs/tabs',
+            'innerHTML' => $saved_wrapper,
+            'innerBlocks' => array(
+              array('blockName' => 'gutendocs/tab', 'attrs' => array('label' => 'A'), 'innerHTML' => '', 'innerBlocks' => array()),
+            ),
+          );
+          $tabs_saved_after = gutendocs_filter_tabs_block_data($tabs_saved);
+
+          $tabs_parsed = gutendocs_filter_tabs_block_data(array(
+            'blockName' => 'gutendocs/tabs',
+            'innerHTML' => '',
+            'innerBlocks' => array(
+              array('blockName' => 'gutendocs/tab', 'attrs' => array('label' => 'One', 'key' => 'one'), 'innerHTML' => '', 'innerBlocks' => array()),
+            ),
+          ));
+
+          $empty_block = (object) array('parsed_block' => array('innerHTML' => ''));
+          $out['passthrough'] = $passthrough;
+          $out['tabsSavedHasMeta'] = array_key_exists('gutendocsTabsMeta', $tabs_saved_after);
+          $out['rendered'] = array(
+            'callout' => $GLOBALS['callbacks']['callout'](array('tone' => 'tip', 'title' => 'Tip Title'), '<p>Body</p>', $empty_block),
+            'tab' => $GLOBALS['callbacks']['tab'](array('label' => 'One', 'key' => 'one'), '<p>Panel</p>', (object) array('parsed_block' => $tabs_parsed['innerBlocks'][0])),
+            'tabs' => $GLOBALS['callbacks']['tabs'](array(), '<p>Panel</p>', (object) array('parsed_block' => $tabs_parsed)),
+            'code' => $GLOBALS['callbacks']['code'](array('language' => 'js', 'title' => 'app.js', 'content' => 'const x = 1;'), '', $empty_block),
+            'steps' => $GLOBALS['callbacks']['steps'](array(), '<ol><li>Do</li></ol>', $empty_block),
+            'cards' => $GLOBALS['callbacks']['cards'](array(), '<article>Card</article>', $empty_block),
+            'card' => $GLOBALS['callbacks']['card'](array('title' => 'Docs', 'href' => '/docs/'), '<p>Read</p>', $empty_block),
+            'since' => $GLOBALS['callbacks']['since'](array('version' => 'v1.2'), '<p>Added</p>', $empty_block),
+            'install-option' => $GLOBALS['callbacks']['install-option'](array('slug' => 'macos', 'title' => 'macOS'), '<p>Install</p>', $empty_block),
+            'hint' => $GLOBALS['callbacks']['hint'](array('title' => 'Keep media nearby'), '<p>Store images next to the page.</p>', $empty_block),
+          );
+        }
+
+        echo json_encode($out);
+      `;
+      return JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+    };
+
+    const editOut = runMode('edit');
+    assert.deepEqual(
+      editOut.filters.map((f) => f.hook),
+      ['render_block_core/paragraph', 'render_block_data', 'render_block_core/code'],
+    );
+    assert.equal(editOut.filters[0].cb, 'gutendocs_enqueue_inline_since_styles');
+    assert.equal(editOut.filters[1].cb, 'gutendocs_filter_tabs_block_data');
+
+    for (const slug of [...bundledSlugs, 'install-option', 'hint']) {
+      assert.equal(editOut.registered[slug]?.hasRenderCallback, true, `expected render_callback for ${slug} in edit mode`);
+      assert.equal(
+        editOut.passthrough[slug],
+        '<div class="saved-wrap"><p>Keep</p></div>',
+        `expected saved-wrapper pass-through for ${slug}`,
+      );
+    }
+    assert.equal(editOut.registered['custom-no-plan']?.hasRenderCallback, false, 'gutendocs/ prefix alone must not register render_callback');
+    assert.equal(editOut.registered['markup-only']?.hasRenderCallback, false, 'markup-only block must not register render_callback');
+    assert.equal(editOut.tabsSavedHasMeta, false, 'tabs block with saved wrapper innerHTML must be skipped by filter');
+
+    assert.equal(
+      editOut.rendered.callout,
+      '<div class="wp-block-gutendocs-callout" role="note" data-tone="tip"><strong>Tip Title</strong><p>Body</p></div>',
+    );
+    assert.match(editOut.rendered.tabs, /^<div class="wp-block-gutendocs-tabs gd-tabs" data-gd-tabs><div class="gd-tabs__list" role="tablist"/);
+    assert.match(editOut.rendered.tab, /^<div class="wp-block-gutendocs-tab gd-tabs__panel" role="tabpanel"/);
+    assert.match(editOut.rendered.code, /class="wp-block-gutendocs-code gd-code" data-gd-code data-language="js"/);
+    assert.equal(editOut.rendered.steps, '<div class="wp-block-gutendocs-steps"><ol><li>Do</li></ol></div>');
+    assert.equal(editOut.rendered.cards, '<div class="wp-block-gutendocs-cards"><article>Card</article></div>');
+    assert.equal(
+      editOut.rendered.card,
+      '<article class="wp-block-gutendocs-card"><strong><a href="/docs/">Docs</a></strong><p>Read</p></article>',
+    );
+    assert.equal(
+      editOut.rendered.since,
+      '<span class="wp-block-gutendocs-since"><span>v1.2</span></span><p>Added</p>',
+    );
+    assert.equal(
+      editOut.rendered['install-option'],
+      '<section class="wp-block-gutendocs-install-option gd-install-option" data-os="macos"><h3>macOS</h3><p>Install</p></section>',
+    );
+    assert.equal(
+      editOut.rendered.hint,
+      '<aside class="wp-block-demo-hint"><strong>Keep media nearby</strong><p>Store images next to the page.</p></aside>',
+    );
+
+    const buildOut = runMode('build');
+    assert.deepEqual(
+      buildOut.filters,
+      [{ hook: 'render_block_core/paragraph', cb: 'gutendocs_enqueue_inline_since_styles' }],
+      'build mode must register only the inline-since paragraph style filter, not edit-only live view filters',
+    );
+    for (const entry of blocksConfig) {
+      assert.equal(
+        buildOut.registered[entry.slug]?.hasRenderCallback,
+        false,
+        `build mode must not register render_callback for ${entry.slug}`,
+      );
+    }
+  } finally {
+    rmSync(stageRoot, { recursive: true, force: true });
+  }
+});
+
+test('GD-46: exact GD-36 demo/hint local block renders identically in static build and PHP Live View', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd36-hint-parity-'));
+  const blocksDir = path.join(root, 'blocks');
+  const hintDir = path.join(blocksDir, 'hint');
+  mkdirSync(hintDir, { recursive: true });
+  writeFileSync(
+    path.join(hintDir, 'block.json'),
+    JSON.stringify({
+      apiVersion: 3,
+      name: 'demo/hint',
+      title: 'Hint',
+      category: 'design',
+      attributes: { title: { type: 'string', default: '' } },
+      gutendocs: {
+        version: 1,
+        directive: 'hint',
+        render: { tag: 'aside', text: { tag: 'strong', attribute: 'title' } },
+      },
+    }),
+  );
+  writeFileSync(
+    path.join(hintDir, 'editor.js'),
+    "(() => { const { createElement: h } = wp.element; const { InnerBlocks, useBlockProps } = wp.blockEditor; wp.blocks.registerBlockType('demo/hint', { edit: () => h('aside', useBlockProps()), save: () => h(InnerBlocks.Content) }); })();\n",
+  );
+  writeFileSync(path.join(hintDir, 'style.css'), '.wp-block-demo-hint { padding: 1rem; }\n');
+
+  try {
+    const registry = discoverBlocks({ blocks: blocksDir });
+    const renderPlan = registry.blocks.get('demo/hint')?.renderPlan;
+    assert.ok(renderPlan, 'expected demo/hint renderPlan from discoverBlocks');
+
+    const source = [
+      '---',
+      'title: Demo',
+      '---',
+      '',
+      ':::hint[Keep media nearby]',
+      'Store images next to the page and link them with relative paths.',
+      ':::',
+      '',
+    ].join('\n');
+    const doc = parseDocument(Buffer.from(source), { path: 'docs/pages/demo.md', ...registry });
+    const buildHtml = buildPostContent(doc, { blocks: registry.blocks })
+      .replace(/\n?<!--\s*\/?wp:[\s\S]*?-->\n?/g, '')
+      .trim();
+
+    const emptySource = [
+      '---',
+      'title: Demo Empty',
+      '---',
+      '',
+      ':::hint',
+      'Body without title.',
+      ':::',
+      '',
+    ].join('\n');
+    const emptyDoc = parseDocument(Buffer.from(emptySource), { path: 'docs/pages/empty.md', ...registry });
+    const buildEmptyHtml = buildPostContent(emptyDoc, { blocks: registry.blocks })
+      .replace(/\n?<!--\s*\/?wp:[\s\S]*?-->\n?/g, '')
+      .trim();
+
+    const expectedWithTitle =
+      '<aside class="wp-block-demo-hint"><strong>Keep media nearby</strong><p>Store images next to the page and link them with relative paths.</p></aside>';
+    const expectedWithoutTitle = '<aside class="wp-block-demo-hint"><p>Body without title.</p></aside>';
+    assert.equal(buildHtml, expectedWithTitle);
+    assert.equal(buildEmptyHtml, expectedWithoutTitle);
+
+    const blocksConfig = [{ slug: 'hint', name: 'demo/hint', renderPlan }];
+    const phpScript = `
+      define('ABSPATH', '/tmp/');
+      define('WPMU_PLUGIN_URL', 'http://127.0.0.1:4123/wp-content/mu-plugins');
+      $GLOBALS['cb'] = null;
+      function gutendocs_bridge_config() {
+        return array(
+          'mode' => 'edit',
+          'blocksDir' => ${JSON.stringify(blocksDir)},
+          'blocks' => json_decode(${JSON.stringify(JSON.stringify(blocksConfig))}, true),
+        );
+      }
+      function wp_register_script($h, $src, $deps, $ver, $footer) {}
+      function add_filter($hook, $cb, $prio = 10, $args = 1) {}
+      function register_block_type($p, $args = array()) {
+        if (basename($p) === 'hint' && isset($args['render_callback'])) {
+          $GLOBALS['cb'] = $args['render_callback'];
+        }
+      }
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+      gutendocs_register_blocks();
+      $wp_block = (object) array('parsed_block' => array('innerHTML' => ''));
+      echo json_encode(array(
+        'withTitle' => ($GLOBALS['cb'])(
+          array('title' => 'Keep media nearby'),
+          '<p>Store images next to the page and link them with relative paths.</p>',
+          $wp_block
+        ),
+        'withoutTitle' => ($GLOBALS['cb'])(
+          array('title' => ''),
+          '<p>Body without title.</p>',
+          $wp_block
+        ),
+      ));
+    `;
+    const phpOut = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+    assert.equal(phpOut.withTitle, expectedWithTitle);
+    assert.equal(phpOut.withoutTitle, expectedWithoutTitle);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('GD-46: render_block_core/paragraph enqueues gutendocs/since styles for gd-since-inline in both edit and build modes and adds wp-rich-text dep', () => {
+  const stageRoot = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-inline-since-php-'));
+  const sinceDir = path.join(stageRoot, 'since');
+  mkdirSync(sinceDir, { recursive: true });
+  writeFileSync(
+    path.join(sinceDir, 'block.json'),
+    JSON.stringify({
+      apiVersion: 3,
+      name: 'gutendocs/since',
+      title: 'Since',
+      category: 'design',
+      editorScript: 'file:./editor.js',
+      style: 'file:./style.css',
+    }),
+  );
+  writeFileSync(path.join(sinceDir, 'editor.js'), '// since\n');
+  writeFileSync(path.join(sinceDir, 'style.css'), '.gd-since-inline {}\n');
+
+  try {
+    for (const mode of ['edit', 'build']) {
+      const phpScript = `
+        define('ABSPATH', '/tmp/');
+        define('WPMU_PLUGIN_URL', 'http://127.0.0.1:4123/wp-content/mu-plugins');
+        $GLOBALS['filters'] = array();
+        $GLOBALS['scripts'] = array();
+        $GLOBALS['enqueued_styles'] = array();
+        class WP_Block_Type_Registry {
+          private static $inst;
+          public static function get_instance() {
+            if (!self::$inst) self::$inst = new self();
+            return self::$inst;
+          }
+          public function get_registered($name) {
+            if ($name === 'gutendocs/since') {
+              return (object) array('style_handles' => array('gutendocs-since-style'));
+            }
+            return null;
+          }
+        }
+        function gutendocs_bridge_config() {
+          return array(
+            'mode' => ${JSON.stringify(mode)},
+            'blocksDir' => ${JSON.stringify(stageRoot)},
+            'blocks' => array(array('slug' => 'since', 'name' => 'gutendocs/since')),
+          );
+        }
+        function wp_register_script($h, $src, $deps, $ver, $footer) { $GLOBALS['scripts'][$h] = $deps; }
+        function add_filter($hook, $cb, $prio = 10, $args = 1) { $GLOBALS['filters'][$hook][] = $cb; }
+        function register_block_type($p, $args = array()) {}
+        function wp_enqueue_style($h) { $GLOBALS['enqueued_styles'][] = $h; }
+        require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+        gutendocs_register_blocks();
+
+        $cb = $GLOBALS['filters']['render_block_core/paragraph'][0] ?? null;
+        $plainOut = $cb ? $cb('<p>Plain text</p>') : null;
+        $afterPlain = $GLOBALS['enqueued_styles'];
+        $inlineHtml = '<p>Feature <span class="gd-since-inline">v1.5</span> inline.</p>';
+        $inlineOut = $cb ? $cb($inlineHtml) : null;
+        $afterInline = $GLOBALS['enqueued_styles'];
+
+        echo json_encode(array(
+          'hasFilter' => is_callable($cb),
+          'deps' => $GLOBALS['scripts']['gutendocs-since-editor-script'] ?? array(),
+          'plainOut' => $plainOut,
+          'afterPlain' => $afterPlain,
+          'inlineOut' => $inlineOut,
+          'afterInline' => $afterInline,
+        ));
+      `;
+      const parsed = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+      assert.equal(parsed.hasFilter, true, `${mode}: render_block_core/paragraph filter must be registered`);
+      assert.ok(parsed.deps.includes('wp-rich-text'), `${mode}: editor script deps must include wp-rich-text`);
+      assert.equal(parsed.plainOut, '<p>Plain text</p>');
+      assert.deepEqual(parsed.afterPlain, [], `${mode}: plain paragraph must not enqueue since style`);
+      assert.equal(parsed.inlineOut, '<p>Feature <span class="gd-since-inline">v1.5</span> inline.</p>');
+      assert.deepEqual(
+        parsed.afterInline,
+        ['gutendocs-since-style'],
+        `${mode}: gd-since-inline paragraph must enqueue gutendocs-since-style`,
+      );
+    }
   } finally {
     rmSync(stageRoot, { recursive: true, force: true });
   }

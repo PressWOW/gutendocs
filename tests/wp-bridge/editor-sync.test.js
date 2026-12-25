@@ -294,3 +294,181 @@ test('real-time sync pauses when tab is hidden, checks immediately on return, an
     h.cleanup();
   }
 });
+
+test('recovery pauses redundant status checks, suppresses focus poll while conflict pending, and resumes normal sync after success', async () => {
+  const statusCalls = [];
+  const otherCalls = [];
+  let releaseRecover;
+  const recoverGate = new Promise((resolve) => { releaseRecover = resolve; });
+  let phase = 'conflict-1';
+
+  const h = loadEditorSyncHarness({
+    apiFetchHandler: async (opts) => {
+      const p = String(opts.path || '');
+      if (p.includes('/gutendocs/v1/status/101')) {
+        statusCalls.push(opts);
+        if (phase === 'conflict-1') {
+          return { status: 'conflict', reason: 'changed', currentHash: 'b'.repeat(64) };
+        }
+        if (phase === 'agent-change-2') {
+          return {
+            status: 'conflict',
+            reason: 'changed',
+            currentHash: 'e'.repeat(64),
+            refreshed: true,
+            record: { id: 101, title: { raw: 'Later Agent Title' } },
+          };
+        }
+        return { status: 'ok', currentHash: 'd'.repeat(64) };
+      }
+      otherCalls.push(opts);
+      if (p.includes('/gutendocs/v1/recover/101')) {
+        await recoverGate;
+        return { ok: true, relativePath: '.gutendocs/recovery/copy.md' };
+      }
+      if (p.includes('/gutendocs/v1/reload/101')) {
+        return {
+          ok: true,
+          key: 'pages/guide/install',
+          baseHash: 'd'.repeat(64),
+          record: { id: 101, title: { raw: 'Agent Version 1' } },
+        };
+      }
+      return { status: 'ok' };
+    },
+  });
+
+  try {
+    // 1. Normal focus without pending conflict still checks immediately.
+    phase = 'ok';
+    h.win.dispatchEvent('focus');
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(statusCalls.length, 1, 'non-conflict focus must still poll immediately');
+
+    // 2. Dirty editor enters conflict state.
+    phase = 'conflict-1';
+    h.storeState.isEditedPostDirty = true;
+    await h.getSync().pollNow();
+    assert.equal(statusCalls.length, 2);
+    assert.equal(h.getSync().getState().pendingConflict?.currentHash, 'b'.repeat(64));
+    assert.equal(h.scheduledTimers.size, 1, 'normal poll timer stays armed while conflict is pending');
+
+    // 3. Window focus while conflict is already pending must NOT queue a redundant /status call.
+    h.win.dispatchEvent('focus');
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(statusCalls.length, 2, 'focus during pending conflict must not fire redundant /status');
+    assert.equal(h.scheduledTimers.size, 1, 'existing poll timer remains armed');
+
+    // 4. Returning from a hidden tab via visibilitychange still checks immediately.
+    h.doc.visibilityState = 'hidden';
+    h.doc.dispatchEvent('visibilitychange');
+    assert.equal(h.scheduledTimers.size, 0);
+    h.doc.visibilityState = 'visible';
+    h.doc.dispatchEvent('visibilitychange');
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(statusCalls.length, 3, 'visibilitychange back to visible must still poll immediately');
+
+    // 5. Starting recovery clears poll timer and suppresses pollNow/focus/visibilitychange while in flight.
+    const savePromise = h.getSync().saveMyCopy();
+    assert.equal(h.scheduledTimers.size, 0, 'saveMyCopyAndReload must clear poll timer on start');
+
+    await h.getSync().pollNow();
+    h.win.dispatchEvent('focus');
+    h.doc.dispatchEvent('visibilitychange');
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(statusCalls.length, 3, 'no /status requests may fire while state.recovering is true');
+    assert.equal(h.scheduledTimers.size, 0, 'poll timer must stay cleared while recovering');
+
+    // 6. Completing recovery clears conflict, reloads disk version, and resumes normal polling.
+    releaseRecover();
+    const ok = await savePromise;
+    assert.equal(ok, true);
+    assert.equal(h.getSync().getState().pendingConflict, null);
+    assert.equal(h.getSync().getState().baseHash, 'd'.repeat(64));
+    assert.equal(h.scheduledTimers.size, 1, 'normal polling must resume in finally after recovery succeeds');
+
+    // 7. Subsequent scheduled poll and focus detect later agent changes normally.
+    h.storeState.isEditedPostDirty = false;
+    phase = 'agent-change-2';
+    const [timerCallback] = [...h.scheduledTimers.values()];
+    h.scheduledTimers.clear();
+    timerCallback();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(statusCalls.length, 4);
+    assert.equal(statusCalls[3].headers['X-Gutendocs-Base-Hash'], 'd'.repeat(64));
+    assert.equal(h.getSync().getState().baseHash, 'e'.repeat(64));
+    assert.equal(h.storeState.receiveEntityRecordsCalls, 2);
+
+    // Focus works normally again now that no conflict is pending.
+    phase = 'ok';
+    h.win.dispatchEvent('focus');
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(statusCalls.length, 5, 'focus must poll immediately again after conflict is cleared');
+  } finally {
+    releaseRecover?.();
+    h.cleanup();
+  }
+});
+
+test('recovery failure resumes polling cleanly and preserves stale-write protection', async () => {
+  const calls = [];
+  let failMode = 'recover';
+
+  const h = loadEditorSyncHarness({
+    apiFetchHandler: async (opts) => {
+      calls.push(opts);
+      const p = String(opts.path || '');
+      if (p.includes('/gutendocs/v1/recover/101')) {
+        if (failMode === 'recover') {
+          throw new Error('Disk full');
+        }
+        return { ok: true, relativePath: '.gutendocs/recovery/copy.md' };
+      }
+      if (p.includes('/gutendocs/v1/reload/101')) {
+        const err = new Error('Reload conflict');
+        err.data = { status: 500 };
+        throw err;
+      }
+      if (p.includes('/wp/v2/pages/101') && opts.method === 'POST') {
+        const err = new Error('Conflict');
+        err.data = { status: 409, gutendocs: { currentHash: 'f'.repeat(64) } };
+        throw err;
+      }
+      return { status: 'ok', currentHash: 'a'.repeat(64) };
+    },
+  });
+
+  try {
+    h.storeState.isEditedPostDirty = true;
+
+    // 1. /recover failure clears recovering, shows error, preserves baseHash, and resumes poll timer.
+    const failedRecover = await h.getSync().saveMyCopy();
+    assert.equal(failedRecover, false);
+    assert.equal(h.scheduledTimers.size, 1, 'polling must resume in finally after /recover failure');
+    assert.equal(h.getSync().getState().baseHash, 'a'.repeat(64));
+    assert.ok(h.storeState.notices.some((n) => n.status === 'error' && n.content.includes('Disk full')));
+
+    // 2. /reload failure after /recover still clears recovering and resumes polling.
+    failMode = 'reload';
+    const okAfterReloadErr = await h.getSync().saveMyCopy();
+    assert.equal(okAfterReloadErr, true);
+    assert.equal(h.scheduledTimers.size, 1, 'polling must resume in finally after /reload error');
+
+    // Polling actually executes again (proving state.recovering was reset to false).
+    const beforePollCount = calls.filter((c) => String(c.path || '').includes('/gutendocs/v1/status/')).length;
+    await h.getSync().pollNow();
+    const afterPollCount = calls.filter((c) => String(c.path || '').includes('/gutendocs/v1/status/')).length;
+    assert.equal(afterPollCount, beforePollCount + 1, 'pollStatus must work again after failed recovery');
+
+    // 3. Stale-write protection stays intact: POST sends X-Gutendocs-Base-Hash and 409 raises conflict notice.
+    await assert.rejects(
+      () => h.apiFetch({ path: '/wp/v2/pages/101', method: 'POST', data: { title: 'Stale Save' } }),
+      /Conflict/,
+    );
+    const saveCall = calls.find((c) => String(c.path || '').includes('/wp/v2/pages/101'));
+    assert.equal(saveCall.headers['X-Gutendocs-Base-Hash'], 'a'.repeat(64));
+    assert.equal(h.getSync().getState().pendingConflict?.currentHash, 'f'.repeat(64));
+  } finally {
+    h.cleanup();
+  }
+});

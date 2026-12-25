@@ -331,3 +331,299 @@ test('real GD-14 nested seo, featuredImage, feed, opaque YAML, comments, and omi
   assert.equal(doc.authored.featuredImage, './assets/hero.jpg');
   assert.equal(doc.authored.seo.noindex, false);
 });
+
+test('GD-46 cards, core/columns cards, escaped titles, inline/block since, and CRLF backtick fences round-trip cleanly', () => {
+  const source = [
+    '---',
+    'title: GD-46 Round-Trip',
+    '---',
+    '',
+    ':::warning[Watch & <check>]',
+    'Escaped callout title.',
+    ':::',
+    '',
+    ':::card {"href":"../solo/","title":"Solo & <Card>"}',
+    'Standalone card body.',
+    ':::',
+    '',
+    '::::cards',
+    ':::card {"href":"https://example.com/a","title":"Alpha & <A>"}',
+    'First stacked card.',
+    ':::',
+    '',
+    ':::card {"title":"Beta"}',
+    'Second stacked card.',
+    ':::',
+    '::::',
+    '',
+    '<!-- wp:columns -->',
+    '<div class="wp-block-columns">',
+    '<!-- wp:column -->',
+    '<div class="wp-block-column">',
+    '<!-- wp:gutendocs/card {"title":"Left & <1>","href":"/left/"} -->',
+    '<!-- wp:paragraph -->',
+    '<p>Left column card.</p>',
+    '<!-- /wp:paragraph -->',
+    '<!-- /wp:gutendocs/card -->',
+    '</div>',
+    '<!-- /wp:column -->',
+    '<!-- wp:column -->',
+    '<div class="wp-block-column">',
+    '<!-- wp:gutendocs/card {"title":"Right"} -->',
+    '<!-- wp:paragraph -->',
+    '<p>Right column card.</p>',
+    '<!-- /wp:paragraph -->',
+    '<!-- /wp:gutendocs/card -->',
+    '</div>',
+    '<!-- /wp:column -->',
+    '</div>',
+    '<!-- /wp:columns -->',
+    '',
+    '<!-- wp:paragraph -->',
+    '<p>Added <!-- wp:gutendocs/since {"version":"v2.0"} /--> inline.</p>',
+    '<!-- /wp:paragraph -->',
+    '',
+    ':::since {"version":"v2.1"}',
+    'Standalone since body.',
+    ':::',
+    '',
+    ':::since {"version":"v2.2"}',
+    ':::',
+    '',
+    '````ts title="example.ts"',
+    'const sample = "```";',
+    '````',
+    '',
+  ].join('\r\n');
+
+  const doc = parseWithBlocks(source, 'docs/pages/gd46-roundtrip.md');
+  assert.deepEqual(verifyDocumentRoundTrip(doc), []);
+  assert.equal(serializeDocument(doc).equals(doc.buffer), true);
+});
+
+test('inline gutendocs/since folds to gd-since-inline in core/paragraph and round-trips all edit shapes cleanly', () => {
+  const source = [
+    '---',
+    'title: Inline Since Edits',
+    '---',
+    '',
+    '<!-- wp:paragraph -->',
+    '<p>Inline badge <!-- wp:gutendocs/since {"version":"v1.5"} /--> stays inline inside prose.</p>',
+    '<!-- /wp:paragraph -->',
+    '',
+    '<!-- wp:paragraph -->',
+    '<p>Extra attr <!-- wp:gutendocs/since {"version":"v1.5","extra":"keep"} /--> stays a child block.</p>',
+    '<!-- /wp:paragraph -->',
+    '',
+    '<!-- wp:paragraph -->',
+    '<p>Wrapped <!-- wp:gutendocs/since {"version":"v1.5"} --><span>v1.5</span><!-- /wp:gutendocs/since --> stays untouched.</p>',
+    '<!-- /wp:paragraph -->',
+    '',
+    ':::since {"version":"v2.0"}',
+    'Standalone body.',
+    ':::',
+    '',
+    ':::since {"version":"v2.1"}',
+    ':::',
+    '',
+  ].join('\r\n');
+
+  const doc = parseWithBlocks(source, 'docs/pages/inline-since.md');
+  const [inlinePara, extraAttrPara, wrappedPara, standaloneWithBody, standaloneEmpty] = doc.tree.children;
+
+  // Normalizes only direct self-closing gutendocs/since with non-empty string version alone.
+  assert.equal(inlinePara.name, 'core/paragraph');
+  assert.equal(inlinePara.children.length, 0);
+  assert.equal(
+    inlinePara.parts.join(''),
+    '<p>Inline badge <span class="gd-since-inline">v1.5</span> stays inline inside prose.</p>',
+  );
+  assert.equal(extraAttrPara.children.length, 1);
+  assert.equal(extraAttrPara.children[0].name, 'gutendocs/since');
+  assert.equal(wrappedPara.children.length, 1);
+  assert.equal(wrappedPara.children[0].name, 'gutendocs/since');
+  assert.equal(standaloneWithBody.name, 'gutendocs/since');
+  assert.equal(standaloneEmpty.name, 'gutendocs/since');
+
+  // Exact byte-for-byte no-op round-trip including CRLF.
+  assert.deepEqual(verifyDocumentRoundTrip(doc), []);
+  assert.equal(serializeDocument(doc).equals(doc.buffer), true);
+
+  // 1. Edit left side only.
+  const leftEdited = serializeDocument(doc, {
+    postContent: doc.postContent.replace('Inline badge', 'Updated badge'),
+  }).toString('utf8');
+  assert.ok(
+    leftEdited.includes(
+      '<p>Updated badge <!-- wp:gutendocs/since {"version":"v1.5"} /--> stays inline inside prose.</p>',
+    ),
+  );
+  assert.ok(leftEdited.includes('\r\n'));
+
+  // 2. Edit right side only.
+  const rightEdited = serializeDocument(doc, {
+    postContent: doc.postContent.replace('stays inline inside prose.', 'works inline everywhere.'),
+  }).toString('utf8');
+  assert.ok(
+    rightEdited.includes(
+      '<p>Inline badge <!-- wp:gutendocs/since {"version":"v1.5"} /--> works inline everywhere.</p>',
+    ),
+  );
+
+  // 3. Edit BOTH sides of the badge in one save.
+  const bothEdited = serializeDocument(doc, {
+    postContent: doc.postContent
+      .replace('Inline badge', 'Prefix edited')
+      .replace('stays inline inside prose.', 'suffix also edited.'),
+  }).toString('utf8');
+  assert.ok(
+    bothEdited.includes(
+      '<!-- wp:paragraph -->\r\n<p>Prefix edited <!-- wp:gutendocs/since {"version":"v1.5"} /--> suffix also edited.</p>\r\n<!-- /wp:paragraph -->',
+    ),
+  );
+
+  // 4. Edit version text itself (plain & with &, < entities).
+  const verEdited = serializeDocument(doc, {
+    postContent: doc.postContent.replace('<span class="gd-since-inline">v1.5</span>', '<span class="gd-since-inline">v1.6</span>'),
+  }).toString('utf8');
+  assert.ok(
+    verEdited.includes(
+      '<p>Inline badge <!-- wp:gutendocs/since {"version":"v1.6"} /--> stays inline inside prose.</p>',
+    ),
+  );
+
+  const entityVerEdited = serializeDocument(doc, {
+    postContent: doc.postContent.replace(
+      '<span class="gd-since-inline">v1.5</span>',
+      '<span class="gd-since-inline">v1.5 &amp; &lt;beta&gt;</span>',
+    ),
+  }).toString('utf8');
+  assert.ok(
+    entityVerEdited.includes('<!-- wp:gutendocs/since {"version":"v1.5 \\u0026 \\u003cbeta\\u003e"} /-->'),
+  );
+  const entityReparsed = parseWithBlocks(entityVerEdited, 'docs/pages/inline-since.md');
+  assert.equal(
+    entityReparsed.tree.children[0].parts.join(''),
+    '<p>Inline badge <span class="gd-since-inline">v1.5 &amp; &lt;beta&gt;</span> stays inline inside prose.</p>',
+  );
+
+  // 5. Two inline badges in one paragraph edited on both sides.
+  const twoSource = [
+    '---',
+    'title: Two Badges',
+    '---',
+    '',
+    '<!-- wp:paragraph -->',
+    '<p>From <!-- wp:gutendocs/since {"version":"v1.0"} /--> to <!-- wp:gutendocs/since {"version":"v2.0"} /--> now.</p>',
+    '<!-- /wp:paragraph -->',
+    '',
+  ].join('\n');
+  const twoDoc = parseWithBlocks(twoSource, 'docs/pages/two-badges.md');
+  assert.equal(twoDoc.tree.children[0].children.length, 0);
+  assert.equal(
+    twoDoc.tree.children[0].parts.join(''),
+    '<p>From <span class="gd-since-inline">v1.0</span> to <span class="gd-since-inline">v2.0</span> now.</p>',
+  );
+  const twoEdited = serializeDocument(twoDoc, {
+    postContent: twoDoc.postContent.replace('From', 'Since').replace('now.', 'today.'),
+  }).toString('utf8');
+  assert.ok(
+    twoEdited.includes(
+      '<!-- wp:paragraph -->\n<p>Since <!-- wp:gutendocs/since {"version":"v1.0"} /--> to <!-- wp:gutendocs/since {"version":"v2.0"} /--> today.</p>\n<!-- /wp:paragraph -->',
+    ),
+  );
+  assert.equal(parseWithBlocks(twoEdited, 'docs/pages/two-badges.md').postContent, twoDoc.postContent.replace('From', 'Since').replace('now.', 'today.'));
+});
+
+test('inline gutendocs/since edge cases: consecutive, leading/trailing, quotes/slashes/comment-close, p attrs, nested bold, empty/multi-class spans', () => {
+  const edgeSource = [
+    '---',
+    'title: Inline Since Edge Cases',
+    '---',
+    '',
+    '<!-- wp:paragraph {"align":"center"} -->',
+    '<p class="has-text-align-center"><!-- wp:gutendocs/since {"version":"v1"} /--><!-- wp:gutendocs/since {"version":"v2"} /--> <strong>Bold <!-- wp:gutendocs/since {"version":"v3"} /--></strong> <!-- wp:gutendocs/since {"version":"v4"} /--></p>',
+    '<!-- /wp:paragraph -->',
+    '',
+    '<!-- wp:paragraph -->',
+    '<p>Special <!-- wp:gutendocs/since {"version":"a \\u0022b\\u0022 \\u005c \\u002d\\u002d\\u003e c"} /--> end.</p>',
+    '<!-- /wp:paragraph -->',
+    '',
+    '<!-- wp:paragraph -->',
+    '<p>Multi <span class="gd-since-inline extra">keep</span> and empty <!-- wp:gutendocs/since {"version":""} /--> stay intact.</p>',
+    '<!-- /wp:paragraph -->',
+    '',
+  ].join('\n');
+
+  const doc = parseWithBlocks(edgeSource, 'docs/pages/inline-since-edges.md');
+  const [alignedPara, specialPara, multiPara] = doc.tree.children;
+
+  // Consecutive, leading, trailing, nested bold, and paragraph attributes all fold cleanly.
+  assert.equal(alignedPara.children.length, 0);
+  assert.equal(
+    alignedPara.parts.join(''),
+    '<p class="has-text-align-center"><span class="gd-since-inline">v1</span><span class="gd-since-inline">v2</span> <strong>Bold <span class="gd-since-inline">v3</span></strong> <span class="gd-since-inline">v4</span></p>',
+  );
+  // Quotes, backslash, and --> escape safely in folded HTML.
+  assert.equal(specialPara.children.length, 0);
+  assert.equal(
+    specialPara.parts.join(''),
+    '<p>Special <span class="gd-since-inline">a "b" \\ --&gt; c</span> end.</p>',
+  );
+  // Empty version does NOT fold into gd-since-inline; multi-class span stays untouched.
+  assert.equal(multiPara.children.length, 1);
+  assert.equal(multiPara.children[0].name, 'gutendocs/since');
+  assert.equal(multiPara.children[0].attrs.version, '');
+
+  // Exact byte-for-byte no-op round-trip.
+  assert.deepEqual(verifyDocumentRoundTrip(doc), []);
+  assert.equal(serializeDocument(doc).equals(doc.buffer), true);
+
+  // Two-side edit on attributed paragraph with consecutive + nested bold + trailing badges.
+  const alignedEdited = serializeDocument(doc, {
+    postContent: doc.postContent
+      .replace('>v1<', '>v1.1<')
+      .replace('Bold ', 'Strong ')
+      .replace('>v4<', '>v4.1<'),
+  }).toString('utf8');
+  assert.ok(
+    alignedEdited.includes(
+      '<!-- wp:paragraph {"align":"center"} -->\n<p class="has-text-align-center"><!-- wp:gutendocs/since {"version":"v1.1"} /--><!-- wp:gutendocs/since {"version":"v2"} /--> <strong>Strong <!-- wp:gutendocs/since {"version":"v3"} /--></strong> <!-- wp:gutendocs/since {"version":"v4.1"} /--></p>\n<!-- /wp:paragraph -->',
+    ),
+  );
+
+  // Edit special version containing quotes, backslash, and --> on both sides of paragraph.
+  const specialEdited = serializeDocument(doc, {
+    postContent: doc.postContent
+      .replace('Special ', 'Start ')
+      .replace('a "b" \\ --&gt; c', 'x "y" \\ --&gt; z')
+      .replace(' end.', ' done.'),
+  }).toString('utf8');
+  assert.ok(
+    specialEdited.includes(
+      '<!-- wp:paragraph -->\n<p>Start <!-- wp:gutendocs/since {"version":"x \\u0022y\\u0022 \\u005c \\u002d\\u002d\\u003e z"} /--> done.</p>\n<!-- /wp:paragraph -->',
+    ),
+  );
+  assert.equal(
+    parseWithBlocks(specialEdited, 'docs/pages/inline-since-edges.md').tree.children[1].parts.join(''),
+    '<p>Start <span class="gd-since-inline">x "y" \\ --&gt; z</span> done.</p>',
+  );
+
+  // Deleting badge text cleanly (empty span or removed span) never corrupts or crashes.
+  const clearedSpan = serializeDocument(doc, {
+    postContent: doc.postContent.replace(
+      '<span class="gd-since-inline">a "b" \\ --&gt; c</span>',
+      '<span class="gd-since-inline"></span>',
+    ),
+  }).toString('utf8');
+  assert.ok(clearedSpan.includes('<span class="gd-since-inline"></span>'));
+  assert.ok(!clearedSpan.includes('{"version":""} /--> end.'));
+
+  const removedSpan = serializeDocument(doc, {
+    postContent: doc.postContent.replace(
+      'Special <span class="gd-since-inline">a "b" \\ --&gt; c</span> end.',
+      'Plain text now.',
+    ),
+  }).toString('utf8');
+  assert.ok(removedSpan.includes('\nPlain text now.\n'));
+});

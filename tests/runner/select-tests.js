@@ -29,6 +29,7 @@ export const TIER2_LPT_ORDER = Object.freeze([
 ]);
 
 export const TIER3_LPT_ORDER = Object.freeze([
+  'tests/blocks/editor-blocks-browser.test.js',
   'tests/playground/editor-browser.test.js',
   'tests/playground/gd29-refresh-handoff-browser.test.js',
   'tests/playground/gd29-admin-network-browser.test.js',
@@ -166,6 +167,7 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/gd29-admin-network-browser.test.js': 'editor-browser',
   'tests/playground/gd29-dirty-guards-browser.test.js': 'editor-browser',
   'tests/playground/editor-browser.test.js': 'editor-browser',
+  'tests/blocks/editor-blocks-browser.test.js': 'editor-browser',
   'tests/blocks/custom-block-browser.e2e.test.js': 'editor-browser',
   'tests/blocks/code-copy-browser.test.js': 'reader-browser',
   'tests/playground/live-integration.test.js': 'playground-runtime',
@@ -1322,6 +1324,7 @@ function matchManifestRule(file) {
             'tests/build/redirects.test.js',
             'tests/theme/theme-live.e2e.test.js',
             'tests/public-docs/docs-build.e2e.test.js',
+            'tests/blocks/editor-blocks-browser.test.js',
             'tests/blocks/code-copy-browser.test.js',
           ]);
         },
@@ -1354,6 +1357,7 @@ function matchManifestRule(file) {
             'tests/build/e2e.test.js',
             'tests/build/blocks-theme.e2e.test.js',
             'tests/playground/editor-browser.test.js',
+            'tests/blocks/editor-blocks-browser.test.js',
             'tests/public-docs/docs-build.e2e.test.js',
             'tests/public-docs/marketing-build.e2e.test.js',
             'tests/skill/skill-build.e2e.test.js',
@@ -1384,6 +1388,7 @@ function matchManifestRule(file) {
             'tests/public-docs/docs-build.e2e.test.js',
             'tests/public-docs/marketing-build.e2e.test.js',
             'tests/skill/skill-build.e2e.test.js',
+            'tests/blocks/editor-blocks-browser.test.js',
             'tests/blocks/code-copy-browser.test.js',
             'tests/blocks/custom-block-browser.e2e.test.js',
             'tests/installer/website-ui.test.js',
@@ -1424,7 +1429,7 @@ function matchManifestRule(file) {
                 'tests/installer/website-ui.test.js',
               ]);
             }
-            addResolved(selected, classified.allSet, ['tests/public-docs/docs-build.e2e.test.js']);
+            addResolved(selected, classified.allSet, ['tests/public-docs/docs-build.e2e.test.js', 'tests/blocks/editor-blocks-browser.test.js']);
           },
         };
       }
@@ -1436,7 +1441,7 @@ function matchManifestRule(file) {
             addFastTarget(selected, classified, 'tests/theme/theme.test.js');
             addFastTarget(selected, classified, 'tests/blocks/registry.test.js');
             addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-            addResolved(selected, classified.allSet, ['tests/public-docs/docs-build.e2e.test.js']);
+            addResolved(selected, classified.allSet, ['tests/public-docs/docs-build.e2e.test.js', 'tests/blocks/editor-blocks-browser.test.js']);
             if (blockSlug === 'code') {
               addResolved(selected, classified.allSet, ['tests/blocks/code-copy-browser.test.js']);
             }
@@ -1454,6 +1459,7 @@ function matchManifestRule(file) {
             addResolved(selected, classified.allSet, [
               'tests/wp-bridge/bridge.test.js',
               'tests/playground/editor-browser.test.js',
+              'tests/blocks/editor-blocks-browser.test.js',
             ]);
           },
         };
@@ -1473,6 +1479,7 @@ function matchManifestRule(file) {
             'tests/cli/check.test.js',
             'tests/wp-bridge/bridge.test.js',
             'tests/playground/editor-browser.test.js',
+            'tests/blocks/editor-blocks-browser.test.js',
             'tests/build/blocks-theme.e2e.test.js',
             'tests/public-docs/docs-build.e2e.test.js',
             'tests/skill/skill-build.e2e.test.js',

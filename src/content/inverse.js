@@ -1,5 +1,5 @@
 import { parseFragment } from 'parse5';
-import { stable } from './blocks.js';
+import { markup, opening, stable } from './blocks.js';
 
 function attr(el, key) {
   return el.attrs.find((a) => a.name === key)?.value;
@@ -60,6 +60,42 @@ function table(figure) {
   return lines.join('\n');
 }
 
+function serializeInlineSinceParagraph(node) {
+  if (node.name !== 'core/paragraph' || node.children.length > 0) return;
+  const html = node.parts.join('');
+  if (!html.includes('gd-since-inline')) return;
+  const fragment = parseFragment(html, { sourceCodeLocationInfo: true });
+  const replacements = [];
+  function walk(el) {
+    if (
+      el.tagName === 'span' &&
+      el.attrs?.length === 1 &&
+      el.attrs[0].name === 'class' &&
+      el.attrs[0].value.trim() === 'gd-since-inline' &&
+      el.childNodes?.every((child) => child.nodeName === '#text') &&
+      el.sourceCodeLocation?.endTag
+    ) {
+      const version = el.childNodes.map((child) => child.value).join('');
+      if (version.length > 0) {
+        replacements.push({
+          startOffset: el.sourceCodeLocation.startOffset,
+          endOffset: el.sourceCodeLocation.endOffset,
+          text: opening({ name: 'gutendocs/since', attrs: { version } }, true),
+        });
+        return;
+      }
+    }
+    el.childNodes?.forEach(walk);
+  }
+  walk(fragment);
+  if (!replacements.length) return;
+  let replaced = html;
+  for (const edit of replacements.sort((a, b) => b.startOffset - a.startOffset)) {
+    replaced = replaced.slice(0, edit.startOffset) + edit.text + replaced.slice(edit.endOffset);
+  }
+  return markup({ ...node, parts: [replaced] }, []);
+}
+
 /** Propose Markdown. The caller verifies every proposal against the editor tree. */
 export function propose(node, children, old, fencedCode) {
   if (node.name === fencedCode) {
@@ -71,7 +107,11 @@ export function propose(node, children, old, fencedCode) {
   const el = parseFragment(node.parts.join('')).childNodes.find((n) => n.tagName);
   if (!el) return;
   switch (node.name) {
-    case 'core/paragraph':
+    case 'core/paragraph': {
+      const inlineSince = serializeInlineSinceParagraph(node);
+      if (inlineSince !== undefined) return inlineSince;
+      return inline(el);
+    }
     case 'core/image':
       return inline(el);
     case 'core/heading':

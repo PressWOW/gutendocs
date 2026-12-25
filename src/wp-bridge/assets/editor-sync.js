@@ -182,6 +182,7 @@
     };
 
     state.recovering = true;
+    clearPollTimer();
     try {
       const res = await wp.apiFetch({
         path: `/gutendocs/v1/recover/${state.postId}`,
@@ -200,6 +201,7 @@
       return false;
     } finally {
       state.recovering = false;
+      scheduleNextPoll(baseIntervalMs);
     }
   }
 
@@ -451,7 +453,7 @@
   });
 
   async function pollStatus() {
-    if (state.unloading || state.retired || isHidden()) {
+    if (state.unloading || state.retired || state.recovering || isHidden()) {
       clearPollTimer();
       return;
     }
@@ -472,7 +474,7 @@
         headers: state.baseHash ? { 'X-Gutendocs-Base-Hash': state.baseHash } : {},
       });
       state.lastPollResult = res;
-      if (!res || state.unloading || state.saving || state.reloading) {
+      if (!res || state.unloading || state.saving || state.reloading || state.recovering) {
         return;
       }
       if (typeof res.mediaStamp === 'string') {
@@ -520,7 +522,7 @@
       // Transient local failure; next visible poll retries automatically
     } finally {
       state.pollInFlight = false;
-      if (!state.unloading && !state.retired && !isHidden() && state.pollTimer === null) {
+      if (!state.unloading && !state.retired && !state.recovering && !isHidden() && state.pollTimer === null) {
         scheduleNextPoll(baseIntervalMs);
       }
     }
@@ -612,8 +614,11 @@
     });
   }
 
-  function onVisibilityOrFocus() {
-    if (state.unloading || state.retired) {
+  function onVisibilityOrFocus(event) {
+    if (state.unloading || state.retired || state.recovering) {
+      return;
+    }
+    if (event?.type === 'focus' && state.pendingConflictHash) {
       return;
     }
     clearPollTimer();

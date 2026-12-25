@@ -432,9 +432,10 @@ test('every Markdown and directive example in the skill parses and round-trips',
       if (fragment.body.includes('<!-- wp:paragraph -->') && fragment.body.includes('wp:gutendocs/since')) {
         assert.equal(doc.tree.children.length, 1, 'inline since example must stay a single top-level paragraph block');
         assert.equal(doc.tree.children[0].name, 'core/paragraph');
-        assert.ok(
-          doc.tree.children[0].children.some((child) => child.name === 'gutendocs/since'),
-          'inline since block must remain nested inside core/paragraph',
+        assert.match(
+          doc.tree.children[0].parts.join(''),
+          /<span class="gd-since-inline">[^<]+<\/span>/,
+          'inline since block must fold into gd-since-inline inside core/paragraph',
         );
         verifiedInlineSinceParagraph = true;
       }

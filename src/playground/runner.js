@@ -613,7 +613,16 @@ export async function startPlaygroundSession({
         builtin: ct.builtin,
       })),
       plugins: plugins.map(({ slug, name, pluginFile }) => ({ slug, name, pluginFile })),
-      blocks: blocks.map(({ slug, name }) => ({ slug, name })),
+      blocks: blocks.map(({ slug, name }) => {
+        const entry = { slug, name };
+        if (mode === 'edit') {
+          const renderPlan = resolvedBlockRegistry.blocks.get(name)?.renderPlan ?? null;
+          if (renderPlan) {
+            entry.renderPlan = renderPlan;
+          }
+        }
+        return entry;
+      }),
       documents: bridgeDocuments,
     };
     writeFileSync(
