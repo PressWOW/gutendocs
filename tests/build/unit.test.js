@@ -2872,3 +2872,139 @@ test('resolveWordPressVersion("latest") honors GUTENDOCS_TEST_RESOLVED_LATEST_WP
     }
   });
 });
+
+test('AssetPipeline and runBuild report exact status for excluded draft, pending, private, and future targets (relative .md, route, and aliases) across post types', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig(
+      {
+        version: 1,
+        title: 'Excluded Status Links',
+        postTypes: { guides: { type: 'guide', label: 'Guides', hierarchical: true } },
+      },
+      { projectRoot: dir },
+    );
+    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+    mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
+    mkdirSync(path.join(dir, 'docs', 'guides'), { recursive: true });
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+
+    const pubDocs = [
+      { key: 'pages/index', relPath: 'pages/index.md', route: '/', absPath: path.join(dir, 'docs', 'pages', 'index.md'), metadata: { title: 'Home', status: 'publish' } },
+      { key: 'posts/news', relPath: 'posts/news.md', route: '/posts/news/', absPath: path.join(dir, 'docs', 'posts', 'news.md'), metadata: { title: 'News', status: 'publish' } },
+      { key: 'guides/start', relPath: 'guides/start.md', route: '/guides/start/', absPath: path.join(dir, 'docs', 'guides', 'start.md'), metadata: { title: 'Start', status: 'publish' } },
+    ];
+    const excludedDocs = [
+      { key: 'pages/wip', relPath: 'pages/wip.md', route: '/wip/', absPath: path.join(dir, 'docs', 'pages', 'wip.md'), metadata: { title: 'WIP', status: 'draft', aliases: ['/wip-old/'] } },
+      { key: 'posts/review', relPath: 'posts/review.md', route: '/posts/review/', absPath: path.join(dir, 'docs', 'posts', 'review.md'), metadata: { title: 'Review', status: 'pending', aliases: ['/review-old/'] } },
+      { key: 'guides/secret', relPath: 'guides/secret.md', route: '/guides/secret/', absPath: path.join(dir, 'docs', 'guides', 'secret.md'), metadata: { title: 'Secret', status: 'private', aliases: ['/secret-old/'] } },
+      { key: 'guides/sched', relPath: 'guides/sched.md', route: '/guides/sched/', absPath: path.join(dir, 'docs', 'guides', 'sched.md'), metadata: { title: 'Sched', status: 'future', aliases: ['/sched-old/'] } },
+      { key: 'pages/unknown-unpub', relPath: 'pages/unknown-unpub.md', route: '/unknown-unpub/', absPath: path.join(dir, 'docs', 'pages', 'unknown-unpub.md') },
+    ];
+    const allDocuments = [...pubDocs, ...excludedDocs];
+
+    // Part A: Direct AssetPipeline checks across .md, route, alias, and missing-status fallback
+    const makePipeline = () =>
+      new AssetPipeline({
+        config,
+        stagingDir,
+        playgroundOrigin: 'http://127.0.0.1:41999',
+        documents: pubDocs,
+        allDocuments,
+        imageProcessor: new ResponsiveImageProcessor({ stagingDir }),
+      });
+
+    const cases = [
+      [pubDocs[0], 'index.html', 'wip.md', 'pages/wip.md', 'has status "draft" and is excluded from this build.'],
+      [pubDocs[0], 'index.html', '/wip/', 'pages/wip.md', 'has status "draft" and is excluded from this build.'],
+      [pubDocs[0], 'index.html', '/wip-old/', 'pages/wip.md', 'has status "draft" and is excluded from this build.'],
+      [pubDocs[1], 'posts/news/index.html', 'review.md', 'posts/review.md', 'has status "pending" and is excluded from this build.'],
+      [pubDocs[1], 'posts/news/index.html', '/posts/review/', 'posts/review.md', 'has status "pending" and is excluded from this build.'],
+      [pubDocs[1], 'posts/news/index.html', '/review-old/', 'posts/review.md', 'has status "pending" and is excluded from this build.'],
+      [pubDocs[2], 'guides/start/index.html', 'secret.md', 'guides/secret.md', 'has status "private" and is excluded from this build.'],
+      [pubDocs[2], 'guides/start/index.html', '/guides/secret/', 'guides/secret.md', 'has status "private" and is excluded from this build.'],
+      [pubDocs[2], 'guides/start/index.html', '/secret-old/', 'guides/secret.md', 'has status "private" and is excluded from this build.'],
+      [pubDocs[0], 'index.html', '../guides/sched.md', 'guides/sched.md', 'has status "future" and is excluded from this build.'],
+      [pubDocs[0], 'index.html', '/guides/sched/', 'guides/sched.md', 'has status "future" and is excluded from this build.'],
+      [pubDocs[0], 'index.html', '/sched-old/', 'guides/sched.md', 'has status "future" and is excluded from this build.'],
+      [pubDocs[0], 'index.html', '/unknown-unpub/', 'pages/unknown-unpub.md', 'is unpublished and excluded from this build.'],
+    ];
+
+    for (const [srcDoc, fromOut, href, targetRel, expectedReason] of cases) {
+      const ast = parse5.parse(`<!doctype html><html><body><a href="${href}">Link</a></body></html>`);
+      const p = makePipeline();
+      await assert.rejects(
+        () => p.rewriteDocument(ast, { doc: srcDoc, fromOutputRelPath: fromOut }),
+        (err) =>
+          err instanceof BuildError &&
+          err.stage === 'validate' &&
+          err.path === srcDoc.relPath &&
+          err.message === `Broken internal link "${href}" in "${srcDoc.relPath}": target "${targetRel}" ${expectedReason}`,
+        `Unexpected error for ${srcDoc.relPath} -> ${href}`,
+      );
+    }
+
+    // Part B: runBuild catches Markdown links pre-Playground and rendered-only links via AssetPipeline
+    writeFileSync(path.join(dir, 'docs', 'pages', 'wip.md'), '---\ntitle: WIP\nstatus: draft\naliases:\n  - /wip-old/\n---\n\nDraft.\n');
+    writeFileSync(path.join(dir, 'docs', 'posts', 'review.md'), '---\ntitle: Review\nstatus: pending\naliases:\n  - /review-old/\n---\n\nPending.\n');
+    writeFileSync(path.join(dir, 'docs', 'guides', 'secret.md'), '---\ntitle: Secret\nstatus: private\naliases:\n  - /secret-old/\n---\n\nPrivate.\n');
+    writeFileSync(path.join(dir, 'docs', 'guides', 'sched.md'), '---\ntitle: Sched\nstatus: future\naliases:\n  - /sched-old/\n---\n\nFuture.\n');
+    writeFileSync(path.join(dir, 'docs', 'posts', 'news.md'), '---\ntitle: News\nstatus: publish\n---\n\nNews body.\n');
+    writeFileSync(path.join(dir, 'docs', 'guides', 'start.md'), '---\ntitle: Start\n---\n\nStart body.\n');
+
+    let startCalls = 0;
+    let injectedHref = '/guides/secret/';
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      const extra = req.url === '/' ? `<a href="${injectedHref}">Injected</a>` : '';
+      res.end(`<!doctype html><html><head><title>WP</title></head><body><main><h1>Page</h1>${extra}</main></body></html>`);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const mockSession = async () => {
+      startCalls += 1;
+      return { mode: 'build', loginSecret: null, playgroundOrigin: origin, wordpressVersion: '6.9.1', stop: async () => {} };
+    };
+
+    try {
+      // Markdown link to excluded target fails before Playground boot
+      for (const [href, status, targetRel] of [
+        ['./wip.md', 'draft', 'pages/wip.md'],
+        ['/posts/review/', 'pending', 'posts/review.md'],
+        ['/secret-old/', 'private', 'guides/secret.md'],
+        ['/guides/sched/', 'future', 'guides/sched.md'],
+      ]) {
+        startCalls = 0;
+        writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), `---\ntitle: Home\n---\n\n[Target](${href})\n`);
+        await assert.rejects(
+          () => runBuild({ config, includeDrafts: false, startSession: mockSession, stdout: null }),
+          (err) =>
+            err instanceof BuildError &&
+            err.code === 'draft-link' &&
+            err.message.includes(`links to ${status} "${targetRel}"`),
+        );
+        assert.equal(startCalls, 0, `runBuild must fail before booting Playground for ${href}`);
+      }
+
+      // Rendered-only HTML link to excluded targets is caught by AssetPipeline with exact status wording
+      writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nClean markdown.\n');
+      for (const [href, status, targetRel] of [
+        ['/wip-old/', 'draft', 'pages/wip.md'],
+        ['/posts/review/', 'pending', 'posts/review.md'],
+        ['/guides/secret/', 'private', 'guides/secret.md'],
+        ['/secret-old/', 'private', 'guides/secret.md'],
+        ['/guides/sched/', 'future', 'guides/sched.md'],
+      ]) {
+        injectedHref = href;
+        await assert.rejects(
+          () => runBuild({ config, includeDrafts: false, startSession: mockSession, stdout: null }),
+          (err) =>
+            err instanceof BuildError &&
+            err.message === `Broken internal link "${href}" in "pages/index.md": target "${targetRel}" has status "${status}" and is excluded from this build.`,
+        );
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});

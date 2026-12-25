@@ -550,3 +550,85 @@ test('runBuild with includeDrafts: false excludes draft HTML and draft items fro
     }
   });
 });
+
+test('planDiscovery excludes draft, pending, private, and future entries across pages, posts, and custom post types even with feed: true', async () => {
+  await withTempDir((dir) => {
+    const cfg = validateConfig(
+      {
+        version: 1,
+        title: 'Mixed Discovery',
+        siteUrl: 'https://example.org/manual/',
+        postTypes: {
+          guides: { type: 'guide', label: 'Guides', hierarchical: true },
+        },
+      },
+      { projectRoot: dir },
+    );
+
+    const docs = [
+      // Published entries: explicit status: 'publish' and omitted status
+      { key: 'pages/index', folder: 'pages', relPath: 'pages/index.md', route: '/', metadata: { title: 'Home', feed: true } },
+      { key: 'pages/pub-page', folder: 'pages', relPath: 'pages/pub-page.md', route: '/pub-page/', metadata: { title: 'Pub Page', status: 'publish', feed: true } },
+      { key: 'posts/pub-post', folder: 'posts', relPath: 'posts/pub-post.md', route: '/posts/pub-post/', metadata: { title: 'Pub Post' } },
+      { key: 'guides/pub-guide', folder: 'guides', relPath: 'guides/pub-guide.md', route: '/guides/pub-guide/', metadata: { title: 'Pub Guide', status: 'publish', feed: true } },
+      // Unpublished entries across all 3 types and all 4 non-publish statuses, each explicitly setting feed: true
+      { key: 'pages/draft-page', folder: 'pages', relPath: 'pages/draft-page.md', route: '/draft-page/', metadata: { title: 'Draft Page', status: 'draft', feed: true } },
+      { key: 'pages/pending-page', folder: 'pages', relPath: 'pages/pending-page.md', route: '/pending-page/', metadata: { title: 'Pending Page', status: 'pending', feed: true } },
+      { key: 'pages/private-page', folder: 'pages', relPath: 'pages/private-page.md', route: '/private-page/', metadata: { title: 'Private Page', status: 'private', feed: true } },
+      { key: 'pages/future-page', folder: 'pages', relPath: 'pages/future-page.md', route: '/future-page/', metadata: { title: 'Future Page', status: 'future', feed: true } },
+      { key: 'posts/draft-post', folder: 'posts', relPath: 'posts/draft-post.md', route: '/posts/draft-post/', metadata: { title: 'Draft Post', status: 'draft', feed: true } },
+      { key: 'posts/pending-post', folder: 'posts', relPath: 'posts/pending-post.md', route: '/posts/pending-post/', metadata: { title: 'Pending Post', status: 'pending', feed: true } },
+      { key: 'posts/private-post', folder: 'posts', relPath: 'posts/private-post.md', route: '/posts/private-post/', metadata: { title: 'Private Post', status: 'private', feed: true } },
+      { key: 'posts/future-post', folder: 'posts', relPath: 'posts/future-post.md', route: '/posts/future-post/', metadata: { title: 'Future Post', status: 'future', feed: true } },
+      { key: 'guides/draft-guide', folder: 'guides', relPath: 'guides/draft-guide.md', route: '/guides/draft-guide/', metadata: { title: 'Draft Guide', status: 'draft', feed: true } },
+      { key: 'guides/pending-guide', folder: 'guides', relPath: 'guides/pending-guide.md', route: '/guides/pending-guide/', metadata: { title: 'Pending Guide', status: 'pending', feed: true } },
+      { key: 'guides/private-guide', folder: 'guides', relPath: 'guides/private-guide.md', route: '/guides/private-guide/', metadata: { title: 'Private Guide', status: 'private', feed: true } },
+      { key: 'guides/future-guide', folder: 'guides', relPath: 'guides/future-guide.md', route: '/guides/future-guide/', metadata: { title: 'Future Guide', status: 'future', feed: true } },
+    ];
+
+    const plan = planDiscovery(cfg, docs);
+    assert.deepEqual([...plan.files.keys()].sort(), [
+      'feed.xml',
+      'guides/feed.xml',
+      'pages/feed.xml',
+      'posts/feed.xml',
+      'robots.txt',
+      'sitemap.xml',
+    ]);
+
+    const sitemapLocs = [...plan.files.get('sitemap.xml').matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+    assert.deepEqual(sitemapLocs, [
+      'https://example.org/manual/',
+      'https://example.org/manual/guides/pub-guide/',
+      'https://example.org/manual/posts/pub-post/',
+      'https://example.org/manual/pub-page/',
+    ]);
+
+    const itemLinks = (xml) => [...xml.matchAll(/<item>[\s\S]*?<link>([^<]+)<\/link>/g)].map((m) => m[1]);
+    assert.deepEqual(itemLinks(plan.files.get('feed.xml')), [
+      'https://example.org/manual/',
+      'https://example.org/manual/guides/pub-guide/',
+      'https://example.org/manual/posts/pub-post/',
+      'https://example.org/manual/pub-page/',
+    ]);
+    assert.deepEqual(itemLinks(plan.files.get('pages/feed.xml')), [
+      'https://example.org/manual/',
+      'https://example.org/manual/pub-page/',
+    ]);
+    assert.deepEqual(itemLinks(plan.files.get('posts/feed.xml')), [
+      'https://example.org/manual/posts/pub-post/',
+    ]);
+    assert.deepEqual(itemLinks(plan.files.get('guides/feed.xml')), [
+      'https://example.org/manual/guides/pub-guide/',
+    ]);
+
+    for (const [name, xml] of plan.files.entries()) {
+      if (!name.endsWith('.xml')) continue;
+      assert.doesNotMatch(
+        xml,
+        /draft-|pending-|private-|future-/,
+        `${name} must exclude all unpublished statuses`,
+      );
+    }
+  });
+});

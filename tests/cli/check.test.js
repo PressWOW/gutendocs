@@ -1332,3 +1332,93 @@ test('gutendocs check accepts intentional empty seo.description and seo.title ov
     assert.match(errBad.toString(), /error \[metadata-invalid\].*seo\.description/);
   });
 });
+
+test('gutendocs check flags public links to draft, pending, private, and future targets across pages, posts, and configured types (relative .md, route, alias)', async () => {
+  await withTempDir(async (dir) => {
+    writeProjectFiles(dir, {
+      'gutendocs.json': JSON.stringify(
+        {
+          version: 1,
+          title: 'Mixed Status Check',
+          postTypes: {
+            guides: { type: 'guide', label: 'Guides', hierarchical: true },
+          },
+        },
+        null,
+        2,
+      ),
+      'docs/pages/index.md': [
+        '---',
+        'title: Home',
+        '---',
+        '',
+        '[WIP MD](./wip-draft.md)',
+        '[Review Route](/posts/in-review/)',
+        '[Internal Alias](/old-internal-only/)',
+        '[Upcoming Alias](/old-upcoming/)',
+        '',
+      ].join('\n'),
+      'docs/posts/release.md': [
+        '---',
+        'title: Release Notes',
+        'status: publish',
+        '---',
+        '',
+        '[WIP Alias](/old-wip-draft/)',
+        '[Internal MD](../guides/internal-only.md)',
+        '',
+      ].join('\n'),
+      'docs/guides/start.md': [
+        '---',
+        'title: Getting Started',
+        '---',
+        '',
+        '[Review Alias](/old-in-review/)',
+        '[Upcoming Route](/guides/upcoming/)',
+        '[WIP Route](/wip-draft/)',
+        '[Review MD](../posts/in-review.md)',
+        '[Internal Route](/guides/internal-only/)',
+        '[Upcoming MD](./upcoming.md)',
+        '',
+      ].join('\n'),
+      'docs/pages/wip-draft.md': '---\ntitle: WIP Draft\nstatus: draft\naliases:\n  - /old-wip-draft/\n---\n\nDraft.\n',
+      'docs/posts/in-review.md': '---\ntitle: In Review\nstatus: pending\naliases:\n  - /old-in-review/\n---\n\nPending.\n',
+      'docs/guides/internal-only.md': '---\ntitle: Internal Only\nstatus: private\naliases:\n  - /old-internal-only/\n---\n\nPrivate.\n',
+      'docs/guides/upcoming.md': '---\ntitle: Upcoming\nstatus: future\naliases:\n  - /old-upcoming/\n---\n\nFuture.\n',
+    });
+
+    const before = snapshotTree(dir);
+    const out = createBufferStream();
+    const err = createBufferStream();
+    const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
+    assert.equal(code, 1);
+    const errText = err.toString();
+
+    const expected = [
+      ['docs/pages/index.md', './wip-draft.md', 'links to draft "pages/wip-draft.md"'],
+      ['docs/pages/index.md', '/posts/in-review/', 'links to pending "posts/in-review.md"'],
+      ['docs/pages/index.md', '/old-internal-only/', 'links to private "guides/internal-only.md"'],
+      ['docs/pages/index.md', '/old-upcoming/', 'links to future "guides/upcoming.md"'],
+      ['docs/posts/release.md', '/old-wip-draft/', 'links to draft "pages/wip-draft.md"'],
+      ['docs/posts/release.md', '../guides/internal-only.md', 'links to private "guides/internal-only.md"'],
+      ['docs/guides/start.md', '/old-in-review/', 'links to pending "posts/in-review.md"'],
+      ['docs/guides/start.md', '/guides/upcoming/', 'links to future "guides/upcoming.md"'],
+      ['docs/guides/start.md', '/wip-draft/', 'links to draft "pages/wip-draft.md"'],
+      ['docs/guides/start.md', '../posts/in-review.md', 'links to pending "posts/in-review.md"'],
+      ['docs/guides/start.md', '/guides/internal-only/', 'links to private "guides/internal-only.md"'],
+      ['docs/guides/start.md', './upcoming.md', 'links to future "guides/upcoming.md"'],
+    ];
+
+    for (const [file, target, phrase] of expected) {
+      const line = errText
+        .trimEnd()
+        .split('\n')
+        .find((l) => l.startsWith(`${file}:`) && l.includes(`error [draft-link] target="${target}"`));
+      assert.ok(line, `Missing draft-link for ${file} -> ${target} in:\n${errText}`);
+      assert.ok(line.includes(phrase), `Expected "${phrase}" in line: ${line}`);
+    }
+
+    assert.equal(out.toString(), 'Checked 7 documents. 12 errors, 0 warnings.\n');
+    assert.deepEqual(snapshotTree(dir), before, 'gutendocs check must not mutate disk');
+  });
+});

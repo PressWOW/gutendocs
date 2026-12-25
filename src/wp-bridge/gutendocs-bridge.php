@@ -60,6 +60,46 @@ function gutendocs_normalize_post_status( $raw ): string {
 	return in_array( $status, gutendocs_valid_document_statuses(), true ) ? $status : 'publish';
 }
 
+function gutendocs_is_future_mysql_date( string $date_gmt, string $date_local = '', ?int $threshold_ts = null ): bool {
+	$cutoff = $threshold_ts ?? time();
+	$gmt    = trim( $date_gmt );
+	if ( '' !== $gmt && '0000-00-00 00:00:00' !== $gmt ) {
+		$ts = strtotime( $gmt . ' UTC' );
+		if ( false !== $ts ) {
+			return $ts > $cutoff;
+		}
+	}
+	$local = trim( $date_local );
+	if ( '' !== $local && '0000-00-00 00:00:00' !== $local ) {
+		$converted = get_gmt_from_date( $local );
+		$ts        = '' !== $converted ? strtotime( $converted . ' UTC' ) : false;
+		if ( false !== $ts ) {
+			return $ts > $cutoff;
+		}
+	}
+	return false;
+}
+
+function gutendocs_post_has_future_date( WP_Post $post ): bool {
+	return 'future' === $post->post_status
+		|| gutendocs_is_future_mysql_date( (string) $post->post_date_gmt, (string) $post->post_date );
+}
+
+function gutendocs_apply_status_date_fields( array &$postarr, string $post_status, ?WP_Post $existing = null, ?string $future_date_gmt = null ): void {
+	if ( 'future' === $post_status ) {
+		$future_gmt               = $future_date_gmt ?? gmdate( 'Y-m-d H:i:s', time() + 31536000 );
+		$postarr['post_date']     = get_date_from_gmt( $future_gmt );
+		$postarr['post_date_gmt'] = $future_gmt;
+		$postarr['edit_date']     = true;
+		return;
+	}
+	if ( $existing instanceof WP_Post && gutendocs_post_has_future_date( $existing ) ) {
+		$postarr['post_date']     = current_time( 'mysql' );
+		$postarr['post_date_gmt'] = current_time( 'mysql', true );
+		$postarr['edit_date']     = true;
+	}
+}
+
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/ipc.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/auth.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/import.php';

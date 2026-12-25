@@ -473,19 +473,17 @@ function gutendocs_bootstrap_import(): void {
 				'post_parent'  => $post_parent,
 				'post_author'  => $admin_id,
 			);
-			if ( 'future' === $post_status ) {
-				$postarr['post_date']     = $future_date;
-				$postarr['post_date_gmt'] = $future_date;
-			}
 
 			$existing = get_post( $post_id );
 			if ( $existing instanceof WP_Post && $existing->post_type === $wp_type ) {
+				gutendocs_apply_status_date_fields( $postarr, $post_status, $existing, $future_date );
 				$postarr['ID'] = $post_id;
 				$written_id    = wp_update_post( wp_slash( $postarr ), true );
 			} else {
 				if ( $existing instanceof WP_Post ) {
 					wp_delete_post( $post_id, true );
 				}
+				gutendocs_apply_status_date_fields( $postarr, $post_status, null, $future_date );
 				$postarr['import_id'] = $post_id;
 				$written_id           = wp_insert_post( wp_slash( $postarr ), true );
 			}

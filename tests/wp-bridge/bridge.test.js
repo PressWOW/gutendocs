@@ -88,7 +88,7 @@ test('Cut 4: gutendocs_apply_disk_documents applies 3-level nested ancestors par
   const phpScript = `
     define('ABSPATH', '/tmp/');
     class WP_Post {
-      public $ID, $post_type, $post_title, $post_name, $post_content, $post_status, $menu_order, $post_parent;
+      public $ID, $post_type, $post_title, $post_name, $post_content, $post_status, $menu_order, $post_parent, $post_date = '', $post_date_gmt = '';
       public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
     }
     $GLOBALS['__posts'] = array(
@@ -100,6 +100,14 @@ test('Cut 4: gutendocs_apply_disk_documents applies 3-level nested ancestors par
     function gutendocs_managed_post_types() { return array('page'); }
     function gutendocs_valid_document_statuses() { return array('publish', 'draft', 'private', 'pending', 'future'); }
     function gutendocs_normalize_post_status($s) { return in_array($s, gutendocs_valid_document_statuses(), true) ? $s : 'publish'; }
+    function gutendocs_apply_status_date_fields(array &$postarr, string $post_status, ?WP_Post $existing = null, ?string $future_date_gmt = null): void {
+      if ($post_status === 'future') {
+        $future = $future_date_gmt ?? gmdate('Y-m-d H:i:s', time() + 31536000);
+        $postarr['post_date'] = $future;
+        $postarr['post_date_gmt'] = $future;
+        $postarr['edit_date'] = true;
+      }
+    }
     function gutendocs_normalize_route($r) { return '/' . trim($r, '/') . '/'; }
     function gutendocs_find_local_admin_id() { return 1; }
     function is_post_type_hierarchical($t) { return $t === 'page'; }
@@ -219,4 +227,113 @@ test('Arch #10: gutendocs_register_blocks pre-registers lightweight block editor
   } finally {
     rmSync(stageRoot, { recursive: true, force: true });
   }
+});
+
+test('GD-44: status date helpers set future dates and clear future dates on transition to publish/draft/pending/private', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    define('GUTENDOCS_IPC_CONFIG_PATH', '/tmp/nonexistent-gutendocs-ipc-config.json');
+    class WP_Post {
+      public $ID, $post_status, $post_date, $post_date_gmt;
+      public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+    }
+    class WP_REST_Request {
+      private $params;
+      public function __construct($params = array()) { $this->params = $params; }
+      public function has_param($key) { return array_key_exists($key, $this->params); }
+      public function get_param($key) { return $this->params[$key] ?? null; }
+    }
+    function add_action() {}
+    function add_filter() {}
+    function get_date_from_gmt($gmt) { return $gmt; }
+    function get_gmt_from_date($local) { return $local; }
+    function current_time($type, $gmt = false) { return $gmt ? '2026-12-25 12:00:00' : '2026-12-25 13:00:00'; }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'gutendocs-bridge.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'sync.php'))};
+
+    $futurePostarr = array();
+    gutendocs_apply_status_date_fields($futurePostarr, 'future', null);
+
+    $futureGmt = gmdate('Y-m-d H:i:s', time() + 86400 * 30);
+    $futureExisting = new WP_Post(array('ID' => 10, 'post_status' => 'future', 'post_date' => $futureGmt, 'post_date_gmt' => $futureGmt));
+    $pastExisting = new WP_Post(array('ID' => 11, 'post_status' => 'publish', 'post_date' => '2025-01-01 00:00:00', 'post_date_gmt' => '2025-01-01 00:00:00'));
+
+    $transitions = array();
+    foreach (array('publish', 'draft', 'pending', 'private') as $target) {
+      $arr = array();
+      gutendocs_apply_status_date_fields($arr, $target, $futureExisting);
+      $transitions[$target] = $arr;
+    }
+
+    $pastArr = array();
+    gutendocs_apply_status_date_fields($pastArr, 'publish', $pastExisting);
+
+    $restFuture = (object) array('post_status' => 'future');
+    gutendocs_adjust_rest_prepared_post_dates($restFuture, new WP_REST_Request(array()), null);
+
+    $restTransitions = array();
+    foreach (array('publish', 'draft', 'pending', 'private') as $target) {
+      $prep = (object) array('post_status' => $target);
+      gutendocs_adjust_rest_prepared_post_dates($prep, new WP_REST_Request(array()), $futureExisting);
+      $restTransitions[$target] = $prep;
+    }
+
+    $explicitFutureGmt = gmdate('Y-m-d H:i:s', time() + 86400 * 60);
+    $restExplicitFuture = (object) array('post_status' => 'draft', 'post_date' => $explicitFutureGmt, 'post_date_gmt' => $explicitFutureGmt);
+    gutendocs_adjust_rest_prepared_post_dates($restExplicitFuture, new WP_REST_Request(array('date_gmt' => $explicitFutureGmt)), $futureExisting);
+
+    $expiredFutureExisting = new WP_Post(array('ID' => 12, 'post_status' => 'future', 'post_date' => '2025-01-01 00:00:00', 'post_date_gmt' => '2025-01-01 00:00:00'));
+    $restExpiredFuture = (object) array('post_status' => 'future');
+    gutendocs_adjust_rest_prepared_post_dates($restExpiredFuture, new WP_REST_Request(array()), $expiredFutureExisting);
+
+    $restNullDateFuture = (object) array('post_status' => 'future');
+    gutendocs_adjust_rest_prepared_post_dates($restNullDateFuture, new WP_REST_Request(array('date' => null)), null);
+
+    echo json_encode(array(
+      'futurePostarr' => $futurePostarr,
+      'transitions' => $transitions,
+      'pastArr' => $pastArr,
+      'restFuture' => $restFuture,
+      'restTransitions' => $restTransitions,
+      'restExplicitFuture' => $restExplicitFuture,
+      'restExpiredFuture' => $restExpiredFuture,
+      'restNullDateFuture' => $restNullDateFuture,
+      'zeroDateFuture' => gutendocs_is_future_mysql_date('0000-00-00 00:00:00', '0000-00-00 00:00:00'),
+      'draftLocalFuture' => gutendocs_is_future_mysql_date('0000-00-00 00:00:00', $futureGmt),
+      'gmtPrecedencePast' => gutendocs_is_future_mysql_date('2025-01-01 00:00:00', $futureGmt),
+      'explicitFutureGmt' => $explicitFutureGmt,
+      'nowTs' => time(),
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  const parseUtc = (s) => Math.floor(Date.parse(`${s.replace(' ', 'T')}Z`) / 1000);
+
+  assert.equal(out.futurePostarr.edit_date, true);
+  assert.ok(parseUtc(out.futurePostarr.post_date_gmt) > out.nowTs + 86400 * 300);
+  assert.equal(out.futurePostarr.post_date, out.futurePostarr.post_date_gmt);
+
+  for (const status of ['publish', 'draft', 'pending', 'private']) {
+    assert.deepEqual(out.transitions[status], {
+      post_date: '2026-12-25 13:00:00',
+      post_date_gmt: '2026-12-25 12:00:00',
+      edit_date: true,
+    });
+    assert.equal(out.restTransitions[status].post_date, '2026-12-25 13:00:00');
+    assert.equal(out.restTransitions[status].post_date_gmt, '2026-12-25 12:00:00');
+    assert.equal(out.restTransitions[status].edit_date, true);
+  }
+
+  assert.deepEqual(out.pastArr, []);
+  assert.equal(out.restFuture.edit_date, true);
+  assert.ok(parseUtc(out.restFuture.post_date_gmt) > out.nowTs + 86400 * 300);
+  assert.equal(out.restExplicitFuture.post_date_gmt, out.explicitFutureGmt);
+  assert.equal(out.restExplicitFuture.edit_date, undefined);
+  assert.equal(out.restExpiredFuture.edit_date, true);
+  assert.ok(parseUtc(out.restExpiredFuture.post_date_gmt) > out.nowTs + 86400 * 300);
+  assert.equal(out.restNullDateFuture.edit_date, true);
+  assert.ok(parseUtc(out.restNullDateFuture.post_date_gmt) > out.nowTs + 86400 * 300);
+  assert.equal(out.zeroDateFuture, false);
+  assert.equal(out.draftLocalFuture, true);
+  assert.equal(out.gmtPrecedencePast, false);
 });

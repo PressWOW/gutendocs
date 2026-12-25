@@ -1189,3 +1189,188 @@ test('public vs non-public statuses, shared doc.assets records, image restrictio
     },
   );
 });
+
+test('mixed post types (pages, posts, configured custom type) filter non-publish statuses and flag public links via relative .md, routes, and aliases', async () => {
+  const { scanProjectDocuments } = await import('../../src/content/discovery.js');
+  const content = await import('../../src/content/index.js');
+
+  withProject(
+    {
+      'docs/pages/index.md': [
+        '---',
+        'title: Home',
+        '---',
+        '',
+        '[Draft Page MD](./draft-page.md)',
+        '[Pending Page Route](/pending-page/)',
+        '[Draft Page Alias](/draft-page-alias/)',
+        '[Private Post MD](../posts/private-post.md)',
+        '[Future Guide Alias](/future-guide-alias/)',
+        '',
+      ].join('\n'),
+      'docs/pages/pub-page.md': [
+        '---',
+        'title: Published Page',
+        'status: publish',
+        '---',
+        '',
+        '[Future Post Route](/posts/future-post/)',
+        '[Private Post Alias](/private-post-alias/)',
+        '',
+      ].join('\n'),
+      'docs/posts/pub-post.md': [
+        '---',
+        'title: Published Post',
+        '---',
+        '',
+        '[Pending Guide MD](../guides/pending-guide.md)',
+        '[Draft Guide Route](/guides/draft-guide/)',
+        '[Pending Guide Alias](/pending-guide-alias/)',
+        '',
+      ].join('\n'),
+      'docs/guides/pub-guide.md': [
+        '---',
+        'title: Published Guide',
+        'status: publish',
+        '---',
+        '',
+        '[Future Guide MD](./future-guide.md)',
+        '[Private Guide Route](/guides/private-guide/)',
+        '[Draft Guide Alias](/draft-guide-alias/)',
+        '',
+      ].join('\n'),
+      'docs/pages/draft-page.md': [
+        '---',
+        'title: Draft Page',
+        'status: draft',
+        'aliases:',
+        '  - /draft-page-alias/',
+        '---',
+        '',
+        'Unpublished-to-unpublished link is allowed: [Private Guide](/guides/private-guide/).',
+        '',
+      ].join('\n'),
+      'docs/pages/pending-page.md': [
+        '---',
+        'title: Pending Page',
+        'status: pending',
+        'aliases:',
+        '  - /pending-page-alias/',
+        '---',
+        '',
+        'Pending page.',
+        '',
+      ].join('\n'),
+      'docs/posts/private-post.md': [
+        '---',
+        'title: Private Post',
+        'status: private',
+        'aliases:',
+        '  - /private-post-alias/',
+        '---',
+        '',
+        'Private post.',
+        '',
+      ].join('\n'),
+      'docs/posts/future-post.md': [
+        '---',
+        'title: Future Post',
+        'status: future',
+        'aliases:',
+        '  - /future-post-alias/',
+        '---',
+        '',
+        'Future post.',
+        '',
+      ].join('\n'),
+      'docs/guides/draft-guide.md': [
+        '---',
+        'title: Draft Guide',
+        'status: draft',
+        'aliases:',
+        '  - /draft-guide-alias/',
+        '---',
+        '',
+        'Draft guide.',
+        '',
+      ].join('\n'),
+      'docs/guides/pending-guide.md': [
+        '---',
+        'title: Pending Guide',
+        'status: pending',
+        'aliases:',
+        '  - /pending-guide-alias/',
+        '---',
+        '',
+        'Pending guide.',
+        '',
+      ].join('\n'),
+      'docs/guides/private-guide.md': [
+        '---',
+        'title: Private Guide',
+        'status: private',
+        'aliases:',
+        '  - /private-guide-alias/',
+        '---',
+        '',
+        'Private guide.',
+        '',
+      ].join('\n'),
+      'docs/guides/future-guide.md': [
+        '---',
+        'title: Future Guide',
+        'status: future',
+        'aliases:',
+        '  - /future-guide-alias/',
+        '---',
+        '',
+        'Future guide.',
+        '',
+      ].join('\n'),
+    },
+    { postTypes: { guides: { type: 'guide', label: 'Guides', hierarchical: true } } },
+    ({ config }) => {
+      const publicScan = scanProjectDocuments(config, content, { includeDrafts: false, collectErrors: true });
+      assert.deepEqual(
+        publicScan.documents.map((d) => d.key).sort(),
+        ['guides/pub-guide', 'pages/index', 'pages/pub-page', 'posts/pub-post'],
+      );
+
+      const graph = buildContentGraph(config, { includeDrafts: true, collectErrors: true });
+      const res = validateContentGraph(graph, { config });
+      const draftLinks = res.errors.filter((d) => d.code === DIAGNOSTIC_CODES.DRAFT_LINK);
+
+      const expected = [
+        ['pages/index.md', './draft-page.md', 'draft', 'pages/draft-page.md'],
+        ['pages/index.md', '/pending-page/', 'pending', 'pages/pending-page.md'],
+        ['pages/index.md', '/draft-page-alias/', 'draft', 'pages/draft-page.md'],
+        ['pages/index.md', '../posts/private-post.md', 'private', 'posts/private-post.md'],
+        ['pages/index.md', '/future-guide-alias/', 'future', 'guides/future-guide.md'],
+        ['pages/pub-page.md', '/posts/future-post/', 'future', 'posts/future-post.md'],
+        ['pages/pub-page.md', '/private-post-alias/', 'private', 'posts/private-post.md'],
+        ['posts/pub-post.md', '../guides/pending-guide.md', 'pending', 'guides/pending-guide.md'],
+        ['posts/pub-post.md', '/guides/draft-guide/', 'draft', 'guides/draft-guide.md'],
+        ['posts/pub-post.md', '/pending-guide-alias/', 'pending', 'guides/pending-guide.md'],
+        ['guides/pub-guide.md', './future-guide.md', 'future', 'guides/future-guide.md'],
+        ['guides/pub-guide.md', '/guides/private-guide/', 'private', 'guides/private-guide.md'],
+        ['guides/pub-guide.md', '/draft-guide-alias/', 'draft', 'guides/draft-guide.md'],
+      ];
+
+      assert.equal(draftLinks.length, expected.length, JSON.stringify(draftLinks, null, 2));
+      for (const [file, target, status, targetRel] of expected) {
+        const hit = draftLinks.find((d) => d.file === file && d.target === target);
+        assert.ok(hit, `Expected draft-link for ${file} -> ${target}`);
+        assert.ok(
+          hit.message.includes(`links to ${status} "${targetRel}"`),
+          `Unexpected draft-link message for ${file} -> ${target}: ${hit.message}`,
+        );
+      }
+
+      // Unpublished -> unpublished link must not trigger draft-link
+      assert.equal(
+        draftLinks.some((d) => d.file === 'pages/draft-page.md'),
+        false,
+      );
+    },
+  );
+});

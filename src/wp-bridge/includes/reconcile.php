@@ -138,17 +138,17 @@ function gutendocs_upsert_projected_document( array $doc, array &$key_to_id_map,
 		$post_id = (int) $key_to_id_map[ $key ];
 	}
 
+	$existing = $post_id > 0 ? get_post( $post_id ) : null;
 	if ( $post_id > 0 && empty( $options['force'] ) ) {
-		$ex = get_post( $post_id );
 		if (
-			$ex instanceof WP_Post &&
+			$existing instanceof WP_Post &&
 			(string) get_post_meta( $post_id, '_gutendocs_base_hash', true ) === $base_hash &&
-			$ex->post_title === $post_title &&
-			$ex->post_content === $post_content &&
-			(int) $ex->post_parent === $post_parent &&
-			$ex->post_name === $slug &&
-			$ex->post_status === $post_status &&
-			(int) $ex->menu_order === $menu_order
+			$existing->post_title === $post_title &&
+			$existing->post_content === $post_content &&
+			(int) $existing->post_parent === $post_parent &&
+			$existing->post_name === $slug &&
+			$existing->post_status === $post_status &&
+			(int) $existing->menu_order === $menu_order
 		) {
 			$key_to_id_map[ $key ] = $post_id;
 			return array( 'ok' => true, 'post_id' => $post_id, 'created' => false, 'skipped' => true, 'projection' => null );
@@ -169,11 +169,7 @@ function gutendocs_upsert_projected_document( array $doc, array &$key_to_id_map,
 			'menu_order'   => $menu_order,
 			'post_parent'  => $post_parent,
 		);
-		if ( 'future' === $post_status ) {
-			$future_date              = gmdate( 'Y-m-d H:i:s', time() + 31536000 );
-			$postarr['post_date']     = $future_date;
-			$postarr['post_date_gmt'] = $future_date;
-		}
+		gutendocs_apply_status_date_fields( $postarr, $post_status, $existing );
 		if ( $created ) {
 			$postarr['post_author'] = get_current_user_id() ?: gutendocs_find_local_admin_id();
 			$result                 = wp_insert_post( wp_slash( $postarr ), true );

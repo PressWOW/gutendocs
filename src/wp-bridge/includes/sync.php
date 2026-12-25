@@ -249,6 +249,50 @@ function gutendocs_request_base_hash( int $post_id, ?WP_REST_Request $request = 
 	return is_string( $stored ) && '' !== $stored ? $stored : null;
 }
 
+function gutendocs_adjust_rest_prepared_post_dates( $prepared_post, WP_REST_Request $request, ?WP_Post $existing ): void {
+	if ( ! is_object( $prepared_post ) || ! isset( $prepared_post->post_status ) ) {
+		return;
+	}
+	$requested_status = (string) $prepared_post->post_status;
+	$wp_future_cutoff = strtotime( gmdate( 'Y-m-d H:i:59' ) . ' UTC' );
+	$cutoff           = false !== $wp_future_cutoff ? $wp_future_cutoff : null;
+	$has_explicit_future_date = gutendocs_is_future_mysql_date(
+		isset( $prepared_post->post_date_gmt ) ? (string) $prepared_post->post_date_gmt : '',
+		isset( $prepared_post->post_date ) ? (string) $prepared_post->post_date : '',
+		$cutoff
+	);
+
+	if ( 'future' === $requested_status ) {
+		$raw_date                 = $request->has_param( 'date' ) ? $request->get_param( 'date' ) : null;
+		$raw_date_gmt             = $request->has_param( 'date_gmt' ) ? $request->get_param( 'date_gmt' ) : null;
+		$has_date_param           = ( is_string( $raw_date ) && '' !== trim( $raw_date ) )
+			|| ( is_string( $raw_date_gmt ) && '' !== trim( $raw_date_gmt ) );
+		$existing_has_future_date = $existing instanceof WP_Post && gutendocs_is_future_mysql_date(
+			(string) $existing->post_date_gmt,
+			(string) $existing->post_date,
+			$cutoff
+		);
+		if ( ! $has_date_param && ! $existing_has_future_date ) {
+			$future_gmt                   = gmdate( 'Y-m-d H:i:s', time() + 31536000 );
+			$prepared_post->post_date     = get_date_from_gmt( $future_gmt );
+			$prepared_post->post_date_gmt = $future_gmt;
+			$prepared_post->edit_date     = true;
+		}
+		return;
+	}
+
+	if (
+		in_array( $requested_status, array( 'publish', 'draft', 'pending', 'private' ), true ) &&
+		! $has_explicit_future_date &&
+		$existing instanceof WP_Post &&
+		gutendocs_post_has_future_date( $existing )
+	) {
+		$prepared_post->post_date     = current_time( 'mysql' );
+		$prepared_post->post_date_gmt = current_time( 'mysql', true );
+		$prepared_post->edit_date     = true;
+	}
+}
+
 function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Request $request ) {
 	if ( gutendocs_is_autosave_or_importing() || false !== strpos( $request->get_route(), '/autosaves' ) ) {
 		return $prepared_post;
@@ -285,6 +329,7 @@ function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Reque
 				'requested_slug'       => $requested_slug,
 			)
 		);
+		gutendocs_adjust_rest_prepared_post_dates( $prepared_post, $request, $existing );
 		return $prepared_post;
 	}
 
@@ -330,6 +375,7 @@ function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Reque
 			'requested_slug'       => $requested_slug,
 		)
 	);
+	gutendocs_adjust_rest_prepared_post_dates( $prepared_post, $request, $existing );
 	return $prepared_post;
 }
 

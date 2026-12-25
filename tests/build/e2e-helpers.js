@@ -61,7 +61,7 @@ export function createAnimatedGifBuffer() {
   ]);
 }
 
-export async function queryBuiltPagefind(distDir, query, { mountPrefix = '/sub/docs/' } = {}) {
+export async function queryBuiltPagefindMany(distDir, queries, { mountPrefix = '/sub/docs/' } = {}) {
   const server = http.createServer((req, res) => {
     const cleanPath = (req.url || '/').split('?')[0].replace(new RegExp(`^${mountPrefix}`), '');
     const full = path.join(distDir, ...cleanPath.split('/'));
@@ -97,10 +97,14 @@ export async function queryBuiltPagefind(distDir, query, { mountPrefix = '/sub/d
     );
     await pfClient.options({ basePath: `${mountPrefix}pagefind/`, baseUrl: mountPrefix });
     await pfClient.init();
-    const res = await pfClient.search(query);
-    const items = await Promise.all(res.results.map((r) => r.data()));
+    const resultsByQuery = new Map();
+    for (const query of queries) {
+      const res = await pfClient.search(query);
+      const items = await Promise.all(res.results.map((r) => r.data()));
+      resultsByQuery.set(query, items);
+    }
     await pfClient.destroy?.();
-    return { items, base };
+    return { resultsByQuery, base };
   } finally {
     globalThis.fetch = origFetch;
     globalThis.location = prevLocation;
@@ -108,6 +112,11 @@ export async function queryBuiltPagefind(distDir, query, { mountPrefix = '/sub/d
     globalThis.document = prevDocument;
     await new Promise((resolve) => server.close(resolve));
   }
+}
+
+export async function queryBuiltPagefind(distDir, query, { mountPrefix = '/sub/docs/' } = {}) {
+  const { resultsByQuery, base } = await queryBuiltPagefindMany(distDir, [query], { mountPrefix });
+  return { items: resultsByQuery.get(query) ?? [], base };
 }
 
 export async function createRichBuildProject(workDir) {

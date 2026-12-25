@@ -71,6 +71,15 @@ function buildErr(stage, filePath, target, message, extra = {}) {
   return new BuildError(message, { stage, path: filePath, target, ...extra });
 }
 
+function formatExcludedTargetMessage(rawHref, sourceRelPath, excludedDoc) {
+  const status = excludedDoc?.metadata?.status;
+  const reason =
+    typeof status === 'string' && status && status !== 'publish'
+      ? `has status "${status}" and is excluded from this build`
+      : 'is unpublished and excluded from this build';
+  return `Broken internal link "${rawHref}" in "${sourceRelPath}": target "${excludedDoc.relPath}" ${reason}.`;
+}
+
 function sanitizeAssetName(filename) {
   const ext = path.posix.extname(filename).toLowerCase();
   const stem = path.posix
@@ -324,12 +333,19 @@ export class AssetPipeline {
       }
     }
 
-    this.excludedDraftByRelPath = new Map();
-    this.excludedDraftByRoute = new Map();
+    this.excludedByRelPath = new Map();
+    this.excludedByRoute = new Map();
     for (const doc of allDocuments) {
       if (!this.docByRelPath.has(doc.relPath)) {
-        this.excludedDraftByRelPath.set(doc.relPath, doc);
-        this.excludedDraftByRoute.set(normalizeRoute(doc.route), doc);
+        this.excludedByRelPath.set(doc.relPath, doc);
+        this.excludedByRoute.set(normalizeRoute(doc.route), doc);
+        if (Array.isArray(doc.metadata?.aliases)) {
+          for (const alias of doc.metadata.aliases) {
+            if (typeof alias === 'string' && alias.trim().startsWith('/')) {
+              this.excludedByRoute.set(normalizeRoute(alias), doc);
+            }
+          }
+        }
       }
     }
 
@@ -657,21 +673,21 @@ export class AssetPipeline {
 
     const { pathPart, query, hash } = splitUrlParts(trimmed);
     const docRelDir = path.posix.dirname(doc.relPath);
-    const draftHint = { hint: 'Publish the target document, remove the link, or build with "--include-drafts".' };
+    const excludedHint = { hint: 'Publish the target document, remove the link, or build with "--include-drafts".' };
 
     const checkRouteTarget = (normRoute) => {
       if (this.docByRoute.has(normRoute)) {
         return relativePageHref(fromOutputRelPath, this.docByRoute.get(normRoute).route, hash);
       }
       if (this.aliasRoutes.has(normRoute)) return relativePageHref(fromOutputRelPath, normRoute, hash);
-      if (this.excludedDraftByRoute.has(normRoute)) {
-        const draft = this.excludedDraftByRoute.get(normRoute);
+      if (this.excludedByRoute.has(normRoute)) {
+        const excludedDoc = this.excludedByRoute.get(normRoute);
         throw buildErr(
           'validate',
           doc.relPath,
           trimmed,
-          `Broken internal link "${trimmed}" in "${doc.relPath}": target "${draft.relPath}" is a draft excluded from this build.`,
-          draftHint,
+          formatExcludedTargetMessage(trimmed, doc.relPath, excludedDoc),
+          excludedHint,
         );
       }
       return null;
@@ -715,13 +731,14 @@ export class AssetPipeline {
       if (this.docByRelPath.has(targetRel)) {
         return relativePageHref(fromOutputRelPath, this.docByRelPath.get(targetRel).route, hash);
       }
-      if (this.excludedDraftByRelPath.has(targetRel)) {
+      if (this.excludedByRelPath.has(targetRel)) {
+        const excludedDoc = this.excludedByRelPath.get(targetRel);
         throw buildErr(
           'validate',
           doc.relPath,
           trimmed,
-          `Broken internal link "${trimmed}" in "${doc.relPath}": target "${targetRel}" is a draft excluded from this build.`,
-          draftHint,
+          formatExcludedTargetMessage(trimmed, doc.relPath, excludedDoc),
+          excludedHint,
         );
       }
       throw buildErr('validate', doc.relPath, trimmed, `Unresolved internal Markdown link "${trimmed}" in "${doc.relPath}".`);

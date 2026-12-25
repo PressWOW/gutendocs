@@ -146,3 +146,298 @@ test(
     }
   },
 );
+
+test(
+  'Mixed-type status save, reopen, future-to-publish transitions, trash exclusion, and zero build/deploy side effects',
+  { skip: SKIP_LIVE, timeout: 240_000 },
+  async () => {
+    const workDir = mkdtempSync(path.join(os.tmpdir(), 'gd44-status-e2e-'));
+    const projectDir = path.join(workDir, 'project');
+    const deployDest = path.join(workDir, 'deploy-target');
+
+    const assertNoBuildOrDeployOutput = (label) => {
+      assert.equal(existsSync(path.join(projectDir, 'dist')), false, `${label}: dist/ must not be created`);
+      assert.equal(
+        existsSync(path.join(projectDir, '.gutendocs', 'build-manifest.json')),
+        false,
+        `${label}: build manifest must not be created`,
+      );
+      assert.equal(existsSync(deployDest), false, `${label}: deploy target must not be created`);
+    };
+
+    try {
+      mkdirSync(path.join(projectDir, 'docs', 'pages'), { recursive: true });
+      mkdirSync(path.join(projectDir, 'docs', 'posts'), { recursive: true });
+      mkdirSync(path.join(projectDir, 'docs', 'guides'), { recursive: true });
+
+      writeFileSync(
+        path.join(projectDir, 'gutendocs.json'),
+        JSON.stringify(
+          {
+            version: 1,
+            title: 'Mixed Status Edit',
+            postTypes: {
+              guides: { type: 'guide', label: 'Guides', hierarchical: true },
+            },
+            deploy: {
+              default: { plugin: 'folder', options: { path: '../deploy-target' } },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+
+      const files = {
+        'docs/pages/index.md': '---\ntitle: Home\n---\n\nInitial home.\n',
+        'docs/pages/draft-page.md': '---\ntitle: Draft Page\nstatus: draft\n---\n\nDraft page body.\n',
+        'docs/pages/future-page.md': '---\ntitle: Future Page\nstatus: future\n---\n\nFuture page body.\n',
+        'docs/pages/future-disk-page.md': '---\ntitle: Future Disk Page\nstatus: future\n---\n\nFuture disk body.\n',
+        'docs/posts/default-post.md': '---\ntitle: Default Post\n---\n\nInitial post.\n',
+        'docs/posts/pending-post.md': '---\ntitle: Pending Post\nstatus: pending\n---\n\nPending post body.\n',
+        'docs/posts/future-post.md': '---\ntitle: Future Post\nstatus: future\n---\n\nFuture post body.\n',
+        'docs/posts/trash-post.md': '---\ntitle: Trash Post\nstatus: publish\n---\n\nTrash post body.\n',
+        'docs/guides/default-guide.md': '---\ntitle: Default Guide\n---\n\nInitial guide.\n',
+        'docs/guides/private-guide.md': '---\ntitle: Private Guide\nstatus: private\n---\n\nPrivate guide body.\n',
+        'docs/guides/future-guide.md': '---\ntitle: Future Guide\nstatus: future\n---\n\nFuture guide body.\n',
+        'docs/guides/sched-guide.md': '---\ntitle: Sched Guide\nstatus: future\n---\n\nSched guide body.\n',
+        'docs/guides/trash-guide.md': '---\ntitle: Trash Guide\nstatus: publish\n---\n\nTrash guide body.\n',
+      };
+      for (const [rel, body] of Object.entries(files)) {
+        writeFileSync(path.join(projectDir, ...rel.split('/')), body, 'utf8');
+      }
+
+      const restBaseForKey = (key) => {
+        if (key.startsWith('pages/')) return 'pages';
+        if (key.startsWith('posts/')) return 'posts';
+        return 'guide';
+      };
+
+      const makeRestClient = (origin, auth, keyToPostId) => {
+        const headers = { Cookie: auth.cookie, 'X-WP-Nonce': auth.nonce, 'Content-Type': 'application/json' };
+        return {
+          async listAllEdit() {
+            const byKey = new Map();
+            for (const restBase of ['pages', 'posts', 'guide']) {
+              const res = await fetch(
+                `${origin}/wp-json/wp/v2/${restBase}?context=edit&per_page=100&status=publish,draft,pending,private,future`,
+                { headers },
+              );
+              assert.equal(res.status, 200, `GET list ${restBase} failed: ${res.status}`);
+              for (const rec of await res.json()) {
+                if (rec?.gutendocs?.key) byKey.set(rec.gutendocs.key, rec);
+              }
+            }
+            return byKey;
+          },
+          async getEdit(key) {
+            const postId = keyToPostId[key];
+            assert.ok(postId > 0, `Missing postId for ${key}`);
+            const res = await fetch(`${origin}/wp-json/wp/v2/${restBaseForKey(key)}/${postId}?context=edit`, { headers });
+            assert.equal(res.status, 200, `GET ${key} failed: ${res.status}`);
+            return res.json();
+          },
+          async save(key, baseHash, payload) {
+            const postId = keyToPostId[key];
+            const res = await fetch(`${origin}/wp-json/wp/v2/${restBaseForKey(key)}/${postId}`, {
+              method: 'POST',
+              headers: { ...headers, 'X-Gutendocs-Key': key, 'X-Gutendocs-Base-Hash': baseHash },
+              body: JSON.stringify(payload),
+            });
+            assert.equal(res.status, 200, `POST ${key} failed (${res.status}): ${await res.clone().text()}`);
+            return res.json();
+          },
+          async trash(key) {
+            const postId = keyToPostId[key];
+            const res = await fetch(`${origin}/wp-json/wp/v2/${restBaseForKey(key)}/${postId}`, {
+              method: 'DELETE',
+              headers: { Cookie: auth.cookie, 'X-WP-Nonce': auth.nonce },
+            });
+            assert.equal(res.status, 200, `DELETE ${key} failed: ${res.status}`);
+            return res.json();
+          },
+        };
+      };
+
+      // Session 1: verify statuses, omitted-status saves, status transitions, future -> publish via REST & disk refresh, trash
+      const edit1 = await runEditCommand({ args: ['--no-open'], cwd: projectDir, stdout: { write() {} }, waitForSignal: false });
+      try {
+        const origin = edit1.session.playgroundOrigin;
+        const auth = await openDirectEditorSession(origin, edit1.session.keyToPostId['pages/index']);
+        const client = makeRestClient(origin, auth, edit1.session.keyToPostId);
+
+        const initialStatuses = {
+          'pages/index': 'publish',
+          'pages/draft-page': 'draft',
+          'pages/future-page': 'future',
+          'pages/future-disk-page': 'future',
+          'posts/default-post': 'publish',
+          'posts/pending-post': 'pending',
+          'posts/future-post': 'future',
+          'posts/trash-post': 'publish',
+          'guides/default-guide': 'publish',
+          'guides/private-guide': 'private',
+          'guides/future-guide': 'future',
+          'guides/sched-guide': 'future',
+          'guides/trash-guide': 'publish',
+        };
+        const initialRecords = await client.listAllEdit();
+        const hashes = {};
+        for (const [key, expectedStatus] of Object.entries(initialStatuses)) {
+          const rec = initialRecords.get(key);
+          assert.ok(rec, `Missing REST record for ${key}`);
+          assert.equal(rec.status, expectedStatus, `Initial status mismatch for ${key}`);
+          hashes[key] = rec.gutendocs.baseHash;
+        }
+
+        // Omitted-status entries stay publish across edits without injecting status: publish
+        for (const [key, relPath, title, text] of [
+          ['pages/index', 'docs/pages/index.md', 'Home', 'Edited omitted-status home.'],
+          ['posts/default-post', 'docs/posts/default-post.md', 'Default Post', 'Edited omitted-status post.'],
+          ['guides/default-guide', 'docs/guides/default-guide.md', 'Default Guide', 'Edited omitted-status guide.'],
+        ]) {
+          const saved = await client.save(key, hashes[key], {
+            title,
+            status: 'publish',
+            content: `<!-- wp:paragraph -->\n<p>${text}</p>\n<!-- /wp:paragraph -->`,
+          });
+          assert.equal(saved.status, 'publish', `${key} must remain publish`);
+          const disk = readFileSync(path.join(projectDir, ...relPath.split('/')), 'utf8');
+          assert.match(disk, new RegExp(text));
+          assert.doesNotMatch(disk, /^status:/m, `${key} must not inject status: into frontmatter`);
+        }
+
+        // Gutenberg status changes update only disk and never trigger build or deploy
+        const draftToPub = await client.save('pages/draft-page', hashes['pages/draft-page'], { status: 'publish' });
+        assert.equal(draftToPub.status, 'publish');
+        assert.match(readFileSync(path.join(projectDir, 'docs/pages/draft-page.md'), 'utf8'), /^status:\s*publish$/m);
+        assertNoBuildOrDeployOutput('after draft -> publish');
+
+        const pubToPriv = await client.save('pages/draft-page', draftToPub.gutendocs.baseHash, { status: 'private' });
+        assert.equal(pubToPriv.status, 'private');
+        assert.match(readFileSync(path.join(projectDir, 'docs/pages/draft-page.md'), 'utf8'), /^status:\s*private$/m);
+        assertNoBuildOrDeployOutput('after publish -> private');
+
+        // Pending post edit preserves pending; private guide -> draft; future guide edit preserves future
+        const pendSaved = await client.save('posts/pending-post', hashes['posts/pending-post'], {
+          title: 'Pending Post',
+          status: 'pending',
+          content: '<!-- wp:paragraph -->\n<p>Edited pending post.</p>\n<!-- /wp:paragraph -->',
+        });
+        assert.equal(pendSaved.status, 'pending');
+        assert.match(readFileSync(path.join(projectDir, 'docs/posts/pending-post.md'), 'utf8'), /^status:\s*pending$/m);
+
+        const privToDraft = await client.save('guides/private-guide', hashes['guides/private-guide'], { status: 'draft' });
+        assert.equal(privToDraft.status, 'draft');
+        assert.match(readFileSync(path.join(projectDir, 'docs/guides/private-guide.md'), 'utf8'), /^status:\s*draft$/m);
+
+        const schedSaved = await client.save('guides/sched-guide', hashes['guides/sched-guide'], {
+          title: 'Sched Guide',
+          status: 'future',
+          content: '<!-- wp:paragraph -->\n<p>Edited future guide.</p>\n<!-- /wp:paragraph -->',
+        });
+        assert.equal(schedSaved.status, 'future');
+        assert.match(readFileSync(path.join(projectDir, 'docs/guides/sched-guide.md'), 'utf8'), /^status:\s*future$/m);
+
+        // future -> publish via REST save (no date/date_gmt supplied) must NOT coerce back to future
+        for (const [key, relPath] of [
+          ['pages/future-page', 'docs/pages/future-page.md'],
+          ['guides/future-guide', 'docs/guides/future-guide.md'],
+        ]) {
+          const pubRes = await client.save(key, hashes[key], { status: 'publish' });
+          assert.equal(pubRes.status, 'publish', `${key} future -> publish must not coerce back to future`);
+          assert.match(readFileSync(path.join(projectDir, ...relPath.split('/')), 'utf8'), /^status:\s*publish$/m);
+          assert.equal((await client.getEdit(key)).status, 'publish', `${key} follow-up GET must return publish`);
+        }
+
+        // future -> publish via disk edit + live status refresh/reconcile
+        const futureDiskPath = path.join(projectDir, 'docs/pages/future-disk-page.md');
+        writeFileSync(
+          futureDiskPath,
+          readFileSync(futureDiskPath, 'utf8').replace('status: future', 'status: publish'),
+          'utf8',
+        );
+        const futureDiskId = edit1.session.keyToPostId['pages/future-disk-page'];
+        const refreshRes = await fetch(
+          `${origin}/wp-json/gutendocs/v1/status/${futureDiskId}?includeRecord=1`,
+          { headers: { Cookie: auth.cookie, 'X-WP-Nonce': auth.nonce, 'X-Gutendocs-Base-Hash': hashes['pages/future-disk-page'] } },
+        );
+        assert.equal(refreshRes.status, 200);
+        const refreshJson = await refreshRes.json();
+        assert.equal(refreshJson.refreshed, true);
+        assert.equal(refreshJson.record?.status, 'publish', 'disk refresh future -> publish must not coerce back to future');
+        assert.equal((await client.getEdit('pages/future-disk-page')).status, 'publish');
+
+        // Trash post and custom post type entry
+        await client.trash('posts/trash-post');
+        await client.trash('guides/trash-guide');
+        assert.equal(existsSync(path.join(projectDir, 'docs/posts/trash-post.md')), false);
+        assert.equal(existsSync(path.join(projectDir, 'docs/guides/trash-guide.md')), false);
+        assert.equal((await fetch(`${origin}/posts/trash-post/`)).status, 404);
+        assert.equal((await fetch(`${origin}/guides/trash-guide/`)).status, 404);
+        assertNoBuildOrDeployOutput('end of session 1');
+      } finally {
+        await edit1.stop();
+      }
+
+      // Edit future post -> publish while stopped (tests import.php against reused editor SQLite DB)
+      const futurePostPath = path.join(projectDir, 'docs/posts/future-post.md');
+      writeFileSync(
+        futurePostPath,
+        readFileSync(futurePostPath, 'utf8').replace('status: future', 'status: publish'),
+        'utf8',
+      );
+
+      // Session 2: reopen reusing project-local WP & SQLite DB
+      const edit2 = await runEditCommand({ args: ['--no-open'], cwd: projectDir, stdout: { write() {} }, waitForSignal: false });
+      try {
+        assert.equal(edit2.session.installed, false, 'session 2 must reuse project-local WP install and SQLite DB');
+        const origin = edit2.session.playgroundOrigin;
+        const auth = await openDirectEditorSession(origin, edit2.session.keyToPostId['pages/index']);
+        const client = makeRestClient(origin, auth, edit2.session.keyToPostId);
+
+        const expectedReopened = {
+          'pages/index': 'publish',
+          'posts/default-post': 'publish',
+          'guides/default-guide': 'publish',
+          'pages/draft-page': 'private',
+          'pages/future-page': 'publish',
+          'pages/future-disk-page': 'publish',
+          'posts/pending-post': 'pending',
+          'posts/future-post': 'publish',
+          'guides/private-guide': 'draft',
+          'guides/future-guide': 'publish',
+          'guides/sched-guide': 'future',
+        };
+        const reopenedRecords = await client.listAllEdit();
+        for (const [key, expectedStatus] of Object.entries(expectedReopened)) {
+          const rec = reopenedRecords.get(key);
+          assert.ok(rec, `Missing reopened REST record for ${key}`);
+          assert.equal(rec.status, expectedStatus, `Reopened status mismatch for ${key}`);
+        }
+        assert.equal(reopenedRecords.has('posts/trash-post'), false, 'trashed post must not appear in REST list');
+        assert.equal(reopenedRecords.has('guides/trash-guide'), false, 'trashed guide must not appear in REST list');
+
+        // Omitted-status files still omit status: on disk
+        for (const relPath of [
+          'docs/pages/index.md',
+          'docs/posts/default-post.md',
+          'docs/guides/default-guide.md',
+        ]) {
+          assert.doesNotMatch(readFileSync(path.join(projectDir, ...relPath.split('/')), 'utf8'), /^status:/m);
+        }
+
+        // Trashed post and custom post type entry must not resurrect from SQLite
+        assert.equal(edit2.session.keyToPostId['posts/trash-post'], undefined);
+        assert.equal(edit2.session.keyToPostId['guides/trash-guide'], undefined);
+        assert.equal((await fetch(`${origin}/posts/trash-post/`)).status, 404);
+        assert.equal((await fetch(`${origin}/guides/trash-guide/`)).status, 404);
+        assertNoBuildOrDeployOutput('end of session 2');
+      } finally {
+        await edit2.stop();
+      }
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
