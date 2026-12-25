@@ -281,14 +281,45 @@ test('src/ preserves strict PHP/GPL and zero in-process @wp-playground boundarie
   const bridgePhpFiles = relFiles.filter((f) => f.startsWith('src/wp-bridge/') && /\.php$/i.test(f));
   assert.ok(bridgePhpFiles.includes('src/wp-bridge/baseline-capture.php'));
   assert.ok(bridgePhpFiles.includes('src/wp-bridge/health-probe.php'));
+  assert.ok(bridgePhpFiles.includes('src/wp-bridge/includes/writer-preview.php'));
   for (const bridgePhp of bridgePhpFiles) {
     const contents = readRepoFile(bridgePhp);
     assert.match(contents, /GPL-2\.0-or-later/, `${bridgePhp} must declare GPL-2.0-or-later`);
   }
 
+  // WordPress integration JS lives under src/wp-bridge/ (GPL-2.0-or-later directory) and never declares BSL 1.1
+  assert.ok(relFiles.includes('src/wp-bridge/assets/writer-preview.js'));
+  const bridgeJsFiles = relFiles.filter((f) => f.startsWith('src/wp-bridge/') && /\.(?:js|mjs|cjs)$/.test(f));
+  for (const bridgeJs of bridgeJsFiles) {
+    const contents = readRepoFile(bridgeJs);
+    assert.doesNotMatch(contents, /BUSL-1\.1|BSL 1\.1/, `${bridgeJs} must stay inside the GPL-2.0-or-later bridge`);
+  }
+
+  // Zero JS imports may cross the src/wp-bridge/ license boundary in either direction
+  const jsFiles = srcFiles.filter((f) => /\.(?:js|mjs|cjs|ts|mts|cts)$/.test(f));
+  const staticOrDynamicImportRe =
+    /(?:import(?:\s+[^;'"]*from)?\s*|require\s*\(\s*|createRequire\s*\([^)]*\)\s*\(\s*|import\s*\(\s*)['"]([^'"]+)['"]/g;
+  const boundaryViolations = [];
+  for (const file of jsFiles) {
+    const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+    const inBridge = rel.startsWith('src/wp-bridge/');
+    const codeOnly = stripJsCommentsPreserveStrings(readFileSync(file, 'utf8'));
+    for (const match of codeOnly.matchAll(staticOrDynamicImportRe)) {
+      const spec = match[1];
+      if (!inBridge && /(?:^|\/)wp-bridge(?:\/|$)/.test(spec)) {
+        boundaryViolations.push(`${rel} -> ${spec}`);
+      } else if (inBridge && spec.startsWith('.')) {
+        const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec));
+        if (!resolved.startsWith('src/wp-bridge/')) {
+          boundaryViolations.push(`${rel} -> ${spec}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(boundaryViolations, [], 'JS imports must not cross the src/wp-bridge/ boundary');
+
   const importRe =
     /(?:^|[^a-zA-Z0-9_])(?:import(?:\s+[^;'"]*from)?\s*|require\s*\(\s*|createRequire\s*\([^)]*\)\s*\(\s*|import\s*\(\s*)['"][^'"]*@wp-playground\//;
-  const jsFiles = srcFiles.filter((f) => /\.(?:js|mjs|cjs|ts|mts|cts)$/.test(f));
   const violations = [];
   for (const file of jsFiles) {
     const codeOnly = stripJsCommentsPreserveStrings(readFileSync(file, 'utf8'));
@@ -317,6 +348,49 @@ test('GD-37 baseline runtime and tests avoid fs.watch / watchFile / named fs wat
   }
 });
 
+test('GD-38 writer preview runtime avoids fs.watch, declares BSL 1.1, and keeps IPC at v1', () => {
+  const previewJsFiles = [
+    'src/playground/writer-preview.js',
+    'src/playground/writer-preview-worker.js',
+    'src/playground/writer-preview-inputs.js',
+    'src/playground/writer-preview-http.js',
+    'src/playground/writer-preview-client.js',
+  ];
+  const previewTestFiles = [
+    'tests/playground/writer-preview-unit.test.js',
+    'tests/playground/writer-preview-http.test.js',
+    'tests/playground/writer-preview-parity.e2e.test.js',
+    'tests/playground/writer-preview-browser.test.js',
+    'tests/wp-bridge/writer-preview.test.js',
+  ];
+  for (const rel of previewJsFiles) {
+    const raw = readRepoFile(rel);
+    assert.match(raw, /BUSL-1\.1|BSL 1\.1/, `${rel} must declare BSL 1.1 license`);
+    const codeOnly = stripJsCommentsPreserveStrings(raw);
+    assert.doesNotMatch(
+      codeOnly,
+      /(?:import(?:\s+[^;'"]*from)?\s*|require\s*\(\s*|import\s*\(\s*)['"][^'"]*ipc\.js['"]/,
+      `${rel} must not import ipc.js`,
+    );
+  }
+  for (const rel of [...previewJsFiles, ...previewTestFiles]) {
+    if (!existsSync(path.join(REPO_ROOT, rel))) continue;
+    const codeOnly = stripJsCommentsPreserveStrings(readRepoFile(rel));
+    const hasMemberWatch = /\b(?:fs|fsPromises|promises)\s*\.\s*(?:watch|watchFile)\s*\(/.test(codeOnly);
+    const hasNamedWatchImport =
+      /\bimport\s*\{[^}]*\b(?:watch|watchFile)\b[^}]*\}\s*from\s*['"](?:node:)?fs(?:\/promises)?['"]/.test(codeOnly);
+    assert.equal(hasMemberWatch, false, `${rel} must not call fs.watch / fs.watchFile / fsPromises.watch`);
+    assert.equal(hasNamedWatchImport, false, `${rel} must not import watch / watchFile from node:fs`);
+  }
+
+  const nodeIpc = readRepoFile('src/playground/ipc.js');
+  const phpIpc = readRepoFile('src/wp-bridge/includes/ipc.php');
+  assert.match(nodeIpc, /export const IPC_PROTOCOL_VERSION = 1;/);
+  assert.match(phpIpc, /'version'\s*=>\s*1\b/);
+  assert.doesNotMatch(nodeIpc, /writer[-_]?preview|preview[-_]?build/i);
+  assert.doesNotMatch(phpIpc, /writer[-_]?preview|preview[-_]?build/i);
+});
+
 test('npm pack --dry-run enforces license split, entrypoints, GD-37 runtime files, and leak boundaries', () => {
   const raw = execFileSync('npm', ['pack', '--dry-run', '--json'], {
     cwd: REPO_ROOT,
@@ -339,7 +413,14 @@ test('npm pack --dry-run enforces license split, entrypoints, GD-37 runtime file
     'src/cli/version.js',
     'src/playground/index.js',
     'src/playground/baseline.js',
+    'src/playground/writer-preview.js',
+    'src/playground/writer-preview-worker.js',
+    'src/playground/writer-preview-inputs.js',
+    'src/playground/writer-preview-http.js',
+    'src/playground/writer-preview-client.js',
     'src/wp-bridge/gutendocs-bridge.php',
+    'src/wp-bridge/includes/writer-preview.php',
+    'src/wp-bridge/assets/writer-preview.js',
     'src/wp-bridge/baseline-capture.php',
     'src/wp-bridge/health-probe.php',
     'src/blocks/block.schema.json',
@@ -397,7 +478,7 @@ test('npm pack --dry-run enforces license split, entrypoints, GD-37 runtime file
   assert.deepEqual(wpCoreLeaks, [], 'WordPress Core must never be bundled');
 
   const runtimeCacheLeaks = paths.filter((p) =>
-    /(?:wp-baselines|\.locks|\.staging-|\.quarantine-|\.sqlite3?(?:-wal|-shm|-journal)?$|\.db$|^dist\/|credentials)/i.test(
+    /(?:wp-baselines|gutendocs-preview-|\.locks|\.staging-|\.quarantine-|\.sqlite3?(?:-wal|-shm|-journal)?$|\.db$|^dist\/|credentials)/i.test(
       p,
     ),
   );

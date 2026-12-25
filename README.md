@@ -65,7 +65,7 @@ Edit the starter page in Gutenberg:
 gutendocs edit
 ```
 
-The command opens the editor in your browser and signs you in automatically. Save to update the Markdown file. Stop the editor with `Ctrl+C` in the terminal before the next command, or open a second terminal in the project folder.
+The command opens the editor in your browser and signs you in automatically. Save to update the Markdown file. After saving, you can open the static preview directly from Gutenberg's **View** controls without leaving the editor. Stop the editor with `Ctrl+C` in the terminal before the next command, or open a second terminal in the project folder.
 
 Check the project before you build:
 

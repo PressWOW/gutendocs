@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { handleWriterPreview, isWriterPreviewPath, setPreviewHeaders } from './writer-preview-http.js';
 
 const GATEWAY_COOKIE_NAME = 'gutendocs_gateway_session';
 const DEFAULT_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -290,6 +291,7 @@ function buildLaunchHtml() {
  *   host?: string,
  *   port?: number,
  *   tokenTtlMs?: number,
+ *   writerPreview?: ReturnType<import('./writer-preview.js').createWriterPreview>,
  *   networkHost?: string,
  *   assetRoots?: {
  *     coreWpRoot?: string | null,
@@ -306,6 +308,7 @@ export async function startEditGateway({
   host = '0.0.0.0',
   port = 0,
   tokenTtlMs = DEFAULT_TOKEN_TTL_MS,
+  writerPreview = null,
   networkHost = detectReachableHost(),
   assetRoots = session?.assetRoots ?? null,
 }) {
@@ -793,6 +796,8 @@ export async function startEditGateway({
 
     for (const [name, value] of Object.entries(req.headers)) {
       const lower = name.toLowerCase();
+      // PHP maps both hyphens and underscores to the same HTTP_* key.
+      if (lower.replaceAll('_', '-') === 'x-gutendocs-writer-preview') continue;
       // Strip all client-supplied internal bridge headers (only allow strictly validated version/sync headers)
       if (lower.startsWith('x-gutendocs-')) {
         if (
@@ -835,6 +840,7 @@ export async function startEditGateway({
       forwardHeaders['x-gutendocs-proxy-secret'] = session.proxySecret;
     }
     forwardHeaders['x-gutendocs-forwarded-origin'] = forwardedOrigin;
+    if (writerPreview) forwardHeaders['x-gutendocs-writer-preview'] = '1';
 
     const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
     const body = hasBody ? await readRequestBody(req) : undefined;
@@ -973,23 +979,26 @@ export async function startEditGateway({
   }
 
   const server = http.createServer(async (req, res) => {
+    const preview = isWriterPreviewPath(req.url || '/');
+    const cacheControl = preview ? 'private, no-store' : 'no-store';
     try {
+      if (preview) setPreviewHeaders(res);
       // 1. Validate Host header on every request
       if (!isValidHost(req.headers.host)) {
         res.writeHead(403, {
           'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store',
+          'Cache-Control': cacheControl,
         });
         res.end(JSON.stringify({ error: 'Invalid Host header.' }));
         return;
       }
 
-      const forwardedOrigin = `http://${req.headers.host}`;
+      const forwardedOrigin = `http://${req.headers.host.trim().toLowerCase()}`;
       const urlObj = new URL(req.url || '/', forwardedOrigin);
       const pathname = urlObj.pathname;
 
       // 2. Validate Origin on state-changing requests
-      if (STATE_CHANGING_METHODS.has(req.method || 'GET') && !isValidOrigin(req)) {
+      if (!preview && STATE_CHANGING_METHODS.has(req.method || 'GET') && !isValidOrigin(req)) {
         res.writeHead(403, {
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store',
@@ -999,7 +1008,7 @@ export async function startEditGateway({
       }
 
       // 3. Launch page (serves fragment-reading HTML, no auth cookie yet)
-      if (req.method === 'GET' && pathname === '/_gutendocs/launch') {
+      if (!preview && req.method === 'GET' && pathname === '/_gutendocs/launch') {
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
@@ -1011,7 +1020,7 @@ export async function startEditGateway({
       }
 
       // 4. Token exchange endpoint (same-origin POST -> gateway cookie + WP admin cookie)
-      if (req.method === 'POST' && pathname === '/_gutendocs/session') {
+      if (!preview && req.method === 'POST' && pathname === '/_gutendocs/session') {
         const rawBody = await readRequestBody(req, 16 * 1024);
         let parsed;
         try {
@@ -1085,7 +1094,7 @@ export async function startEditGateway({
         const acceptsJson = String(req.headers.accept || '').includes('application/json');
         res.writeHead(401, {
           'Content-Type': acceptsJson ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
-          'Cache-Control': 'no-store',
+          'Cache-Control': cacheControl,
         });
         res.end(
           acceptsJson
@@ -1099,9 +1108,15 @@ export async function startEditGateway({
       if (isBlockedInternalPath(pathname) || hasBlockedInternalQueryParam(urlObj)) {
         res.writeHead(403, {
           'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store',
+          'Cache-Control': cacheControl,
         });
         res.end(JSON.stringify({ error: 'Internal bridge route is not publicly accessible.' }));
+        return;
+      }
+
+      // Preview checks the exact Origin itself, without the WP Referer fallback.
+      if (preview) {
+        await handleWriterPreview(req, res, { writerPreview, origin: forwardedOrigin });
         return;
       }
 
@@ -1162,7 +1177,7 @@ export async function startEditGateway({
       if (!res.headersSent) {
         res.writeHead(502, {
           'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store',
+          'Cache-Control': cacheControl,
         });
         res.end(JSON.stringify({ error: `Gateway proxy error: ${err.message}` }));
       } else {

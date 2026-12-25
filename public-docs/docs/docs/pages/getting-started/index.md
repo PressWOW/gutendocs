@@ -54,7 +54,7 @@ If the project has `docs/pages/index.md`, `gutendocs edit` opens that home page 
 
 From an open page, click the WordPress icon at the top left to open the Pages or Posts list. Select any page or post in the list to edit it.
 
-If you have an existing project, your page may have different text and no starter note. Open your page, make a small change, and click **Save**. Then stop the editor with `Ctrl+C` in the terminal and use [Your first build](first-build.md) to check, build, and preview your page.
+If you have an existing project, your page may have different text and no starter note. Open your page, make a small change, and click **Save**. After clicking **Save**, you can inspect the static result directly from Gutenberg's **View** controls without stopping `gutendocs edit`. Then stop the editor with `Ctrl+C` in the terminal and use [Your first build](first-build.md) to check, build, and preview your page with `gutendocs check`, `gutendocs build`, and `gutendocs preview`.
 
 ### If you only have a browser
 
@@ -62,8 +62,16 @@ You do not need a terminal or the project files on your computer.
 
 1. The person who has the project opens a terminal in the project folder and runs `gutendocs edit --no-open`.
 2. Your computer must be on the same network while the editor runs. That person sends you the unused `Network:` launch link printed in the terminal - not `Local:` (which works only on their computer) and not a link copied from an already-open browser address bar (each launch link works once).
-3. Open the link, open your page, make your change, and click **Save**. **View Page** shows the WordPress page without the built site's navigation or search. Use the preview link in step 4 to check navigation and search.
-4. To preview the built site, the person who has the project stops `gutendocs edit` with `Ctrl+C`, runs `gutendocs check`, `gutendocs build`, and `gutendocs preview`, and sends you the `Network:` address printed by `gutendocs preview`.
+3. Open the link. If the WordPress Welcome Guide opens on your first visit, close it. Open your page, make a change, and click **Save**.
+4. Use Gutenberg's **View** controls to open the static preview in a new tab: choose **View** in the top bar, or choose **View Page** or **View Post** in the notice after you save. The preview uses the site's theme and includes navigation, the table of contents, rewritten links, images, and Pagefind search. No one with the project needs to run another command or send you a second link.
+
+After **Save**, the editor shows **Saved to Markdown**: the Markdown file on disk has your change. In the preview, **Previewed locally** means you are viewing a local static build of the saved files. Neither state publishes the page. Publishing is separate: **Deploy separately with gutendocs deploy**.
+
+The preview has a status bar. While the preview builds, the bar shows progress. If you save again, or a developer or coding agent edits the Markdown file, the bar marks the open preview **Preview outdated**. Click **Refresh** in the bar to rebuild it from the saved files. If a build fails, the bar shows the error and a **Retry** button. Fix the problem, save, and retry. If an older preview exists, the bar and the preview keep it marked **Previous preview · outdated**. Gutendocs does not mark an older preview as current.
+
+Click **Return to editor** in the status bar to go back to Gutenberg. Your editor tab stays open, so you do not lose work. If that tab has unsaved edits, the preview warns that it shows the last saved version. Gutendocs does not discard the unsaved edits and does not save them for you. Save in Gutenberg, then refresh the preview to see them.
+
+A draft opens in an isolated **Draft preview**, separate from published previews. Drafts stay out of published builds and out of `dist/`.
 
 ### First edit in a starter project
 

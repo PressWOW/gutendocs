@@ -5,9 +5,11 @@ import path from 'node:path';
 export const TIER2_LPT_ORDER = Object.freeze([
   'tests/playground/gd29-refresh-browser.test.js',
   'tests/playground/editor-browser.test.js',
+  'tests/playground/writer-preview-browser.test.js',
   'tests/blocks/custom-block-browser.e2e.test.js',
   'tests/playground/wp-baseline.e2e.test.js',
   'tests/build/e2e.test.js',
+  'tests/playground/writer-preview-parity.e2e.test.js',
   'tests/build/blocks-theme.e2e.test.js',
   'tests/playground/live-integration.test.js',
   'tests/cli/e2e-check-preview.test.js',
@@ -86,6 +88,19 @@ const PLAYGROUND_NARROW_FILES = new Set([
   'src/playground/ipc.js',
 ]);
 
+const WRITER_PREVIEW_NARROW_FILES = new Set([
+  'src/playground/writer-preview.js',
+  'src/playground/writer-preview-worker.js',
+  'src/playground/writer-preview-inputs.js',
+  'src/playground/writer-preview-http.js',
+  'src/playground/writer-preview-client.js',
+]);
+
+const WRITER_PREVIEW_BRIDGE_FILES = new Set([
+  'src/wp-bridge/includes/writer-preview.php',
+  'src/wp-bridge/assets/writer-preview.js',
+]);
+
 const WP_BRIDGE_NARROW_PHP = new Set([
   'src/wp-bridge/includes/admin-cleanup.php',
   'src/wp-bridge/includes/auth.php',
@@ -132,11 +147,13 @@ const THEME_TEMPLATE_OR_PART_RE = /^src\/theme\/(?:templates|parts)\/[a-z0-9-]+\
 const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/gd29-refresh-browser.test.js': 'editor-browser',
   'tests/playground/editor-browser.test.js': 'editor-browser',
+  'tests/playground/writer-preview-browser.test.js': 'editor-browser',
   'tests/blocks/custom-block-browser.e2e.test.js': 'editor-browser',
   'tests/playground/wp-baseline.e2e.test.js': 'playground-runtime',
   'tests/playground/live-integration.test.js': 'playground-runtime',
   'tests/playground/gd14-live-e2e.test.js': 'playground-runtime',
   'tests/build/e2e.test.js': 'static-build',
+  'tests/playground/writer-preview-parity.e2e.test.js': 'static-build',
   'tests/build/blocks-theme.e2e.test.js': 'static-build',
   'tests/build/gd14-metadata-discovery.e2e.test.js': 'static-build',
   'tests/build/gd14-metadata-discovery.test.js': 'static-build',
@@ -1110,6 +1127,7 @@ function matchManifestRule(file) {
           'tests/cli/preview.test.js',
           'tests/cli/cli.test.js',
           'tests/cli/help.test.js',
+          'tests/playground/writer-preview-http.test.js',
           'tests/cli/e2e-check-preview.test.js',
         ]);
       },
@@ -1143,6 +1161,7 @@ function matchManifestRule(file) {
         for (const f of getTier1ByPrefix(classified, 'tests/playground/')) selected.add(f);
         addResolved(selected, classified.allSet, [
           'tests/playground/live-integration.test.js',
+          'tests/playground/writer-preview-browser.test.js',
           'tests/cli/e2e-check-preview.test.js',
         ]);
       },
@@ -1431,6 +1450,7 @@ function matchManifestRule(file) {
           'tests/deploy/redirects.test.js',
           'tests/cli/preview.test.js',
           'tests/build/e2e.test.js',
+          'tests/playground/writer-preview-parity.e2e.test.js',
           'tests/build/blocks-theme.e2e.test.js',
           'tests/build/gd14-metadata-discovery.e2e.test.js',
           'tests/blocks/local-e2e.test.js',
@@ -1446,6 +1466,46 @@ function matchManifestRule(file) {
 
   // 11. Playground & WP bridge (narrow allowlist vs shared bootstrap FULL)
   if (file.startsWith('src/playground/') || file.startsWith('src/wp-bridge/')) {
+    if (WRITER_PREVIEW_NARROW_FILES.has(file)) {
+      return {
+        kind: 'ruled',
+        reason: `Saved-page writer preview module (${file})`,
+        isolatedFromRevs: true,
+        apply(selected, classified) {
+          addResolved(selected, classified.allSet, [
+            'tests/playground/writer-preview-unit.test.js',
+            'tests/playground/writer-preview-http.test.js',
+            'tests/playground/gateway-static.test.js',
+            'tests/playground/live-refresh-unit.test.js',
+            'tests/wp-bridge/writer-preview.test.js',
+            'tests/cli/cli.test.js',
+            'tests/cli/preview.test.js',
+            'tests/playground/writer-preview-parity.e2e.test.js',
+            'tests/playground/writer-preview-browser.test.js',
+          ]);
+        },
+      };
+    }
+    if (WRITER_PREVIEW_BRIDGE_FILES.has(file)) {
+      return {
+        kind: 'ruled',
+        reason: `Writer preview WordPress bridge module (${file})`,
+        isolatedFromRevs: true,
+        apply(selected, classified) {
+          for (const f of classified.all) {
+            if (f.startsWith('tests/wp-bridge/') && f.endsWith('.test.js')) selected.add(f);
+          }
+          addResolved(selected, classified.allSet, [
+            'tests/playground/writer-preview-unit.test.js',
+            'tests/playground/writer-preview-http.test.js',
+            'tests/playground/gd29-refresh-browser.test.js',
+            'tests/playground/editor-browser.test.js',
+            'tests/playground/writer-preview-browser.test.js',
+            'tests/playground/live-integration.test.js',
+          ]);
+        },
+      };
+    }
     if (
       PLAYGROUND_NARROW_FILES.has(file) ||
       file.startsWith('src/wp-bridge/assets/') ||
@@ -1466,8 +1526,14 @@ function matchManifestRule(file) {
             'tests/playground/gd14-live-e2e.test.js',
             'tests/playground/editor-browser.test.js',
             'tests/playground/gd29-refresh-browser.test.js',
+            'tests/playground/writer-preview-browser.test.js',
             'tests/cli/e2e-check-preview.test.js',
           ]);
+          if (file === 'src/playground/gateway.js') {
+            addResolved(selected, classified.allSet, [
+              'tests/playground/writer-preview-parity.e2e.test.js',
+            ]);
+          }
           if (file === 'src/wp-bridge/includes/document-metadata.php') {
             addResolved(selected, classified.allSet, [
               'tests/build/gd14-metadata-discovery.e2e.test.js',
@@ -1535,6 +1601,12 @@ function shouldStopRevEdgeForRuledFile(changedFile, edgeTarget) {
   if (BARREL_FILES.has(edgeTarget)) return true;
   if (changedFile === 'src/cli/help.js' && edgeTarget.startsWith('src/cli/commands/')) return true;
   if (PLAYGROUND_NARROW_FILES.has(changedFile) && edgeTarget === 'src/playground/runner.js') {
+    return true;
+  }
+  if (
+    WRITER_PREVIEW_NARROW_FILES.has(changedFile) &&
+    (edgeTarget === 'src/playground/gateway.js' || edgeTarget === 'src/cli/commands/edit.js')
+  ) {
     return true;
   }
   if (
@@ -1865,7 +1937,7 @@ export function selectTests({
       // Unruled file: trace static ESM reverse deps for src/ JS files; otherwise FULL fallback.
       if (file.startsWith('src/') && /\.(?:js|mjs)$/.test(file)) {
         const { reachedTests, reachedSrc } = collectReverseImporters(file, graph, {
-          stopPredicate: (target) => BARREL_FILES.has(target),
+          stopPredicate: (target) => BARREL_FILES.has(target) || target === 'src/cli/commands/preview.js',
         });
         let appliedAny = false;
         for (const t of reachedTests) {

@@ -91,6 +91,10 @@ const POST_SPLIT_TESTS = [
   'tests/playground/live-refresh-unit.test.js',
   'tests/playground/rename-impact.test.js',
   'tests/playground/wp-baseline.e2e.test.js',
+  'tests/playground/writer-preview-browser.test.js',
+  'tests/playground/writer-preview-http.test.js',
+  'tests/playground/writer-preview-parity.e2e.test.js',
+  'tests/playground/writer-preview-unit.test.js',
   'tests/public-docs/docs-build.e2e.test.js',
   'tests/public-docs/marketing-build.e2e.test.js',
   'tests/public-docs/sites.test.js',
@@ -102,6 +106,7 @@ const POST_SPLIT_TESTS = [
   'tests/wp-bridge/bridge.test.js',
   'tests/wp-bridge/document-metadata.test.js',
   'tests/wp-bridge/rename-impact.test.js',
+  'tests/wp-bridge/writer-preview.test.js',
 ];
 
 const PRE_SPLIT_TESTS = POST_SPLIT_TESTS.filter(
@@ -113,6 +118,11 @@ const PRE_SPLIT_TESTS = POST_SPLIT_TESTS.filter(
     t !== 'tests/cli/progress-wiring.test.js' &&
     t !== 'tests/playground/baseline-unit.test.js' &&
     t !== 'tests/playground/gateway-static.test.js' &&
+    t !== 'tests/playground/writer-preview-browser.test.js' &&
+    t !== 'tests/playground/writer-preview-http.test.js' &&
+    t !== 'tests/playground/writer-preview-parity.e2e.test.js' &&
+    t !== 'tests/playground/writer-preview-unit.test.js' &&
+    t !== 'tests/wp-bridge/writer-preview.test.js' &&
     !t.endsWith('.e2e.test.js'),
 );
 
@@ -307,6 +317,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/cli/help.test.js',
     'tests/cli/preview.test.js',
     'tests/hygiene.test.js',
+    'tests/playground/writer-preview-http.test.js',
   ]);
   assert.deepEqual(cliPreview.tier2, ['tests/cli/e2e-check-preview.test.js']);
 
@@ -326,6 +337,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   const cliEdit = sel(['src/cli/commands/edit.js']);
   assert.ok(cliEdit.tier1.includes('tests/playground/live-refresh-unit.test.js'));
   assert.deepEqual(cliEdit.tier2, [
+    'tests/playground/writer-preview-browser.test.js',
     'tests/playground/live-integration.test.js',
     'tests/cli/e2e-check-preview.test.js',
   ]);
@@ -397,6 +409,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.ok(build.tier1.includes('tests/cli/preview.test.js'));
   assert.deepEqual(build.tier2, [
     'tests/build/e2e.test.js',
+    'tests/playground/writer-preview-parity.e2e.test.js',
     'tests/build/blocks-theme.e2e.test.js',
     'tests/cli/e2e-check-preview.test.js',
     'tests/build/gd14-metadata-discovery.e2e.test.js',
@@ -413,6 +426,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(pgNarrow.tier2, [
     'tests/playground/gd29-refresh-browser.test.js',
     'tests/playground/editor-browser.test.js',
+    'tests/playground/writer-preview-browser.test.js',
     'tests/playground/live-integration.test.js',
     'tests/cli/e2e-check-preview.test.js',
     'tests/playground/gd14-live-e2e.test.js',
@@ -425,6 +439,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(docMeta.tier2, [
     'tests/playground/gd29-refresh-browser.test.js',
     'tests/playground/editor-browser.test.js',
+    'tests/playground/writer-preview-browser.test.js',
     'tests/build/e2e.test.js',
     'tests/build/blocks-theme.e2e.test.js',
     'tests/playground/live-integration.test.js',
@@ -458,6 +473,67 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.equal(gwSel.mode, 'select');
   assert.ok(gwSel.tier1.includes('tests/playground/baseline-unit.test.js'));
   assert.ok(gwSel.tier1.includes('tests/playground/gateway-static.test.js'));
+  assert.ok(gwSel.tier1.includes('tests/playground/writer-preview-unit.test.js'));
+  assert.ok(gwSel.tier1.includes('tests/playground/writer-preview-http.test.js'));
+  assert.ok(gwSel.tier2.includes('tests/playground/writer-preview-browser.test.js'));
+  assert.ok(gwSel.tier2.includes('tests/playground/writer-preview-parity.e2e.test.js'));
+
+  // GD-38 narrow writer-preview allowlists (do not escalate to FULL or spill into unrelated Tier 2)
+  for (const wpFile of [
+    'src/playground/writer-preview.js',
+    'src/playground/writer-preview-worker.js',
+    'src/playground/writer-preview-inputs.js',
+    'src/playground/writer-preview-http.js',
+    'src/playground/writer-preview-client.js',
+  ]) {
+    const r = sel([wpFile]);
+    assert.equal(r.mode, 'select', wpFile);
+    assert.deepEqual(r.tier1, [
+      'tests/baseline.test.js',
+      'tests/cli/cli.test.js',
+      'tests/cli/preview.test.js',
+      'tests/hygiene.test.js',
+      'tests/playground/gateway-static.test.js',
+      'tests/playground/live-refresh-unit.test.js',
+      'tests/playground/writer-preview-http.test.js',
+      'tests/playground/writer-preview-unit.test.js',
+      'tests/wp-bridge/writer-preview.test.js',
+    ], wpFile);
+    assert.deepEqual(r.tier2, [
+      'tests/playground/writer-preview-browser.test.js',
+      'tests/playground/writer-preview-parity.e2e.test.js',
+    ], wpFile);
+  }
+
+  for (const wpBridgeFile of [
+    'src/wp-bridge/includes/writer-preview.php',
+    'src/wp-bridge/assets/writer-preview.js',
+  ]) {
+    const r = sel([wpBridgeFile]);
+    assert.equal(r.mode, 'select', wpBridgeFile);
+    assert.ok(r.tier1.includes('tests/wp-bridge/writer-preview.test.js'), wpBridgeFile);
+    assert.ok(r.tier1.includes('tests/playground/writer-preview-http.test.js'), wpBridgeFile);
+    assert.ok(r.tier1.includes('tests/playground/writer-preview-unit.test.js'), wpBridgeFile);
+    assert.deepEqual(r.tier2, [
+      'tests/playground/gd29-refresh-browser.test.js',
+      'tests/playground/editor-browser.test.js',
+      'tests/playground/writer-preview-browser.test.js',
+      'tests/playground/live-integration.test.js',
+    ], wpBridgeFile);
+  }
+
+  // Unrelated changes select zero writer-preview Tier 2 suites
+  for (const unrelated of [
+    'internal-docs/architecture/writer-preview.md',
+    'src/deploy/adapters/sftp.js',
+    'src/cli/help.js',
+    'public-docs/marketing/docs/pages/index.md',
+    'skills/gutendocs/SKILL.md',
+  ]) {
+    const r = sel([unrelated]);
+    assert.ok(!r.tier2.includes('tests/playground/writer-preview-browser.test.js'), unrelated);
+    assert.ok(!r.tier2.includes('tests/playground/writer-preview-parity.e2e.test.js'), unrelated);
+  }
 
   // Content leaf vs core content/config
   const contentCheck = sel(['src/content/check.js']);
@@ -635,6 +711,28 @@ test('static ESM import graph ignores comments/strings and catches real indirect
     importGraph: realGraph,
   });
   assert.equal(sftpSel.tier2.length, 0);
+
+  // GD-38 narrow writer-preview modules stop reverse-edge traversal at gateway.js and edit.js on realGraph
+  for (const wpFile of [
+    'src/playground/writer-preview.js',
+    'src/playground/writer-preview-worker.js',
+    'src/playground/writer-preview-inputs.js',
+    'src/playground/writer-preview-http.js',
+    'src/playground/writer-preview-client.js',
+  ]) {
+    const wpRealSel = selectTests({
+      repoRoot: REPO_ROOT,
+      mode: 'select',
+      changedFiles: [wpFile],
+      allTests: realTests,
+      importGraph: realGraph,
+    });
+    assert.equal(wpRealSel.mode, 'select', `realGraph ${wpFile}`);
+    assert.deepEqual(wpRealSel.tier2, [
+      'tests/playground/writer-preview-browser.test.js',
+      'tests/playground/writer-preview-parity.e2e.test.js',
+    ], `realGraph ${wpFile}`);
+  }
 
   // Fixture change selects consumers (nested-docs stays on e2e.test.js, not blocks-theme.e2e.test.js)
   const fixtureSel = selectTests({

@@ -17,6 +17,7 @@ These changes are available from the [source repository](https://github.com/Pres
 - Write in the WordPress block editor or edit the same Markdown files directly. New projects include a [guide for coding agents](../agent-skill/index.md).
 - Use [callouts, tabs, code examples, steps, cards and version badges](../blocks/index.md) in a guide.
 - Run `gutendocs check` to catch broken links and missing assets before a build. Run `gutendocs preview` after building to test navigation and search in a browser.
+- After you save a page in Gutenberg, open the static preview directly from the editor's **View** controls. The preview shows the saved page with the site theme, navigation, and search, and it does not publish the page.
 - Keep old links working when a page moves by adding its former address to `aliases`. Gutendocs reports links that still point to the old address.
 - Set search titles, descriptions and featured images in the editor. Configure social previews, sitemaps and RSS feeds for your site.
 - Publish searchable static HTML to a local folder or transfer it to your host with rsync or SFTP.

@@ -128,10 +128,16 @@ export async function runEditCommand({
   progress?.start?.('gateway', 'Starting editor gateway');
 
   let gateway = null;
+  let writerPreview = null;
   let links = null;
   try {
+    if (session.store) {
+      const { createWriterPreview } = await import('../../playground/writer-preview.js');
+      writerPreview = createWriterPreview({ config, session });
+    }
     gateway = await resolveStartGateway({
       session,
+      writerPreview,
       host,
       port,
       ...(session.assetRoots ? { assetRoots: session.assetRoots } : {}),
@@ -141,10 +147,7 @@ export async function runEditCommand({
     }
     links = gateway.issueLaunchLinks();
   } catch (err) {
-    if (gateway) {
-      await gateway.stop().catch(() => {});
-    }
-    await session.stop().catch(() => {});
+    await stop().catch(() => {});
     throw err;
   }
 
@@ -167,12 +170,15 @@ export async function runEditCommand({
   }
 
   async function stop() {
-    await gateway.stop();
-    await session.stop();
+    try {
+      await Promise.allSettled([gateway?.stop(), writerPreview?.stop()]);
+    } finally {
+      await session.stop();
+    }
   }
 
   if (!waitForSignal) {
-    return { config, session, gateway, links, stop };
+    return { config, session, gateway, writerPreview, links, stop };
   }
 
   await new Promise((resolve) => {
@@ -190,5 +196,5 @@ export async function runEditCommand({
     session.exitPromise?.then(onSignal);
   });
 
-  return { config, session, gateway, links, stop };
+  return { config, session, gateway, writerPreview, links, stop };
 }

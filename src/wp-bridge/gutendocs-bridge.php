@@ -157,9 +157,11 @@ if ( 'build' === gutendocs_bridge_mode() ) {
 gutendocs_register_auth_hooks();
 gutendocs_register_document_metadata_hooks();
 
-// Edit-mode-only hooks: admin decluttering and write-through sync/conflict guards.
+// Edit-mode-only hooks: admin decluttering, write-through sync/conflict guards, and static writer preview.
 if ( 'edit' === gutendocs_bridge_mode() ) {
+	require_once GUTENDOCS_BRIDGE_DIR . '/includes/writer-preview.php';
 	gutendocs_register_admin_cleanup_hooks();
 	gutendocs_register_sync_hooks();
 	gutendocs_register_rename_impact_hooks();
+	gutendocs_register_writer_preview_hooks();
 }

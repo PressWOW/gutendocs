@@ -127,6 +127,8 @@ With the default `--host 0.0.0.0`, the server prints a `Local:` address and a `N
 
 Stop `gutendocs edit` or `gutendocs preview` with `Ctrl+C`.
 
+Gutenberg's **View** controls inside `gutendocs edit` build an authenticated local static preview of saved files. That preview does not write to `dist/` and does not deploy the site. `gutendocs preview` is separate: it serves an existing `dist/` build from the CLI.
+
 ## Launch token has already been used
 
 The address that `gutendocs edit` opens contains a single-use launch token. If you open a used address again, the editor shows "Launch token has already been used". Run `gutendocs edit` again to get a new address.
