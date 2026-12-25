@@ -1,60 +1,28 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
-  chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
-  symlinkSync,
-  utimesSync,
   writeFileSync,
 } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { loadRunRecord, resolveRunStoreDir } from './run-store.js';
+import {
+  cloneFixtureRepo,
+  hasInternalBinScripts,
+  REPO_ROOT,
+  withTempDirAsync,
+  writeFile,
+} from './fixture-helpers.js';
+import { buildRetryPlan, resolveRunStoreDir } from './run-store.js';
+import { runOverlappingTiers } from './run-tests.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const RUNNER_PATH = path.join(REPO_ROOT, 'tests', 'runner', 'run-tests.js');
-
-const hasInternalBinScripts = ['bin/check', 'bin/sync-public', '.githooks/pre-push'].every((rel) =>
-  existsSync(path.join(REPO_ROOT, rel)),
-);
-
-const activeTestTempDirs = new Set();
-
-process.on('exit', () => {
-  for (const dir of [...activeTestTempDirs]) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup errors on exit.
-    }
-  }
-});
-
-function withTempDir(prefix, fn) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
-  activeTestTempDirs.add(dir);
-  return Promise.resolve()
-    .then(() => fn(dir))
-    .finally(() => {
-      activeTestTempDirs.delete(dir);
-      rmSync(dir, { recursive: true, force: true });
-    });
-}
-
-function writeFile(root, rel, content) {
-  const abs = path.join(root, rel);
-  mkdirSync(path.dirname(abs), { recursive: true });
-  writeFileSync(abs, content, 'utf8');
-}
+const withTempDir = withTempDirAsync;
 
 function git(cwd, args) {
   return execFileSync('git', args, {
@@ -210,8 +178,6 @@ test('d-ok', () => writeFileSync(${JSON.stringify(fileDMarker)}, 'ran'));
     );
 
     let hangPid = null;
-    const prevStoreDir = process.env.GUTENDOCS_RUN_STORE_DIR;
-    process.env.GUTENDOCS_RUN_STORE_DIR = storeDir;
     try {
       const initial = runRunner(
         ['--full', '--repo-root', dir, '--concurrency=2', '--hang-timeout-ms=500', '--hard-timeout-ms=4000', '--timing-json', timingPath],
@@ -234,7 +200,11 @@ test('d-ok', () => writeFileSync(${JSON.stringify(fileDMarker)}, 'ran'));
       // Copyable retry commands printed in stdout
       assert.match(initial.stdout, new RegExp(`node tests/runner/run-tests\\.js --retry-failed ${runId}`));
 
-      const { record: origRecord, path: origPath } = loadRunRecord(dir, runId);
+      const readStoredRecord = (id) => {
+        const recordPath = path.join(storeDir, `${id}.json`);
+        return { path: recordPath, record: JSON.parse(readFileSync(recordPath, 'utf8')) };
+      };
+      const { record: origRecord, path: origPath } = readStoredRecord(runId);
       const origRaw = readFileSync(origPath, 'utf8');
 
       // Wait: check immediate failure reporting happened on stderr
@@ -317,13 +287,8 @@ test('d-ok', () => writeFileSync(${JSON.stringify(fileDMarker)}, 'ran'));
       assert.equal(readFileSync(origPath, 'utf8'), origRaw);
       const retryMeta = JSON.parse(readFileSync(retryTiming, 'utf8'));
       assert.notEqual(retryMeta.runId, runId);
-      assert.equal(loadRunRecord(dir, retryMeta.runId).record.retryOf, runId);
+      assert.equal(readStoredRecord(retryMeta.runId).record.retryOf, runId);
     } finally {
-      if (prevStoreDir === undefined) {
-        delete process.env.GUTENDOCS_RUN_STORE_DIR;
-      } else {
-        process.env.GUTENDOCS_RUN_STORE_DIR = prevStoreDir;
-      }
       if (hangPid && isPidAlive(hangPid)) {
         try {
           process.kill(hangPid, 'SIGKILL');
@@ -606,72 +571,22 @@ test('pending', () => writeFileSync(${JSON.stringify(secondMarker)}, 'ran'));
 });
 
 test('bin/check --retry-run and --retry-failed never stamp .git/check-passed and block pre-push', { skip: !hasInternalBinScripts }, async () => {
-  await withTempDir('gutendocs-bin-check-retry-', async (dir) => {
-    git(dir, ['init', '-b', 'main']);
-    writeFile(dir, 'LICENSE', 'Business Source License 1.1\n');
-    writeFile(dir, 'README.md', '# Init\n');
-    writeFile(dir, 'AGENTS.md', '# Agents\n');
-    symlinkSync('AGENTS.md', path.join(dir, 'CLAUDE.md'));
-    writeFile(dir, 'paseo.json', '{}\n');
-    writeFile(dir, '.paseo/engineers.json', '{}\n');
-    writeFile(dir, 'src/wp-bridge/LICENSE', 'GNU GENERAL PUBLIC LICENSE\n');
-    writeFile(dir, 'skills/gutendocs/SKILL.md', '---\nname: gutendocs\ndescription: Temporary test skill.\n---\n');
-    writeFile(dir, 'src/cli/index.js', '#!/usr/bin/env node\n');
-    chmodSync(path.join(dir, 'src/cli/index.js'), 0o755);
-    const syntheticPkg = {
-      name: '@presswow/gutendocs',
-      version: '0.0.0',
-      type: 'module',
-      license: 'SEE LICENSE IN LICENSE',
-      publishConfig: { access: 'public' },
-      engines: { node: '>=24.18.0', npm: '>=11.16.0' },
-      bin: { gutendocs: 'src/cli/index.js' },
-      files: ['src/', 'skills/', 'LICENSE', 'README.md'],
-      scripts: { test: 'node tests/runner/run-tests.js --full' },
-    };
-    writeFile(dir, 'package.json', JSON.stringify(syntheticPkg, null, 2));
-    writeFile(
-      dir,
-      'package-lock.json',
-      JSON.stringify({
-        name: syntheticPkg.name,
-        version: syntheticPkg.version,
-        lockfileVersion: 3,
-        packages: { '': { name: syntheticPkg.name, version: syntheticPkg.version, engines: syntheticPkg.engines } },
-      }, null, 2),
-    );
-    writeFile(dir, 'node_modules/.package-lock.json', '{}\n');
-    const futureSec = Date.now() / 1000 + 60;
-    utimesSync(path.join(dir, 'node_modules/.package-lock.json'), futureSec, futureSec);
-    writeFile(dir, '.gitignore', 'node_modules/\n');
+  const fx = await cloneFixtureRepo({ preChecked: false, prefix: 'gutendocs-bin-check-retry-' });
+  try {
+    const { repoDir: dir } = fx;
     writeFile(dir, 'tests/baseline.test.js', `import test from 'node:test'; test('flaky', () => { throw new Error('fail-once'); });\n`);
-
-    for (const rel of [
-      'bin/check',
-      'bin/sync-public',
-      '.githooks/pre-push',
-      'tests/runner/select-tests.js',
-      'tests/runner/run-tests.js',
-      'tests/runner/run-store.js',
-      'tests/runner/check-cache.js',
-      'tests/runner/case-reporter.mjs',
-      'tests/runner/case-filter.mjs',
-    ]) {
-      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-      copyFileSync(path.join(REPO_ROOT, rel), path.join(dir, rel));
-    }
-    chmodSync(path.join(dir, 'bin/check'), 0o755);
-    chmodSync(path.join(dir, 'bin/sync-public'), 0o755);
-    chmodSync(path.join(dir, '.githooks/pre-push'), 0o755);
-
-    git(dir, ['add', '.']);
-    git(dir, ['commit', '-m', 'init failing']);
+    fx.git(['add', 'tests/baseline.test.js']);
+    fx.git(['commit', '-m', 'init failing']);
 
     const timingPath = path.join(dir, '.git', 'fail-timing.json');
-    const failProc = spawnSync('bash', ['bin/check', '--select', '--files', 'tests/baseline.test.js', '--timing-json', timingPath], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const failProc = await fx.runCmdAsync('bash', [
+      'bin/check',
+      '--select',
+      '--files',
+      'tests/baseline.test.js',
+      '--timing-json',
+      timingPath,
+    ]);
     assert.notEqual(failProc.status, 0);
     const { runId, failures } = JSON.parse(readFileSync(timingPath, 'utf8'));
     assert.match(failProc.stdout, new RegExp(`\\./bin/check --retry-run ${runId} --case ${failures[0].caseId}`));
@@ -679,61 +594,41 @@ test('bin/check --retry-run and --retry-failed never stamp .git/check-passed and
 
     // Fix test, commit, seed valid stamp, then run focused retries: both must clear the stamp!
     writeFile(dir, 'tests/baseline.test.js', `import test from 'node:test'; test('flaky', () => {});\n`);
-    git(dir, ['add', 'tests/baseline.test.js']);
-    git(dir, ['commit', '-m', 'fix flaky']);
-    const head2 = git(dir, ['rev-parse', 'HEAD']).trim();
+    fx.git(['add', 'tests/baseline.test.js']);
+    fx.git(['commit', '-m', 'fix flaky']);
+    const head2 = fx.git(['rev-parse', 'HEAD']).trim();
     const stampPath = path.join(dir, '.git', 'check-passed');
 
-    const runPrePush = () =>
-      spawnSync('bash', ['.githooks/pre-push'], {
-        cwd: dir,
-        input: `refs/heads/main ${head2} refs/heads/main 0000000000000000000000000000000000000000\n`,
-        encoding: 'utf8',
-      });
-
     writeFileSync(stampPath, `${head2}\n`, 'utf8');
-    const badCaseTypo = spawnSync('bash', ['bin/check', '--case', failures[0].caseId], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const badCaseTypo = await fx.runCmdAsync('bash', ['bin/check', '--case', failures[0].caseId]);
     assert.equal(badCaseTypo.status, 2, '--case without --retry-run must exit 2');
     assert.equal(readFileSync(stampPath, 'utf8').trim(), head2, '--case typo must not erase valid stamp');
 
     writeFileSync(stampPath, `${head2}\n`, 'utf8');
-    const retryCase = spawnSync('bash', ['bin/check', '--retry-run', runId, '--case', failures[0].caseId], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const retryCase = await fx.runCmdAsync('bash', ['bin/check', '--retry-run', runId, '--case', failures[0].caseId]);
     assert.equal(retryCase.status, 0, retryCase.stderr + retryCase.stdout);
     assert.equal(existsSync(stampPath), false, '--retry-run must clear .git/check-passed');
-    assert.notEqual(runPrePush().status, 0);
+    assert.notEqual(fx.runPrePush(head2).status, 0);
 
     writeFileSync(stampPath, `${head2}\n`, 'utf8');
-    const retryAll = spawnSync('bash', ['bin/check', '--retry-failed', runId], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const retryAll = await fx.runCmdAsync('bash', ['bin/check', '--retry-failed', runId]);
     assert.equal(retryAll.status, 0, retryAll.stderr + retryAll.stdout);
     assert.equal(existsSync(stampPath), false, '--retry-failed must clear .git/check-passed');
-    assert.notEqual(runPrePush().status, 0);
+    assert.notEqual(fx.runPrePush(head2).status, 0);
 
     // --only shares the exact same non-stamping path and conflict guards
     writeFileSync(stampPath, `${head2}\n`, 'utf8');
-    const onlyBad = spawnSync('bash', ['bin/check', '--only', 'tests/baseline.test.js::flaky', '--case', 'f1'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const onlyBad = await fx.runCmdAsync('bash', ['bin/check', '--only', 'tests/baseline.test.js::flaky', '--case', 'f1']);
     assert.equal(onlyBad.status, 2);
     assert.equal(readFileSync(stampPath, 'utf8').trim(), head2, 'conflicting --only/--case must not erase stamp');
 
-    const onlyOk = spawnSync('bash', ['bin/check', '--only', 'tests/baseline.test.js::flaky'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const onlyOk = await fx.runCmdAsync('bash', ['bin/check', '--only', 'tests/baseline.test.js::flaky']);
     assert.equal(onlyOk.status, 0, onlyOk.stderr + onlyOk.stdout);
     assert.equal(existsSync(stampPath), false, '--only must clear .git/check-passed');
-    assert.notEqual(runPrePush().status, 0);
-  });
+    assert.notEqual(fx.runPrePush(head2).status, 0);
+  } finally {
+    fx.cleanup();
+  }
 });
 
 test('remaps multi-occurrence repeated retries, retries describe before() hook failures, isolates concurrent subtests, and rejects stale-record retries', async () => {
@@ -744,6 +639,7 @@ test('remaps multi-occurrence repeated retries, retries describe before() hook f
     const fix2 = path.join(dir, 'fix2');
     const fix3 = path.join(dir, 'fix3');
     const fixHook = path.join(dir, 'fixHook');
+    const fixSub = path.join(dir, 'fixSub');
 
     writeFile(dir, 'package.json', JSON.stringify({ type: 'module' }));
     writeFile(
@@ -780,12 +676,12 @@ test('other-ok', () => { log('other-ok'); });
       dir,
       'tests/conc-sub.test.js',
       `
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import test from 'node:test';
 const log = (s) => appendFileSync(${JSON.stringify(logFile)}, s + '\\n');
 test('conc', async (t) => {
   await Promise.all([
-    t.test('sub-target', () => { log('sub-target'); throw new Error('sub-boom'); }),
+    t.test('sub-target', () => { log('sub-target'); if (!existsSync(${JSON.stringify(fixSub)})) throw new Error('sub-boom'); }),
     t.test('sub-sibling', () => { log('sub-sibling'); }),
   ]);
 });
@@ -832,8 +728,10 @@ test('conc', async (t) => {
     // Concurrent Promise.all subtest retry runs ONLY sub-target, never sub-sibling
     const subFail = run1.failures.find((f) => f.file === 'tests/conc-sub.test.js');
     assert.ok(subFail);
+    writeFileSync(fixSub, '1', 'utf8');
     rmSync(logFile, { force: true });
-    runRunner(['--retry-run', run1.runId, '--case', subFail.caseId, '--repo-root', dir], { env });
+    const rSub = runRunner(['--retry-run', run1.runId, '--case', subFail.caseId, '--repo-root', dir], { env });
+    assert.equal(rSub.status, 0, rSub.stderr + rSub.stdout);
     assert.deepEqual(readLogLines(logFile), ['sub-target']);
 
     // Stale-record retry rejection in buildRetryPlan
@@ -1201,5 +1099,360 @@ test('resource error detector ignores passing test titles (including inotify lim
     assert.match(posRes.stderr, /EMFILE/);
     const posData = JSON.parse(readFileSync(posTiming, 'utf8'));
     assert.equal(posData.resourceErrors.some((e) => e.code === 'EMFILE'), true);
+  });
+});
+
+test('buildRetryPlan splits failed targets into tier1Tasks, tier2Tasks, and tier3Tasks', async () => {
+  await withTempDirAsync('gutendocs-3tier-retry-', async (dir) => {
+    const storeDir = path.join(dir, 'runs');
+    writeFile(dir, 'tests/a-unit.test.js', 'import test from "node:test"; test("a", () => {});\n');
+    writeFile(dir, 'tests/build/e2e.test.js', 'import test from "node:test"; test("b", () => {});\n');
+    writeFile(dir, 'tests/playground/editor-browser.test.js', 'import test from "node:test"; test("c", () => {});\n');
+
+    const runStoreUrl = new URL('./run-store.js', import.meta.url).href;
+    const script = `
+import assert from 'node:assert/strict';
+import { buildRetryPlan, saveRunRecord } from ${JSON.stringify(runStoreUrl)};
+const dir = ${JSON.stringify(dir)};
+saveRunRecord(dir, {
+  version: 1,
+  runId: '20261225-000000-abcdef',
+  retryOf: null,
+  createdAt: new Date().toISOString(),
+  mode: 'full',
+  status: 'fail',
+  exitCode: 1,
+  failures: [
+    { caseId: 'f1', scope: 'case', file: 'tests/a-unit.test.js', namePath: ['a'], occurrenceOrdinal: 1 },
+    { caseId: 'f2', scope: 'case', file: 'tests/build/e2e.test.js', namePath: ['b'], occurrenceOrdinal: 1 },
+    { caseId: 'f3', scope: 'file', file: 'tests/playground/editor-browser.test.js', namePath: null, occurrenceOrdinal: null },
+  ],
+});
+const allPlan = buildRetryPlan({ repoRoot: dir, runId: '20261225-000000-abcdef', retryFailed: true });
+assert.deepEqual(allPlan.tier1Tasks.map((t) => t.file), ['tests/a-unit.test.js']);
+assert.deepEqual(allPlan.tier2Tasks.map((t) => t.file), ['tests/build/e2e.test.js']);
+assert.deepEqual(allPlan.tier3Tasks.map((t) => t.file), ['tests/playground/editor-browser.test.js']);
+assert.equal(allPlan.tier1Tasks[0].scope, 'case');
+assert.equal(allPlan.tier3Tasks[0].scope, 'file');
+const singleT3 = buildRetryPlan({ repoRoot: dir, runId: '20261225-000000-abcdef', caseIds: ['f3'] });
+assert.deepEqual(singleT3.tier1Tasks, []);
+assert.deepEqual(singleT3.tier2Tasks, []);
+assert.deepEqual(singleT3.tier3Tasks.map((t) => t.file), ['tests/playground/editor-browser.test.js']);
+`;
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env: { ...process.env, GUTENDOCS_RUN_STORE_DIR: storeDir },
+    });
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+  });
+});
+
+test('runOverlappingTiers starts Tier 2/3 during Tier 1 tail, tolerates Tier 1 failure, proves heavy overlap, and enforces per-tier caps', async () => {
+  const quiet = { write() {} };
+  let releaseTail;
+  let tailReleased = false;
+  const tailPromise = new Promise((resolve) => {
+    releaseTail = () => {
+      if (!tailReleased) {
+        tailReleased = true;
+        resolve();
+      }
+    };
+  });
+  let releaseHeavyPair;
+  let heavyPairReleased = false;
+  const heavyPairPromise = new Promise((resolve) => {
+    releaseHeavyPair = () => {
+      if (!heavyPairReleased) {
+        heavyPairReleased = true;
+        resolve();
+      }
+    };
+  });
+  const safetyTimer = setTimeout(() => {
+    releaseTail();
+    releaseHeavyPair();
+  }, 2000);
+
+  let tier1Active = 0;
+  let maxTier1Active = 0;
+  let tier2Active = 0;
+  let maxTier2Active = 0;
+  let tier3Active = 0;
+  let maxTier3Active = 0;
+  let heavyActive = 0;
+  let maxHeavyActive = 0;
+  let heavyStartedWhileT1TailActive = false;
+  let t1TailActive = false;
+  const startOrder = [];
+
+  try {
+    const res = await runOverlappingTiers({
+      repoRoot: REPO_ROOT,
+      tier1Tasks: [
+        { file: 'tests/t1-fail-fast.test.js', scope: 'full', targets: [] },
+        { file: 'tests/t1-tail.test.js', scope: 'full', targets: [] },
+      ],
+      tier2Tasks: [
+        { file: 'tests/t2-a.e2e.test.js', scope: 'full', targets: [] },
+        { file: 'tests/t2-b.e2e.test.js', scope: 'full', targets: [] },
+      ],
+      tier3Tasks: [
+        { file: 'tests/t3-a-browser.test.js', scope: 'full', targets: [] },
+        { file: 'tests/t3-b-browser.test.js', scope: 'full', targets: [] },
+      ],
+      tier1Concurrency: 2,
+      tier2Concurrency: 2,
+      tier3Concurrency: 1,
+      heavyConcurrency: 2,
+      tier1Hang: 5000,
+      tier1Hard: 10000,
+      tier2Hang: 5000,
+      tier2Hard: 10000,
+      tier3Hang: 5000,
+      tier3Hard: 10000,
+      stdout: quiet,
+      stderr: quiet,
+      runOne: async (_root, args) => {
+        const file = args[args.length - 1];
+        startOrder.push(file);
+        if (file === 'tests/t1-fail-fast.test.js') {
+          tier1Active += 1;
+          maxTier1Active = Math.max(maxTier1Active, tier1Active);
+          try {
+            await new Promise((r) => setTimeout(r, 20));
+          } finally {
+            tier1Active -= 1;
+          }
+          return { exitCode: 1, durationMs: 20, output: 'intentional t1 failure\n' };
+        }
+        if (file === 'tests/t1-tail.test.js') {
+          tier1Active += 1;
+          maxTier1Active = Math.max(maxTier1Active, tier1Active);
+          t1TailActive = true;
+          try {
+            await tailPromise;
+          } finally {
+            t1TailActive = false;
+            tier1Active -= 1;
+          }
+          return { exitCode: 0, durationMs: 30, output: '' };
+        }
+        const isT3 = file.includes('-browser.test.js');
+        if (t1TailActive) {
+          heavyStartedWhileT1TailActive = true;
+          releaseTail();
+        }
+        heavyActive += 1;
+        maxHeavyActive = Math.max(maxHeavyActive, heavyActive);
+        if (heavyActive === 2) {
+          releaseHeavyPair();
+        }
+        if (isT3) {
+          tier3Active += 1;
+          maxTier3Active = Math.max(maxTier3Active, tier3Active);
+        } else {
+          tier2Active += 1;
+          maxTier2Active = Math.max(maxTier2Active, tier2Active);
+        }
+        try {
+          if (file === 'tests/t3-a-browser.test.js') {
+            await heavyPairPromise;
+          } else {
+            await new Promise((r) => setTimeout(r, 30));
+          }
+        } finally {
+          heavyActive -= 1;
+          if (isT3) tier3Active -= 1;
+          else tier2Active -= 1;
+        }
+        return { exitCode: 0, durationMs: 30, output: '' };
+      },
+    });
+
+    assert.equal(heavyStartedWhileT1TailActive, true, 'Tier 2/3 must start during Tier 1 tail even when another Tier 1 file failed');
+    assert.equal(maxHeavyActive, 2, `expected real heavy overlap reaching heavyConcurrency=2 (got ${maxHeavyActive})`);
+    assert.equal(maxTier1Active, 2, `expected tier1Concurrency=2 utilization (got ${maxTier1Active})`);
+    assert.ok(maxTier2Active <= 2, `tier2Concurrency=2 cap violated (got ${maxTier2Active})`);
+    assert.equal(maxTier3Active, 1, `tier3Concurrency=1 cap violated (got ${maxTier3Active})`);
+    assert.equal(res.tier1.failed.length, 1, 'failed Tier 1 file must be reported');
+    assert.equal(res.tier2.failed.length, 0);
+    assert.equal(res.tier3.failed.length, 0);
+    assert.equal(startOrder.length, 6);
+
+    // Explicitly verify per-tier cap enforcement for tier1Concurrency=1 and tier2Concurrency=1
+    let cT1 = 0;
+    let cMaxT1 = 0;
+    let cT2 = 0;
+    let cMaxT2 = 0;
+    let cT3 = 0;
+    let cMaxT3 = 0;
+    let cHeavy = 0;
+    let cMaxHeavy = 0;
+    let releaseCappedPair;
+    const cappedPairPromise = new Promise((resolve) => {
+      releaseCappedPair = resolve;
+    });
+    const cappedTimer = setTimeout(releaseCappedPair, 2000);
+    try {
+      const cappedRes = await runOverlappingTiers({
+        repoRoot: REPO_ROOT,
+        tier1Tasks: [
+          { file: 'tests/cap-t1-a.test.js', scope: 'full', targets: [] },
+          { file: 'tests/cap-t1-b.test.js', scope: 'full', targets: [] },
+        ],
+        tier2Tasks: [
+          { file: 'tests/cap-t2-a.e2e.test.js', scope: 'full', targets: [] },
+          { file: 'tests/cap-t2-b.e2e.test.js', scope: 'full', targets: [] },
+        ],
+        tier3Tasks: [
+          { file: 'tests/cap-t3-a-browser.test.js', scope: 'full', targets: [] },
+          { file: 'tests/cap-t3-b-browser.test.js', scope: 'full', targets: [] },
+        ],
+        tier1Concurrency: 1,
+        tier2Concurrency: 1,
+        tier3Concurrency: 1,
+        heavyConcurrency: 2,
+        tier1Hang: 5000,
+        tier1Hard: 10000,
+        tier2Hang: 5000,
+        tier2Hard: 10000,
+        tier3Hang: 5000,
+        tier3Hard: 10000,
+        stdout: quiet,
+        stderr: quiet,
+        runOne: async (_root, args) => {
+          const file = args[args.length - 1];
+          if (file.includes('cap-t1-')) {
+            cT1 += 1;
+            cMaxT1 = Math.max(cMaxT1, cT1);
+            await new Promise((r) => setTimeout(r, 10));
+            cT1 -= 1;
+            return { exitCode: 0, durationMs: 10, output: '' };
+          }
+          const isT3 = file.includes('-browser.test.js');
+          cHeavy += 1;
+          cMaxHeavy = Math.max(cMaxHeavy, cHeavy);
+          if (cHeavy === 2) releaseCappedPair();
+          if (isT3) {
+            cT3 += 1;
+            cMaxT3 = Math.max(cMaxT3, cT3);
+          } else {
+            cT2 += 1;
+            cMaxT2 = Math.max(cMaxT2, cT2);
+          }
+          try {
+            if (file === 'tests/cap-t3-a-browser.test.js') {
+              await cappedPairPromise;
+            } else {
+              await new Promise((r) => setTimeout(r, 15));
+            }
+          } finally {
+            cHeavy -= 1;
+            if (isT3) cT3 -= 1;
+            else cT2 -= 1;
+          }
+          return { exitCode: 0, durationMs: 15, output: '' };
+        },
+      });
+      assert.equal(cMaxT1, 1, `tier1Concurrency=1 cap violated (got ${cMaxT1})`);
+      assert.equal(cMaxT2, 1, `tier2Concurrency=1 cap violated (got ${cMaxT2})`);
+      assert.equal(cMaxT3, 1, `tier3Concurrency=1 cap violated (got ${cMaxT3})`);
+      assert.equal(cMaxHeavy, 2, `expected Tier 2 and Tier 3 to overlap under heavyConcurrency=2 (got ${cMaxHeavy})`);
+      assert.equal(cappedRes.tier1.failed.length, 0);
+      assert.equal(cappedRes.tier2.failed.length, 0);
+      assert.equal(cappedRes.tier3.failed.length, 0);
+    } finally {
+      clearTimeout(cappedTimer);
+      releaseCappedPair();
+    }
+  } finally {
+    clearTimeout(safetyTimer);
+    releaseTail();
+    releaseHeavyPair();
+  }
+});
+
+test('--fail-fast enforces strict Tier 1 -> Tier 2 -> Tier 3 barrier', async () => {
+  await withTempDirAsync('gutendocs-3tier-failfast-', async (dir) => {
+    const env = { GUTENDOCS_RUN_STORE_DIR: path.join(dir, 'runs') };
+    const t2Marker = path.join(dir, 't2.ran');
+    const t3Marker = path.join(dir, 't3.ran');
+    const t1FailFlag = path.join(dir, 'fail-t1');
+    const t2FailFlag = path.join(dir, 'fail-t2');
+    const t1DoneFlag = path.join(dir, 't1.done');
+    const t2DoneFlag = path.join(dir, 't2.done');
+    const orderLog = path.join(dir, 'order.log');
+
+    writeFile(dir, 'package.json', JSON.stringify({ type: 'module' }));
+    writeFile(
+      dir,
+      'tests/baseline.test.js',
+      `import { appendFileSync, existsSync, writeFileSync } from 'node:fs'; import test from 'node:test'; test('t1', async () => { if (existsSync(${JSON.stringify(t1FailFlag)})) throw new Error('t1-boom'); await new Promise((r) => setTimeout(r, 120)); appendFileSync(${JSON.stringify(orderLog)}, 't1-end\\n'); writeFileSync(${JSON.stringify(t1DoneFlag)}, '1'); });\n`,
+    );
+    writeFile(
+      dir,
+      'tests/build/e2e.test.js',
+      `import { appendFileSync, existsSync, writeFileSync } from 'node:fs'; import test from 'node:test'; test('t2', async () => { if (!existsSync(${JSON.stringify(t1DoneFlag)})) throw new Error('t2 started before t1 finished'); appendFileSync(${JSON.stringify(orderLog)}, 't2-start\\n'); writeFileSync(${JSON.stringify(t2Marker)}, 'ran'); if (existsSync(${JSON.stringify(t2FailFlag)})) throw new Error('t2-boom'); await new Promise((r) => setTimeout(r, 60)); appendFileSync(${JSON.stringify(orderLog)}, 't2-end\\n'); writeFileSync(${JSON.stringify(t2DoneFlag)}, '1'); });\n`,
+    );
+    writeFile(
+      dir,
+      'tests/playground/editor-browser.test.js',
+      `import { appendFileSync, existsSync, writeFileSync } from 'node:fs'; import test from 'node:test'; test('t3', () => { if (!existsSync(${JSON.stringify(t2DoneFlag)})) throw new Error('t3 started before t2 finished'); appendFileSync(${JSON.stringify(orderLog)}, 't3-start\\n'); writeFileSync(${JSON.stringify(t3Marker)}, 'ran'); });\n`,
+    );
+
+    // Tier 1 failure skips both Tier 2 and Tier 3
+    writeFileSync(t1FailFlag, '1', 'utf8');
+    const timingA = path.join(dir, 'timing-a.json');
+    const resA = runRunner(['--full', '--fail-fast', '--repo-root', dir, '--timing-json', timingA], { env });
+    assert.notEqual(resA.status, 0);
+    assert.equal(existsSync(t2Marker), false, 'Tier 1 failure with --fail-fast must skip Tier 2');
+    assert.equal(existsSync(t3Marker), false, 'Tier 1 failure with --fail-fast must skip Tier 3');
+    const dataA = JSON.parse(readFileSync(timingA, 'utf8'));
+    assert.equal(dataA.tier2.skipped, true);
+    assert.equal(dataA.tier3.skipped, true);
+    assert.ok(dataA.unrunFiles.includes('tests/build/e2e.test.js'));
+    assert.ok(dataA.unrunFiles.includes('tests/playground/editor-browser.test.js'));
+
+    // Tier 2 failure runs Tier 1 and Tier 2, skips Tier 3
+    rmSync(t1FailFlag, { force: true });
+    writeFileSync(t2FailFlag, '1', 'utf8');
+    const timingB = path.join(dir, 'timing-b.json');
+    const resB = runRunner(['--full', '--fail-fast', '--repo-root', dir, '--timing-json', timingB], { env });
+    assert.notEqual(resB.status, 0);
+    assert.equal(existsSync(t2Marker), true, 'Tier 2 must run once Tier 1 passes');
+    assert.equal(existsSync(t3Marker), false, 'Tier 2 failure with --fail-fast must skip Tier 3');
+    const dataB = JSON.parse(readFileSync(timingB, 'utf8'));
+    assert.equal(dataB.tier1.skipped, false);
+    assert.equal(dataB.tier2.skipped, false);
+    assert.equal(dataB.tier3.skipped, true);
+    assert.deepEqual(dataB.unrunFiles, ['tests/playground/editor-browser.test.js']);
+
+    // Passing run with --fail-fast still waits strictly for Tier 1 -> Tier 2 -> Tier 3
+    rmSync(t2FailFlag, { force: true });
+    rmSync(t1DoneFlag, { force: true });
+    rmSync(t2DoneFlag, { force: true });
+    rmSync(t2Marker, { force: true });
+    rmSync(t3Marker, { force: true });
+    rmSync(orderLog, { force: true });
+    const timingC = path.join(dir, 'timing-c.json');
+    const resC = runRunner(
+      [
+        '--full',
+        '--fail-fast',
+        '--tier1-concurrency=2',
+        '--tier2-concurrency=2',
+        '--tier3-concurrency=2',
+        '--heavy-concurrency=3',
+        '--repo-root',
+        dir,
+        '--timing-json',
+        timingC,
+      ],
+      { env },
+    );
+    assert.equal(resC.status, 0, resC.stderr + resC.stdout);
+    assert.deepEqual(readLogLines(orderLog), ['t1-end', 't2-start', 't2-end', 't3-start']);
   });
 });

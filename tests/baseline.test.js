@@ -334,7 +334,12 @@ test('GD-37 baseline runtime and tests avoid fs.watch / watchFile / named fs wat
   const watchTargets = [
     'src/playground/baseline.js',
     'tests/playground/baseline-unit.test.js',
-    'tests/playground/wp-baseline.e2e.test.js',
+    'tests/playground/wp-baseline-helpers.js',
+    'tests/playground/wp-baseline-cold.e2e.test.js',
+    'tests/playground/wp-baseline-concurrency.e2e.test.js',
+    'tests/playground/wp-baseline-isolation.e2e.test.js',
+    'tests/playground/wp-baseline-parity.e2e.test.js',
+    'tests/playground/wp-baseline-recovery.e2e.test.js',
   ];
   for (const rel of watchTargets) {
     if (!existsSync(path.join(REPO_ROOT, rel))) continue;
@@ -359,8 +364,13 @@ test('GD-38 writer preview runtime avoids fs.watch, declares BSL 1.1, and keeps 
   const previewTestFiles = [
     'tests/playground/writer-preview-unit.test.js',
     'tests/playground/writer-preview-http.test.js',
-    'tests/playground/writer-preview-parity.e2e.test.js',
-    'tests/playground/writer-preview-browser.test.js',
+    'tests/playground/writer-preview-parity-helpers.js',
+    'tests/playground/writer-preview-parity-root.e2e.test.js',
+    'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+    'tests/playground/writer-preview-parity-errors.e2e.test.js',
+    'tests/playground/writer-preview-browser-helpers.js',
+    'tests/playground/writer-preview-browser-handoff.test.js',
+    'tests/playground/writer-preview-browser-network-draft.test.js',
     'tests/wp-bridge/writer-preview.test.js',
   ];
   for (const rel of previewJsFiles) {

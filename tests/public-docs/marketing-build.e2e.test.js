@@ -4,7 +4,6 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import * as parse5 from 'parse5';
 import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
 import { runCli } from '../../src/cli/index.js';
 import { BUILD_MANIFEST_RELATIVE_PATH, verifyBuildManifest } from '../../src/deploy/index.js';
@@ -111,7 +110,7 @@ test(
       assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
       const distDir = path.join(marketingProject, 'dist');
-      const { emittedFiles } = assertCleanBuiltHtmlAndLinks(distDir, 'marketing', {
+      const { emittedFiles, astByAbsPath, htmlByAbsPath } = assertCleanBuiltHtmlAndLinks(distDir, 'marketing', {
         requireSearchDialog: false,
       });
 
@@ -176,8 +175,11 @@ test(
       }
 
       // Home install-option structure, safety gate, and local asset bundling
-      const homeHtml = readFileSync(path.join(distDir, 'index.html'), 'utf8');
-      const homeAst = parse5.parse(homeHtml);
+      const homeAbsPath = path.join(distDir, 'index.html');
+      const homeHtml = htmlByAbsPath.get(homeAbsPath);
+      const homeAst = astByAbsPath.get(homeAbsPath);
+      assert.equal(typeof homeHtml, 'string', 'marketing home HTML must be present');
+      assert.ok(homeAst, 'marketing home AST must be present');
       const installSections = findElements(
         homeAst,
         (n) => n.tagName === 'section' && hasClass(n, 'gd-install-option'),
@@ -243,9 +245,8 @@ test(
       // Per-page SEO head, landing chrome, skip link, and Pagefind body across all built pages
       for (const pageMeta of publishedPages) {
         const relPage = pageMeta.outputRelPath;
-        const ast = parse5.parse(
-          readFileSync(path.join(distDir, ...relPage.split('/')), 'utf8'),
-        );
+        const ast = astByAbsPath.get(path.join(distDir, ...relPage.split('/')));
+        assert.ok(ast, `${relPage}: parsed AST must be present`);
         assertPageHeadSeo({
           ast,
           distDir,

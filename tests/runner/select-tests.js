@@ -2,27 +2,81 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
+export const TIER1_LPT_ORDER = Object.freeze([
+  'tests/runner/check-cache.test.js',
+  'tests/runner/select-tests.test.js',
+  'tests/runner/continue-retry.test.js',
+  'tests/installer/install-sh.test.js',
+  'tests/installer/delivery.test.js',
+  'tests/playground/baseline-unit.test.js',
+  'tests/deploy/sftp-adapter.test.js',
+  'tests/cli/distribution.test.js',
+]);
+
 export const TIER2_LPT_ORDER = Object.freeze([
-  'tests/playground/gd29-refresh-browser.test.js',
-  'tests/playground/editor-browser.test.js',
-  'tests/playground/writer-preview-browser.test.js',
-  'tests/blocks/custom-block-browser.e2e.test.js',
-  'tests/playground/wp-baseline.e2e.test.js',
-  'tests/build/e2e.test.js',
-  'tests/playground/writer-preview-parity.e2e.test.js',
-  'tests/build/blocks-theme.e2e.test.js',
-  'tests/playground/live-integration.test.js',
-  'tests/theme/theme-compat.e2e.test.js',
+  'tests/playground/wp-baseline-concurrency.e2e.test.js',
+  'tests/playground/wp-baseline-parity.e2e.test.js',
+  'tests/playground/wp-baseline-recovery.e2e.test.js',
+  'tests/playground/wp-baseline-isolation.e2e.test.js',
+  'tests/theme/theme-compat-classic.e2e.test.js',
+  'tests/theme/theme-compat-block.e2e.test.js',
+  'tests/public-docs/docs-build.e2e.test.js',
   'tests/playground/plugin-compat.e2e.test.js',
-  'tests/cli/e2e-check-preview.test.js',
-  'tests/build/gd14-metadata-discovery.e2e.test.js',
+  'tests/playground/live-integration.test.js',
+  'tests/playground/wp-baseline-cold.e2e.test.js',
   'tests/playground/gd14-live-e2e.test.js',
   'tests/blocks/local-e2e.test.js',
-  'tests/public-docs/docs-build.e2e.test.js',
-  'tests/public-docs/marketing-build.e2e.test.js',
+  'tests/playground/writer-preview-parity-errors.e2e.test.js',
+  'tests/playground/writer-preview-parity-root.e2e.test.js',
+  'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+  'tests/cli/e2e-check-preview.test.js',
+  'tests/build/blocks-theme.e2e.test.js',
+  'tests/build/gd14-metadata-discovery.e2e.test.js',
+  'tests/build/e2e.test.js',
   'tests/skill/skill-build.e2e.test.js',
+  'tests/public-docs/marketing-build.e2e.test.js',
   'tests/theme/theme-live.e2e.test.js',
+]);
+
+export const TIER3_LPT_ORDER = Object.freeze([
+  'tests/playground/writer-preview-browser-handoff.test.js',
+  'tests/playground/editor-browser.test.js',
+  'tests/playground/gd29-refresh-handoff-browser.test.js',
+  'tests/playground/gd29-admin-network-browser.test.js',
+  'tests/playground/gd29-dirty-guards-browser.test.js',
+  'tests/playground/writer-preview-browser-network-draft.test.js',
+  'tests/blocks/custom-block-browser.e2e.test.js',
   'tests/blocks/code-copy-browser.test.js',
+]);
+
+const THEME_COMPAT_TESTS = Object.freeze([
+  'tests/theme/theme-compat-block.e2e.test.js',
+  'tests/theme/theme-compat-classic.e2e.test.js',
+]);
+
+const WP_BASELINE_TESTS = Object.freeze([
+  'tests/playground/wp-baseline-cold.e2e.test.js',
+  'tests/playground/wp-baseline-concurrency.e2e.test.js',
+  'tests/playground/wp-baseline-isolation.e2e.test.js',
+  'tests/playground/wp-baseline-parity.e2e.test.js',
+  'tests/playground/wp-baseline-recovery.e2e.test.js',
+]);
+
+const WRITER_PREVIEW_PARITY_TESTS = Object.freeze([
+  'tests/playground/writer-preview-parity-errors.e2e.test.js',
+  'tests/playground/writer-preview-parity-root.e2e.test.js',
+  'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+]);
+
+const WRITER_PREVIEW_BROWSER_TESTS = Object.freeze([
+  'tests/playground/writer-preview-browser-handoff.test.js',
+  'tests/playground/writer-preview-browser-network-draft.test.js',
+]);
+
+const GD29_REFRESH_BROWSER_TESTS = Object.freeze([
+  'tests/playground/gd29-admin-network-browser.test.js',
+  'tests/playground/gd29-dirty-guards-browser.test.js',
+  'tests/playground/gd29-refresh-handoff-browser.test.js',
 ]);
 
 export const SPLIT_E2E_PAIRS = Object.freeze([
@@ -49,6 +103,26 @@ export const SPLIT_E2E_PAIRS = Object.freeze([
     legacy: 'tests/theme/theme.test.js',
     e2e: Object.freeze(['tests/theme/theme-live.e2e.test.js']),
   }),
+  Object.freeze({
+    legacy: 'tests/theme/theme-compat.e2e.test.js',
+    e2e: THEME_COMPAT_TESTS,
+  }),
+  Object.freeze({
+    legacy: 'tests/playground/wp-baseline.e2e.test.js',
+    e2e: WP_BASELINE_TESTS,
+  }),
+  Object.freeze({
+    legacy: 'tests/playground/writer-preview-parity.e2e.test.js',
+    e2e: WRITER_PREVIEW_PARITY_TESTS,
+  }),
+  Object.freeze({
+    legacy: 'tests/playground/writer-preview-browser.test.js',
+    e2e: WRITER_PREVIEW_BROWSER_TESTS,
+  }),
+  Object.freeze({
+    legacy: 'tests/playground/gd29-refresh-browser.test.js',
+    e2e: GD29_REFRESH_BROWSER_TESTS,
+  }),
 ]);
 
 export const BARREL_FILES = new Set([
@@ -61,8 +135,11 @@ export const BARREL_FILES = new Set([
   'src/config/index.js',
 ]);
 
-const EXTRA_TIER2_RE = /(?:\.e2e|-e2e|-browser|\/e2e[^/]*|\/live-integration)\.test\.js$/;
+const EXTRA_TIER3_RE = /-browser(?:\.e2e)?\.test\.js$/;
+const EXTRA_TIER2_RE = /(?:\.e2e|-e2e|\/e2e[^/]*|\/live-integration)\.test\.js$/;
+const TIER1_RANK = new Map(TIER1_LPT_ORDER.map((file, idx) => [file, idx]));
 const TIER2_RANK = new Map(TIER2_LPT_ORDER.map((file, idx) => [file, idx]));
+const TIER3_RANK = new Map(TIER3_LPT_ORDER.map((file, idx) => [file, idx]));
 
 const E2E_TO_LEGACY = new Map();
 const LEGACY_TO_E2E = new Map();
@@ -147,16 +224,26 @@ const BUILTIN_BLOCK_ASSET_RE =
 const THEME_TEMPLATE_OR_PART_RE = /^src\/theme\/(?:templates|parts)\/[a-z0-9-]+\.html$/;
 
 const DOMAIN_GROUPS = Object.freeze({
-  'tests/playground/gd29-refresh-browser.test.js': 'editor-browser',
+  'tests/playground/gd29-refresh-handoff-browser.test.js': 'editor-browser',
+  'tests/playground/gd29-admin-network-browser.test.js': 'editor-browser',
+  'tests/playground/gd29-dirty-guards-browser.test.js': 'editor-browser',
   'tests/playground/editor-browser.test.js': 'editor-browser',
-  'tests/playground/writer-preview-browser.test.js': 'editor-browser',
+  'tests/playground/writer-preview-browser-handoff.test.js': 'editor-browser',
+  'tests/playground/writer-preview-browser-network-draft.test.js': 'editor-browser',
   'tests/blocks/custom-block-browser.e2e.test.js': 'editor-browser',
-  'tests/playground/wp-baseline.e2e.test.js': 'playground-runtime',
+  'tests/blocks/code-copy-browser.test.js': 'reader-browser',
+  'tests/playground/wp-baseline-cold.e2e.test.js': 'playground-runtime',
+  'tests/playground/wp-baseline-concurrency.e2e.test.js': 'playground-runtime',
+  'tests/playground/wp-baseline-isolation.e2e.test.js': 'playground-runtime',
+  'tests/playground/wp-baseline-parity.e2e.test.js': 'playground-runtime',
+  'tests/playground/wp-baseline-recovery.e2e.test.js': 'playground-runtime',
   'tests/playground/live-integration.test.js': 'playground-runtime',
   'tests/playground/plugin-compat.e2e.test.js': 'playground-runtime',
   'tests/playground/gd14-live-e2e.test.js': 'playground-runtime',
   'tests/build/e2e.test.js': 'static-build',
-  'tests/playground/writer-preview-parity.e2e.test.js': 'static-build',
+  'tests/playground/writer-preview-parity-errors.e2e.test.js': 'static-build',
+  'tests/playground/writer-preview-parity-root.e2e.test.js': 'static-build',
+  'tests/playground/writer-preview-parity-subpath.e2e.test.js': 'static-build',
   'tests/build/blocks-theme.e2e.test.js': 'static-build',
   'tests/build/gd14-metadata-discovery.e2e.test.js': 'static-build',
   'tests/build/gd14-metadata-discovery.test.js': 'static-build',
@@ -168,9 +255,9 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/skill/skill-build.e2e.test.js': 'skill-and-theme',
   'tests/skill/skill.test.js': 'skill-and-theme',
   'tests/theme/theme-live.e2e.test.js': 'skill-and-theme',
-  'tests/theme/theme-compat.e2e.test.js': 'skill-and-theme',
+  'tests/theme/theme-compat-block.e2e.test.js': 'skill-and-theme',
+  'tests/theme/theme-compat-classic.e2e.test.js': 'skill-and-theme',
   'tests/theme/theme.test.js': 'skill-and-theme',
-  'tests/blocks/code-copy-browser.test.js': 'reader-browser',
 });
 
 function codepointCompare(a, b) {
@@ -252,6 +339,25 @@ export function discoverTests(repoRoot) {
   return out;
 }
 
+function getTier3Rank(file, allTestsSet) {
+  if (TIER3_RANK.has(file)) {
+    return TIER3_RANK.get(file);
+  }
+  const e2eTargets = LEGACY_TO_E2E.get(file);
+  if (e2eTargets && !e2eTargets.some((t) => allTestsSet.has(t))) {
+    let best = Number.POSITIVE_INFINITY;
+    for (const target of e2eTargets) {
+      const rank = TIER3_RANK.get(target);
+      if (rank !== undefined && rank < best) best = rank;
+    }
+    if (Number.isFinite(best)) return best;
+  }
+  if (EXTRA_TIER3_RE.test(file)) {
+    return TIER3_LPT_ORDER.length + 1000;
+  }
+  return -1;
+}
+
 function getTier2Rank(file, allTestsSet) {
   if (TIER2_RANK.has(file)) {
     return TIER2_RANK.get(file);
@@ -272,25 +378,38 @@ function getTier2Rank(file, allTestsSet) {
 }
 
 /**
- * Classify discovered tests into Tier 1 (fast, codepoint-sorted) and Tier 2 (heavy, LPT-ordered).
+ * Classify discovered tests into Tier 1 (fast, LPT-then-codepoint), Tier 2 (headless heavy, LPT),
+ * and Tier 3 (Chromium browser E2E, LPT).
  */
 export function classifyTests(allTests) {
   const sorted = [...new Set(allTests)].sort(codepointCompare);
   const allTestsSet = new Set(sorted);
-  const tier1 = [];
+  const tier1WithRank = [];
   const tier2WithRank = [];
+  const tier3WithRank = [];
 
   for (const file of sorted) {
-    const rank = getTier2Rank(file, allTestsSet);
-    if (rank >= 0) {
-      tier2WithRank.push({ file, rank });
-    } else {
-      tier1.push(file);
+    const t3Rank = getTier3Rank(file, allTestsSet);
+    if (t3Rank >= 0) {
+      tier3WithRank.push({ file, rank: t3Rank });
+      continue;
     }
+    const t2Rank = getTier2Rank(file, allTestsSet);
+    if (t2Rank >= 0) {
+      tier2WithRank.push({ file, rank: t2Rank });
+      continue;
+    }
+    const t1Rank = TIER1_RANK.has(file) ? TIER1_RANK.get(file) : TIER1_LPT_ORDER.length + 1000;
+    tier1WithRank.push({ file, rank: t1Rank });
   }
 
-  tier2WithRank.sort((a, b) => a.rank - b.rank || codepointCompare(a.file, b.file));
+  const byRankThenPath = (a, b) => a.rank - b.rank || codepointCompare(a.file, b.file);
+  tier1WithRank.sort(byRankThenPath);
+  tier2WithRank.sort(byRankThenPath);
+  tier3WithRank.sort(byRankThenPath);
+  const tier1 = tier1WithRank.map((entry) => entry.file);
   const tier2 = tier2WithRank.map((entry) => entry.file);
+  const tier3 = tier3WithRank.map((entry) => entry.file);
 
   return {
     all: sorted,
@@ -299,6 +418,8 @@ export function classifyTests(allTests) {
     tier1Set: new Set(tier1),
     tier2,
     tier2Set: new Set(tier2),
+    tier3,
+    tier3Set: new Set(tier3),
   };
 }
 
@@ -947,6 +1068,12 @@ function addAllTier2(selected, classified, exclude = new Set()) {
   }
 }
 
+function addAllTier3(selected, classified, exclude = new Set()) {
+  for (const f of classified.tier3) {
+    if (!exclude.has(f)) selected.add(f);
+  }
+}
+
 function addProgressCliTests(selected, allTestsSet) {
   for (const f of allTestsSet) {
     if (/^tests\/cli\/progress.*\.test\.js$/.test(f)) {
@@ -1170,7 +1297,7 @@ function matchManifestRule(file) {
           'tests/cli/e2e-check-preview.test.js',
           'tests/skill/skill-build.e2e.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
-          'tests/theme/theme-compat.e2e.test.js',
+          ...THEME_COMPAT_TESTS,
           'tests/playground/plugin-compat.e2e.test.js',
         ]);
       },
@@ -1186,9 +1313,9 @@ function matchManifestRule(file) {
         for (const f of getTier1ByPrefix(classified, 'tests/playground/')) selected.add(f);
         addResolved(selected, classified.allSet, [
           'tests/playground/live-integration.test.js',
-          'tests/playground/writer-preview-browser.test.js',
+          ...WRITER_PREVIEW_BROWSER_TESTS,
           'tests/cli/e2e-check-preview.test.js',
-          'tests/theme/theme-compat.e2e.test.js',
+          ...THEME_COMPAT_TESTS,
           'tests/playground/plugin-compat.e2e.test.js',
         ]);
       },
@@ -1460,7 +1587,127 @@ function matchManifestRule(file) {
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
           'tests/blocks/code-copy-browser.test.js',
-          'tests/theme/theme-compat.e2e.test.js',
+          ...THEME_COMPAT_TESTS,
+        ]);
+      },
+    };
+  }
+  if (file === 'src/build/search.js') {
+    return {
+      kind: 'ruled',
+      reason: `Static search indexing module (${file})`,
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        addFastTarget(selected, classified, 'tests/build/unit.test.js');
+        addResolved(selected, classified.allSet, [
+          'tests/build/e2e.test.js',
+          'tests/public-docs/docs-build.e2e.test.js',
+          'tests/public-docs/marketing-build.e2e.test.js',
+          'tests/cli/e2e-check-preview.test.js',
+          ...WRITER_PREVIEW_PARITY_TESTS,
+          'tests/playground/writer-preview-browser-handoff.test.js',
+        ]);
+      },
+    };
+  }
+  if (file === 'src/build/images.js') {
+    return {
+      kind: 'ruled',
+      reason: `Responsive images module (${file})`,
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        for (const f of getTier1ByPrefix(classified, 'tests/build/')) selected.add(f);
+        addFastTarget(selected, classified, 'tests/playground/baseline-unit.test.js');
+        addResolved(selected, classified.allSet, [
+          'tests/build/blocks-theme.e2e.test.js',
+          'tests/public-docs/docs-build.e2e.test.js',
+          'tests/public-docs/marketing-build.e2e.test.js',
+          'tests/playground/writer-preview-parity-root.e2e.test.js',
+          'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+          'tests/playground/wp-baseline-parity.e2e.test.js',
+        ]);
+      },
+    };
+  }
+  if (file === 'src/build/static-files.js') {
+    return {
+      kind: 'ruled',
+      reason: `Static file copy module (${file})`,
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        for (const f of classified.all) {
+          if (f.startsWith('tests/deploy/') && f.endsWith('.test.js')) selected.add(f);
+        }
+        addFastTarget(selected, classified, 'tests/build/unit.test.js');
+        addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
+        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        addResolved(selected, classified.allSet, [
+          'tests/public-docs/marketing-build.e2e.test.js',
+          'tests/public-docs/docs-build.e2e.test.js',
+        ]);
+      },
+    };
+  }
+  if (file === 'src/build/redirects.js') {
+    return {
+      kind: 'ruled',
+      reason: `Redirect stub generator (${file})`,
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        for (const f of classified.all) {
+          if (f.startsWith('tests/deploy/') && f.endsWith('.test.js')) selected.add(f);
+        }
+        addFastTarget(selected, classified, 'tests/build/unit.test.js');
+        addFastTarget(selected, classified, 'tests/build/redirects.test.js');
+        addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
+        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        addResolved(selected, classified.allSet, [
+          'tests/build/e2e.test.js',
+          'tests/public-docs/docs-build.e2e.test.js',
+          'tests/public-docs/marketing-build.e2e.test.js',
+          ...WRITER_PREVIEW_PARITY_TESTS,
+          'tests/playground/writer-preview-browser-handoff.test.js',
+          'tests/playground/wp-baseline-parity.e2e.test.js',
+        ]);
+      },
+    };
+  }
+  if (file === 'src/build/discovery.js' || file === 'src/build/head.js') {
+    return {
+      kind: 'ruled',
+      reason: `Metadata discovery/head module (${file})`,
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        addFastTarget(selected, classified, 'tests/build/unit.test.js');
+        addFastTarget(selected, classified, 'tests/build/gd14-metadata-discovery.test.js');
+        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        addResolved(selected, classified.allSet, [
+          'tests/build/gd14-metadata-discovery.e2e.test.js',
+          'tests/build/e2e.test.js',
+          'tests/public-docs/docs-build.e2e.test.js',
+          'tests/public-docs/marketing-build.e2e.test.js',
+          'tests/playground/writer-preview-parity-root.e2e.test.js',
+          'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+        ]);
+      },
+    };
+  }
+  if (file === 'src/build/toc.js' || file === 'src/build/navigation.js') {
+    return {
+      kind: 'ruled',
+      reason: `Table-of-contents/navigation module (${file})`,
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        addFastTarget(selected, classified, 'tests/build/unit.test.js');
+        addFastTarget(selected, classified, 'tests/content/graph.test.js');
+        addResolved(selected, classified.allSet, [
+          'tests/build/e2e.test.js',
+          'tests/public-docs/docs-build.e2e.test.js',
+          'tests/public-docs/marketing-build.e2e.test.js',
+          ...THEME_COMPAT_TESTS,
+          'tests/playground/writer-preview-parity-root.e2e.test.js',
+          'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+          'tests/playground/writer-preview-browser-handoff.test.js',
         ]);
       },
     };
@@ -1478,7 +1725,7 @@ function matchManifestRule(file) {
           'tests/deploy/redirects.test.js',
           'tests/cli/preview.test.js',
           'tests/build/e2e.test.js',
-          'tests/playground/writer-preview-parity.e2e.test.js',
+          ...WRITER_PREVIEW_PARITY_TESTS,
           'tests/build/blocks-theme.e2e.test.js',
           'tests/build/gd14-metadata-discovery.e2e.test.js',
           'tests/blocks/local-e2e.test.js',
@@ -1486,7 +1733,7 @@ function matchManifestRule(file) {
           'tests/public-docs/marketing-build.e2e.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/skill/skill-build.e2e.test.js',
-          'tests/theme/theme-compat.e2e.test.js',
+          ...THEME_COMPAT_TESTS,
           'tests/playground/plugin-compat.e2e.test.js',
         ]);
         addProgressCliTests(selected, classified.allSet);
@@ -1510,8 +1757,8 @@ function matchManifestRule(file) {
             'tests/wp-bridge/writer-preview.test.js',
             'tests/cli/cli.test.js',
             'tests/cli/preview.test.js',
-            'tests/playground/writer-preview-parity.e2e.test.js',
-            'tests/playground/writer-preview-browser.test.js',
+            ...WRITER_PREVIEW_PARITY_TESTS,
+            ...WRITER_PREVIEW_BROWSER_TESTS,
           ]);
         },
       };
@@ -1528,9 +1775,9 @@ function matchManifestRule(file) {
           addResolved(selected, classified.allSet, [
             'tests/playground/writer-preview-unit.test.js',
             'tests/playground/writer-preview-http.test.js',
-            'tests/playground/gd29-refresh-browser.test.js',
+            ...GD29_REFRESH_BROWSER_TESTS,
             'tests/playground/editor-browser.test.js',
-            'tests/playground/writer-preview-browser.test.js',
+            ...WRITER_PREVIEW_BROWSER_TESTS,
             'tests/playground/live-integration.test.js',
           ]);
         },
@@ -1553,18 +1800,16 @@ function matchManifestRule(file) {
           for (const f of getTier1ByPrefix(classified, 'tests/cli/')) selected.add(f);
           addResolved(selected, classified.allSet, [
             'tests/playground/live-integration.test.js',
-            'tests/theme/theme-compat.e2e.test.js',
+            ...THEME_COMPAT_TESTS,
             'tests/playground/plugin-compat.e2e.test.js',
             'tests/playground/gd14-live-e2e.test.js',
             'tests/playground/editor-browser.test.js',
-            'tests/playground/gd29-refresh-browser.test.js',
-            'tests/playground/writer-preview-browser.test.js',
+            ...GD29_REFRESH_BROWSER_TESTS,
+            ...WRITER_PREVIEW_BROWSER_TESTS,
             'tests/cli/e2e-check-preview.test.js',
           ]);
           if (file === 'src/playground/gateway.js') {
-            addResolved(selected, classified.allSet, [
-              'tests/playground/writer-preview-parity.e2e.test.js',
-            ]);
+            addResolved(selected, classified.allSet, WRITER_PREVIEW_PARITY_TESTS);
           }
           if (file === 'src/wp-bridge/includes/document-metadata.php') {
             addResolved(selected, classified.allSet, [
@@ -1589,6 +1834,46 @@ function matchManifestRule(file) {
   }
 
   // 12. Content & config
+  if (file === 'src/content/roundtrip.js') {
+    return {
+      kind: 'ruled',
+      reason: 'Content round-trip module (src/content/roundtrip.js)',
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        for (const f of classified.all) {
+          if (f.startsWith('tests/content/') && f.endsWith('.test.js')) selected.add(f);
+        }
+        addResolved(selected, classified.allSet, [
+          'tests/cli/check.test.js',
+          'tests/cli/cli.test.js',
+          'tests/cli/e2e-check-preview.test.js',
+        ]);
+      },
+    };
+  }
+  if (file === 'src/content/headings.js') {
+    return {
+      kind: 'ruled',
+      reason: 'Content heading ID/extraction module (src/content/headings.js)',
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        for (const f of classified.all) {
+          if (f.startsWith('tests/content/') && f.endsWith('.test.js')) selected.add(f);
+        }
+        addFastTarget(selected, classified, 'tests/build/unit.test.js');
+        addFastTarget(selected, classified, 'tests/cli/check.test.js');
+        addResolved(selected, classified.allSet, [
+          'tests/build/e2e.test.js',
+          'tests/blocks/local-e2e.test.js',
+          'tests/public-docs/docs-build.e2e.test.js',
+          'tests/public-docs/marketing-build.e2e.test.js',
+          'tests/playground/writer-preview-parity-root.e2e.test.js',
+          'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+          'tests/playground/writer-preview-browser-handoff.test.js',
+        ]);
+      },
+    };
+  }
   if (file === 'src/content/check.js') {
     return {
       kind: 'ruled',
@@ -1619,6 +1904,7 @@ function matchManifestRule(file) {
           exclude.add('tests/theme/theme.test.js');
         }
         addAllTier2(selected, classified, exclude);
+        addAllTier3(selected, classified);
       },
     };
   }
@@ -1681,9 +1967,9 @@ function collectReverseImporters(startFile, importGraph, { stopPredicate } = {})
   return { reachedTests, reachedSrc };
 }
 
-function buildOmittedGroups(classified, selectedSet, mode) {
+function buildOmittedGroups(tierFiles, selectedSet, mode) {
   if (mode === 'full') return [];
-  const omitted = classified.tier2.filter((f) => !selectedSet.has(f));
+  const omitted = tierFiles.filter((f) => !selectedSet.has(f));
   if (omitted.length === 0) return [];
   const grouped = new Map();
   for (const file of omitted) {
@@ -1717,16 +2003,19 @@ function buildFullSelection(classified, {
     deletedTestFiles: [],
     tier1: [...classified.tier1],
     tier2: [...classified.tier2],
-    selected: [...classified.tier1, ...classified.tier2],
+    tier3: [...classified.tier3],
+    selected: [...classified.tier1, ...classified.tier2, ...classified.tier3],
     omittedTier2Groups: [],
+    omittedTier3Groups: [],
     omittedReason: null,
     reasons: reasons.length > 0 ? reasons : fallbackReason ? [fallbackReason] : ['Full suite requested'],
   };
 }
 
 /**
- * Select Tier 1 and Tier 2 (LPT-ordered) test files for a set of changed repository paths
- * using the hybrid explicit manifest + static ESM import graph strategy.
+ * Select Tier 1, Tier 2 (headless Playground/build, LPT), and Tier 3 (browser E2E, LPT)
+ * test files for a set of changed repository paths using the hybrid explicit manifest +
+ * static ESM import graph strategy.
  * Always falls back conservatively to FULL on ambiguity, unknown impact, or errors.
  */
 export function selectTests({
@@ -1737,11 +2026,12 @@ export function selectTests({
   base = null,
   extraBases = [],
   allTests = null,
+  classified: preClassified = null,
   importGraph = null,
   allowEmptySelection = false,
 } = {}) {
   const discovered = allTests ?? discoverTests(repoRoot);
-  const classified = classifyTests(discovered);
+  const classified = preClassified ?? classifyTests(discovered);
 
   if (mode === 'full') {
     return buildFullSelection(classified, {
@@ -1753,10 +2043,10 @@ export function selectTests({
     });
   }
 
-  if (mode === 'fast') {
+  if (mode === 'fast' || mode === 'tier1') {
     return {
-      mode: 'fast',
-      requestedMode: 'fast',
+      mode,
+      requestedMode: mode,
       fallback: false,
       fallbackReason: null,
       escalated: false,
@@ -1766,10 +2056,56 @@ export function selectTests({
       deletedTestFiles: [],
       tier1: [...classified.tier1],
       tier2: [],
+      tier3: [],
       selected: [...classified.tier1],
-      omittedTier2Groups: buildOmittedGroups(classified, classified.tier1Set, 'fast'),
-      omittedReason: 'Fast mode skips all Tier 2 Playground/browser E2E tests (never stamps git push)',
-      reasons: ['Fast mode runs all Tier 1 non-Playground tests'],
+      omittedTier2Groups: buildOmittedGroups(classified.tier2, classified.tier1Set, mode),
+      omittedTier3Groups: buildOmittedGroups(classified.tier3, classified.tier1Set, mode),
+      omittedReason: `${mode === 'fast' ? 'Fast' : 'Tier 1'} mode skips all Tier 2 and Tier 3 E2E tests (never stamps git push)`,
+      reasons: [`${mode === 'fast' ? 'Fast' : 'Tier 1'} mode runs all Tier 1 non-Playground tests`],
+    };
+  }
+
+  if (mode === 'tier2') {
+    return {
+      mode: 'tier2',
+      requestedMode: 'tier2',
+      fallback: false,
+      fallbackReason: null,
+      escalated: false,
+      base: null,
+      extraBases: [],
+      changedFiles: [],
+      deletedTestFiles: [],
+      tier1: [],
+      tier2: [...classified.tier2],
+      tier3: [],
+      selected: [...classified.tier2],
+      omittedTier2Groups: [],
+      omittedTier3Groups: buildOmittedGroups(classified.tier3, classified.tier2Set, 'tier2'),
+      omittedReason: 'Tier 2 mode runs only headless Playground/build E2E tests (never stamps git push)',
+      reasons: ['Tier 2 mode runs all Tier 2 headless E2E tests'],
+    };
+  }
+
+  if (mode === 'tier3') {
+    return {
+      mode: 'tier3',
+      requestedMode: 'tier3',
+      fallback: false,
+      fallbackReason: null,
+      escalated: false,
+      base: null,
+      extraBases: [],
+      changedFiles: [],
+      deletedTestFiles: [],
+      tier1: [],
+      tier2: [],
+      tier3: [...classified.tier3],
+      selected: [...classified.tier3],
+      omittedTier2Groups: buildOmittedGroups(classified.tier2, classified.tier3Set, 'tier3'),
+      omittedTier3Groups: [],
+      omittedReason: 'Tier 3 mode runs only Chromium browser E2E tests (never stamps git push)',
+      reasons: ['Tier 3 mode runs all Tier 3 browser E2E tests'],
     };
   }
 
@@ -2020,10 +2356,12 @@ export function selectTests({
 
     const tier1 = classified.tier1.filter((f) => selected.has(f));
     const tier2 = classified.tier2.filter((f) => selected.has(f));
-    const finalSelectedSet = new Set([...tier1, ...tier2]);
-    const omittedTier2Groups = buildOmittedGroups(classified, finalSelectedSet, 'select');
+    const tier3 = classified.tier3.filter((f) => selected.has(f));
+    const finalSelectedSet = new Set([...tier1, ...tier2, ...tier3]);
+    const omittedTier2Groups = buildOmittedGroups(classified.tier2, finalSelectedSet, 'select');
+    const omittedTier3Groups = buildOmittedGroups(classified.tier3, finalSelectedSet, 'select');
     const omittedReason =
-      omittedTier2Groups.length > 0
+      omittedTier2Groups.length > 0 || omittedTier3Groups.length > 0
         ? 'Not affected by changed paths (manifest + static ESM reverse dependency graph)'
         : null;
 
@@ -2039,8 +2377,10 @@ export function selectTests({
       deletedTestFiles: deletedTestFiles.sort(codepointCompare),
       tier1,
       tier2,
-      selected: [...tier1, ...tier2],
+      tier3,
+      selected: [...tier1, ...tier2, ...tier3],
       omittedTier2Groups,
+      omittedTier3Groups,
       omittedReason,
       reasons: [...new Set(reasons)],
     };
@@ -2052,6 +2392,53 @@ export function selectTests({
       fallbackReason: `Selection error (${err?.message || String(err)}); falling back to full suite`,
     });
   }
+}
+
+/**
+ * Compute exact sorted repository input paths per test file by reusing a single
+ * `classifyTests` and `buildImportGraph` across `selectTests` for each path in `repoPaths`.
+ * Every FULL fallback automatically adds that path to every test file's input set.
+ */
+export function computeTestInputSets({
+  repoRoot,
+  repoPaths = [],
+  allTests = null,
+  importGraph = null,
+} = {}) {
+  const discovered = allTests ?? discoverTests(repoRoot);
+  const classified = classifyTests(discovered);
+  const graph = importGraph ?? buildImportGraph(repoRoot);
+  const inputSets = new Map();
+  for (const testFile of classified.all) {
+    inputSets.set(testFile, new Set());
+  }
+
+  const uniquePaths = [...new Set(repoPaths)].sort(codepointCompare);
+  for (const repoPath of uniquePaths) {
+    const sel = selectTests({
+      repoRoot,
+      mode: 'select',
+      changedFiles: [repoPath],
+      allTests: discovered,
+      classified,
+      importGraph: graph,
+      allowEmptySelection: false,
+    });
+    for (const testFile of sel.selected) {
+      let bucket = inputSets.get(testFile);
+      if (!bucket) {
+        bucket = new Set();
+        inputSets.set(testFile, bucket);
+      }
+      bucket.add(repoPath);
+    }
+  }
+
+  const result = new Map();
+  for (const [testFile, paths] of inputSets.entries()) {
+    result.set(testFile, [...paths].sort(codepointCompare));
+  }
+  return result;
 }
 
 /**
@@ -2080,11 +2467,12 @@ export function resolveSelection({
     });
   }
 
-  if (mode === 'fast') {
+  if (mode === 'fast' || mode === 'tier1' || mode === 'tier2' || mode === 'tier3') {
     return selectTests({
       repoRoot,
-      mode: 'fast',
+      mode,
       allTests: discovered,
+      classified,
       importGraph,
     });
   }
@@ -2170,11 +2558,22 @@ export function formatSelectionSummary(selection) {
     selection.tier2.length > 0 ? selection.tier2.join(', ') : '(none)';
   lines.push(`    Tier 2 (heavy, LPT order): ${selection.tier2.length} file(s) - ${t2Preview}`);
 
+  const tier3 = selection.tier3 ?? [];
+  const t3Preview = tier3.length > 0 ? tier3.join(', ') : '(none)';
+  lines.push(`    Tier 3 (browser, LPT order): ${tier3.length} file(s) - ${t3Preview}`);
+
   if (selection.omittedTier2Groups?.length) {
     const groups = selection.omittedTier2Groups
       .map((g) => `${g.group} (${g.files.length})`)
       .join(', ');
     lines.push(`    Omitted Tier 2: ${groups}${selection.omittedReason ? ` - ${selection.omittedReason}` : ''}`);
+  }
+
+  if (selection.omittedTier3Groups?.length) {
+    const groups = selection.omittedTier3Groups
+      .map((g) => `${g.group} (${g.files.length})`)
+      .join(', ');
+    lines.push(`    Omitted Tier 3: ${groups}${selection.omittedReason ? ` - ${selection.omittedReason}` : ''}`);
   }
 
   return lines.join('\n');

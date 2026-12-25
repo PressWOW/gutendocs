@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -20,6 +18,11 @@ import { buildPostContent, discoverBlocks } from '../../src/blocks/index.js';
 import { attachPlainCodeCopyScript, emitCodeViewScript } from '../../src/build/client.js';
 import { parseDocument } from '../../src/content/index.js';
 import {
+  connectSharedOrLaunchChromium,
+  createBrowserContext,
+  findChromiumBinary,
+} from '../helpers/cdp-browser.js';
+import {
   populateGutendocsSlots,
   renderThemeTemplate,
   SAMPLE_SLOTS,
@@ -32,19 +35,9 @@ const CODE_BLOCK_STYLE_PATH = path.join(REPO_ROOT, 'src/blocks/code/style.css');
 const CODE_BLOCK_VIEW_PATH = path.join(REPO_ROOT, 'src/blocks/code/view.js');
 const SAMPLE_ENHANCED_CODE = ':::note[Before you begin]\nCreate a project folder.\n:::';
 
-const activeChildProcs = new Set();
 const activeTempDirs = new Set();
 
 process.on('exit', () => {
-  for (const proc of activeChildProcs) {
-    if (proc.exitCode === null && !proc.killed) {
-      try {
-        proc.kill('SIGKILL');
-      } catch {
-        // ignore
-      }
-    }
-  }
   for (const dir of activeTempDirs) {
     try {
       rmSync(dir, { recursive: true, force: true });
@@ -61,275 +54,6 @@ const LONG_PLAIN_COMMAND = [
 
 function compactStyleCss(cssText) {
   return cssText.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim();
-}
-
-/**
- * Locate a Chromium binary in priority order:
- * 1. process.env.GUTENDOCS_CHROME_PATH
- * 2. Newest ~/.cache/ms-playwright/chromium-*\/chrome-linux64|chrome-linux/chrome
- * 3. System chromium / chromium-browser / google-chrome / google-chrome-stable on PATH
- */
-function findChromiumBinary() {
-  const explicit = process.env.GUTENDOCS_CHROME_PATH;
-  if (explicit && existsSync(explicit)) {
-    return explicit;
-  }
-
-  const playwrightCache = path.join(os.homedir(), '.cache', 'ms-playwright');
-  if (existsSync(playwrightCache)) {
-    const candidates = readdirSync(playwrightCache)
-      .filter((entry) => /^chromium-\d+$/.test(entry))
-      .sort((a, b) => Number(b.slice(9)) - Number(a.slice(9)));
-    for (const dir of candidates) {
-      for (const subdir of ['chrome-linux64', 'chrome-linux']) {
-        const bin = path.join(playwrightCache, dir, subdir, 'chrome');
-        if (existsSync(bin) && statSync(bin).isFile()) {
-          return bin;
-        }
-      }
-    }
-  }
-
-  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-  for (const name of ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable']) {
-    for (const dir of pathDirs) {
-      const candidate = path.join(dir, name);
-      if (existsSync(candidate) && statSync(candidate).isFile()) {
-        return candidate;
-      }
-    }
-  }
-
-  return null;
-}
-
-class CdpClient {
-  constructor(ws) {
-    this.ws = ws;
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-
-    ws.addEventListener('message', (event) => {
-      const payload =
-        typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8');
-      let msg;
-      try {
-        msg = JSON.parse(payload);
-      } catch {
-        return;
-      }
-      if (msg.id !== undefined) {
-        const entry = this.pending.get(msg.id);
-        if (!entry) return;
-        this.pending.delete(msg.id);
-        clearTimeout(entry.timer);
-        if (msg.error) {
-          entry.reject(new Error(`CDP ${entry.method} failed: ${msg.error.message} (${msg.error.code})`));
-        } else {
-          entry.resolve(msg.result ?? {});
-        }
-        return;
-      }
-      if (msg.method) {
-        const key = `${msg.sessionId ?? ''}:${msg.method}`;
-        for (const fn of this.listeners.get(key) ?? []) {
-          fn(msg.params ?? {});
-        }
-      }
-    });
-
-    ws.addEventListener('close', () => {
-      for (const entry of this.pending.values()) {
-        clearTimeout(entry.timer);
-        entry.reject(new Error(`CDP WebSocket closed while awaiting ${entry.method}`));
-      }
-      this.pending.clear();
-    });
-  }
-
-  static async connect(wsUrl, timeoutMs = 15_000) {
-    const ws = new WebSocket(wsUrl);
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`Timed out connecting to CDP at ${wsUrl}`)),
-        timeoutMs,
-      );
-      ws.addEventListener(
-        'open',
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
-      );
-      ws.addEventListener(
-        'error',
-        (err) => {
-          clearTimeout(timer);
-          reject(new Error(`CDP WebSocket error: ${err?.message ?? 'connection failed'}`));
-        },
-        { once: true },
-      );
-    });
-    return new CdpClient(ws);
-  }
-
-  send(method, params = {}, sessionId = undefined, timeoutMs = 15_000) {
-    if (this.ws.readyState !== WebSocket.OPEN) {
-      return Promise.reject(
-        new Error(`CDP WebSocket is not open (state=${this.ws.readyState}) for ${method}`),
-      );
-    }
-    const id = this.nextId++;
-    const message = { id, method, params };
-    if (sessionId) message.sessionId = sessionId;
-
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`CDP command timed out after ${timeoutMs}ms: ${method}`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer, method });
-      try {
-        this.ws.send(JSON.stringify(message));
-      } catch (err) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        reject(err);
-      }
-    });
-  }
-
-  on(sessionId, method, handler) {
-    const key = `${sessionId ?? ''}:${method}`;
-    let set = this.listeners.get(key);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(key, set);
-    }
-    set.add(handler);
-    return () => set.delete(handler);
-  }
-
-  async close() {
-    if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
-      this.ws.close();
-    }
-  }
-}
-
-async function launchHeadlessChromium(binaryPath) {
-  const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-code-copy-profile-'));
-  activeTempDirs.add(userDataDir);
-  const args = [
-    '--headless=new',
-    '--remote-debugging-port=0',
-    '--no-sandbox',
-    '--disable-gpu',
-    '--disable-dev-shm-usage',
-    '--disable-background-networking',
-    '--disable-default-apps',
-    '--disable-extensions',
-    '--disable-sync',
-    '--metrics-recording-only',
-    '--no-first-run',
-    `--user-data-dir=${userDataDir}`,
-    'about:blank',
-  ];
-
-  const proc = spawn(binaryPath, args, {
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
-  activeChildProcs.add(proc);
-
-  async function terminateProcAndProfile() {
-    if (proc.exitCode === null && !proc.killed) {
-      try {
-        proc.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      await new Promise((resolve) => {
-        const force = setTimeout(() => {
-          try {
-            if (proc.exitCode === null) proc.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
-          resolve();
-        }, 3000);
-        force.unref?.();
-        proc.once('exit', () => {
-          clearTimeout(force);
-          resolve();
-        });
-      });
-    }
-    activeChildProcs.delete(proc);
-    rmSync(userDataDir, { recursive: true, force: true });
-    activeTempDirs.delete(userDataDir);
-  }
-
-  let cdp;
-  try {
-    const stderrChunks = [];
-    const wsUrl = await new Promise((resolve, reject) => {
-      const detachStderr = () => {
-        proc.stderr?.off('data', onStderr);
-        proc.stderr?.resume();
-      };
-      const timer = setTimeout(() => {
-        detachStderr();
-        reject(new Error(`Timed out waiting for Chromium DevTools URL.\n${stderrChunks.join('')}`));
-      }, 20_000);
-      const onError = (err) => {
-        clearTimeout(timer);
-        detachStderr();
-        reject(new Error(`Failed to spawn Chromium (${binaryPath}): ${err.message}`));
-      };
-      const onExit = (code, signal) => {
-        clearTimeout(timer);
-        detachStderr();
-        reject(
-          new Error(
-            `Chromium exited before DevTools ready (code=${code}, signal=${signal}).\n${stderrChunks.join('')}`,
-          ),
-        );
-      };
-      const onStderr = (chunk) => {
-        const text = chunk.toString('utf8');
-        stderrChunks.push(text);
-        const match = text.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-        if (match) {
-          clearTimeout(timer);
-          proc.off('error', onError);
-          proc.off('exit', onExit);
-          detachStderr();
-          resolve(match[1]);
-        }
-      };
-      proc.once('error', onError);
-      proc.stderr.on('data', onStderr);
-      proc.once('exit', onExit);
-    });
-    cdp = await CdpClient.connect(wsUrl);
-  } catch (err) {
-    await terminateProcAndProfile();
-    throw err;
-  }
-
-  return {
-    cdp,
-    async close() {
-      try {
-        await cdp.send('Browser.close').catch(() => {});
-      } finally {
-        await cdp.close();
-        await terminateProcAndProfile();
-      }
-    },
-  };
 }
 
 function buildThemeJsonGlobalStylesCss(themeJson) {
@@ -592,138 +316,36 @@ function startStaticServer(rootDir) {
 }
 
 async function openRenderedPage(cdp, origin, { width = 420, height = 844, routePath = '/' } = {}) {
-  const { browserContextId } = await cdp.send('Target.createBrowserContext', {
-    disposeOnDetach: true,
+  const ctx = await createBrowserContext(cdp, {
+    grantClipboardOrigin: origin,
+    viewport: { width, height },
   });
-  let targetId = null;
-  const unsubscribers = [];
-  const pageErrors = [];
-  const consoleErrors = [];
-
-  async function cleanup() {
-    for (const off of unsubscribers.splice(0)) off();
-    if (targetId) {
-      await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
-      targetId = null;
-    }
-    await cdp.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
-  }
-
-  let sessionId;
+  let page;
   try {
-    await cdp.send('Browser.grantPermissions', {
-      permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
-      origin,
-      browserContextId,
-    });
-    ({ targetId } = await cdp.send('Target.createTarget', {
-      url: 'about:blank',
-      browserContextId,
-    }));
-    ({ sessionId } = await cdp.send('Target.attachToTarget', {
-      targetId,
-      flatten: true,
-    }));
-    unsubscribers.push(
-      cdp.on(sessionId, 'Runtime.exceptionThrown', (params) => {
-        const d = params.exceptionDetails || {};
-        pageErrors.push(d.exception?.description || d.text || 'Uncaught exception');
-      }),
-    );
-    unsubscribers.push(
-      cdp.on(sessionId, 'Runtime.consoleAPICalled', (params) => {
-        if (params.type === 'error') {
-          consoleErrors.push(
-            (params.args || []).map((a) => a.value ?? a.description ?? '').join(' '),
-          );
-        }
-      }),
-    );
-
-    await cdp.send('Page.enable', {}, sessionId);
-    await cdp.send('Runtime.enable', {}, sessionId);
-    await cdp.send(
-      'Emulation.setDeviceMetricsOverride',
-      { width, height, deviceScaleFactor: 1, mobile: false },
-      sessionId,
-    );
-
-    const loadDone = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        off();
-        reject(new Error(`Timed out loading ${origin}${routePath}`));
-      }, 15_000);
-      const off = cdp.on(sessionId, 'Page.loadEventFired', () => {
-        clearTimeout(timer);
-        off();
-        resolve();
-      });
-    });
-    await cdp.send('Page.navigate', { url: `${origin}${routePath}` }, sessionId);
-    await loadDone;
+    page = await ctx.newPage();
+    await page.goto(`${origin}${routePath}`, { waitUntilLoad: true, timeoutMs: 15_000 });
   } catch (err) {
-    await cleanup();
+    await ctx.close().catch(() => {});
     throw err;
   }
 
-  async function evaluate(body) {
-    const res = await cdp.send(
-      'Runtime.evaluate',
-      {
-        expression: `(async () => { ${body} })()`,
-        awaitPromise: true,
-        returnByValue: true,
-      },
-      sessionId,
-    );
-    if (res.exceptionDetails) {
-      throw new Error(
-        res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation failed',
-      );
-    }
-    return res.result?.value;
-  }
-
   async function waitFor(label, predicateExpr, timeoutMs = 8_000, intervalMs = 50) {
-    const deadline = Date.now() + timeoutMs;
-    let lastError = null;
-    while (Date.now() < deadline) {
-      try {
-        const val = await evaluate(`return (${predicateExpr});`);
-        if (val) return val;
-      } catch (err) {
-        lastError = err;
-      }
-      await new Promise((r) => setTimeout(r, intervalMs));
-    }
-    throw new Error(
-      `Timed out after ${timeoutMs}ms waiting for ${label}` +
-        (lastError ? ` (last error: ${lastError.message})` : ''),
-    );
+    return page.waitFor(predicateExpr, { label, timeoutMs, pollMs: intervalMs });
   }
 
   async function clickCopyButton(selector = '.gd-plain-code__copy') {
-    const rect = await evaluate(`
+    const rect = await page.evaluate(`
       const btn = document.querySelector(${JSON.stringify(selector)});
       if (!btn) throw new Error('Copy button not found: ' + ${JSON.stringify(selector)});
       btn.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
       const r = btn.getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     `);
-    await cdp.send(
-      'Input.dispatchMouseEvent',
-      { type: 'mousePressed', x: rect.x, y: rect.y, button: 'left', clickCount: 1 },
-      sessionId,
-    );
-    await cdp.send(
-      'Input.dispatchMouseEvent',
-      { type: 'mouseReleased', x: rect.x, y: rect.y, button: 'left', clickCount: 1 },
-      sessionId,
-    );
+    await page.mouseClick(rect.x, rect.y);
   }
 
   async function measurePlainCode() {
-    return evaluate(`
+    return page.evaluate(`
       const pre = document.querySelector('.gd-plain-code pre.wp-block-code');
       const btn = document.querySelector('.gd-plain-code__copy');
       const status = document.querySelector('.gd-code__status[role="status"]');
@@ -741,7 +363,7 @@ async function openRenderedPage(cdp, origin, { width = 420, height = 844, routeP
   }
 
   async function setScrollLeft(value) {
-    return evaluate(`
+    return page.evaluate(`
       const pre = document.querySelector('.gd-plain-code pre.wp-block-code');
       pre.scrollLeft = ${Number(value)};
       return {
@@ -753,27 +375,27 @@ async function openRenderedPage(cdp, origin, { width = 420, height = 844, routeP
   }
 
   async function readClipboard() {
-    return evaluate(`return await navigator.clipboard.readText();`);
+    return page.evaluate(`return await navigator.clipboard.readText();`);
   }
 
   async function seedClipboard(sentinel) {
     assert.notEqual(sentinel, LONG_PLAIN_COMMAND, 'sentinel must differ from LONG_PLAIN_COMMAND');
-    await evaluate(`await navigator.clipboard.writeText(${JSON.stringify(sentinel)});`);
+    await page.evaluate(`await navigator.clipboard.writeText(${JSON.stringify(sentinel)});`);
     const current = await readClipboard();
     assert.equal(current, sentinel, 'expected clipboard sentinel before clicking Copy');
   }
 
   return {
-    pageErrors,
-    consoleErrors,
-    evaluate,
+    pageErrors: page.pageErrors,
+    consoleErrors: page.consoleErrors,
+    evaluate: (body) => page.evaluate(body),
     waitFor,
     clickCopyButton,
     measurePlainCode,
     setScrollLeft,
     readClipboard,
     seedClipboard,
-    close: cleanup,
+    close: () => ctx.close(),
   };
 }
 
@@ -809,7 +431,9 @@ describe(
         buildRenderedPage(stagingDir);
         buildEnhancedCodeFixturePages(stagingDir);
         server = await startStaticServer(stagingDir);
-        browser = await launchHeadlessChromium(CHROME_BINARY);
+        browser = await connectSharedOrLaunchChromium({
+          prefix: 'gutendocs-code-copy-profile-',
+        });
       },
       { timeout: 30_000 },
     );

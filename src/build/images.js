@@ -187,7 +187,7 @@ function encodeWithFormat(pipeline, format) {
     case 'png':
     case 'gif':
     default:
-      return pipeline.png({ compressionLevel: 9 });
+      return pipeline.png({ compressionLevel: 6 });
   }
 }
 
@@ -206,7 +206,7 @@ export class ResponsiveImageProcessor {
     this.registerEmittedAsset = registerEmittedAsset;
     /** @type {Map<string, Promise<object>>} */
     this.resultCache = new Map();
-    /** @type {Map<string, string>} */
+    /** @type {Map<string, Promise<string>>} */
     this.variantPathCache = new Map();
     /** @type {Set<string>} */
     this.emittedFiles = new Set();
@@ -341,32 +341,42 @@ export class ResponsiveImageProcessor {
     // 6. Generate oriented raster variants at 480, 960, and 1440 px strictly below intrinsic width
     const variantFormat = metadata.format === 'gif' || metadata.format === 'tiff' ? 'png' : metadata.format;
     const variantExt = formatToExtension(variantFormat, origExt);
-    const variants = [];
+    const targetWidths = RESPONSIVE_IMAGE_WIDTHS.filter((w) => w < intrinsicWidth);
+    const settled = await Promise.allSettled(
+      targetWidths.map((targetWidth) => {
+        const transformKey = `${sourceHash}:w${targetWidth}:${variantFormat}`;
+        let pending = this.variantPathCache.get(transformKey);
 
-    for (const targetWidth of RESPONSIVE_IMAGE_WIDTHS) {
-      if (targetWidth >= intrinsicWidth) {
-        continue;
-      }
+        if (!pending) {
+          pending = (async () => {
+            const resized = encodeWithFormat(
+              sharp(buffer)
+                .rotate()
+                .resize({ width: targetWidth, withoutEnlargement: true }),
+              variantFormat,
+            );
+            const variantBuffer = await resized.toBuffer();
+            const variantHash = sha256Hex(variantBuffer).slice(0, 12);
+            const relPath = `assets/${stem}-${targetWidth}w-${variantHash}${variantExt}`;
+            return this._writeStagedFile(relPath, variantBuffer);
+          })().catch((err) => {
+            this.variantPathCache.delete(transformKey);
+            throw err;
+          });
+          this.variantPathCache.set(transformKey, pending);
+        }
 
-      const transformKey = `${sourceHash}:w${targetWidth}:${variantFormat}`;
-      let variantRelPath = this.variantPathCache.get(transformKey);
-
-      if (!variantRelPath) {
-        const resized = encodeWithFormat(
-          sharp(buffer)
-            .rotate()
-            .resize({ width: targetWidth, withoutEnlargement: true }),
-          variantFormat,
-        );
-        const variantBuffer = await resized.toBuffer();
-        const variantHash = sha256Hex(variantBuffer).slice(0, 12);
-        variantRelPath = `assets/${stem}-${targetWidth}w-${variantHash}${variantExt}`;
-        this._writeStagedFile(variantRelPath, variantBuffer);
-        this.variantPathCache.set(transformKey, variantRelPath);
-      }
-
-      variants.push({ width: targetWidth, relPath: variantRelPath });
+        return pending;
+      }),
+    );
+    const firstFailure = settled.find((entry) => entry.status === 'rejected');
+    if (firstFailure) {
+      throw firstFailure.reason;
     }
+    const variants = targetWidths.map((width, idx) => ({
+      width,
+      relPath: settled[idx].value,
+    }));
 
     return {
       kind: 'raster',

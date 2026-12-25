@@ -40,7 +40,13 @@ async function createRoot(config) {
 export function forkPreviewWorker(job, { signal, onProgress, timeoutMs }) {
   signal.throwIfAborted();
   const env = buildMinimalChildEnv();
-  for (const key of ['GUTENDOCS_CACHE_DIR', 'GUTENDOCS_DISABLE_WP_BASELINE', 'XDG_CACHE_HOME', 'LOCALAPPDATA']) {
+  for (const key of [
+    'GUTENDOCS_CACHE_DIR',
+    'GUTENDOCS_DISABLE_WP_BASELINE',
+    'GUTENDOCS_TEST_RESOLVED_LATEST_WP',
+    'XDG_CACHE_HOME',
+    'LOCALAPPDATA',
+  ]) {
     if (process.env[key]) env[key] = process.env[key];
   }
   // Keep the runner's disposable temp files inside the owned job, including on crash.

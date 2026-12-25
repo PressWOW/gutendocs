@@ -91,6 +91,21 @@ function withTempDir(prefix, fn) {
     });
 }
 
+async function runPool(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= items.length) break;
+      results[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 function offlineGitEnv(extra = {}) {
   const env = { ...process.env };
   delete env.SSH_AUTH_SOCK;
@@ -218,13 +233,11 @@ set -euo pipefail
 if [[ "\${1:-}" == "--input-type=module" ]]; then
     exec "$REAL_NODE" "$@"
 fi
-"$REAL_NODE" -e '
-const fs = require("node:fs");
-fs.appendFileSync(
-  process.env.SHIM_LOG,
-  JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(1) }) + "\\n"
-);
-' -- "$@"
+if [[ $# -gt 0 ]]; then
+    printf '%s\\0' "$PWD" "$#" "$@" >> "$SHIM_LOG"
+else
+    printf '%s\\0' "$PWD" "0" >> "$SHIM_LOG"
+fi
 if [[ "\${SIMULATE_BUILD:-0}" == "1" && "\${2:-}" == "build" ]]; then
     exec "$REAL_NODE" "$BUILD_HELPER"
 fi
@@ -249,11 +262,28 @@ fi
     },
     readCalls() {
       if (!existsSync(logFile)) return [];
-      return readFileSync(logFile, 'utf8')
-        .trim()
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
+      const raw = readFileSync(logFile, 'utf8');
+      if (!raw) return [];
+      const parts = raw.split('\0');
+      if (parts.length > 0 && parts[parts.length - 1] === '') {
+        parts.pop();
+      }
+      const calls = [];
+      let i = 0;
+      while (i < parts.length) {
+        if (i + 2 > parts.length) {
+          throw new Error(`Truncated shim log record at field ${i} of ${parts.length}`);
+        }
+        const cwd = parts[i++];
+        const argc = Number(parts[i++]);
+        if (!Number.isInteger(argc) || argc < 0 || i + argc > parts.length) {
+          throw new Error(`Invalid shim log argc=${argc} at field ${i - 1} of ${parts.length}`);
+        }
+        const args = parts.slice(i, i + argc);
+        i += argc;
+        calls.push({ cwd, args });
+      }
+      return calls;
     },
     resetLog() {
       rmSync(logFile, { force: true });
@@ -269,6 +299,7 @@ async function withHttpServer(handler, fn) {
   try {
     return await fn(baseUrl);
   } finally {
+    server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
   }
 }
@@ -1128,106 +1159,107 @@ test(
       execFileSync('git', ['-C', repoDir, 'add', '-A'], { env });
       execFileSync('git', ['-C', repoDir, 'commit', '--quiet', '-m', 'Baseline'], { env });
 
-      await t.test('rejects committed and untracked .github/ files (including verify-windows-install.yml) and symlinked .github', () => {
-        // Committed .github/workflows/verify-windows-install.yml
-        mkdirSync(path.join(repoDir, '.github', 'workflows'), { recursive: true });
-        writeFileSync(path.join(repoDir, WORKFLOW_REL), 'name: win\non: workflow_dispatch\n', 'utf8');
-        execFileSync('git', ['-C', repoDir, 'add', '-A'], { env });
-        execFileSync('git', ['-C', repoDir, 'commit', '--quiet', '-m', 'Add workflow'], { env });
+      await t.test('rejects committed and untracked .github/ files (including verify-windows-install.yml) and symlinked .github', async () => {
+        const cloneBaseline = (name) => {
+          const cloneDir = path.join(tmp, name);
+          execFileSync('cp', ['-a', repoDir, cloneDir], { env });
+          return cloneDir;
+        };
 
-        const exportDir = path.join(tmp, 'export-gh');
-        const syncRef = spawnSync('bash', [path.join(repoDir, 'bin', 'sync-public'), '--export-dir', exportDir, 'HEAD'], {
-          cwd: repoDir,
-          env,
-          encoding: 'utf8',
-        });
-        assert.notEqual(syncRef.status, 0);
-        assert.match(syncRef.stderr, /forbidden \.github/i);
+        await runPool(
+          [
+            // Committed .github/workflows/verify-windows-install.yml
+            async () => {
+              const cloneDir = cloneBaseline('gh-committed');
+              mkdirSync(path.join(cloneDir, '.github', 'workflows'), { recursive: true });
+              writeFileSync(path.join(cloneDir, WORKFLOW_REL), 'name: win\non: workflow_dispatch\n', 'utf8');
+              execFileSync('git', ['-C', cloneDir, 'add', '-A'], { env });
+              execFileSync('git', ['-C', cloneDir, 'commit', '--quiet', '-m', 'Add workflow'], { env });
 
-        const syncCheckRef = spawnSync('bash', [path.join(repoDir, 'bin', 'sync-public'), '--check', 'HEAD'], {
-          cwd: repoDir,
-          env,
-          encoding: 'utf8',
-        });
-        assert.notEqual(syncCheckRef.status, 0);
-        assert.match(syncCheckRef.stderr, /forbidden \.github/i);
-
-        const checkRef = spawnSync('bash', [path.join(repoDir, 'bin', 'check'), '--fast'], {
-          cwd: repoDir,
-          env,
-          encoding: 'utf8',
-        });
-        assert.notEqual(checkRef.status, 0);
-        assert.match(checkRef.stderr, /\.github\/ paths are forbidden/i);
-
-        // Reset back to clean baseline without .github
-        execFileSync('git', ['-C', repoDir, 'reset', '--hard', '--quiet', 'HEAD~1'], { env });
-
-        for (const [label, create] of [
-          ['untracked workflow', () => {
-            mkdirSync(path.join(repoDir, '.github', 'workflows'), { recursive: true });
-            writeFileSync(path.join(repoDir, '.github', 'workflows', 'extra.yml'), 'name: extra\non: workflow_dispatch\n', 'utf8');
-          }],
-          ['untracked CODEOWNERS', () => {
-            mkdirSync(path.join(repoDir, '.github'), { recursive: true });
-            writeFileSync(path.join(repoDir, '.github', 'CODEOWNERS'), '* @example\n', 'utf8');
-          }],
-          ['symlinked .github', () => {
-            const outside = path.join(tmp, 'outside-gh');
-            mkdirSync(outside, { recursive: true });
-            symlinkSync(outside, path.join(repoDir, '.github'));
-          }],
-        ]) {
-          rmSync(path.join(repoDir, '.github'), { recursive: true, force: true });
-          create();
-          const syncWt = spawnSync('bash', [path.join(repoDir, 'bin', 'sync-public'), '--check'], {
-            cwd: repoDir,
-            env,
-            encoding: 'utf8',
-          });
-          assert.notEqual(syncWt.status, 0, `sync-public must reject ${label}`);
-          assert.match(syncWt.stderr, /forbidden \.github/i, `sync-public mismatch for ${label}`);
-
-          const checkWt = spawnSync('bash', [path.join(repoDir, 'bin', 'check'), '--fast'], {
-            cwd: repoDir,
-            env,
-            encoding: 'utf8',
-          });
-          assert.notEqual(checkWt.status, 0, `bin/check must reject ${label}`);
-          assert.match(checkWt.stderr, /\.github\/ paths are forbidden/i, `bin/check mismatch for ${label}`);
-        }
-        rmSync(path.join(repoDir, '.github'), { recursive: true, force: true });
+              const exportDir = path.join(tmp, 'export-gh');
+              const [syncRef, syncCheckRef, checkRef] = await Promise.all([
+                runCommandAsync('bash', [path.join(cloneDir, 'bin', 'sync-public'), '--export-dir', exportDir, 'HEAD'], {
+                  cwd: cloneDir,
+                  env,
+                }),
+                runCommandAsync('bash', [path.join(cloneDir, 'bin', 'sync-public'), '--check', 'HEAD'], {
+                  cwd: cloneDir,
+                  env,
+                }),
+                runCommandAsync('bash', [path.join(cloneDir, 'bin', 'check'), '--fast'], {
+                  cwd: cloneDir,
+                  env,
+                }),
+              ]);
+              assert.notEqual(syncRef.status, 0);
+              assert.match(syncRef.stderr, /forbidden \.github/i);
+              assert.notEqual(syncCheckRef.status, 0);
+              assert.match(syncCheckRef.stderr, /forbidden \.github/i);
+              assert.notEqual(checkRef.status, 0);
+              assert.match(checkRef.stderr, /\.github\/ paths are forbidden/i);
+            },
+            ...[
+              ['untracked workflow', 'gh-untracked-workflow', (cloneDir) => {
+                mkdirSync(path.join(cloneDir, '.github', 'workflows'), { recursive: true });
+                writeFileSync(path.join(cloneDir, '.github', 'workflows', 'extra.yml'), 'name: extra\non: workflow_dispatch\n', 'utf8');
+              }],
+              ['untracked CODEOWNERS', 'gh-untracked-codeowners', (cloneDir) => {
+                mkdirSync(path.join(cloneDir, '.github'), { recursive: true });
+                writeFileSync(path.join(cloneDir, '.github', 'CODEOWNERS'), '* @example\n', 'utf8');
+              }],
+              ['symlinked .github', 'gh-symlink', (cloneDir) => {
+                const outside = path.join(tmp, 'outside-gh');
+                mkdirSync(outside, { recursive: true });
+                symlinkSync(outside, path.join(cloneDir, '.github'));
+              }],
+            ].map(([label, dirName, create]) => async () => {
+              const cloneDir = cloneBaseline(dirName);
+              create(cloneDir);
+              const [syncWt, checkWt] = await Promise.all([
+                runCommandAsync('bash', [path.join(cloneDir, 'bin', 'sync-public'), '--check'], {
+                  cwd: cloneDir,
+                  env,
+                }),
+                runCommandAsync('bash', [path.join(cloneDir, 'bin', 'check'), '--fast'], {
+                  cwd: cloneDir,
+                  env,
+                }),
+              ]);
+              assert.notEqual(syncWt.status, 0, `sync-public must reject ${label}`);
+              assert.match(syncWt.stderr, /forbidden \.github/i, `sync-public mismatch for ${label}`);
+              assert.notEqual(checkWt.status, 0, `bin/check must reject ${label}`);
+              assert.match(checkWt.stderr, /\.github\/ paths are forbidden/i, `bin/check mismatch for ${label}`);
+            }),
+          ],
+          3,
+          (fn) => fn(),
+        );
       });
 
-      await t.test('bin/check validates public-docs/marketing/static/ defects', () => {
-        const staticDir = path.join(repoDir, 'public-docs', 'marketing', 'static');
-        mkdirSync(staticDir, { recursive: true });
-        const resetStatic = () => {
-          rmSync(staticDir, { recursive: true, force: true });
+      await t.test('bin/check validates public-docs/marketing/static/ defects', async () => {
+        const cases = [
+          ['PHP file', 'php', (_cloneDir, staticDir) => writeFileSync(path.join(staticDir, 'leak.php'), '<?php echo 1;\n'), /PHP file/i],
+          ['symlink', 'symlink', (cloneDir, staticDir) => symlinkSync(path.join(cloneDir, 'README.md'), path.join(staticDir, 'link.sh')), /regular file/i],
+          ['CRLF in install.sh', 'crlf', (_cloneDir, staticDir) => writeFileSync(path.join(staticDir, 'install.sh'), 'echo hi\r\n'), /LF line endings/i],
+          ['BOM in install.ps1', 'bom', (_cloneDir, staticDir) => writeFileSync(path.join(staticDir, 'install.ps1'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), SAMPLE_PS1])), /BOM/i],
+          ['non-ASCII in install.ps1', 'nonascii', (_cloneDir, staticDir) => writeFileSync(path.join(staticDir, 'install.ps1'), '# caf\u00e9\n'), /ASCII-only/i],
+          ['syntax error in install.sh', 'syntax', (_cloneDir, staticDir) => writeFileSync(path.join(staticDir, 'install.sh'), 'if true; then\n'), /syntax error|unexpected end/i],
+        ];
+        await runPool(cases, 3, async ([label, slug, mutate, pattern]) => {
+          const cloneDir = path.join(tmp, `static-${slug}`);
+          execFileSync('cp', ['-a', repoDir, cloneDir], { env });
+          const staticDir = path.join(cloneDir, 'public-docs', 'marketing', 'static');
           mkdirSync(staticDir, { recursive: true });
           writeFileSync(path.join(staticDir, 'install.sh'), SAMPLE_SH);
           writeFileSync(path.join(staticDir, 'install.ps1'), SAMPLE_PS1);
-        };
-
-        const cases = [
-          ['PHP file', () => writeFileSync(path.join(staticDir, 'leak.php'), '<?php echo 1;\n'), /PHP file/i],
-          ['symlink', () => symlinkSync(path.join(repoDir, 'README.md'), path.join(staticDir, 'link.sh')), /regular file/i],
-          ['CRLF in install.sh', () => writeFileSync(path.join(staticDir, 'install.sh'), 'echo hi\r\n'), /LF line endings/i],
-          ['BOM in install.ps1', () => writeFileSync(path.join(staticDir, 'install.ps1'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), SAMPLE_PS1])), /BOM/i],
-          ['non-ASCII in install.ps1', () => writeFileSync(path.join(staticDir, 'install.ps1'), '# caf\u00e9\n'), /ASCII-only/i],
-          ['syntax error in install.sh', () => writeFileSync(path.join(staticDir, 'install.sh'), 'if true; then\n'), /syntax error|unexpected end/i],
-        ];
-        for (const [label, mutate, pattern] of cases) {
-          resetStatic();
-          mutate();
-          const res = spawnSync('bash', [path.join(repoDir, 'bin', 'check'), '--fast'], {
-            cwd: repoDir,
+          mutate(cloneDir, staticDir);
+          const res = await runCommandAsync('bash', [path.join(cloneDir, 'bin', 'check'), '--fast'], {
+            cwd: cloneDir,
             env,
-            encoding: 'utf8',
           });
           assert.notEqual(res.status, 0, `bin/check must reject static/ ${label}`);
           assert.match(res.stderr, pattern, `bin/check mismatch for static/ ${label}`);
-        }
+        });
       });
     });
   },
@@ -1711,14 +1743,55 @@ test('probeStaticEndpoints and probeSiteStaticInstallers verify GET, headers, by
       ['1-byte tampered /install.ps1', { '/install.ps1': { status: 200, headers: { ...baseHeaders, 'content-length': String(tamperedPs1.length) }, body: tamperedPs1 } }, /SHA-256 mismatch/i],
     ];
 
-    for (const [label, overrides, pattern] of failureCases) {
-      await withHttpServer(createStaticInstallerHandler(filesMap, overrides), async (baseUrl) => {
+    const socketCases = failureCases.filter(([label]) => label.includes('(socket)'));
+    const sharedCases = failureCases.filter(([label]) => !label.includes('(socket)'));
+    let activeHandler = createStaticInstallerHandler(filesMap);
+    await withHttpServer((req, res) => activeHandler(req, res), async (baseUrl) => {
+      for (const [label, overrides, pattern] of sharedCases) {
+        activeHandler = createStaticInstallerHandler(filesMap, overrides);
         await assert.rejects(
           () => probeStaticEndpoints({ baseUrl, files: expectedFiles }),
           pattern,
           `expected failure for ${label}`,
         );
-      });
+      }
+    });
+    for (const [label, overrides, pattern] of socketCases) {
+      const baseHandler = createStaticInstallerHandler(filesMap, overrides);
+      await withHttpServer(
+        (req, res) => {
+          const origEnd = res.end.bind(res);
+          res.end = (chunk, encodingOrCb, maybeCb) => {
+            const closeSocket = () => {
+              res.socket?.end();
+            };
+            if (typeof encodingOrCb === 'function') {
+              return origEnd(chunk, () => {
+                encodingOrCb();
+                closeSocket();
+              });
+            }
+            if (typeof maybeCb === 'function') {
+              return origEnd(chunk, encodingOrCb, () => {
+                maybeCb();
+                closeSocket();
+              });
+            }
+            if (encodingOrCb !== undefined) {
+              return origEnd(chunk, encodingOrCb, closeSocket);
+            }
+            return origEnd(chunk, closeSocket);
+          };
+          baseHandler(req, res);
+        },
+        async (baseUrl) => {
+          await assert.rejects(
+            () => probeStaticEndpoints({ baseUrl, files: expectedFiles }),
+            pattern,
+            `expected failure for ${label}`,
+          );
+        },
+      );
     }
 
     // 3. Direct Content-Length header mismatch check (decoupled from undici socket framing)
@@ -1965,63 +2038,67 @@ test(
               { cwd: docsDir, args: [cliPath, 'deploy', 'live', '--skip-build'] },
             ]);
 
-            // bin/deploy fails when docs site leaks install.sh / install.ps1 or returns a cacheable 404
-            for (const [label, pathKey, status, headers, body, pattern] of [
-              ['docs leaks install.sh 200', '/install.sh', 200, { 'content-type': 'text/plain; charset=utf-8' }, SAMPLE_SH, /must return HTTP 404/i],
-              ['docs leaks install.ps1 200', '/install.ps1', 200, { 'content-type': 'text/plain; charset=utf-8' }, SAMPLE_PS1, /must return HTTP 404/i],
-              ['docs cacheable 404 on install.sh', '/install.sh', 404, { 'cache-control': 'public, max-age=300' }, 'Not Found', /cache-control|uncached|no-store/i],
-            ]) {
-              const badDocsHandler = (req, res) => {
-                const pathname = (req.url || '/').split('?')[0];
-                if (pathname === pathKey) {
-                  res.writeHead(status, headers);
-                  res.end(body);
-                  return;
-                }
-                if (Object.prototype.hasOwnProperty.call(docsRoutes, pathname)) {
-                  res.writeHead(200);
-                  res.end(docsRoutes[pathname]);
-                  return;
-                }
-                res.writeHead(404, { 'cache-control': 'no-store' });
-                res.end('Not Found');
-              };
-              await withHttpServer(badDocsHandler, async (badDocsUrl) => {
-                const liveBadDocs = await runCommandAsync(DEPLOY_SCRIPT, ['--skip-build'], {
-                  cwd: REPO_ROOT,
-                  env: shim.env({
-                    GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
-                    GUTENDOCS_SMOKE_MARKETING_URL: mktUrl,
-                    GUTENDOCS_SMOKE_DOCS_URL: badDocsUrl,
-                  }),
+            const wrongSh = Buffer.from('#!/usr/bin/env bash\necho wrong\n', 'utf8');
+            const smokeFailureCases = [
+              ...[
+                ['docs leaks install.sh 200', '/install.sh', 200, { 'content-type': 'text/plain; charset=utf-8' }, SAMPLE_SH, /must return HTTP 404/i],
+                ['docs leaks install.ps1 200', '/install.ps1', 200, { 'content-type': 'text/plain; charset=utf-8' }, SAMPLE_PS1, /must return HTTP 404/i],
+                ['docs cacheable 404 on install.sh', '/install.sh', 404, { 'cache-control': 'public, max-age=300' }, 'Not Found', /cache-control|uncached|no-store/i],
+              ].map(([label, pathKey, status, headers, body, pattern]) => async (idx) => {
+                const badDocsHandler = (req, res) => {
+                  const pathname = (req.url || '/').split('?')[0];
+                  if (pathname === pathKey) {
+                    res.writeHead(status, headers);
+                    res.end(body);
+                    return;
+                  }
+                  if (Object.prototype.hasOwnProperty.call(docsRoutes, pathname)) {
+                    res.writeHead(200);
+                    res.end(docsRoutes[pathname]);
+                    return;
+                  }
+                  res.writeHead(404, { 'cache-control': 'no-store' });
+                  res.end('Not Found');
+                };
+                await withHttpServer(badDocsHandler, async (badDocsUrl) => {
+                  const liveBadDocs = await runCommandAsync(DEPLOY_SCRIPT, ['--skip-build'], {
+                    cwd: REPO_ROOT,
+                    env: shim.env({
+                      SHIM_LOG: path.join(tmp, `smoke-fail-${idx}.log`),
+                      GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
+                      GUTENDOCS_SMOKE_MARKETING_URL: mktUrl,
+                      GUTENDOCS_SMOKE_DOCS_URL: badDocsUrl,
+                    }),
+                  });
+                  assert.notEqual(liveBadDocs.status, 0, `expected bin/deploy failure for ${label}`);
+                  assert.match(liveBadDocs.stderr, pattern, `diagnostic mismatch for ${label}`);
                 });
-                assert.notEqual(liveBadDocs.status, 0, `expected bin/deploy failure for ${label}`);
-                assert.match(liveBadDocs.stderr, pattern, `diagnostic mismatch for ${label}`);
-              });
-            }
-          });
+              }),
+              ...[
+                ['tampered body', { '/install.sh': { status: 200, headers: { 'content-type': EXPECTED_INSTALLER_CONTENT_TYPE, 'x-content-type-options': EXPECTED_INSTALLER_XCTO, 'cache-control': EXPECTED_INSTALLER_CACHE_CONTROL, 'content-length': String(wrongSh.length) }, body: wrongSh } }, /mismatch/i],
+                ['bad Content-Type', { '/install.ps1': { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': EXPECTED_INSTALLER_XCTO, 'cache-control': EXPECTED_INSTALLER_CACHE_CONTROL, 'content-length': String(SAMPLE_PS1.length) }, body: SAMPLE_PS1 } }, /Invalid Content-Type/i],
+                ['302 redirect', { '/install.sh': { status: 302, headers: { location: '/install.sh/' } } }, /without redirect/i],
+                ['503 outage', { '/install.ps1': { status: 503, headers: { 'cache-control': 'no-store' }, body: 'down' } }, /got HTTP 503/i],
+                ['200 on missing sibling', { '/install.missing': { status: 200, headers: { 'content-type': 'text/html' }, body: '<html></html>' } }, /must return HTTP 404/i],
+              ].map(([label, overrides, pattern]) => async (idx) => {
+                await withHttpServer(makeMktHandler(overrides), async (badMktUrl) => {
+                  const liveBad = await runCommandAsync(DEPLOY_SCRIPT, ['--skip-build'], {
+                    cwd: REPO_ROOT,
+                    env: shim.env({
+                      SHIM_LOG: path.join(tmp, `smoke-fail-${idx}.log`),
+                      GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
+                      GUTENDOCS_SMOKE_MARKETING_URL: badMktUrl,
+                      GUTENDOCS_SMOKE_DOCS_URL: docsUrl,
+                    }),
+                  });
+                  assert.notEqual(liveBad.status, 0, `expected bin/deploy failure for ${label}`);
+                  assert.match(liveBad.stderr, pattern, `diagnostic mismatch for ${label}`);
+                });
+              }),
+            ];
 
-          const wrongSh = Buffer.from('#!/usr/bin/env bash\necho wrong\n', 'utf8');
-          for (const [label, overrides, pattern] of [
-            ['tampered body', { '/install.sh': { status: 200, headers: { 'content-type': EXPECTED_INSTALLER_CONTENT_TYPE, 'x-content-type-options': EXPECTED_INSTALLER_XCTO, 'cache-control': EXPECTED_INSTALLER_CACHE_CONTROL, 'content-length': String(wrongSh.length) }, body: wrongSh } }, /mismatch/i],
-            ['bad Content-Type', { '/install.ps1': { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': EXPECTED_INSTALLER_XCTO, 'cache-control': EXPECTED_INSTALLER_CACHE_CONTROL, 'content-length': String(SAMPLE_PS1.length) }, body: SAMPLE_PS1 } }, /Invalid Content-Type/i],
-            ['302 redirect', { '/install.sh': { status: 302, headers: { location: '/install.sh/' } } }, /without redirect/i],
-            ['503 outage', { '/install.ps1': { status: 503, headers: { 'cache-control': 'no-store' }, body: 'down' } }, /got HTTP 503/i],
-            ['200 on missing sibling', { '/install.missing': { status: 200, headers: { 'content-type': 'text/html' }, body: '<html></html>' } }, /must return HTTP 404/i],
-          ]) {
-            await withHttpServer(makeMktHandler(overrides), async (badMktUrl) => {
-              const liveBad = await runCommandAsync(DEPLOY_SCRIPT, ['--skip-build'], {
-                cwd: REPO_ROOT,
-                env: shim.env({
-                  GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
-                  GUTENDOCS_SMOKE_MARKETING_URL: badMktUrl,
-                  GUTENDOCS_SMOKE_DOCS_URL: docsUrl,
-                }),
-              });
-              assert.notEqual(liveBad.status, 0, `expected bin/deploy failure for ${label}`);
-              assert.match(liveBad.stderr, pattern, `diagnostic mismatch for ${label}`);
-            });
-          }
+            await runPool(smokeFailureCases, 4, (fn, idx) => fn(idx));
+          });
         });
       });
     });

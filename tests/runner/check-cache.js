@@ -20,6 +20,13 @@ import {
   formatSelectionSummary,
   resolveSelection,
 } from './select-tests.js';
+import {
+  computeFileInputHashes,
+  invalidateFileCacheEntries,
+  lookupFileCache,
+  needsResolvedWpVersion,
+  recordFileCachePasses,
+} from './file-cache.js';
 
 const MODULE_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(MODULE_PATH), '..', '..');
@@ -28,6 +35,81 @@ const MAX_CACHE_ENTRIES = 60;
 const MAX_VERIFICATIONS_PER_ENV = 20;
 const STALE_TMP_AGE_MS = 60_000;
 const UNMERGED_STATUS_RE = /^(?:DD|AU|UD|UA|DU|AA|UU) /m;
+const FILE_CACHE_FILENAME = 'file-cache.json';
+const EXACT_WP_VERSION_RE = /^\d+\.\d+(?:\.\d+)?$/;
+
+function chromeIdentitiesEqual(a, b) {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  return a.path === b.path && a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
+
+function getExplicitEnvWpVersion(env) {
+  const val = env?.GUTENDOCS_TEST_RESOLVED_LATEST_WP;
+  return typeof val === 'string' && EXACT_WP_VERSION_RE.test(val) ? val : null;
+}
+
+async function loadWpVersionHelpers() {
+  try {
+    const [wpVer, cfg] = await Promise.all([
+      import('../../src/playground/wp-version.js'),
+      import('../../src/config/index.js'),
+    ]);
+    if (
+      typeof wpVer.resolveWordPressVersion === 'function' &&
+      typeof wpVer.findAnyCachedWordPressVersion === 'function' &&
+      typeof cfg.isValidExactWordPressVersion === 'function'
+    ) {
+      return {
+        resolveWordPressVersion: wpVer.resolveWordPressVersion,
+        findAnyCachedWordPressVersion: wpVer.findAnyCachedWordPressVersion,
+        isValidExactWordPressVersion: cfg.isValidExactWordPressVersion,
+      };
+    }
+  } catch {
+    // Minimal synthetic repos do not include src/playground/wp-version.js.
+  }
+  return null;
+}
+
+async function loadChromiumIdentity() {
+  try {
+    const mod = await import('../helpers/cdp-browser.js');
+    if (typeof mod.getChromiumIdentity === 'function') {
+      return mod.getChromiumIdentity();
+    }
+  } catch {
+    // Minimal synthetic repos do not include tests/helpers/cdp-browser.js.
+  }
+  return null;
+}
+
+async function resolveLatestWpOnce({ env = process.env, readOnly = false } = {}) {
+  if (env?.GUTENDOCS_SKIP_LIVE_PLAYGROUND) return null;
+  const helpers = await loadWpVersionHelpers();
+  if (!helpers) return null;
+
+  const envWp = env?.GUTENDOCS_TEST_RESOLVED_LATEST_WP;
+  if (typeof envWp === 'string' && helpers.isValidExactWordPressVersion(envWp)) {
+    return envWp;
+  }
+  if (readOnly) {
+    return null;
+  }
+  try {
+    const res = await helpers.resolveWordPressVersion('latest');
+    if (res?.resolved && helpers.isValidExactWordPressVersion(res.resolved)) {
+      return res.resolved;
+    }
+  } catch {
+    // Offline fallback to any cached exact WP archive.
+  }
+  try {
+    const cached = helpers.findAnyCachedWordPressVersion();
+    return cached && helpers.isValidExactWordPressVersion(cached) ? cached : null;
+  } catch {
+    return null;
+  }
+}
 
 function codepointCompare(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -331,7 +413,7 @@ export function pruneCheckCache(
         }
         continue;
       }
-      if (name.endsWith('.json')) {
+      if (name.endsWith('.json') && name !== FILE_CACHE_FILENAME) {
         try {
           const st = statSync(fullPath);
           if (st.isFile()) {
@@ -388,9 +470,10 @@ function getLatestRunId(entry, fallbackVerification = null) {
 }
 
 /**
- * Evaluate whether verified test results already exist for the exact project tree and environment.
+ * Evaluate whether verified test results already exist for the exact project tree and environment,
+ * falling back to per-file dependency-hashed reuse on tree-level misses and partials.
  */
-export function evaluateCheckCache({
+export async function evaluateCheckCache({
   repoRoot = DEFAULT_REPO_ROOT,
   requestedMode = 'select',
   force = false,
@@ -403,6 +486,10 @@ export function evaluateCheckCache({
   const effectiveForce = Boolean(force || isTruthyFlag(env?.GUTENDOCS_CHECK_FORCE));
   const stateBefore = computeProjectState(repoRoot, env, { readOnly });
   const cacheDir = resolveCheckCacheDir(repoRoot, env);
+  const tier2Set = new Set(effectiveSelection.tier2 ?? []);
+  const tier3Set = new Set(effectiveSelection.tier3 ?? []);
+  const classifiedTiers = { tier2Set, tier3Set };
+  const fileCacheDisabled = isTruthyFlag(env?.GUTENDOCS_DISABLE_FILE_CACHE);
 
   const basePlan = {
     requestedMode,
@@ -412,11 +499,51 @@ export function evaluateCheckCache({
     force: effectiveForce,
     postPushReuse: false,
     matchedRunId: null,
+    resolvedWpVersion: null,
+    chromeIdentity: null,
+    fileHashes: {},
+    reusedFromFileCache: [],
   };
 
+  async function enrichRemainingWithRuntime(
+    remainingFiles,
+    { lookupCache = true, preloadedChromeIdentity = undefined } = {},
+  ) {
+    const needsWp =
+      !env?.GUTENDOCS_SKIP_LIVE_PLAYGROUND &&
+      remainingFiles.some((f) => needsResolvedWpVersion(f, classifiedTiers));
+    const needsChrome = remainingFiles.some((f) => tier3Set.has(f));
+
+    const resolvedWpVersion = needsWp ? await resolveLatestWpOnce({ env, readOnly }) : null;
+    const chromeIdentity = needsChrome
+      ? (preloadedChromeIdentity !== undefined ? preloadedChromeIdentity : await loadChromiumIdentity())
+      : null;
+    const fileHashes =
+      fileCacheDisabled || !stateBefore.cacheable
+        ? {}
+        : computeFileInputHashes({
+            repoRoot,
+            treeSha: stateBefore.treeSha,
+            envKey: stateBefore.envKey,
+            resolvedWpVersion,
+            chromeIdentity,
+            targetFiles: remainingFiles,
+            env,
+          });
+    const fileHits =
+      lookupCache && !fileCacheDisabled ? lookupFileCache(cacheDir, fileHashes, env).hits : [];
+    return { resolvedWpVersion, chromeIdentity, fileHashes, fileHits };
+  }
+
   if (effectiveForce) {
+    const { resolvedWpVersion, chromeIdentity, fileHashes } = stateBefore.cacheable
+      ? await enrichRemainingWithRuntime(requiredTests, { lookupCache: false })
+      : { resolvedWpVersion: null, chromeIdentity: null, fileHashes: {} };
     return {
       ...basePlan,
+      resolvedWpVersion,
+      chromeIdentity,
+      fileHashes,
       status: stateBefore.cacheable ? 'miss' : 'uncacheable',
       reason: 'forced (--force)',
       reusedFiles: [],
@@ -436,58 +563,110 @@ export function evaluateCheckCache({
 
   const cacheFile = readCacheEntryFile(cacheDir, stateBefore.treeSha);
   const entry = cacheFile?.entries?.[stateBefore.envKey] ?? null;
-  if (!entry) {
-    return {
-      ...basePlan,
-      status: 'miss',
-      reason: 'no cached check record for this tree and environment',
-      reusedFiles: [],
-      remainingFiles: requiredTests,
-    };
-  }
 
-  const passedSet = new Set(Array.isArray(entry.passedTests) ? entry.passedTests : []);
+  let treeReusedFiles = [];
+  let treeRemainingFiles = requiredTests;
+  let matchedRunId = null;
+  let preloadedChromeIdentity = undefined;
 
-  if (entry.fullPassed === true && requiredTests.every((t) => passedSet.has(t))) {
-    return {
-      ...basePlan,
-      status: 'hit',
-      reason: 'full suite already passed for this tree',
-      matchedRunId: getLatestRunId(entry),
-      reusedFiles: requiredTests,
-      remainingFiles: [],
-    };
-  }
+  if (entry) {
+    const passedSet = new Set(Array.isArray(entry.passedTests) ? entry.passedTests : []);
+    const requiredTier3 = requiredTests.filter((t) => tier3Set.has(t));
+    const requiredWp = !env?.GUTENDOCS_SKIP_LIVE_PLAYGROUND
+      ? requiredTests.filter((t) => needsResolvedWpVersion(t, classifiedTiers))
+      : [];
+    const invalidatedSet = new Set();
 
-  if (
-    requestedMode === 'select' &&
-    stateBefore.clean === true &&
-    effectiveSelection.fallback === true &&
-    effectiveSelection.changedFiles.length === 0
-  ) {
-    const matched = findMatchingPostPushVerification(entry.verifications, stateBefore);
-    if (matched) {
+    if (requiredTier3.length > 0 && entry.chromeIdentity) {
+      preloadedChromeIdentity = await loadChromiumIdentity();
+      if (!chromeIdentitiesEqual(entry.chromeIdentity, preloadedChromeIdentity)) {
+        for (const f of requiredTier3) invalidatedSet.add(f);
+      }
+    }
+
+    const explicitEnvWp = requiredWp.length > 0 ? getExplicitEnvWpVersion(env) : null;
+    if (
+      requiredWp.length > 0 &&
+      entry.resolvedWpVersion &&
+      explicitEnvWp &&
+      explicitEnvWp !== entry.resolvedWpVersion
+    ) {
+      for (const f of requiredWp) invalidatedSet.add(f);
+    }
+
+    if (
+      invalidatedSet.size === 0 &&
+      entry.fullPassed === true &&
+      requiredTests.every((t) => passedSet.has(t))
+    ) {
       return {
         ...basePlan,
         status: 'hit',
-        reason: 'verified before merge/push for this exact clean tree',
-        postPushReuse: true,
-        matchedRunId: getLatestRunId(entry, matched),
-        reusedFiles: [...passedSet].sort(codepointCompare),
+        reason: 'full suite already passed for this tree',
+        matchedRunId: getLatestRunId(entry),
+        reusedFiles: requiredTests,
+        remainingFiles: [],
+      };
+    }
+
+    if (
+      invalidatedSet.size === 0 &&
+      requestedMode === 'select' &&
+      stateBefore.clean === true &&
+      effectiveSelection.fallback === true &&
+      effectiveSelection.changedFiles.length === 0
+    ) {
+      const matched = findMatchingPostPushVerification(entry.verifications, stateBefore);
+      if (matched) {
+        return {
+          ...basePlan,
+          status: 'hit',
+          reason: 'verified before merge/push for this exact clean tree',
+          postPushReuse: true,
+          matchedRunId: getLatestRunId(entry, matched),
+          reusedFiles: [...passedSet].sort(codepointCompare),
+          remainingFiles: [],
+        };
+      }
+    }
+
+    treeReusedFiles = requiredTests.filter((t) => passedSet.has(t) && !invalidatedSet.has(t));
+    treeRemainingFiles = requiredTests.filter((t) => !passedSet.has(t) || invalidatedSet.has(t));
+    matchedRunId = getLatestRunId(entry);
+
+    if (treeRemainingFiles.length === 0 && requiredTests.length > 0) {
+      return {
+        ...basePlan,
+        status: 'hit',
+        reason: 'all required tests already passed for this tree',
+        matchedRunId,
+        reusedFiles: treeReusedFiles,
         remainingFiles: [],
       };
     }
   }
 
-  const reusedFiles = requiredTests.filter((t) => passedSet.has(t));
-  const remainingFiles = requiredTests.filter((t) => !passedSet.has(t));
+  const { resolvedWpVersion, chromeIdentity, fileHashes, fileHits } =
+    await enrichRemainingWithRuntime(treeRemainingFiles, {
+      lookupCache: true,
+      preloadedChromeIdentity,
+    });
+  const fileHitSet = new Set(fileHits);
+  const reusedSet = new Set([...treeReusedFiles, ...fileHits]);
+  const reusedFiles = requiredTests.filter((t) => reusedSet.has(t));
+  const reusedFromFileCache = requiredTests.filter((t) => fileHitSet.has(t));
+  const remainingFiles = requiredTests.filter((t) => !reusedSet.has(t));
 
   if (remainingFiles.length === 0 && requiredTests.length > 0) {
     return {
       ...basePlan,
       status: 'hit',
-      reason: 'all required tests already passed for this tree',
-      matchedRunId: getLatestRunId(entry),
+      reason: 'all required tests already passed (tree + per-file cache)',
+      matchedRunId,
+      resolvedWpVersion,
+      chromeIdentity,
+      fileHashes,
+      reusedFromFileCache,
       reusedFiles,
       remainingFiles: [],
     };
@@ -497,8 +676,12 @@ export function evaluateCheckCache({
     return {
       ...basePlan,
       status: 'partial',
-      reason: `${reusedFiles.length} of ${requiredTests.length} required test file(s) already passed for this tree`,
-      matchedRunId: getLatestRunId(entry),
+      reason: `${reusedFiles.length} of ${requiredTests.length} required test file(s) already passed (tree + per-file cache)`,
+      matchedRunId,
+      resolvedWpVersion,
+      chromeIdentity,
+      fileHashes,
+      reusedFromFileCache,
       reusedFiles,
       remainingFiles,
     };
@@ -507,7 +690,14 @@ export function evaluateCheckCache({
   return {
     ...basePlan,
     status: 'miss',
-    reason: 'required tests not yet verified for this tree',
+    reason: entry
+      ? 'required tests not yet verified for this tree'
+      : 'no cached check record for this tree and environment',
+    matchedRunId,
+    resolvedWpVersion,
+    chromeIdentity,
+    fileHashes,
+    reusedFromFileCache: [],
     reusedFiles: [],
     remainingFiles: requiredTests,
   };
@@ -516,6 +706,7 @@ export function evaluateCheckCache({
 function buildCachedTimingReport(plan) {
   const tier1Set = new Set(plan.selection.tier1 ?? []);
   const tier2Set = new Set(plan.selection.tier2 ?? []);
+  const tier3Set = new Set(plan.selection.tier3 ?? []);
   const reused = Array.isArray(plan.reusedFiles) ? plan.reusedFiles : [];
   return {
     runId: plan.matchedRunId ?? null,
@@ -542,6 +733,12 @@ function buildCachedTimingReport(plan) {
     },
     tier2: {
       files: reused.filter((f) => tier2Set.has(f)),
+      durationMs: 0,
+      results: [],
+      skipped: true,
+    },
+    tier3: {
+      files: reused.filter((f) => tier3Set.has(f)),
       durationMs: 0,
       results: [],
       skipped: true,
@@ -623,6 +820,8 @@ export function recordCheckResult({
   const existingEntry = existingDoc.entries[envKey] ?? {
     passedTests: [],
     fullPassed: false,
+    chromeIdentity: null,
+    resolvedWpVersion: null,
     verifications: [],
     updatedAt: null,
   };
@@ -631,10 +830,16 @@ export function recordCheckResult({
   const requiredTests = Array.isArray(plan.selection?.selected) ? plan.selection.selected : [];
   let verificationRunId = plan.matchedRunId ?? null;
   let newFullPassed = Boolean(existingEntry.fullPassed);
+  const freshlyPassed = [];
 
   if (reused) {
     if (writeCachedTimingPath) {
       writeJsonAtomic(path.resolve(writeCachedTimingPath), buildCachedTimingReport(plan));
+    }
+    if (Array.isArray(plan.reusedFromFileCache) && plan.reusedFromFileCache.length > 0) {
+      for (const file of Array.isArray(plan.reusedFiles) ? plan.reusedFiles : []) {
+        if (typeof file === 'string' && file) passedSet.add(file);
+      }
     }
     if (!stateAfter.clean) {
       return { recorded: false, reason: 'reused run on dirty tree needs no commit alias' };
@@ -659,6 +864,7 @@ export function recordCheckResult({
     const allResults = [
       ...(Array.isArray(timingReport.tier1?.results) ? timingReport.tier1.results : []),
       ...(Array.isArray(timingReport.tier2?.results) ? timingReport.tier2.results : []),
+      ...(Array.isArray(timingReport.tier3?.results) ? timingReport.tier3.results : []),
     ];
     for (const file of Array.isArray(plan.reusedFiles) ? plan.reusedFiles : []) {
       if (typeof file === 'string' && file) passedSet.add(file);
@@ -666,6 +872,7 @@ export function recordCheckResult({
     for (const res of allResults) {
       if (res && res.passed === true && typeof res.file === 'string' && res.file) {
         passedSet.add(res.file);
+        freshlyPassed.push(res.file);
       }
     }
 
@@ -676,7 +883,29 @@ export function recordCheckResult({
     if (plan.selection?.mode === 'full') {
       newFullPassed = true;
     }
+    if (plan.fileHashes && Object.keys(plan.fileHashes).length > 0 && freshlyPassed.length > 0) {
+      recordFileCachePasses(plan.cacheDir, plan.fileHashes, freshlyPassed, {
+        runId: verificationRunId,
+        env,
+      });
+    }
   }
+
+  const tier2Set = new Set(Array.isArray(plan.selection?.tier2) ? plan.selection.tier2 : []);
+  const tier3Set = new Set(Array.isArray(plan.selection?.tier3) ? plan.selection.tier3 : []);
+  const classifiedTiers = { tier2Set, tier3Set };
+  const reusedFromFile = Array.isArray(plan.reusedFromFileCache) ? plan.reusedFromFileCache : [];
+  const verifiedNow = reused ? reusedFromFile : [...freshlyPassed, ...reusedFromFile];
+  const verifiedTier3Now = verifiedNow.some((f) => tier3Set.has(f));
+  const verifiedWpNow = verifiedNow.some((f) => needsResolvedWpVersion(f, classifiedTiers));
+  const nextChromeIdentity =
+    verifiedTier3Now && Object.hasOwn(plan, 'chromeIdentity')
+      ? (plan.chromeIdentity ?? null)
+      : (existingEntry.chromeIdentity ?? null);
+  const nextResolvedWpVersion =
+    verifiedWpNow && Object.hasOwn(plan, 'resolvedWpVersion')
+      ? (plan.resolvedWpVersion ?? null)
+      : (existingEntry.resolvedWpVersion ?? null);
 
   const nowIso = new Date().toISOString();
   const verifications = Array.isArray(existingEntry.verifications)
@@ -700,6 +929,8 @@ export function recordCheckResult({
   existingDoc.entries[envKey] = {
     passedTests: [...passedSet].sort(codepointCompare),
     fullPassed: newFullPassed,
+    chromeIdentity: nextChromeIdentity,
+    resolvedWpVersion: nextResolvedWpVersion,
     verifications: verifications.slice(-MAX_VERIFICATIONS_PER_ENV),
     updatedAt: nowIso,
   };
@@ -709,10 +940,93 @@ export function recordCheckResult({
   return { recorded: true, path: targetPath, treeSha, fullPassed: newFullPassed };
 }
 
+/**
+ * Invalidate the tree-level cache entry for the checked tree/environment and remove matching
+ * per-file hashes for failed, cancelled, or unrun files. Fails safe if the tree or env mutated.
+ */
+export function invalidateCheckCache({
+  repoRoot = DEFAULT_REPO_ROOT,
+  plan,
+  timingReport = null,
+  env = process.env,
+} = {}) {
+  if (!plan || !plan.stateBefore?.cacheable || !plan.cacheDir) {
+    return { invalidated: false, reason: 'plan is not cacheable' };
+  }
+
+  const stateAfter = computeProjectState(repoRoot, env, { readOnly: false });
+  if (!stateAfter.cacheable) {
+    return { invalidated: false, reason: `project state became uncacheable: ${stateAfter.reason}` };
+  }
+  if (stateAfter.treeSha !== plan.stateBefore.treeSha) {
+    return {
+      invalidated: false,
+      reason: `project tree mutated during check (${plan.stateBefore.treeSha.slice(0, 7)} -> ${stateAfter.treeSha.slice(0, 7)}); skipping cache invalidation`,
+    };
+  }
+  if (stateAfter.envKey !== plan.stateBefore.envKey) {
+    return {
+      invalidated: false,
+      reason: 'test environment changed during check; skipping cache invalidation',
+    };
+  }
+
+  const treeSha = plan.stateBefore.treeSha;
+  const envKey = plan.stateBefore.envKey;
+  const targetPath = path.join(plan.cacheDir, `${treeSha}.json`);
+  let treeRemoved = false;
+  const existingDoc = readCacheEntryFile(plan.cacheDir, treeSha);
+  if (existingDoc && Object.hasOwn(existingDoc.entries, envKey)) {
+    delete existingDoc.entries[envKey];
+    treeRemoved = true;
+    if (Object.keys(existingDoc.entries).length === 0) {
+      rmSync(targetPath, { force: true });
+    } else {
+      writeJsonAtomic(targetPath, existingDoc);
+    }
+  }
+
+  const failedFiles = new Set();
+  if (timingReport && typeof timingReport === 'object') {
+    for (const tier of [timingReport.tier1, timingReport.tier2, timingReport.tier3]) {
+      for (const res of Array.isArray(tier?.results) ? tier.results : []) {
+        if (res && res.passed !== true && typeof res.file === 'string' && res.file) {
+          failedFiles.add(res.file);
+        }
+      }
+    }
+    for (const f of Array.isArray(timingReport.failures) ? timingReport.failures : []) {
+      if (f && typeof f.file === 'string' && f.file) failedFiles.add(f.file);
+    }
+    for (const f of Array.isArray(timingReport.cancelledFiles) ? timingReport.cancelledFiles : []) {
+      if (typeof f === 'string' && f) failedFiles.add(f);
+    }
+    for (const f of Array.isArray(timingReport.unrunFiles) ? timingReport.unrunFiles : []) {
+      if (typeof f === 'string' && f) failedFiles.add(f);
+    }
+  }
+  if (failedFiles.size === 0) {
+    for (const f of Array.isArray(plan.remainingFiles) ? plan.remainingFiles : []) {
+      if (typeof f === 'string' && f) failedFiles.add(f);
+    }
+  }
+
+  const { removedCount } = invalidateFileCacheEntries(
+    plan.cacheDir,
+    plan.fileHashes ?? {},
+    [...failedFiles],
+  );
+  return {
+    invalidated: treeRemoved || removedCount > 0,
+    treeRemoved,
+    removedFileEntries: removedCount,
+  };
+}
+
 function parseCliArgs(argv) {
   const cmd = argv[0];
-  if (!cmd || !['plan', 'record', 'explain'].includes(cmd)) {
-    throw new Error(`Expected subcommand 'plan', 'record', or 'explain' (got '${String(cmd ?? '')}')`);
+  if (!cmd || !['plan', 'record', 'invalidate', 'explain'].includes(cmd)) {
+    throw new Error(`Expected subcommand 'plan', 'record', 'invalidate', or 'explain' (got '${String(cmd ?? '')}')`);
   }
   const opts = {
     cmd,
@@ -722,6 +1036,7 @@ function parseCliArgs(argv) {
     planFile: null,
     statusFile: null,
     skipFilesFile: null,
+    wpVersionFile: null,
     timingJson: null,
     reused: false,
     writeCachedTiming: null,
@@ -745,6 +1060,8 @@ function parseCliArgs(argv) {
       opts.statusFile = path.resolve(argv[++i]);
     } else if (arg === '--skip-files-file') {
       opts.skipFilesFile = path.resolve(argv[++i]);
+    } else if (arg === '--wp-version-file') {
+      opts.wpVersionFile = path.resolve(argv[++i]);
     } else if (arg === '--timing-json') {
       opts.timingJson = argv[++i];
     } else if (arg === '--reused') {
@@ -762,14 +1079,14 @@ function formatRunTag(runId) {
   return runId ? ` in ${runId}` : '';
 }
 
-function runCli(argv = process.argv.slice(2)) {
+async function runCli(argv = process.argv.slice(2)) {
   const opts = parseCliArgs(argv);
 
   if (opts.cmd === 'plan') {
     if (!opts.planFile || !opts.statusFile) {
       throw new Error('plan requires --plan-file and --status-file');
     }
-    const plan = evaluateCheckCache({
+    const plan = await evaluateCheckCache({
       repoRoot: opts.repoRoot,
       requestedMode: opts.mode,
       force: opts.force,
@@ -779,6 +1096,14 @@ function runCli(argv = process.argv.slice(2)) {
     writeJsonAtomic(opts.planFile, plan);
     mkdirSync(path.dirname(opts.statusFile), { recursive: true });
     writeFileSync(opts.statusFile, `${plan.status}\n`, 'utf8');
+    if (opts.wpVersionFile) {
+      if (plan.resolvedWpVersion) {
+        mkdirSync(path.dirname(opts.wpVersionFile), { recursive: true });
+        writeFileSync(opts.wpVersionFile, `${plan.resolvedWpVersion}\n`, 'utf8');
+      } else {
+        rmSync(opts.wpVersionFile, { force: true });
+      }
+    }
     if (plan.status === 'partial' && opts.skipFilesFile) {
       writeJsonAtomic(opts.skipFilesFile, plan.reusedFiles);
     }
@@ -820,8 +1145,33 @@ function runCli(argv = process.argv.slice(2)) {
     return 0;
   }
 
+  if (opts.cmd === 'invalidate') {
+    if (!opts.planFile) {
+      throw new Error('invalidate requires --plan-file');
+    }
+    const plan = JSON.parse(readFileSync(opts.planFile, 'utf8'));
+    let timingReport = null;
+    if (opts.timingJson && existsSync(path.resolve(opts.timingJson))) {
+      try {
+        timingReport = JSON.parse(readFileSync(path.resolve(opts.timingJson), 'utf8'));
+      } catch {
+        timingReport = null;
+      }
+    }
+    const res = invalidateCheckCache({
+      repoRoot: opts.repoRoot,
+      plan,
+      timingReport,
+      env: process.env,
+    });
+    if (!res.invalidated && res.reason && /mutated|changed/.test(res.reason)) {
+      process.stderr.write(`check-cache: warning: ${res.reason}\n`);
+    }
+    return 0;
+  }
+
   // explain (strictly read-only)
-  const plan = evaluateCheckCache({
+  const plan = await evaluateCheckCache({
     repoRoot: opts.repoRoot,
     requestedMode: opts.mode,
     force: opts.force,
@@ -859,7 +1209,7 @@ const isMain =
 
 if (isMain) {
   try {
-    process.exitCode = runCli(process.argv.slice(2));
+    process.exitCode = await runCli(process.argv.slice(2));
   } catch (err) {
     process.stderr.write(`check-cache: ${err?.message || String(err)}\n`);
     process.exitCode = 1;

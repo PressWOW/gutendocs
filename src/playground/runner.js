@@ -606,6 +606,7 @@ function buildBootstrapBlueprintSteps({
  *   config: object,
  *   mode?: 'edit'|'build',
  *   includeDrafts?: boolean,
+ *   workers?: number,
  *   siteUrl?: string,
  *   contentAdapter?: object,
  *   wpVersionFetcher?: typeof fetch,
@@ -630,6 +631,7 @@ export async function startPlaygroundSession({
   config,
   mode = 'edit',
   includeDrafts = mode === 'edit',
+  workers = 1,
   siteUrl = null,
   contentAdapter: injectedContentAdapter = null,
   wpVersionFetcher = globalThis.fetch,
@@ -651,6 +653,9 @@ export async function startPlaygroundSession({
 }) {
   if (mode !== 'edit' && mode !== 'build') {
     throw new PlaygroundRuntimeError(`Unsupported session mode "${mode}".`);
+  }
+  if (!Number.isInteger(workers) || workers < 1) {
+    throw new PlaygroundRuntimeError(`Invalid workers count "${workers}". Expected a positive integer >= 1.`);
   }
   if (signal?.aborted) {
     throw createRunnerAbortError(signal.reason);
@@ -1282,7 +1287,7 @@ export async function startPlaygroundSession({
         '--php',
         BASELINE_PHP_VERSION,
         '--workers',
-        '1',
+        String(mode === 'build' && workers > 1 ? workers : 1),
         '--verbosity',
         'quiet',
         '--mount-dir-before-install',

@@ -19,7 +19,12 @@ import * as parse5 from 'parse5';
 import sharp from 'sharp';
 import { validateConfig } from '../../src/config/index.js';
 import { verifyBuildManifest } from '../../src/deploy/manifest.js';
-import { DocumentStore, fallbackContentAdapter, sha256Hex } from '../../src/playground/index.js';
+import {
+  DocumentStore,
+  fallbackContentAdapter,
+  resolveWordPressVersion,
+  sha256Hex,
+} from '../../src/playground/index.js';
 import {
   AssetPipeline,
   atomicSwapWithManifest,
@@ -2643,6 +2648,304 @@ test('plain core/code copy script emits once on plain-code-only pages, deduplica
       assert.deepEqual(viewAssets, [`view-${expectedHash}.js`], 'site assets/ must contain exactly one deduplicated view script');
     } finally {
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+test('ResponsiveImageProcessor encodes lossless PNG variants concurrently in ascending width order and deduplicates concurrent calls', async () => {
+  await withTempDir(async (dir) => {
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+
+    // Create a patterned 1600x900 PNG so lossless encoding and resize output are meaningful
+    const rawPixels = Buffer.alloc(1600 * 900 * 3);
+    for (let y = 0; y < 900; y += 1) {
+      for (let x = 0; x < 1600; x += 1) {
+        const offset = (y * 1600 + x) * 3;
+        rawPixels[offset] = (x * 7) & 0xff;
+        rawPixels[offset + 1] = (y * 11) & 0xff;
+        rawPixels[offset + 2] = ((x + y) * 3) & 0xff;
+      }
+    }
+    const sourcePng = await sharp(rawPixels, {
+      raw: { width: 1600, height: 900, channels: 3 },
+    })
+      .png({ compressionLevel: 6 })
+      .toBuffer();
+
+    const emitted = [];
+    const processor = new ResponsiveImageProcessor({
+      stagingDir,
+      registerEmittedAsset: (relPath) => emitted.push(relPath),
+    });
+    const sourceHash = sha256(sourcePng);
+
+    // Exercise concurrent in-flight variantPathCache deduplication directly via _processUncached
+    // (processImage's resultCache collapses identical sourceHash + lowercased ext calls).
+    const [directA, directB] = await Promise.all([
+      processor._processUncached({ buffer: sourcePng, sourceHash, ext: '.png', stem: 'direct-a' }),
+      processor._processUncached({ buffer: sourcePng, sourceHash, ext: '.png', stem: 'direct-b' }),
+    ]);
+
+    assert.equal(directA.kind, 'raster');
+    assert.deepEqual(directA.variants.map((v) => v.width), [480, 960, 1440]);
+    assert.deepEqual(directB.variants, directA.variants);
+
+    // Confirm variant files are valid lossless PNGs at exact widths and only emitted once
+    const variantRelPaths = directA.variants.map((v) => v.relPath);
+    assert.equal(new Set(variantRelPaths).size, 3);
+    assert.equal(emitted.filter((p) => variantRelPaths.includes(p)).length, 3);
+    assert.equal(processor.variantPathCache.size, 3);
+    for (const variant of directA.variants) {
+      const buf = readFileSync(path.join(stagingDir, ...variant.relPath.split('/')));
+      const meta = await sharp(buf).metadata();
+      assert.equal(meta.format, 'png');
+      assert.equal(meta.width, variant.width);
+      assert.equal(meta.height, Math.round((900 * variant.width) / 1600));
+    }
+
+    // Confirm rejected transforms evict their variantPathCache entries so failures do not poison the cache
+    const rejectStaging = path.join(dir, 'reject-staging');
+    mkdirSync(rejectStaging, { recursive: true });
+    const rasterRejectProcessor = new ResponsiveImageProcessor({
+      stagingDir: rejectStaging,
+      registerEmittedAsset: () => {
+        throw new Error('simulated emit failure');
+      },
+    });
+    const origRel = `assets/retry-${sourceHash.slice(0, 12)}.png`;
+    rasterRejectProcessor.emittedFiles.add(origRel);
+    const pendingSnapshot = rasterRejectProcessor._processUncached({
+      buffer: sourcePng,
+      sourceHash,
+      ext: '.png',
+      stem: 'retry',
+    });
+    await assert.rejects(() => pendingSnapshot, /simulated emit failure/);
+    // Sibling in-flight variant promises may still be settling when Promise.all rejects on the first failure.
+    await Promise.allSettled([...rasterRejectProcessor.variantPathCache.values()]);
+    assert.equal(
+      rasterRejectProcessor.variantPathCache.size,
+      0,
+      'rejected variant transforms must be removed from variantPathCache',
+    );
+  });
+});
+
+test('runBuild enables workers: 2 for >= 12 pages, preserves deterministic page order, and aborts siblings while reporting lowest-index error', async () => {
+  await withTempDir(async (dir) => {
+    const pagesDir = path.join(dir, 'docs', 'pages');
+    mkdirSync(pagesDir, { recursive: true });
+    writeFileSync(path.join(pagesDir, 'index.md'), '---\ntitle: Home\norder: 0\n---\n\nHome page.\n', 'utf8');
+    for (let i = 1; i <= 11; i += 1) {
+      const slug = `page-${String(i).padStart(2, '0')}`;
+      writeFileSync(
+        path.join(pagesDir, `${slug}.md`),
+        `---\ntitle: Page ${i}\norder: ${i}\n---\n\nBody ${i}.\n`,
+        'utf8',
+      );
+    }
+
+    const cfg = validateConfig({ version: 1, title: 'Concurrent Build Test' }, { projectRoot: dir });
+    let capturedWorkers = null;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const progressUpdates = [];
+
+    const mockSession = async (opts) => {
+      capturedWorkers = opts.workers;
+      return {
+        mode: 'build',
+        loginSecret: null,
+        playgroundOrigin: 'http://127.0.0.1:43210',
+        wordpressVersion: '6.9.1',
+        stop: async () => {},
+      };
+    };
+
+    const summary = await runBuild({
+      config: cfg,
+      startSession: mockSession,
+      stdout: null,
+      progress: {
+        update: (info) => {
+          if (typeof info?.current === 'number') progressUpdates.push(info.current);
+        },
+      },
+      fetchImpl: async (url) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          const pathname = new URL(url).pathname;
+          // Make earlier pages finish slightly slower so out-of-order completion proves order preservation
+          const delayMs = pathname === '/' ? 25 : 5;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          return new Response(
+            `<!doctype html><html><body><article class="gd-article"><main><h1>${pathname}</h1><p>Content for ${pathname}</p></main></article></body></html>`,
+            { status: 200, headers: { 'Content-Type': 'text/html' } },
+          );
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    });
+
+    assert.equal(capturedWorkers, 2, 'builds with >= 12 documents must request workers: 2');
+    assert.equal(maxInFlight, 2, 'Phase 3 must fetch with bounded concurrency of 2');
+    assert.equal(summary.renderedPages, 12);
+    assert.deepEqual(progressUpdates.slice(0, 12), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+    // Verify deterministic rendered output order via prev/next links and page contents
+    const page01Html = readFileSync(path.join(cfg.paths.output, 'page-01', 'index.html'), 'utf8');
+    assert.match(page01Html, /Content for \/page-01\//);
+    const homeHtml = readFileSync(path.join(cfg.paths.output, 'index.html'), 'utf8');
+    assert.match(homeHtml, /Content for \//);
+
+    // Failure path: page-01 fails after root starts, sibling request receives abort, lowest-index error is thrown
+    let siblingAborted = false;
+    let sessionStoppedAfterAbort = false;
+    const failingMockSession = async () => ({
+      mode: 'build',
+      loginSecret: null,
+      playgroundOrigin: 'http://127.0.0.1:43210',
+      wordpressVersion: '6.9.1',
+      stop: async () => {
+        sessionStoppedAfterAbort = siblingAborted;
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        runBuild({
+          config: cfg,
+          startSession: failingMockSession,
+          stdout: null,
+          fetchImpl: (url, opts) =>
+            new Promise((resolve, reject) => {
+              const pathname = new URL(url).pathname;
+              if (pathname === '/') {
+                opts.signal?.addEventListener(
+                  'abort',
+                  () => {
+                    siblingAborted = true;
+                    reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+                  },
+                  { once: true },
+                );
+                return;
+              }
+              if (pathname === '/page-01/') {
+                setTimeout(() => {
+                  resolve(new Response('Server error', { status: 500 }));
+                }, 15);
+                return;
+              }
+              resolve(
+                new Response(
+                  `<!doctype html><html><body><article><h1>${pathname}</h1></article></body></html>`,
+                  { status: 200 },
+                ),
+              );
+            }),
+        }),
+      (err) => err instanceof BuildError && err.target === '/page-01/' && /HTTP 500/.test(err.message),
+    );
+    assert.equal(siblingAborted, true, 'sibling in-flight GET must be aborted when a worker fails');
+    assert.equal(sessionStoppedAfterAbort, true, 'session.stop() must wait for aborted sibling to settle');
+
+    // Deterministic lowest-index error when both index 0 (/) and index 1 (/page-01/) fail
+    await assert.rejects(
+      () =>
+        runBuild({
+          config: cfg,
+          startSession: mockSession,
+          stdout: null,
+          fetchImpl: async (url) => {
+            const pathname = new URL(url).pathname;
+            if (pathname === '/') {
+              return new Response('Root failure', { status: 503 });
+            }
+            if (pathname === '/page-01/') {
+              return new Response('Page 1 failure', { status: 500 });
+            }
+            return new Response('<!doctype html><html><body><article>ok</article></body></html>', { status: 200 });
+          },
+        }),
+      (err) => err instanceof BuildError && err.target === '/' && /HTTP 503/.test(err.message),
+    );
+  });
+});
+
+test('resolveWordPressVersion("latest") honors GUTENDOCS_TEST_RESOLVED_LATEST_WP only with global fetch and valid exact versions', async () => {
+  await withTempDir(async (dir) => {
+    const prevEnv = process.env.GUTENDOCS_TEST_RESOLVED_LATEST_WP;
+    const prevFetch = globalThis.fetch;
+    const progressEvents = [];
+    const progress = {
+      start: (...args) => progressEvents.push(['start', ...args]),
+      done: (...args) => progressEvents.push(['done', ...args]),
+    };
+
+    try {
+      // 1. Valid exact version + default globalThis.fetch skips network and reports cachedZip when present
+      const cachedPath = path.join(dir, '6.8.1.zip');
+      writeFileSync(cachedPath, 'fake-zip-bytes');
+      process.env.GUTENDOCS_TEST_RESOLVED_LATEST_WP = '6.8.1';
+
+      let globalFetchCalled = false;
+      globalThis.fetch = async () => {
+        globalFetchCalled = true;
+        throw new Error('global fetch should not be called when test override is valid');
+      };
+
+      const bypassed = await resolveWordPressVersion('latest', {
+        cacheDir: dir,
+        progress,
+      });
+      assert.equal(globalFetchCalled, false);
+      assert.deepEqual(bypassed, {
+        requested: 'latest',
+        resolved: '6.8.1',
+        cachedZip: cachedPath,
+      });
+      assert.deepEqual(progressEvents.at(-1), ['done', 'WordPress 6.8.1 (cached)']);
+
+      // 2. Custom fetchImpl MUST NOT be bypassed even when GUTENDOCS_TEST_RESOLVED_LATEST_WP is set
+      let customFetchCalled = false;
+      const customResult = await resolveWordPressVersion('latest', {
+        cacheDir: dir,
+        fetchImpl: async () => {
+          customFetchCalled = true;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ offers: [{ response: 'upgrade', current: '6.9.2' }] }),
+          };
+        },
+      });
+      assert.equal(customFetchCalled, true);
+      assert.equal(customResult.resolved, '6.9.2');
+
+      // 3. Invalid env version strings MUST NOT bypass network fetch
+      for (const badVersion of ['latest', '6.8-beta1', ' 6.8.1 ', '../6.8.1', 'not-a-version']) {
+        process.env.GUTENDOCS_TEST_RESOLVED_LATEST_WP = badVersion;
+        let sawNetworkCall = false;
+        globalThis.fetch = async () => {
+          sawNetworkCall = true;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ offers: [{ response: 'upgrade', current: '6.9.3' }] }),
+          };
+        };
+        const res = await resolveWordPressVersion('latest', { cacheDir: dir });
+        assert.equal(sawNetworkCall, true, `invalid override "${badVersion}" must not bypass fetch`);
+        assert.equal(res.resolved, '6.9.3');
+      }
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevEnv === undefined) delete process.env.GUTENDOCS_TEST_RESOLVED_LATEST_WP;
+      else process.env.GUTENDOCS_TEST_RESOLVED_LATEST_WP = prevEnv;
     }
   });
 });

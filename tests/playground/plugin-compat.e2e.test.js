@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after, describe, it } from 'node:test';
 import vm from 'node:vm';
 import * as parse5 from 'parse5';
 import { BuildError, runBuild } from '../../src/build/index.js';
@@ -14,6 +15,7 @@ import {
   assertWordPressVersionConsistency,
   authenticateEditSession,
   createBufferStream,
+  createReusableBuildSession,
   formatCookieHeader,
   queryBuiltPagefind,
   serveStaticDirectory,
@@ -25,6 +27,7 @@ import {
   writeFailingActivationPlugin,
   writeLiveBackendPlugin,
   writePersistenceProbePlugin,
+  writeTestModeFile,
 } from '../helpers/compat-fixtures.js';
 
 function writeMinimalProject(dir, { title = 'Plugin Compat Docs', homeContent = 'Hello plugin docs.' } = {}) {
@@ -370,75 +373,152 @@ test(
   },
 );
 
-test(
-  'P3a-forms: live-backend plugin HTML forms to admin-ajax.php and wp-comments-post.php are rejected at build time',
-  { timeout: 120_000 },
-  async () => {
-    const cases = [
-      ['admin-ajax-form', /admin-ajax\.php/i],
-      ['comments-post-form', /wp-comments-post\.php/i],
-    ];
+describe('P3 live-backend plugin compatibility', () => {
+  let liveDir = null;
+  let liveConfig = null;
+  let liveReusable = null;
+  let liveSessionVersion = null;
+  let liveInitPromise = null;
 
-    for (const [mode, expectedRe] of cases) {
-      await withTempDir(`gd34-p3a-${mode}-`, async (dir) => {
-        writeMinimalProject(dir);
-        writeLiveBackendPlugin(dir, 'gd34-live-backend', { mode });
+  async function ensureLiveBackendSession() {
+    if (liveReusable) {
+      return {
+        dir: liveDir,
+        config: liveConfig,
+        reusable: liveReusable,
+        sessionVersion: liveSessionVersion,
+      };
+    }
+    if (!liveInitPromise) {
+      liveInitPromise = (async () => {
+        liveDir = mkdtempSync(path.join(os.tmpdir(), 'gd34-p3-shared-'));
+        writeMinimalProject(liveDir);
+        // Initialize with client-js-fetch so assets/live-fetch.js exists on disk for P3b
+        writeLiveBackendPlugin(liveDir, 'gd34-live-backend', { mode: 'client-js-fetch' });
+        liveConfig = loadConfig(liveDir);
+        const rawSession = await startPlaygroundSession({
+          config: liveConfig,
+          mode: 'build',
+          includeDrafts: false,
+        });
+        liveSessionVersion = rawSession.wordpressVersion;
+        liveReusable = createReusableBuildSession(rawSession);
+        return liveReusable;
+      })();
+    }
+    await liveInitPromise;
+    return {
+      dir: liveDir,
+      config: liveConfig,
+      reusable: liveReusable,
+      sessionVersion: liveSessionVersion,
+    };
+  }
 
+  function setLiveBackendMode(reusable, mode) {
+    const pluginDir = reusable.assetRoots.plugins['gd34-live-backend'];
+    writeTestModeFile(pluginDir, { mode });
+    const modePath = path.join(pluginDir, 'gd-test-mode.json');
+    assert.equal(existsSync(modePath), true, `Expected gd-test-mode.json to exist for mode "${mode}"`);
+    const parsed = JSON.parse(readFileSync(modePath, 'utf8'));
+    assert.equal(parsed.mode, mode, `Expected gd-test-mode.json mode to be "${mode}"`);
+  }
+
+  after(async () => {
+    if (liveReusable) {
+      await liveReusable.dispose().catch(() => {});
+      liveReusable = null;
+    } else if (liveInitPromise) {
+      const s = await liveInitPromise.catch(() => null);
+      await s?.dispose?.().catch(() => {});
+    }
+    if (liveDir) {
+      rmSync(liveDir, { recursive: true, force: true });
+      liveDir = null;
+    }
+  });
+
+  it(
+    'P3a-forms: live-backend plugin HTML forms to admin-ajax.php and wp-comments-post.php are rejected at build time',
+    { timeout: 120_000 },
+    async () => {
+      const { config, reusable } = await ensureLiveBackendSession();
+      const cases = [
+        ['admin-ajax-form', /admin-ajax\.php/i],
+        ['comments-post-form', /wp-comments-post\.php/i],
+      ];
+
+      for (const [mode, expectedRe] of cases) {
+        setLiveBackendMode(reusable, mode);
         await assert.rejects(
-          () => runBuild({ config: loadConfig(dir), includeDrafts: false, stdout: createBufferStream() }),
+          () =>
+            runBuild({
+              config,
+              includeDrafts: false,
+              startSession: () => reusable,
+              stdout: createBufferStream(),
+            }),
           (err) => err instanceof BuildError && err.stage === 'validate' && expectedRe.test(err.message),
           `Expected mode "${mode}" to fail static validation matching ${expectedRe}`,
         );
-      });
-    }
-  },
-);
+      }
+    },
+  );
 
-test(
-  'P3a-links: live-backend plugin HTML links to wp-json, wp-login.php, and xmlrpc.php are rejected at build time',
-  { timeout: 120_000 },
-  async () => {
-    const cases = [
-      ['wp-json-link', /wp-json/i],
-      ['wp-login-link', /wp-login\.php/i],
-      ['xmlrpc-link', /xmlrpc\.php/i],
-    ];
+  it(
+    'P3a-links: live-backend plugin HTML links to wp-json, wp-login.php, and xmlrpc.php are rejected at build time',
+    { timeout: 120_000 },
+    async () => {
+      const { config, reusable } = await ensureLiveBackendSession();
+      const cases = [
+        ['wp-json-link', /wp-json/i],
+        ['wp-login-link', /wp-login\.php/i],
+        ['xmlrpc-link', /xmlrpc\.php/i],
+      ];
 
-    for (const [mode, expectedRe] of cases) {
-      await withTempDir(`gd34-p3a-${mode}-`, async (dir) => {
-        writeMinimalProject(dir);
-        writeLiveBackendPlugin(dir, 'gd34-live-backend', { mode });
-
+      for (const [mode, expectedRe] of cases) {
+        setLiveBackendMode(reusable, mode);
         await assert.rejects(
-          () => runBuild({ config: loadConfig(dir), includeDrafts: false, stdout: createBufferStream() }),
+          () =>
+            runBuild({
+              config,
+              includeDrafts: false,
+              startSession: () => reusable,
+              stdout: createBufferStream(),
+            }),
           (err) => err instanceof BuildError && err.stage === 'validate' && expectedRe.test(err.message),
           `Expected mode "${mode}" to fail static validation matching ${expectedRe}`,
         );
-      });
-    }
-  },
-);
+      }
+    },
+  );
 
-test(
-  'P3b: local ?rest_route= link rejected at build time, while client-side JS fetch builds and fails with HTTP 404 after static deploy',
-  { timeout: 120_000 },
-  async () => {
-    await withTempDir('gd34-p3b-rest-route-', async (dir) => {
-      writeMinimalProject(dir);
-      writeLiveBackendPlugin(dir, 'gd34-live-backend', { mode: 'rest-route-link' });
+  it(
+    'P3b: local ?rest_route= link rejected at build time, while client-side JS fetch builds and fails with HTTP 404 after static deploy',
+    { timeout: 120_000 },
+    async () => {
+      const { dir, config, reusable, sessionVersion } = await ensureLiveBackendSession();
 
+      setLiveBackendMode(reusable, 'rest-route-link');
       await assert.rejects(
-        () => runBuild({ config: loadConfig(dir), includeDrafts: false, stdout: createBufferStream() }),
+        () =>
+          runBuild({
+            config,
+            includeDrafts: false,
+            startSession: () => reusable,
+            stdout: createBufferStream(),
+          }),
         (err) => err instanceof BuildError && err.stage === 'validate' && /rest_route=/i.test(err.message),
       );
-    });
 
-    await withTempDir('gd34-p3b-js-fetch-', async (dir) => {
-      writeMinimalProject(dir);
-      writeLiveBackendPlugin(dir, 'gd34-live-backend', { mode: 'client-js-fetch' });
-      const config = loadConfig(dir);
-      const summary = await runBuild({ config, includeDrafts: false, stdout: createBufferStream() });
-      assertWordPressVersionConsistency({ buildSummary: summary, projectRoot: dir });
+      setLiveBackendMode(reusable, 'client-js-fetch');
+      const summary = await runBuild({
+        config,
+        includeDrafts: false,
+        startSession: () => reusable,
+        stdout: createBufferStream(),
+      });
+      assertWordPressVersionConsistency({ sessionVersion, buildSummary: summary, projectRoot: dir });
 
       const distDir = config.paths.output;
       const homeAst = parse5.parse(readFileSync(path.join(distDir, 'index.html'), 'utf8'));
@@ -466,9 +546,9 @@ test(
       } finally {
         await staticSrv.close();
       }
-    });
-  },
-);
+    },
+  );
+});
 
 test(
   'P5-failures: live plugin activation failures (WP_Error, uncaught Throwable, and abrupt fatal/exit) fail cleanly naming the plugin',

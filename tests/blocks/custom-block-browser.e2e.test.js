@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -19,341 +18,34 @@ import { runBuild } from '../../src/build/index.js';
 import { findElements, getAttr, hasAttr } from '../../src/build/html-utils.js';
 import { loadConfig } from '../../src/config/index.js';
 import { startEditGateway, startPlaygroundSession } from '../../src/playground/index.js';
-
-function findChromiumBinary() {
-  const explicit = process.env.GUTENDOCS_CHROME_PATH;
-  if (explicit && existsSync(explicit)) {
-    return explicit;
-  }
-
-  const playwrightCache = path.join(os.homedir(), '.cache', 'ms-playwright');
-  if (existsSync(playwrightCache)) {
-    const candidates = readdirSync(playwrightCache)
-      .filter((entry) => /^chromium-\d+$/.test(entry))
-      .sort((a, b) => Number(b.slice(9)) - Number(a.slice(9)));
-    for (const dir of candidates) {
-      for (const subdir of ['chrome-linux64', 'chrome-linux']) {
-        const bin = path.join(playwrightCache, dir, subdir, 'chrome');
-        if (existsSync(bin) && statSync(bin).isFile()) {
-          return bin;
-        }
-      }
-    }
-  }
-
-  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-  for (const name of ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable']) {
-    for (const dir of pathDirs) {
-      const candidate = path.join(dir, name);
-      if (existsSync(candidate) && statSync(candidate).isFile()) {
-        return candidate;
-      }
-    }
-  }
-  return null;
-}
-
-class CdpClient {
-  constructor(ws) {
-    this.ws = ws;
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-
-    ws.addEventListener('message', (event) => {
-      const payload = typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8');
-      let msg;
-      try {
-        msg = JSON.parse(payload);
-      } catch {
-        return;
-      }
-      if (msg.id !== undefined) {
-        const entry = this.pending.get(msg.id);
-        if (!entry) return;
-        this.pending.delete(msg.id);
-        clearTimeout(entry.timer);
-        if (msg.error) entry.reject(new Error(`CDP ${entry.method} failed: ${msg.error.message}`));
-        else entry.resolve(msg.result ?? {});
-        return;
-      }
-      if (msg.method) {
-        const key = `${msg.sessionId ?? ''}:${msg.method}`;
-        for (const fn of this.listeners.get(key) ?? []) {
-          fn(msg.params ?? {});
-        }
-      }
-    });
-
-    ws.addEventListener('close', () => {
-      for (const entry of this.pending.values()) {
-        clearTimeout(entry.timer);
-        entry.reject(new Error(`CDP WebSocket closed while awaiting ${entry.method}`));
-      }
-      this.pending.clear();
-    });
-  }
-
-  static async connect(wsUrl, timeoutMs = 15_000) {
-    const ws = new WebSocket(wsUrl);
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Timed out connecting to CDP at ${wsUrl}`)), timeoutMs);
-      ws.addEventListener(
-        'open',
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
-      );
-      ws.addEventListener(
-        'error',
-        (err) => {
-          clearTimeout(timer);
-          reject(new Error(`CDP WebSocket error: ${err?.message ?? 'connection failed'}`));
-        },
-        { once: true },
-      );
-    });
-    return new CdpClient(ws);
-  }
-
-  send(method, params = {}, sessionId = undefined, timeoutMs = 30_000) {
-    if (this.ws.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error(`CDP WebSocket is not open for ${method}`));
-    }
-    const id = this.nextId++;
-    const message = { id, method, params };
-    if (sessionId) message.sessionId = sessionId;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`CDP command timed out after ${timeoutMs}ms: ${method}`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer, method });
-      this.ws.send(JSON.stringify(message));
-    });
-  }
-
-  on(sessionId, method, handler) {
-    const key = `${sessionId ?? ''}:${method}`;
-    let set = this.listeners.get(key);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(key, set);
-    }
-    set.add(handler);
-    return () => set.delete(handler);
-  }
-
-  async close() {
-    if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
-      this.ws.close();
-    }
-  }
-}
-
-async function launchHeadlessChromium(binaryPath) {
-  const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'gd-custom-block-chrome-'));
-  const proc = spawn(
-    binaryPath,
-    [
-      '--headless=new',
-      '--remote-debugging-port=0',
-      '--no-sandbox',
-      '--disable-gpu',
-      '--disable-dev-shm-usage',
-      '--disable-background-networking',
-      '--disable-default-apps',
-      '--disable-extensions',
-      '--disable-sync',
-      '--metrics-recording-only',
-      '--no-first-run',
-      `--user-data-dir=${userDataDir}`,
-      'about:blank',
-    ],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
-  );
-
-  async function terminate() {
-    if (proc.exitCode === null && !proc.killed) {
-      try {
-        proc.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      await new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          try {
-            if (proc.exitCode === null) proc.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
-          resolve();
-        }, 3000);
-        timer.unref?.();
-        proc.once('exit', () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
-    }
-    rmSync(userDataDir, { recursive: true, force: true });
-  }
-
-  let cdp;
-  try {
-    const stderrChunks = [];
-    const wsUrl = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Timed out waiting for Chromium DevTools URL.\n${stderrChunks.join('')}`)), 20_000);
-      proc.once('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-      proc.stderr.on('data', (chunk) => {
-        const text = chunk.toString('utf8');
-        stderrChunks.push(text);
-        const match = text.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-        if (match) {
-          clearTimeout(timer);
-          resolve(match[1]);
-        }
-      });
-      proc.once('exit', (code, signal) => {
-        clearTimeout(timer);
-        reject(new Error(`Chromium exited early (code=${code}, signal=${signal}).\n${stderrChunks.join('')}`));
-      });
-    });
-    cdp = await CdpClient.connect(wsUrl);
-  } catch (err) {
-    await terminate();
-    throw err;
-  }
-
-  return {
-    cdp,
-    async close() {
-      try {
-        await cdp.send('Browser.close').catch(() => {});
-      } finally {
-        await cdp.close();
-        await terminate();
-      }
-    },
-  };
-}
+import {
+  authenticateBrowserContext,
+  connectSharedOrLaunchChromium,
+  createBrowserContext,
+  dismissWelcomeGuide,
+  findChromiumBinary,
+} from '../helpers/cdp-browser.js';
 
 async function openBrowserPage(cdp) {
-  const { browserContextId } = await cdp.send('Target.createBrowserContext', { disposeOnDetach: true });
-  let targetId = null;
-  const unsubscribers = [];
-  const pageErrors = [];
-  const consoleErrors = [];
-  const requests = [];
-  const responses = [];
-
-  async function cleanupTarget() {
-    for (const off of unsubscribers.splice(0)) off();
-    if (targetId) {
-      await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
-      targetId = null;
-    }
-    await cdp.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
-  }
-
-  let sessionId;
+  const ctx = await createBrowserContext(cdp);
+  let page;
   try {
-    ({ targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId }));
-    ({ sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true }));
-
-    unsubscribers.push(
-      cdp.on(sessionId, 'Runtime.exceptionThrown', (params) => {
-        const detail = params.exceptionDetails || {};
-        pageErrors.push(detail.exception?.description || detail.text || 'Uncaught exception');
-      }),
-    );
-    unsubscribers.push(
-      cdp.on(sessionId, 'Runtime.consoleAPICalled', (params) => {
-        if (params.type === 'error') {
-          consoleErrors.push((params.args || []).map((a) => a.value ?? a.description ?? '').join(' '));
-        }
-      }),
-    );
-    unsubscribers.push(
-      cdp.on(sessionId, 'Network.requestWillBeSent', (params) => {
-        if (params.request?.url) {
-          requests.push({
-            url: params.request.url,
-            method: params.request.method || 'GET',
-            frameId: params.frameId || '',
-          });
-        }
-      }),
-    );
-    unsubscribers.push(
-      cdp.on(sessionId, 'Network.responseReceived', (params) => {
-        if (params.response?.url) responses.push({ url: params.response.url, status: params.response.status });
-      }),
-    );
-
-    await cdp.send('Page.enable', {}, sessionId);
-    await cdp.send('Runtime.enable', {}, sessionId);
-    await cdp.send('Network.enable', {}, sessionId);
+    page = await ctx.newPage();
   } catch (err) {
-    await cleanupTarget();
+    await ctx.close().catch(() => {});
     throw err;
-  }
-
-  async function evaluate(expression) {
-    const res = await cdp.send(
-      'Runtime.evaluate',
-      {
-        expression: `(async () => { ${expression} })()`,
-        awaitPromise: true,
-        returnByValue: true,
-      },
-      sessionId,
-    );
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation failed');
-    }
-    return res.result?.value;
   }
 
   async function waitFor(label, predicateExpr, timeoutMs = 45_000, intervalMs = 200) {
-    const deadline = Date.now() + timeoutMs;
-    let lastError = null;
-    while (Date.now() < deadline) {
-      try {
-        const value = await evaluate(`return (${predicateExpr});`);
-        if (value) return value;
-      } catch (err) {
-        lastError = err;
-      }
-      await new Promise((r) => setTimeout(r, intervalMs));
-    }
-    throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}` + (lastError ? ` (${lastError.message})` : ''));
-  }
-
-  async function navigate(url) {
-    await cdp.send('Page.navigate', { url }, sessionId);
+    return page.waitFor(predicateExpr, { label, timeoutMs, pollMs: intervalMs });
   }
 
   async function reload() {
     const token = `reload-${Date.now()}-${Math.random()}`;
-    await evaluate(`window.__gdReloadToken = ${JSON.stringify(token)};`);
-    const loadFired = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        off();
-        reject(new Error('Timed out waiting for Page.loadEventFired'));
-      }, 30_000);
-      const off = cdp.on(sessionId, 'Page.loadEventFired', () => {
-        clearTimeout(timer);
-        off();
-        resolve();
-      });
-    });
-    await cdp.send('Page.reload', { ignoreCache: true }, sessionId);
+    await page.evaluate(`window.__gdReloadToken = ${JSON.stringify(token)};`);
+    const loadFired = page.waitForLoad(30_000);
+    loadFired.catch(() => {});
+    await page.send('Page.reload', { ignoreCache: true });
     await loadFired;
     await waitFor('fresh reload context', `window.__gdReloadToken !== ${JSON.stringify(token)}`, 15_000);
   }
@@ -374,24 +66,21 @@ async function openBrowserPage(cdp) {
         && Boolean(window.wp.data.select('core/block-editor'))`,
       60_000,
     );
-    await evaluate(`
-      const s = window.wp.data.select('core/edit-post');
-      const d = window.wp.data.dispatch('core/edit-post');
-      if (s?.isFeatureActive?.('welcomeGuide') && d?.toggleFeature) d.toggleFeature('welcomeGuide');
-    `);
+    await dismissWelcomeGuide(page, { mode: 'store' });
   }
 
   return {
-    pageErrors,
-    consoleErrors,
-    requests,
-    responses,
-    evaluate,
+    page,
+    pageErrors: page.pageErrors,
+    consoleErrors: page.consoleErrors,
+    requests: page.requests,
+    responses: page.responses,
+    evaluate: (expression) => page.evaluate(expression),
     waitFor,
-    navigate,
+    navigate: (url) => page.goto(url),
     reload,
     waitForEditorReady,
-    close: cleanupTarget,
+    close: () => ctx.close(),
   };
 }
 
@@ -471,6 +160,10 @@ function countCssOccurrences(distDir, pageRel, htmlAst, needle) {
     fromIndex = idx + needle.length;
   }
   return { count, firstIndex, combinedCss };
+}
+
+function unexpectedHttpErrors(responses) {
+  return responses.filter((r) => r.status >= 400 && !String(r.url).endsWith('/favicon.ico'));
 }
 
 function assertUniqueStyleLoad(requests, relPath) {
@@ -787,7 +480,9 @@ describe(
         const config = loadConfig(projectDir);
         session = await startPlaygroundSession({ config, mode: 'edit', includeDrafts: true });
         gateway = await startEditGateway({ session, host: '0.0.0.0', port: 0 });
-        browser = await launchHeadlessChromium(CHROME_BINARY);
+        browser = await connectSharedOrLaunchChromium({
+          prefix: 'gd-custom-block-chrome-',
+        });
       },
       { timeout: 120_000 },
     );
@@ -815,18 +510,10 @@ describe(
           const launch = gateway.issueLaunchUrl(gateway.localOrigin);
           await page.navigate(launch.url);
           await page.waitForEditorReady(postId);
-          // Measure strictly the authenticated editor load without counting Chromium's pre-auth /favicon.ico probe.
-          page.requests.length = 0;
-          page.responses.length = 0;
-          await page.navigate(`${gateway.localOrigin}/wp-admin/post.php?post=${postId}&action=edit`);
-          await page.waitForEditorReady(postId);
 
           assert.deepEqual(page.pageErrors, []);
           assert.deepEqual(page.consoleErrors, []);
-          assert.deepEqual(
-            page.responses.filter((r) => r.status >= 400),
-            [],
-          );
+          assert.deepEqual(unexpectedHttpErrors(page.responses), []);
 
           // Each active block asset loads once in the editor (and view.js must not load in the editor).
           const hintEdLoads = page.requests.filter((r) => r.url.includes('/gutendocs-blocks/hint/editor.js'));
@@ -878,10 +565,7 @@ describe(
           await page.waitForEditorReady(postId);
           assert.deepEqual(page.pageErrors, []);
           assert.deepEqual(page.consoleErrors, []);
-          assert.deepEqual(
-            page.responses.filter((r) => r.status >= 400),
-            [],
-          );
+          assert.deepEqual(unexpectedHttpErrors(page.responses), []);
 
           const reopened = await page.evaluate(`
             const list = [];
@@ -919,21 +603,16 @@ describe(
         const postId = session.keyToPostId['pages/overrides'];
         const page = await openBrowserPage(browser.cdp);
         try {
-          const launch = gateway.issueLaunchUrl(gateway.localOrigin);
-          await page.navigate(launch.url);
-          await page.waitForEditorReady();
-          // Measure strictly the single navigation to pages/overrides without counting the login landing page.
-          page.requests.length = 0;
-          page.responses.length = 0;
+          await authenticateBrowserContext(
+            page.page,
+            gateway.issueLaunchUrl(gateway.localOrigin),
+          );
           await page.navigate(`${gateway.localOrigin}/wp-admin/post.php?post=${postId}&action=edit`);
           await page.waitForEditorReady(postId);
 
           assert.deepEqual(page.pageErrors, []);
           assert.deepEqual(page.consoleErrors, []);
-          assert.deepEqual(
-            page.responses.filter((r) => r.status >= 400),
-            [],
-          );
+          assert.deepEqual(unexpectedHttpErrors(page.responses), []);
 
           const order = await page.evaluate(`return window.__gdMultiOrder;`);
           assert.deepEqual(order, ['helpers', 'edit']);
@@ -960,16 +639,13 @@ describe(
         const postId = session.keyToPostId['pages/markup-only'];
         const page = await openBrowserPage(browser.cdp);
         try {
-          const launch = gateway.issueLaunchUrl(gateway.localOrigin);
-          await page.navigate(launch.url);
-          await page.waitForEditorReady();
-          page.responses.length = 0;
+          await authenticateBrowserContext(
+            page.page,
+            gateway.issueLaunchUrl(gateway.localOrigin),
+          );
           await page.navigate(`${gateway.localOrigin}/wp-admin/post.php?post=${postId}&action=edit`);
           await page.waitForEditorReady(postId);
-          assert.deepEqual(
-            page.responses.filter((r) => r.status >= 400),
-            [],
-          );
+          assert.deepEqual(unexpectedHttpErrors(page.responses), []);
 
           await page.evaluate(`
             const autoCard = window.wp.blocks.createBlock('demo/markup-card', { label: 'Pure Markup' });
@@ -1001,10 +677,7 @@ describe(
           assert.deepEqual(status.explicit, { badge: 'Explicit Markup' });
           assert.deepEqual(page.pageErrors, []);
           assert.deepEqual(page.consoleErrors, []);
-          assert.deepEqual(
-            page.responses.filter((r) => r.status >= 400),
-            [],
-          );
+          assert.deepEqual(unexpectedHttpErrors(page.responses), []);
         } finally {
           await page.close();
         }

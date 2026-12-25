@@ -4,8 +4,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
@@ -70,6 +72,57 @@ export async function withTempDir(prefix, fn) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Wrap a real `startPlaygroundSession({ config, mode: 'build' })` session so intermediate
+ * `runBuild({ config, startSession: () => reusable })` calls treat `stop()` as a no-op.
+ * Call `reusable.dispose()` (idempotent) to stop the underlying session for real.
+ */
+export function createReusableBuildSession(session) {
+  let disposed = false;
+  let disposePromise = null;
+  const noopStop = async () => {};
+  const dispose = () => {
+    if (disposePromise) return disposePromise;
+    disposed = true;
+    disposePromise = Promise.resolve().then(() => session.stop?.());
+    return disposePromise;
+  };
+  return new Proxy(session, {
+    get(target, prop) {
+      if (prop === 'stop') return noopStop;
+      if (prop === 'dispose') return dispose;
+      if (prop === 'isDisposed') return disposed;
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
+ * Atomically write `gd-test-mode.json` (temp file + rename) inside a mounted theme or plugin
+ * directory so PHP reads the updated mode without OPcache staleness or partial JSON reads.
+ */
+export function writeTestModeFile(dir, modeObj) {
+  mkdirSync(dir, { recursive: true });
+  const targetPath = path.join(dir, 'gd-test-mode.json');
+  const tmpPath = path.join(
+    dir,
+    `.gd-test-mode.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`,
+  );
+  try {
+    writeFileSync(tmpPath, JSON.stringify(modeObj), 'utf8');
+    renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
+  return targetPath;
 }
 
 export function collectCookieJar(existingJar, response) {
@@ -576,15 +629,48 @@ export function writeClassicPhpTheme(projectDir, slug, options = {}) {
     'utf8',
   );
 
-  const titleSupportPhp = includeTitleTagSupport ? "\tadd_theme_support( 'title-tag' );\n" : '';
+  const fnSuffix = slug.replace(/[^a-zA-Z0-9_]/g, '_');
+  const modeFn = `gd34_classic_mode_${fnSuffix}`;
+  const boolPhp = (val) => (val ? 'true' : 'false');
 
   writeFileSync(
     path.join(themeDir, 'functions.php'),
     `<?php
 defined( 'ABSPATH' ) || exit;
+if ( ! function_exists( '${modeFn}' ) ) {
+	function ${modeFn}(): array {
+		$defaults = array(
+			'withSlots'                 => ${boolPhp(withSlots)},
+			'semanticWrapper'           => ${boolPhp(semanticWrapper)},
+			'includeTitleTagSupport'    => ${boolPhp(includeTitleTagSupport)},
+			'includeProfileLink'        => ${boolPhp(includeProfileLink)},
+			'includePingbackLink'       => ${boolPhp(includePingbackLink)},
+			'includeSearchForm'         => ${boolPhp(includeSearchForm)},
+			'includeCommentForm'        => ${boolPhp(includeCommentForm)},
+			'includeExternalFormAction' => ${boolPhp(includeExternalFormAction)},
+			'includeFormactionButton'   => ${boolPhp(includeFormactionButton)},
+			'includeLocalRestRoute'     => ${boolPhp(includeLocalRestRoute)},
+		);
+		$path = __DIR__ . '/gd-test-mode.json';
+		clearstatcache( true, $path );
+		if ( ! is_file( $path ) ) {
+			return $defaults;
+		}
+		$raw = file_get_contents( $path );
+		if ( ! is_string( $raw ) ) {
+			return $defaults;
+		}
+		$decoded = json_decode( $raw, true );
+		return is_array( $decoded ) ? array_merge( $defaults, $decoded ) : $defaults;
+	}
+}
 add_action( 'after_setup_theme', function () {
 	register_nav_menus( array( 'primary' => 'Primary Menu' ) );
-${titleSupportPhp}} );
+	$gd_mode = ${modeFn}();
+	if ( ! empty( $gd_mode['includeTitleTagSupport'] ) ) {
+		add_theme_support( 'title-tag' );
+	}
+} );
 add_action( 'wp_enqueue_scripts', function () {
 	wp_enqueue_style( 'classic-style', get_template_directory_uri() . '/assets/classic.css', array(), '1.0.0' );
 	wp_enqueue_script( 'classic-script', get_template_directory_uri() . '/assets/classic.js', array(), '1.0.0', true );
@@ -596,42 +682,46 @@ add_action( 'enqueue_block_editor_assets', function () {
     'utf8',
   );
 
-  const hardcodedTitle = includeTitleTagSupport ? '' : '<title>Hardcoded Classic Theme Title</title>\n';
-  const profileLink = includeProfileLink
-    ? '<link rel="profile" href="https://gmpg.org/xfn/11">\n'
-    : '';
-  const pingbackLink = includePingbackLink
-    ? '<link rel="pingback" href="<?php bloginfo( \'pingback_url\' ); ?>">\n'
-    : '';
-  const headerIgnore = withSlots ? ' data-pagefind-ignore' : '';
-  const headerSlots = withSlots
-    ? '\n  <button type="button" data-gutendocs-toggle="sidebar" aria-controls="gd-sidebar">Menu</button>\n  <div data-gutendocs="search"></div>'
-    : '';
-
   writeFileSync(
     path.join(themeDir, 'header.php'),
-    `<!doctype html>
+    `<?php $gd_mode = ${modeFn}(); ?>
+<!doctype html>
 <html <?php language_attributes(); ?>>
 <head>
 <meta charset="utf-8">
-${hardcodedTitle}${profileLink}${pingbackLink}<?php wp_head(); ?>
+<?php if ( empty( $gd_mode['includeTitleTagSupport'] ) ) : ?>
+<title>Hardcoded Classic Theme Title</title>
+<?php endif; ?>
+<?php if ( ! empty( $gd_mode['includeProfileLink'] ) ) : ?>
+<link rel="profile" href="https://gmpg.org/xfn/11">
+<?php endif; ?>
+<?php if ( ! empty( $gd_mode['includePingbackLink'] ) ) : ?>
+<link rel="pingback" href="<?php bloginfo( 'pingback_url' ); ?>">
+<?php endif; ?>
+<?php wp_head(); ?>
 </head>
 <body <?php body_class(); ?>>
-<header class="classic-header"${headerIgnore}>
+<header class="classic-header"<?php echo ! empty( $gd_mode['withSlots'] ) ? ' data-pagefind-ignore' : ''; ?>>
   <a class="classic-site-link" href="<?php echo esc_url( home_url( '/' ) ); ?>"><?php bloginfo( 'name' ); ?></a>
   <p class="classic-chrome-text">ZebraNavSentinelOne</p>
   <nav class="classic-pages-nav"><ul><?php wp_list_pages( array( 'title_li' => '' ) ); ?></ul></nav>
-  <?php wp_nav_menu( array( 'theme_location' => 'primary', 'fallback_cb' => 'wp_page_menu' ) ); ?>${headerSlots}
+  <?php wp_nav_menu( array( 'theme_location' => 'primary', 'fallback_cb' => 'wp_page_menu' ) ); ?><?php if ( ! empty( $gd_mode['withSlots'] ) ) : ?>
+
+  <button type="button" data-gutendocs-toggle="sidebar" aria-controls="gd-sidebar">Menu</button>
+  <div data-gutendocs="search"></div><?php endif; ?>
+
 </header>
 `,
     'utf8',
   );
 
-  const footerIgnore = withSlots ? ' data-pagefind-ignore' : '';
-  const prevNextSlot = withSlots ? '<nav data-gutendocs="prev-next"></nav>\n' : '';
   writeFileSync(
     path.join(themeDir, 'footer.php'),
-    `${prevNextSlot}<footer class="classic-footer"${footerIgnore}><p>QuartzFootSentinelOne</p><a class="gd34-external-form-link" href="https://forms.example.invalid/contact">Contact Form</a></footer>
+    `<?php $gd_mode = ${modeFn}(); ?>
+<?php if ( ! empty( $gd_mode['withSlots'] ) ) : ?>
+<nav data-gutendocs="prev-next"></nav>
+<?php endif; ?>
+<footer class="classic-footer"<?php echo ! empty( $gd_mode['withSlots'] ) ? ' data-pagefind-ignore' : ''; ?>><p>QuartzFootSentinelOne</p><a class="gd34-external-form-link" href="https://forms.example.invalid/contact">Contact Form</a></footer>
 <?php wp_footer(); ?>
 </body>
 </html>
@@ -639,56 +729,63 @@ ${hardcodedTitle}${profileLink}${pingbackLink}<?php wp_head(); ?>
     'utf8',
   );
 
-  const extraNegativeMarkup = [
-    includeSearchForm ? '<?php get_search_form(); ?>' : '',
-    includeCommentForm ? '<?php comment_form(); ?>' : '',
-    includeExternalFormAction
-      ? '<form method="post" action="https://forms.example.invalid/submit"><button type="submit">Send</button></form>'
-      : '',
-    includeFormactionButton
-      ? '<form><button type="submit" formaction="/wp-admin/admin-ajax.php">Run</button></form>'
-      : '',
-    includeLocalRestRoute
-      ? '<a href="/?rest_route=/wp/v2/posts">Local REST Route</a>'
-      : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
   const writeTemplate = (filename, templateName) => {
-    const sidebarSlot = withSlots
-      ? '<aside id="gd-sidebar" data-pagefind-ignore><nav data-gutendocs="sidebar"></nav></aside>\n'
-      : '';
-    const tocSlot = withSlots
-      ? '<aside class="classic-toc" data-pagefind-ignore><nav data-gutendocs="toc"></nav></aside>\n'
-      : '';
-    const bodyPf = withSlots ? ' data-pagefind-body' : '';
-
-    const inner = semanticWrapper
-      ? `<main>
-<article class="classic-article" data-classic-template="${templateName}"${bodyPf}>
+    writeFileSync(
+      path.join(themeDir, filename),
+      `<?php
+$gd_mode = ${modeFn}();
+get_header();
+if ( ! empty( $gd_mode['withSlots'] ) ) {
+	echo '<aside id="gd-sidebar" data-pagefind-ignore><nav data-gutendocs="sidebar"></nav></aside>' . "\\n";
+}
+$gd_render_negative = static function ( array $m ): void {
+	if ( ! empty( $m['includeSearchForm'] ) ) {
+		get_search_form();
+	}
+	if ( ! empty( $m['includeCommentForm'] ) ) {
+		comment_form();
+	}
+	if ( ! empty( $m['includeExternalFormAction'] ) ) {
+		echo '<form method="post" action="https://forms.example.invalid/submit"><button type="submit">Send</button></form>' . "\\n";
+	}
+	if ( ! empty( $m['includeFormactionButton'] ) ) {
+		echo '<form><button type="submit" formaction="/wp-admin/admin-ajax.php">Run</button></form>' . "\\n";
+	}
+	if ( ! empty( $m['includeLocalRestRoute'] ) ) {
+		echo '<a href="/?rest_route=/wp/v2/posts">Local REST Route</a>' . "\\n";
+	}
+};
+if ( ! empty( $gd_mode['semanticWrapper'] ) ) :
+?>
+<main>
+<article class="classic-article" data-classic-template="${templateName}"<?php echo ! empty( $gd_mode['withSlots'] ) ? ' data-pagefind-body' : ''; ?>>
 <?php while ( have_posts() ) : the_post(); ?>
   <?php the_title( '<h1>', '</h1>' ); ?>
   <?php if ( has_post_thumbnail() ) { the_post_thumbnail( 'full' ); } ?>
   <div class="entry-content"><?php the_content(); ?></div>
-  ${extraNegativeMarkup}
+  <?php $gd_render_negative( $gd_mode ); ?>
 <?php endwhile; ?>
 </article>
-</main>\n`
-      : `<div class="classic-shell" data-classic-template="${templateName}">
+</main>
+<?php else : ?>
+<div class="classic-shell" data-classic-template="${templateName}">
 <div class="classic-copy">
 <?php while ( have_posts() ) : the_post(); ?>
   <?php the_title( '<h1>', '</h1>' ); ?>
   <?php if ( has_post_thumbnail() ) { the_post_thumbnail( 'full' ); } ?>
   <?php the_content(); ?>
-  ${extraNegativeMarkup}
+  <?php $gd_render_negative( $gd_mode ); ?>
 <?php endwhile; ?>
 </div>
-</div>\n`;
-
-    writeFileSync(
-      path.join(themeDir, filename),
-      `<?php get_header(); ?>\n${sidebarSlot}${inner}${tocSlot}<?php get_footer(); ?>\n`,
+</div>
+<?php
+endif;
+if ( ! empty( $gd_mode['withSlots'] ) ) {
+	echo '<aside class="classic-toc" data-pagefind-ignore><nav data-gutendocs="toc"></nav></aside>' . "\\n";
+}
+get_footer();
+?>
+`,
       'utf8',
     );
   };
@@ -1145,6 +1242,25 @@ export function writeLiveBackendPlugin(projectDir, slug = 'gd34-live-backend', {
     'rest-route-link': '<a href="/?rest_route=/wp/v2/pages">REST Route</a>',
   };
 
+  const phpSingleQuoted = (val) => `'${String(val).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+  const readModePhp = `
+$gd34_read_mode = static function (): string {
+	$path = __DIR__ . '/gd-test-mode.json';
+	clearstatcache( true, $path );
+	if ( ! is_file( $path ) ) {
+		return ${phpSingleQuoted(mode)};
+	}
+	$raw = file_get_contents( $path );
+	if ( ! is_string( $raw ) ) {
+		return ${phpSingleQuoted(mode)};
+	}
+	$decoded = json_decode( $raw, true );
+	if ( is_array( $decoded ) && isset( $decoded['mode'] ) && is_string( $decoded['mode'] ) ) {
+		return $decoded['mode'];
+	}
+	return ${phpSingleQuoted(mode)};
+};`;
+
   if (mode === 'client-js-fetch') {
     mkdirSync(path.join(pluginDir, 'assets'), { recursive: true });
     writeFileSync(
@@ -1157,34 +1273,13 @@ export function writeLiveBackendPlugin(projectDir, slug = 'gd34-live-backend', {
 `,
       'utf8',
     );
-    writeFileSync(
-      path.join(pluginDir, `${slug}.php`),
-      `<?php
-/**
- * Plugin Name: GD34 Live Backend (${mode})
- * Version: 1.0.0
- */
-defined( 'ABSPATH' ) || exit;
-add_action( 'rest_api_init', function () {
-	register_rest_route( 'gd34/v1', '/ping', array(
-		'methods'             => 'GET',
-		'permission_callback' => '__return_true',
-		'callback'            => function () { return array( 'ok' => true ); },
-	) );
-} );
-add_action( 'wp_enqueue_scripts', function () {
-	wp_enqueue_script( 'gd34-live-fetch-js', plugin_dir_url( __FILE__ ) . 'assets/live-fetch.js', array(), '1.0.0', true );
-} );
-`,
-      'utf8',
-    );
-    return pluginDir;
-  }
-
-  const snippet = contentSnippets[mode];
-  if (!snippet) {
+  } else if (!contentSnippets[mode]) {
     throw new Error(`Unknown live backend fixture mode: ${mode}`);
   }
+
+  const snippetsPhp = Object.entries(contentSnippets)
+    .map(([key, html]) => `\t${phpSingleQuoted(key)} => ${phpSingleQuoted(html)},`)
+    .join('\n');
 
   writeFileSync(
     path.join(pluginDir, `${slug}.php`),
@@ -1194,8 +1289,31 @@ add_action( 'wp_enqueue_scripts', function () {
  * Version: 1.0.0
  */
 defined( 'ABSPATH' ) || exit;
-add_filter( 'the_content', function ( $content ) {
-	return $content . ${JSON.stringify(snippet)};
+${readModePhp}
+$gd34_snippets = array(
+${snippetsPhp}
+);
+add_action( 'rest_api_init', static function () use ( $gd34_read_mode ) {
+	if ( $gd34_read_mode() !== 'client-js-fetch' ) {
+		return;
+	}
+	register_rest_route( 'gd34/v1', '/ping', array(
+		'methods'             => 'GET',
+		'permission_callback' => '__return_true',
+		'callback'            => function () { return array( 'ok' => true ); },
+	) );
+} );
+add_action( 'wp_enqueue_scripts', static function () use ( $gd34_read_mode ) {
+	if ( $gd34_read_mode() === 'client-js-fetch' && is_file( __DIR__ . '/assets/live-fetch.js' ) ) {
+		wp_enqueue_script( 'gd34-live-fetch-js', plugin_dir_url( __FILE__ ) . 'assets/live-fetch.js', array(), '1.0.0', true );
+	}
+} );
+add_filter( 'the_content', static function ( $content ) use ( $gd34_read_mode, $gd34_snippets ) {
+	$active_mode = $gd34_read_mode();
+	if ( isset( $gd34_snippets[ $active_mode ] ) ) {
+		return $content . $gd34_snippets[ $active_mode ];
+	}
+	return $content;
 } );
 `,
     'utf8',

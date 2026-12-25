@@ -38,6 +38,7 @@ These changes are available from the [source repository](https://github.com/Pres
 ### Changed
 
 - Undeclared `style.css` and `view.js` files inside `blocks/<slug>/` now load automatically. Add `"style": []` or `"viewScript": []` to that block’s `block.json` to keep a present file disabled.
+- Static builds run faster by encoding responsive image sizes in parallel, lowering lossless PNG compression to level 6, and rendering pages concurrently on sites with 12 or more pages.
 
 ### Fixed
 

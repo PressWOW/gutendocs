@@ -264,28 +264,32 @@ export function buildRetryPlan({ repoRoot, runId, caseIds = null, retryFailed = 
 
   const tier1Tasks = [];
   const tier2Tasks = [];
+  const tier3Tasks = [];
 
   for (const [file, entries] of byFile.entries()) {
     const hasFileScope = entries.some((e) => e.scope === 'file');
-    const isTier2 = classified.tier2Set.has(file);
     const task = {
       file,
       scope: hasFileScope ? 'file' : 'case',
       targets: entries,
     };
-    if (isTier2) {
+    if (classified.tier3Set.has(file)) {
+      tier3Tasks.push(task);
+    } else if (classified.tier2Set.has(file)) {
       tier2Tasks.push(task);
     } else {
       tier1Tasks.push(task);
     }
   }
 
-  tier1Tasks.sort((a, b) => codepointCompare(a.file, b.file));
-  tier2Tasks.sort((a, b) => {
-    const ai = classified.tier2.indexOf(a.file);
-    const bi = classified.tier2.indexOf(b.file);
+  const byTierOrder = (order) => (a, b) => {
+    const ai = order.indexOf(a.file);
+    const bi = order.indexOf(b.file);
     return (ai === -1 ? 9999 : ai) - (bi === -1 ? 9999 : bi) || codepointCompare(a.file, b.file);
-  });
+  };
+  tier1Tasks.sort(byTierOrder(classified.tier1));
+  tier2Tasks.sort(byTierOrder(classified.tier2));
+  tier3Tasks.sort(byTierOrder(classified.tier3));
 
   return {
     runId: record.runId,
@@ -294,5 +298,6 @@ export function buildRetryPlan({ repoRoot, runId, caseIds = null, retryFailed = 
     chosen,
     tier1Tasks,
     tier2Tasks,
+    tier3Tasks,
   };
 }

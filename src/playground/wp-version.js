@@ -294,6 +294,22 @@ export async function resolveWordPressVersion(
     };
   }
 
+  const envResolvedLatest = process.env.GUTENDOCS_TEST_RESOLVED_LATEST_WP;
+  if (
+    fetchImpl === globalThis.fetch &&
+    typeof envResolvedLatest === 'string' &&
+    isValidExactWordPressVersion(envResolvedLatest)
+  ) {
+    const cachedZip = findCachedWordPressZip(envResolvedLatest, cacheDir);
+    const usableCache = isUsablePlaygroundCacheZip(envResolvedLatest, cachedZip, cacheDir);
+    progress?.done?.(`WordPress ${envResolvedLatest}${usableCache ? ' (cached)' : ''}`);
+    return {
+      requested: 'latest',
+      resolved: envResolvedLatest,
+      cachedZip,
+    };
+  }
+
   const controller = new AbortController();
   const onCallerAbort = () => controller.abort(signal.reason);
   if (signal) {

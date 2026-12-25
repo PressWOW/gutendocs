@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import {
+  accessSync,
+  constants as fsConstants,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -12,6 +15,7 @@ import {
   readSync,
   realpathSync,
   rmSync,
+  statfsSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -42,11 +46,15 @@ const CASE_FILTER_URL = pathToFileURL(path.join(RUNNER_DIR, 'case-filter.mjs')).
 
 const DEFAULT_TIER1_HANG_TIMEOUT_MS = 90_000;
 const DEFAULT_TIER2_HANG_TIMEOUT_MS = 180_000;
+const DEFAULT_TIER3_HANG_TIMEOUT_MS = 180_000;
 const DEFAULT_TIER1_HARD_TIMEOUT_MS = 180_000;
 const DEFAULT_TIER2_HARD_TIMEOUT_MS = 600_000;
+const DEFAULT_TIER3_HARD_TIMEOUT_MS = 600_000;
 const DEFAULT_SLOW_CASE_MS = 60_000;
 const KILL_GRACE_MS = 600;
 const WATCHDOG_INTERVAL_MS = 80;
+const MIN_SHM_FREE_BYTES = 1.5 * 1024 ** 3;
+const CODE_COPY_BROWSER_FILE = 'tests/blocks/code-copy-browser.test.js';
 
 const activeTempDirs = new Set();
 
@@ -74,10 +82,12 @@ process.on('exit', () => {
 const USAGE = `Usage: node tests/runner/run-tests.js [options] [-- <node --test args>]
 
 Modes (mutually exclusive; default: --full):
-  --full                        Run all Tier 1 and Tier 2 tests
+  --full                        Run all Tier 1, Tier 2, and Tier 3 tests
   --select                      Run tests selected for changed files (falls back to --full)
   --explain                     Print selection summary without running tests
-  --fast                        Run Tier 1 tests only (never stamps .git/check-passed)
+  --fast, --tier1               Run Tier 1 tests only (never stamps .git/check-passed)
+  --tier2                       Run Tier 2 tests only (never stamps .git/check-passed)
+  --tier3                       Run Tier 3 tests only (never stamps .git/check-passed)
   --retry-run <run-id>          Retry specific failed case(s) from a previous run (requires --case)
   --retry-failed <run-id>       Retry all failed/timed-out cases from a previous run
   --only <file>::<case>         Run one named case directly (repeatable; never stamps push)
@@ -87,8 +97,12 @@ Options:
   --base <ref>                  Primary git diff base or range (A..B or A...B)
   --extra-base <ref>            Additional git diff base/range for merge union (repeatable)
   --files <list>                Explicit comma-separated changed paths (repeatable)
-  --test-concurrency=<n>        Tier 1/2 concurrency (default: GUTENDOCS_TEST_CONCURRENCY or 2)
+  --test-concurrency=<n>        Override concurrency for all tiers (env: GUTENDOCS_TEST_CONCURRENCY)
   --concurrency <n>             Alias for --test-concurrency
+  --tier1-concurrency <n>       Tier 1 worker concurrency (env: GUTENDOCS_TIER1_CONCURRENCY)
+  --tier2-concurrency <n>       Tier 2 worker concurrency (env: GUTENDOCS_TIER2_CONCURRENCY)
+  --tier3-concurrency <n>       Tier 3 worker concurrency (env: GUTENDOCS_TIER3_CONCURRENCY)
+  --heavy-concurrency <n>       Combined Tier 2 + Tier 3 cap (env: GUTENDOCS_HEAVY_CONCURRENCY)
   --fail-fast                   Stop starting later tiers/files after the first failure
   --hang-timeout-ms <ms>        Inactivity timeout per file (env: GUTENDOCS_TEST_HANG_TIMEOUT_MS)
   --hard-timeout-ms <ms>        Hard wall-clock cap per file (env: GUTENDOCS_TEST_HARD_TIMEOUT_MS)
@@ -222,6 +236,44 @@ export function parseOnlySpec(raw) {
 }
 
 /**
+ * Choose the worker temp directory root, preferring Linux `/dev/shm` tmpfs when it is
+ * a writable real directory with at least 1.5 GiB free.
+ */
+export function resolveWorkerTmpBase(env = process.env) {
+  const override = env?.GUTENDOCS_TEST_TMPDIR?.trim();
+  if (override) {
+    try {
+      mkdirSync(override, { recursive: true });
+      if (statSync(override).isDirectory()) {
+        accessSync(override, fsConstants.W_OK | fsConstants.X_OK);
+        return override;
+      }
+    } catch {
+      return os.tmpdir();
+    }
+    return os.tmpdir();
+  }
+
+  if (process.platform === 'linux') {
+    try {
+      const shmStat = lstatSync('/dev/shm');
+      if (!shmStat.isSymbolicLink() && shmStat.isDirectory()) {
+        accessSync('/dev/shm', fsConstants.W_OK | fsConstants.X_OK);
+        const fsStat = statfsSync('/dev/shm');
+        const freeBytes = Number(fsStat.bavail) * Number(fsStat.bsize);
+        if (Number.isFinite(freeBytes) && freeBytes >= MIN_SHM_FREE_BYTES) {
+          return '/dev/shm';
+        }
+      }
+    } catch {
+      // Fall back to os.tmpdir().
+    }
+  }
+
+  return os.tmpdir();
+}
+
+/**
  * Parse CLI arguments for `tests/runner/run-tests.js`.
  */
 export function parseRunnerArgs(argv = [], env = process.env) {
@@ -230,7 +282,11 @@ export function parseRunnerArgs(argv = [], env = process.env) {
   let base = null;
   const extraBases = [];
   let explicitFiles = null;
-  let concurrency = null;
+  let explicitConcurrency = null;
+  let tier1Concurrency = null;
+  let tier2Concurrency = null;
+  let tier3Concurrency = null;
+  let heavyConcurrency = null;
   let failFast = false;
   let hangTimeoutMs = null;
   let hardTimeoutMs = null;
@@ -276,6 +332,18 @@ export function parseRunnerArgs(argv = [], env = process.env) {
     }
     if (arg === '--fast') {
       setMode('fast');
+      continue;
+    }
+    if (arg === '--tier1') {
+      setMode('tier1');
+      continue;
+    }
+    if (arg === '--tier2') {
+      setMode('tier2');
+      continue;
+    }
+    if (arg === '--tier3') {
+      setMode('tier3');
       continue;
     }
     if (arg === '--explain') {
@@ -397,15 +465,51 @@ export function parseRunnerArgs(argv = [], env = process.env) {
     }
     if (arg === '--test-concurrency' || arg === '--concurrency') {
       if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`);
-      concurrency = parsePositiveInt(argv[++i], arg);
+      explicitConcurrency = parsePositiveInt(argv[++i], arg);
       continue;
     }
     if (arg.startsWith('--test-concurrency=')) {
-      concurrency = parsePositiveInt(arg.slice('--test-concurrency='.length), '--test-concurrency');
+      explicitConcurrency = parsePositiveInt(arg.slice('--test-concurrency='.length), '--test-concurrency');
       continue;
     }
     if (arg.startsWith('--concurrency=')) {
-      concurrency = parsePositiveInt(arg.slice('--concurrency='.length), '--concurrency');
+      explicitConcurrency = parsePositiveInt(arg.slice('--concurrency='.length), '--concurrency');
+      continue;
+    }
+    if (arg === '--tier1-concurrency') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --tier1-concurrency');
+      tier1Concurrency = parsePositiveInt(argv[++i], '--tier1-concurrency');
+      continue;
+    }
+    if (arg.startsWith('--tier1-concurrency=')) {
+      tier1Concurrency = parsePositiveInt(arg.slice('--tier1-concurrency='.length), '--tier1-concurrency');
+      continue;
+    }
+    if (arg === '--tier2-concurrency') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --tier2-concurrency');
+      tier2Concurrency = parsePositiveInt(argv[++i], '--tier2-concurrency');
+      continue;
+    }
+    if (arg.startsWith('--tier2-concurrency=')) {
+      tier2Concurrency = parsePositiveInt(arg.slice('--tier2-concurrency='.length), '--tier2-concurrency');
+      continue;
+    }
+    if (arg === '--tier3-concurrency') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --tier3-concurrency');
+      tier3Concurrency = parsePositiveInt(argv[++i], '--tier3-concurrency');
+      continue;
+    }
+    if (arg.startsWith('--tier3-concurrency=')) {
+      tier3Concurrency = parsePositiveInt(arg.slice('--tier3-concurrency='.length), '--tier3-concurrency');
+      continue;
+    }
+    if (arg === '--heavy-concurrency') {
+      if (i + 1 >= argv.length) throw new Error('Missing value for --heavy-concurrency');
+      heavyConcurrency = parsePositiveInt(argv[++i], '--heavy-concurrency');
+      continue;
+    }
+    if (arg.startsWith('--heavy-concurrency=')) {
+      heavyConcurrency = parsePositiveInt(arg.slice('--heavy-concurrency='.length), '--heavy-concurrency');
       continue;
     }
     if (arg === '--timing-json') {
@@ -449,7 +553,17 @@ export function parseRunnerArgs(argv = [], env = process.env) {
   if (explain && (retryRun || retryFailed || onlySpecs.length > 0)) {
     throw new Error('--explain cannot be combined with --retry-run, --retry-failed, or --only');
   }
-  if (skipFilesFile && (explain || mode === 'fast' || retryRun || retryFailed || onlySpecs.length > 0)) {
+  if (
+    skipFilesFile &&
+    (explain ||
+      mode === 'fast' ||
+      mode === 'tier1' ||
+      mode === 'tier2' ||
+      mode === 'tier3' ||
+      retryRun ||
+      retryFailed ||
+      onlySpecs.length > 0)
+  ) {
     throw new Error('--skip-files-file can only be used with --select or --full');
   }
   if (caseIds.length > 0 && !retryRun) {
@@ -459,10 +573,42 @@ export function parseRunnerArgs(argv = [], env = process.env) {
     throw new Error('--retry-run requires at least one --case <case-id> (or use --retry-failed <run-id>)');
   }
 
-  if (concurrency === null) {
-    const envVal = env?.GUTENDOCS_TEST_CONCURRENCY;
-    concurrency = envVal ? parsePositiveInt(envVal, 'GUTENDOCS_TEST_CONCURRENCY') : 2;
+  if (explicitConcurrency === null && env?.GUTENDOCS_TEST_CONCURRENCY) {
+    explicitConcurrency = parsePositiveInt(env.GUTENDOCS_TEST_CONCURRENCY, 'GUTENDOCS_TEST_CONCURRENCY');
   }
+  if (tier1Concurrency === null && env?.GUTENDOCS_TIER1_CONCURRENCY) {
+    tier1Concurrency = parsePositiveInt(env.GUTENDOCS_TIER1_CONCURRENCY, 'GUTENDOCS_TIER1_CONCURRENCY');
+  }
+  if (tier2Concurrency === null && env?.GUTENDOCS_TIER2_CONCURRENCY) {
+    tier2Concurrency = parsePositiveInt(env.GUTENDOCS_TIER2_CONCURRENCY, 'GUTENDOCS_TIER2_CONCURRENCY');
+  }
+  if (tier3Concurrency === null && env?.GUTENDOCS_TIER3_CONCURRENCY) {
+    tier3Concurrency = parsePositiveInt(env.GUTENDOCS_TIER3_CONCURRENCY, 'GUTENDOCS_TIER3_CONCURRENCY');
+  }
+  if (heavyConcurrency === null && env?.GUTENDOCS_HEAVY_CONCURRENCY) {
+    heavyConcurrency = parsePositiveInt(env.GUTENDOCS_HEAVY_CONCURRENCY, 'GUTENDOCS_HEAVY_CONCURRENCY');
+  }
+
+  const cpuCount = Math.max(1, os.cpus()?.length || 1);
+  const totalMemBytes = typeof os.totalmem === 'function' ? os.totalmem() : 0;
+  const defaultTier1Concurrency = Math.min(4, Math.max(2, cpuCount));
+  const defaultTier2Concurrency = 2;
+  const defaultTier3Concurrency = 2;
+  const defaultHeavyConcurrency = cpuCount >= 4 && totalMemBytes >= 6 * 1024 ** 3 ? 3 : 2;
+
+  if (explicitConcurrency !== null) {
+    tier1Concurrency = tier1Concurrency ?? explicitConcurrency;
+    tier2Concurrency = tier2Concurrency ?? explicitConcurrency;
+    tier3Concurrency = tier3Concurrency ?? explicitConcurrency;
+    heavyConcurrency = heavyConcurrency ?? explicitConcurrency;
+  } else {
+    tier1Concurrency = tier1Concurrency ?? defaultTier1Concurrency;
+    tier2Concurrency = tier2Concurrency ?? defaultTier2Concurrency;
+    tier3Concurrency = tier3Concurrency ?? defaultTier3Concurrency;
+    heavyConcurrency = heavyConcurrency ?? defaultHeavyConcurrency;
+  }
+  const concurrency = explicitConcurrency ?? Math.max(tier1Concurrency, heavyConcurrency);
+
   if (hangTimeoutMs === null && env?.GUTENDOCS_TEST_HANG_TIMEOUT_MS) {
     hangTimeoutMs = parsePositiveInt(env.GUTENDOCS_TEST_HANG_TIMEOUT_MS, 'GUTENDOCS_TEST_HANG_TIMEOUT_MS');
   }
@@ -483,6 +629,10 @@ export function parseRunnerArgs(argv = [], env = process.env) {
     extraBases,
     explicitFiles,
     concurrency,
+    tier1Concurrency,
+    tier2Concurrency,
+    tier3Concurrency,
+    heavyConcurrency,
     failFast,
     hangTimeoutMs,
     hardTimeoutMs,
@@ -1031,11 +1181,66 @@ function spawnTrackedTestFile({
   hangTimeoutMs,
   hardTimeoutMs,
   cancelState,
+  baseEnv = process.env,
+  extraEnv = null,
+  workerTmpBase = null,
 }) {
   const file = task.file;
   const absFile = path.resolve(repoRoot, file);
   const prefixLabel = path.basename(file);
-  const workerTmp = registerTempDir(mkdtempSync(path.join(os.tmpdir(), 'gdw-')));
+  const tmpBase = workerTmpBase ?? resolveWorkerTmpBase(baseEnv);
+  let workerTmp;
+  try {
+    workerTmp = registerTempDir(mkdtempSync(path.join(tmpBase, 'gdw-')));
+  } catch (err) {
+    if (tmpBase !== os.tmpdir()) {
+      try {
+        workerTmp = registerTempDir(mkdtempSync(path.join(os.tmpdir(), 'gdw-')));
+      } catch (fallbackErr) {
+        return Promise.resolve({
+          exitCode: 1,
+          signal: null,
+          durationMs: 0,
+          output: `${fallbackErr?.message || String(fallbackErr)}\n`,
+          terminateReason: null,
+          failures: [{
+            scope: 'file',
+            status: 'crashed',
+            file,
+            namePath: null,
+            occurrenceOrdinal: null,
+            line: null,
+            column: null,
+            durationMs: 0,
+            errorMessage: `Failed to create worker temp dir: ${fallbackErr?.message || String(fallbackErr)}`,
+            recoveryScope: file,
+          }],
+          staleTargets: [],
+        });
+      }
+    } else {
+      return Promise.resolve({
+        exitCode: 1,
+        signal: null,
+        durationMs: 0,
+        output: `${err?.message || String(err)}\n`,
+        terminateReason: null,
+        failures: [{
+          scope: 'file',
+          status: 'crashed',
+          file,
+          namePath: null,
+          occurrenceOrdinal: null,
+          line: null,
+          column: null,
+          durationMs: 0,
+          errorMessage: `Failed to create worker temp dir: ${err?.message || String(err)}`,
+          recoveryScope: file,
+        }],
+        staleTargets: [],
+      });
+    }
+  }
   const workerChildTmp = path.join(workerTmp, 't');
   const eventFile = path.join(workerTmp, 'events.ndjson');
   const matchReportFile = path.join(workerTmp, 'matches.json');
@@ -1085,7 +1290,8 @@ function spawnTrackedTestFile({
   );
 
   const childEnv = {
-    ...process.env,
+    ...baseEnv,
+    ...(extraEnv && typeof extraEnv === 'object' ? extraEnv : {}),
     GUTENDOCS_EVENT_FILE: eventFile,
     TMPDIR: workerChildTmp,
     TMP: workerChildTmp,
@@ -1424,9 +1630,164 @@ function spawnTrackedTestFile({
   });
 }
 
+async function executeTaskRecord({
+  repoRoot,
+  task,
+  idx,
+  total,
+  tierLabel,
+  passthroughArgs,
+  stdout,
+  stderr,
+  hangTimeoutMs,
+  hardTimeoutMs,
+  cancelState,
+  baseEnv = process.env,
+  extraEnv = null,
+  getExtraEnv = null,
+  workerTmpBase = null,
+  runOne = null,
+}) {
+  const file = task.file;
+  const retryNote =
+    task.scope === 'case' && task.targets?.length
+      ? ` [retry ${task.targets.map((t) => t.caseId).join(',')}]`
+      : '';
+  stdout.write(`    [${tierLabel} ${idx + 1}/${total}] start ${file}${retryNote}\n`);
+
+  let resolvedExtraEnv = extraEnv;
+  if (typeof getExtraEnv === 'function') {
+    resolvedExtraEnv = await getExtraEnv(task);
+  }
+
+  if (cancelState?.cancelled) {
+    stdout.write(`    [${tierLabel} ${idx + 1}/${total}] CANCELLED ${file} (0ms)\n`);
+    return {
+      file,
+      order: idx + 1,
+      durationMs: 0,
+      caseDurationMs: 0,
+      sharedSetupTeardownMs: 0,
+      suiteHookMs: 0,
+      cases: [],
+      exitCode: 130,
+      signal: null,
+      terminateReason: 'CANCELLED',
+      passed: false,
+      failures: [],
+      output: '',
+    };
+  }
+
+  let res;
+  try {
+    res = runOne
+      ? await runOne(repoRoot, [...passthroughArgs, file], {
+          stdout,
+          stderr,
+          prefixLabel: path.basename(file),
+          task,
+          extraEnv: resolvedExtraEnv,
+        })
+      : await spawnTrackedTestFile({
+          repoRoot,
+          task,
+          passthroughArgs,
+          stdout,
+          stderr,
+          hangTimeoutMs,
+          hardTimeoutMs,
+          cancelState,
+          baseEnv,
+          extraEnv: resolvedExtraEnv,
+          workerTmpBase,
+        });
+  } catch (err) {
+    const msg = err?.message || String(err);
+    const failure = {
+      scope: 'file',
+      status: 'crashed',
+      file,
+      namePath: null,
+      occurrenceOrdinal: null,
+      line: null,
+      column: null,
+      durationMs: 0,
+      errorMessage: msg,
+      recoveryScope: file,
+    };
+    emitImmediateFailure(stderr, failure);
+    res = {
+      exitCode: 1,
+      signal: null,
+      durationMs: 0,
+      output: `${msg}\n`,
+      terminateReason: null,
+      failures: [failure],
+    };
+  }
+
+  const failures = Array.isArray(res.failures) ? res.failures : [];
+  const record = {
+    file,
+    order: idx + 1,
+    durationMs: res.durationMs,
+    caseDurationMs: res.caseDurationMs ?? 0,
+    sharedSetupTeardownMs:
+      res.sharedSetupTeardownMs ?? Math.max(0, (res.durationMs ?? 0) - (res.caseDurationMs ?? 0)),
+    suiteHookMs: res.suiteHookMs ?? 0,
+    cases: Array.isArray(res.cases) ? res.cases : [],
+    exitCode: res.exitCode,
+    signal: res.signal ?? null,
+    terminateReason: res.terminateReason ?? null,
+    passed: res.exitCode === 0 && res.terminateReason !== 'CANCELLED' && failures.length === 0,
+    failures,
+    output: res.output ?? '',
+  };
+
+  if (res.terminateReason === 'CANCELLED') {
+    stdout.write(
+      `    [${tierLabel} ${idx + 1}/${total}] CANCELLED ${file} (${formatMs(record.durationMs)})\n`,
+    );
+  } else {
+    const statusLabel = record.passed
+      ? 'PASS'
+      : record.terminateReason === 'HANG'
+        ? `HANG (killed after ${hangTimeoutMs}ms)`
+        : record.terminateReason === 'TIMEOUT'
+          ? `TIMEOUT (killed after ${hardTimeoutMs}ms)`
+          : `FAIL (${record.signal ? `exit ${record.exitCode}, signal ${record.signal}` : `exit ${record.exitCode}`})`;
+    stdout.write(
+      `    [${tierLabel} ${idx + 1}/${total}] ${statusLabel} ${file} (${formatMs(record.durationMs)})\n`,
+    );
+  }
+
+  return record;
+}
+
+function summarizeTierPoolResults(results, durationMs, cancelledFiles, unrunFiles) {
+  results.sort((a, b) => a.order - b.order);
+  const failed = results.filter((r) => !r.passed && r.terminateReason !== 'CANCELLED');
+  return {
+    durationMs,
+    results,
+    failed,
+    failures: results.flatMap((r) => r.failures),
+    cancelledFiles,
+    unrunFiles,
+    combinedOutput: results.map((r) => r.output).join('\n'),
+    failedDiagnosticOutput: failed
+      .map((r) => {
+        const errMsgs = (r.failures || []).map((f) => f.errorMessage).filter(Boolean).join('\n');
+        return `${r.output || ''}\n${errMsgs}`;
+      })
+      .join('\n'),
+  };
+}
+
 /**
  * Run a list of per-file tasks through an async worker pool preserving exact input order
- * (Tier 1 sorted, Tier 2 LPT order). Supports cancellation, hang/hard timeouts, and live reporting.
+ * (Tier 1 sorted, Tier 2/3 LPT order). Supports cancellation, hang/hard timeouts, and live reporting.
  */
 export async function runFilePool({
   repoRoot,
@@ -1440,6 +1801,10 @@ export async function runFilePool({
   hardTimeoutMs,
   failFast = false,
   cancelState = null,
+  baseEnv = process.env,
+  extraEnv = null,
+  getExtraEnv = null,
+  workerTmpBase = null,
   runOne = null,
 }) {
   const start = performance.now();
@@ -1455,95 +1820,230 @@ export async function runFilePool({
       if (stopDispatching || cancelState?.cancelled) break;
       const idx = nextIdx++;
       if (idx >= tasks.length) break;
-      const task = tasks[idx];
-      const file = task.file;
-      const retryNote =
-        task.scope === 'case' && task.targets?.length
-          ? ` [retry ${task.targets.map((t) => t.caseId).join(',')}]`
-          : '';
-      stdout.write(`    [${tierLabel} ${idx + 1}/${tasks.length}] start ${file}${retryNote}\n`);
-
-      const res = runOne
-        ? await runOne(repoRoot, [...passthroughArgs, file], {
-            stdout,
-            stderr,
-            prefixLabel: path.basename(file),
-            task,
-          })
-        : await spawnTrackedTestFile({
-            repoRoot,
-            task,
-            passthroughArgs,
-            stdout,
-            stderr,
-            hangTimeoutMs,
-            hardTimeoutMs,
-            cancelState,
-          });
-
-      const failures = Array.isArray(res.failures) ? res.failures : [];
-      const record = {
-        file,
-        order: idx + 1,
-        durationMs: res.durationMs,
-        caseDurationMs: res.caseDurationMs ?? 0,
-        sharedSetupTeardownMs: res.sharedSetupTeardownMs ?? Math.max(0, (res.durationMs ?? 0) - (res.caseDurationMs ?? 0)),
-        suiteHookMs: res.suiteHookMs ?? 0,
-        cases: Array.isArray(res.cases) ? res.cases : [],
-        exitCode: res.exitCode,
-        signal: res.signal ?? null,
-        terminateReason: res.terminateReason ?? null,
-        passed: res.exitCode === 0 && res.terminateReason !== 'CANCELLED' && failures.length === 0,
-        failures,
-        output: res.output ?? '',
-      };
+      const record = await executeTaskRecord({
+        repoRoot,
+        task: tasks[idx],
+        idx,
+        total: tasks.length,
+        tierLabel,
+        passthroughArgs,
+        stdout,
+        stderr,
+        hangTimeoutMs,
+        hardTimeoutMs,
+        cancelState,
+        baseEnv,
+        extraEnv,
+        getExtraEnv,
+        workerTmpBase,
+        runOne,
+      });
       results.push(record);
-
-      if (res.terminateReason === 'CANCELLED') {
-        cancelledFiles.push(file);
-        stdout.write(
-          `    [${tierLabel} ${idx + 1}/${tasks.length}] CANCELLED ${file} (${formatMs(record.durationMs)})\n`,
-        );
-      } else {
-        const statusLabel = record.passed
-          ? 'PASS'
-          : record.terminateReason === 'HANG'
-            ? `HANG (killed after ${hangTimeoutMs}ms)`
-            : record.terminateReason === 'TIMEOUT'
-              ? `TIMEOUT (killed after ${hardTimeoutMs}ms)`
-              : `FAIL (${record.signal ? `exit ${record.exitCode}, signal ${record.signal}` : `exit ${record.exitCode}`})`;
-        stdout.write(
-          `    [${tierLabel} ${idx + 1}/${tasks.length}] ${statusLabel} ${file} (${formatMs(record.durationMs)})\n`,
-        );
-        if (!record.passed && failFast) {
-          stopDispatching = true;
-        }
+      if (record.terminateReason === 'CANCELLED') {
+        cancelledFiles.push(record.file);
+      } else if (!record.passed && failFast) {
+        stopDispatching = true;
       }
     }
   };
 
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  results.sort((a, b) => a.order - b.order);
 
   for (let i = nextIdx; i < tasks.length; i += 1) {
     unrunFiles.push(tasks[i].file);
   }
 
-  return {
-    durationMs: Math.round(performance.now() - start),
+  return summarizeTierPoolResults(
     results,
-    failed: results.filter((r) => !r.passed && r.terminateReason !== 'CANCELLED'),
-    failures: results.flatMap((r) => r.failures),
+    Math.round(performance.now() - start),
     cancelledFiles,
     unrunFiles,
-    combinedOutput: results.map((r) => r.output).join('\n'),
-    failedDiagnosticOutput: results
-      .filter((r) => !r.passed && r.terminateReason !== 'CANCELLED')
-      .map((r) => {
-        const errMsgs = (r.failures || []).map((f) => f.errorMessage).filter(Boolean).join('\n');
-        return `${r.output || ''}\n${errMsgs}`;
-      })
-      .join('\n'),
+  );
+}
+
+/**
+ * Dispatch Tier 1, Tier 2, and Tier 3 tasks across one shared token-budgeted slot pool.
+ * Drains Tier 1 first while immediately overlapping Tier 2 and Tier 3 into free slots
+ * during Tier 1's tail. Keeps `tier2Active + tier3Active <= heavyConcurrency` and respects
+ * per-tier caps. Interleaves Tier 2 and Tier 3 LPT queues evenly when tied.
+ */
+export async function runOverlappingTiers({
+  repoRoot,
+  tier1Tasks = [],
+  tier2Tasks = [],
+  tier3Tasks = [],
+  tier1Concurrency,
+  tier2Concurrency,
+  tier3Concurrency,
+  heavyConcurrency,
+  tier1Hang,
+  tier1Hard,
+  tier2Hang,
+  tier2Hard,
+  tier3Hang,
+  tier3Hard,
+  passthroughArgs = [],
+  stdout = process.stdout,
+  stderr = process.stderr,
+  cancelState = null,
+  baseEnv = process.env,
+  getTierExtraEnv = null,
+  workerTmpBase = null,
+  runOne = null,
+}) {
+  const mkState = (name, displayName, tasks, hangTimeoutMs, hardTimeoutMs, startBanner) => ({
+    name,
+    displayName,
+    tasks,
+    hangTimeoutMs,
+    hardTimeoutMs,
+    startBanner,
+    nextIdx: 0,
+    active: 0,
+    finishedCount: 0,
+    firstStartPerf: null,
+    lastEndPerf: null,
+    announcedStart: false,
+    announcedFinish: false,
+    results: [],
+    cancelledFiles: [],
+  });
+
+  const tier1 = mkState(
+    'tier1',
+    'Tier 1',
+    tier1Tasks,
+    tier1Hang,
+    tier1Hard,
+    `==> Running Tier 1 (${tier1Tasks.length} file(s), concurrency=${tier1Concurrency}, hang=${tier1Hang}ms, hard=${tier1Hard}ms)`,
+  );
+  const tier2 = mkState(
+    'tier2',
+    'Tier 2',
+    tier2Tasks,
+    tier2Hang,
+    tier2Hard,
+    `==> Running Tier 2 in LPT order (${tier2Tasks.length} file(s), concurrency=${tier2Concurrency}, heavyCap=${heavyConcurrency}, hang=${tier2Hang}ms, hard=${tier2Hard}ms)`,
+  );
+  const tier3 = mkState(
+    'tier3',
+    'Tier 3',
+    tier3Tasks,
+    tier3Hang,
+    tier3Hard,
+    `==> Running Tier 3 in LPT order (${tier3Tasks.length} file(s), concurrency=${tier3Concurrency}, heavyCap=${heavyConcurrency}, hang=${tier3Hang}ms, hard=${tier3Hard}ms)`,
+  );
+
+  const tierMap = { tier1, tier2, tier3 };
+  const totalSlots = Math.max(1, Math.max(tier1Concurrency, heavyConcurrency));
+  let activeTotal = 0;
+  let inFlightCount = 0;
+  let nextHeavyTieBreak = 'tier3';
+
+  const pickNextTier = () => {
+    if (cancelState?.cancelled || activeTotal >= totalSlots) return null;
+    if (tier1.nextIdx < tier1.tasks.length && tier1.active < tier1Concurrency) {
+      return tier1;
+    }
+    if (tier2.active + tier3.active >= heavyConcurrency) return null;
+    const canT2 = tier2.nextIdx < tier2.tasks.length && tier2.active < tier2Concurrency;
+    const canT3 = tier3.nextIdx < tier3.tasks.length && tier3.active < tier3Concurrency;
+    if (!canT2 && !canT3) return null;
+    if (canT2 && !canT3) return tier2;
+    if (canT3 && !canT2) return tier3;
+    if (tier3.active < tier2.active) return tier3;
+    if (tier2.active < tier3.active) return tier2;
+    const chosen = tierMap[nextHeavyTieBreak];
+    nextHeavyTieBreak = nextHeavyTieBreak === 'tier3' ? 'tier2' : 'tier3';
+    return chosen;
+  };
+
+  await new Promise((resolve) => {
+    const pump = () => {
+      while (true) {
+        const tier = pickNextTier();
+        if (!tier) break;
+        const idx = tier.nextIdx++;
+        const task = tier.tasks[idx];
+        if (!tier.announcedStart) {
+          tier.announcedStart = true;
+          stdout.write(`${tier.startBanner}\n`);
+        }
+        if (tier.firstStartPerf === null) {
+          tier.firstStartPerf = performance.now();
+        }
+        tier.active += 1;
+        activeTotal += 1;
+        inFlightCount += 1;
+
+        void executeTaskRecord({
+          repoRoot,
+          task,
+          idx,
+          total: tier.tasks.length,
+          tierLabel: tier.name,
+          passthroughArgs,
+          stdout,
+          stderr,
+          hangTimeoutMs: tier.hangTimeoutMs,
+          hardTimeoutMs: tier.hardTimeoutMs,
+          cancelState,
+          baseEnv,
+          getExtraEnv:
+            typeof getTierExtraEnv === 'function' ? () => getTierExtraEnv(tier.name, task) : null,
+          workerTmpBase,
+          runOne,
+        })
+          .then((record) => {
+            tier.results.push(record);
+            if (record.terminateReason === 'CANCELLED') {
+              tier.cancelledFiles.push(record.file);
+            }
+          })
+          .finally(() => {
+            tier.active -= 1;
+            activeTotal -= 1;
+            inFlightCount -= 1;
+            tier.finishedCount += 1;
+            tier.lastEndPerf = performance.now();
+            if (tier.finishedCount === tier.tasks.length && !tier.announcedFinish) {
+              tier.announcedFinish = true;
+              const tierDur = Math.round(
+                tier.lastEndPerf - (tier.firstStartPerf ?? tier.lastEndPerf),
+              );
+              const failCount = tier.results.filter(
+                (r) => !r.passed && r.terminateReason !== 'CANCELLED',
+              ).length;
+              stdout.write(
+                `==> ${tier.displayName} finished in ${formatMs(tierDur)} (${failCount} failed)\n`,
+              );
+            }
+            pump();
+          });
+      }
+      if (inFlightCount === 0) {
+        resolve();
+      }
+    };
+    pump();
+  });
+
+  const finalize = (tier) => {
+    const unrunFiles = tier.tasks.slice(tier.nextIdx).map((t) => t.file);
+    const durationMs =
+      tier.results.length > 0 && tier.firstStartPerf !== null && tier.lastEndPerf !== null
+        ? Math.round(tier.lastEndPerf - tier.firstStartPerf)
+        : 0;
+    return {
+      ...summarizeTierPoolResults(tier.results, durationMs, tier.cancelledFiles, unrunFiles),
+      skipped: tier.tasks.length === 0 || (tier.results.length === 0 && tier.cancelledFiles.length === 0),
+    };
+  };
+
+  return {
+    tier1: finalize(tier1),
+    tier2: finalize(tier2),
+    tier3: finalize(tier3),
   };
 }
 
@@ -1600,7 +2100,7 @@ function printEndSummary({
   const lines = [];
   const retryTag = retryOf ? `, retryOf=${retryOf}` : '';
   lines.push(
-    `==> Test summary (runId=${runId}${retryTag}, status=${status}): total=${formatMs(timing.totalDurationMs)}, tier1=${formatMs(timing.tier1.durationMs)}, tier2=${formatMs(timing.tier2.durationMs)}, exit=${timing.exitCode}`,
+    `==> Test summary (runId=${runId}${retryTag}, status=${status}): total=${formatMs(timing.totalDurationMs)}, tier1=${formatMs(timing.tier1.durationMs)}, tier2=${formatMs(timing.tier2.durationMs)}, tier3=${formatMs(timing.tier3.durationMs)}, exit=${timing.exitCode}`,
   );
 
   if (isFocused) {
@@ -1691,6 +2191,7 @@ export async function runTestsCli(
   let retryOf = null;
   let tier1Tasks = [];
   let tier2Tasks = [];
+  let tier3Tasks = [];
   let skippedCachedFiles = [];
   let selectionMeta = {
     mode: opts.mode,
@@ -1728,11 +2229,12 @@ export async function runTestsCli(
     }
     for (const [file, entries] of byFile.entries()) {
       const task = { file, scope: 'case', targets: entries };
-      if (classified.tier2Set.has(file)) tier2Tasks.push(task);
+      if (classified.tier3Set?.has(file)) tier3Tasks.push(task);
+      else if (classified.tier2Set.has(file)) tier2Tasks.push(task);
       else tier1Tasks.push(task);
     }
     stdout.write(
-      `==> Focused run (--only, runId=${runId}, targets=${targets.length}, tier1=${tier1Tasks.length} file(s), tier2=${tier2Tasks.length} file(s))\n`,
+      `==> Focused run (--only, runId=${runId}, targets=${targets.length}, tier1=${tier1Tasks.length} file(s), tier2=${tier2Tasks.length} file(s), tier3=${tier3Tasks.length} file(s))\n`,
     );
     for (const entry of targets) {
       stdout.write(
@@ -1756,8 +2258,9 @@ export async function runTestsCli(
     retryOf = plan.runId;
     tier1Tasks = plan.tier1Tasks;
     tier2Tasks = plan.tier2Tasks;
+    tier3Tasks = plan.tier3Tasks ?? [];
     stdout.write(
-      `==> Focused retry (runId=${runId}, retryOf=${retryOf}, targets=${plan.chosen.length}, tier1=${tier1Tasks.length} file(s), tier2=${tier2Tasks.length} file(s))\n`,
+      `==> Focused retry (runId=${runId}, retryOf=${retryOf}, targets=${plan.chosen.length}, tier1=${tier1Tasks.length} file(s), tier2=${tier2Tasks.length} file(s), tier3=${tier3Tasks.length} file(s))\n`,
     );
     for (const entry of plan.chosen) {
       if (entry.scope === 'case') {
@@ -1791,6 +2294,7 @@ export async function runTestsCli(
     };
     tier1Tasks = selection.tier1.map((file) => ({ file, scope: 'full', targets: [] }));
     tier2Tasks = selection.tier2.map((file) => ({ file, scope: 'full', targets: [] }));
+    tier3Tasks = (selection.tier3 ?? []).map((file) => ({ file, scope: 'full', targets: [] }));
     if (opts.skipFilesFile && !opts.explain) {
       let skipList;
       try {
@@ -1806,14 +2310,17 @@ export async function runTestsCli(
       const skipSet = new Set(skipList);
       const nextTier1 = tier1Tasks.filter((t) => !skipSet.has(t.file));
       const nextTier2 = tier2Tasks.filter((t) => !skipSet.has(t.file));
+      const nextTier3 = tier3Tasks.filter((t) => !skipSet.has(t.file));
       skippedCachedFiles = [
         ...tier1Tasks.filter((t) => skipSet.has(t.file)).map((t) => t.file),
         ...tier2Tasks.filter((t) => skipSet.has(t.file)).map((t) => t.file),
+        ...tier3Tasks.filter((t) => skipSet.has(t.file)).map((t) => t.file),
       ];
       tier1Tasks = nextTier1;
       tier2Tasks = nextTier2;
+      tier3Tasks = nextTier3;
       stdout.write(
-        `==> Skipping ${skippedCachedFiles.length} already-verified test file(s) from check cache (${tier1Tasks.length} Tier 1, ${tier2Tasks.length} Tier 2 remaining)\n`,
+        `==> Skipping ${skippedCachedFiles.length} already-verified test file(s) from check cache (${tier1Tasks.length} Tier 1, ${tier2Tasks.length} Tier 2, ${tier3Tasks.length} Tier 3 remaining)\n`,
       );
     }
   }
@@ -1825,6 +2332,10 @@ export async function runTestsCli(
     requestedMode: selectionMeta.requestedMode,
     explain: opts.explain,
     concurrency: opts.concurrency,
+    tier1Concurrency: opts.tier1Concurrency,
+    tier2Concurrency: opts.tier2Concurrency,
+    tier3Concurrency: opts.tier3Concurrency,
+    heavyConcurrency: opts.heavyConcurrency,
     base: selectionMeta.base,
     extraBases: selectionMeta.extraBases,
     fallback: selectionMeta.fallback,
@@ -1842,6 +2353,16 @@ export async function runTestsCli(
     tier2: {
       files: tier2Tasks.map((t) => t.file),
       durationMs: 0,
+      exitCode: 0,
+      signal: null,
+      results: [],
+      skipped: false,
+    },
+    tier3: {
+      files: tier3Tasks.map((t) => t.file),
+      durationMs: 0,
+      exitCode: 0,
+      signal: null,
       results: [],
       skipped: false,
     },
@@ -1865,15 +2386,113 @@ export async function runTestsCli(
   if (opts.explain) {
     timing.tier1.skipped = true;
     timing.tier2.skipped = true;
+    timing.tier3.skipped = true;
     timing.totalDurationMs = Math.round(performance.now() - totalStart);
     if (opts.timingJson) writeTimingReport(opts.timingJson, timing);
     return 0;
+  }
+
+  const workerTmpBase = resolveWorkerTmpBase(env);
+  const sharedExtraEnv = {};
+
+  // Single-resolve latest WordPress version once per run when heavy Playground tiers need it.
+  const needsWpResolve =
+    [...tier2Tasks, ...tier3Tasks].some((t) => t.file !== CODE_COPY_BROWSER_FILE) &&
+    !env?.GUTENDOCS_TEST_RESOLVED_LATEST_WP &&
+    !env?.GUTENDOCS_SKIP_LIVE_PLAYGROUND;
+  if (needsWpResolve) {
+    const wpVersionModulePath = path.join(opts.repoRoot, 'src', 'playground', 'wp-version.js');
+    try {
+      if (existsSync(wpVersionModulePath)) {
+        const wpMod = await import(pathToFileURL(wpVersionModulePath).href);
+        let resolvedWp = null;
+        if (typeof wpMod.resolveWordPressVersion === 'function') {
+          try {
+            const info = await wpMod.resolveWordPressVersion('latest');
+            resolvedWp = info?.resolved ?? null;
+          } catch {
+            resolvedWp =
+              typeof wpMod.findAnyCachedWordPressVersion === 'function'
+                ? (wpMod.findAnyCachedWordPressVersion() ?? null)
+                : null;
+          }
+        }
+        if (resolvedWp) {
+          sharedExtraEnv.GUTENDOCS_TEST_RESOLVED_LATEST_WP = resolvedWp;
+          stdout.write(`==> Resolved WordPress version once for test run: ${resolvedWp}\n`);
+        }
+      }
+    } catch {
+      // Minimal synthetic repos or unavailable module; leave individual tests to handle resolution.
+    }
   }
 
   const cancelState = {
     cancelled: false,
     signal: null,
     active: new Set(),
+  };
+
+  const canUseSharedChrome =
+    tier3Tasks.length >= 2 &&
+    !env?.GUTENDOCS_SKIP_BROWSER_TESTS &&
+    !env?.GUTENDOCS_SHARED_CHROME_WS;
+  let sharedChrome = null;
+  let sharedChromePromise = null;
+  let sharedChromeClosed = false;
+
+  const closeSharedChrome = async () => {
+    if (sharedChromeClosed) return;
+    sharedChromeClosed = true;
+    const instance =
+      sharedChrome ??
+      (sharedChromePromise ? await sharedChromePromise.catch(() => null) : null);
+    sharedChrome = null;
+    if (instance && typeof instance.close === 'function') {
+      await instance.close().catch(() => {});
+    }
+  };
+
+  const ensureSharedChrome = async () => {
+    if (!canUseSharedChrome || cancelState.cancelled || sharedChromeClosed) return null;
+    if (!sharedChromePromise) {
+      sharedChromePromise = (async () => {
+        const cdpBrowserPath = path.join(opts.repoRoot, 'tests', 'helpers', 'cdp-browser.js');
+        if (!existsSync(cdpBrowserPath)) return null;
+        try {
+          const cdpMod = await import(pathToFileURL(cdpBrowserPath).href);
+          if (typeof cdpMod.launchChromium !== 'function') return null;
+          if (cancelState.cancelled || sharedChromeClosed) return null;
+          const launched = await cdpMod.launchChromium({ prefix: 'gd-shared-chrome-' });
+          if (cancelState.cancelled || sharedChromeClosed) {
+            await launched?.close?.().catch(() => {});
+            return null;
+          }
+          sharedChrome = launched;
+          stdout.write('==> Launched shared Chromium for Tier 3 browser tests\n');
+          return launched;
+        } catch (err) {
+          stderr.write(
+            `run-tests: warning: could not launch shared Chromium for Tier 3 (${err?.message || String(err)}); falling back to per-test browser launch\n`,
+          );
+          return null;
+        }
+      })();
+    }
+    return sharedChromePromise;
+  };
+
+  const getTierExtraEnv = async (tierName) => {
+    if (tierName === 'tier3' && canUseSharedChrome) {
+      const chrome = await ensureSharedChrome();
+      if (chrome?.wsUrl) {
+        return {
+          ...sharedExtraEnv,
+          GUTENDOCS_SHARED_CHROME_WS: chrome.wsUrl,
+        };
+      }
+    }
+    return sharedExtraEnv;
   };
 
   const onCancelSignal = (sig) => {
@@ -1884,6 +2503,7 @@ export async function runTestsCli(
     for (const active of cancelState.active) {
       active.cancel();
     }
+    void closeSharedChrome();
   };
   process.on('SIGINT', onCancelSignal);
   process.on('SIGTERM', onCancelSignal);
@@ -1892,6 +2512,8 @@ export async function runTestsCli(
   const tier1Hard = opts.hardTimeoutMs ?? DEFAULT_TIER1_HARD_TIMEOUT_MS;
   const tier2Hang = opts.hangTimeoutMs ?? DEFAULT_TIER2_HANG_TIMEOUT_MS;
   const tier2Hard = opts.hardTimeoutMs ?? DEFAULT_TIER2_HARD_TIMEOUT_MS;
+  const tier3Hang = opts.hangTimeoutMs ?? DEFAULT_TIER3_HANG_TIMEOUT_MS;
+  const tier3Hard = opts.hardTimeoutMs ?? DEFAULT_TIER3_HARD_TIMEOUT_MS;
 
   let combinedOutput = '';
   let failedDiagnosticOutput = '';
@@ -1900,99 +2522,168 @@ export async function runTestsCli(
   const unrunFiles = [];
   let exitCode = 0;
 
-  try {
-    // Phase 1: Tier 1 per-file worker pool (continues on failure by default).
-    if (tier1Tasks.length > 0 && !cancelState.cancelled) {
-      stdout.write(
-        `==> Running Tier 1 (${tier1Tasks.length} file(s), concurrency=${opts.concurrency}, hang=${tier1Hang}ms, hard=${tier1Hard}ms)\n`,
-      );
-      const t1Res = await runFilePool({
-        repoRoot: opts.repoRoot,
-        tasks: tier1Tasks,
-        tierLabel: 'tier1',
-        concurrency: opts.concurrency,
-        passthroughArgs: opts.passthroughArgs,
-        stdout,
-        stderr,
-        hangTimeoutMs: tier1Hang,
-        hardTimeoutMs: tier1Hard,
-        failFast: opts.failFast,
-        cancelState,
-      });
-      timing.tier1.durationMs = t1Res.durationMs;
-      timing.tier1.results = t1Res.results.map(({ output, ...rest }) => rest);
-      const firstFailedT1 = t1Res.failed[0] ?? null;
-      timing.tier1.exitCode = firstFailedT1 ? (firstFailedT1.exitCode || 1) : 0;
-      timing.tier1.signal = firstFailedT1?.signal ?? null;
-      combinedOutput += t1Res.combinedOutput;
-      if (t1Res.failedDiagnosticOutput) {
-        failedDiagnosticOutput += `${t1Res.failedDiagnosticOutput}\n`;
-      }
-      allFailures.push(...t1Res.failures);
-      cancelledFiles.push(...t1Res.cancelledFiles);
-      unrunFiles.push(...t1Res.unrunFiles);
-      stdout.write(
-        `==> Tier 1 finished in ${formatMs(t1Res.durationMs)} (${t1Res.failed.length} failed)\n`,
-      );
-      if (t1Res.failed.length > 0) {
-        exitCode = firstFailedT1.exitCode || 1;
-      }
-    } else {
-      timing.tier1.skipped = true;
-      if (cancelState.cancelled) {
-        unrunFiles.push(...tier1Tasks.map((t) => t.file));
-      }
+  const recordTierOutcome = (tierKey, res) => {
+    timing[tierKey].durationMs = res.durationMs;
+    timing[tierKey].results = res.results.map(({ output, ...rest }) => rest);
+    const firstFailed = res.failed[0] ?? null;
+    timing[tierKey].exitCode = firstFailed ? (firstFailed.exitCode || 1) : 0;
+    timing[tierKey].signal = firstFailed?.signal ?? null;
+    timing[tierKey].skipped = Boolean(res.skipped);
+    if (res.combinedOutput) {
+      combinedOutput += combinedOutput ? `\n${res.combinedOutput}` : res.combinedOutput;
     }
+    if (res.failedDiagnosticOutput) {
+      failedDiagnosticOutput += `${res.failedDiagnosticOutput}\n`;
+    }
+    allFailures.push(...res.failures);
+    cancelledFiles.push(...res.cancelledFiles);
+    unrunFiles.push(...res.unrunFiles);
+    if (res.failed.length > 0 && exitCode === 0) {
+      exitCode = firstFailed.exitCode || 1;
+    }
+  };
 
-    // Phase 2: Tier 2 per-file LPT worker pool.
-    // Runs even after Tier 1 failures unless cancelled or explicit --fail-fast was requested.
-    const skipTier2ForFailFast = opts.failFast && exitCode !== 0;
-    if (tier2Tasks.length > 0 && !cancelState.cancelled && !skipTier2ForFailFast) {
-      stdout.write(
-        `==> Running Tier 2 in LPT order (${tier2Tasks.length} file(s), concurrency=${opts.concurrency}, hang=${tier2Hang}ms, hard=${tier2Hard}ms)\n`,
-      );
-      const t2Res = await runFilePool({
+  try {
+    if (opts.failFast) {
+      // Strict sequential Tier 1 -> Tier 2 -> Tier 3 barrier when --fail-fast is requested.
+      if (tier1Tasks.length > 0 && !cancelState.cancelled) {
+        stdout.write(
+          `==> Running Tier 1 (${tier1Tasks.length} file(s), concurrency=${opts.tier1Concurrency}, hang=${tier1Hang}ms, hard=${tier1Hard}ms)\n`,
+        );
+        const t1Res = await runFilePool({
+          repoRoot: opts.repoRoot,
+          tasks: tier1Tasks,
+          tierLabel: 'tier1',
+          concurrency: opts.tier1Concurrency,
+          passthroughArgs: opts.passthroughArgs,
+          stdout,
+          stderr,
+          hangTimeoutMs: tier1Hang,
+          hardTimeoutMs: tier1Hard,
+          failFast: true,
+          cancelState,
+          baseEnv: env,
+          extraEnv: sharedExtraEnv,
+          workerTmpBase,
+        });
+        recordTierOutcome('tier1', { ...t1Res, skipped: false });
+        stdout.write(
+          `==> Tier 1 finished in ${formatMs(t1Res.durationMs)} (${t1Res.failed.length} failed)\n`,
+        );
+      } else {
+        timing.tier1.skipped = true;
+        if (cancelState.cancelled && tier1Tasks.length > 0) {
+          unrunFiles.push(...tier1Tasks.map((t) => t.file));
+        }
+      }
+
+      const skipTier2ForFailFast = exitCode !== 0;
+      if (tier2Tasks.length > 0 && !cancelState.cancelled && !skipTier2ForFailFast) {
+        const effT2Concurrency = Math.min(opts.tier2Concurrency, opts.heavyConcurrency);
+        stdout.write(
+          `==> Running Tier 2 in LPT order (${tier2Tasks.length} file(s), concurrency=${effT2Concurrency}, hang=${tier2Hang}ms, hard=${tier2Hard}ms)\n`,
+        );
+        const t2Res = await runFilePool({
+          repoRoot: opts.repoRoot,
+          tasks: tier2Tasks,
+          tierLabel: 'tier2',
+          concurrency: effT2Concurrency,
+          passthroughArgs: opts.passthroughArgs,
+          stdout,
+          stderr,
+          hangTimeoutMs: tier2Hang,
+          hardTimeoutMs: tier2Hard,
+          failFast: true,
+          cancelState,
+          baseEnv: env,
+          extraEnv: sharedExtraEnv,
+          workerTmpBase,
+        });
+        recordTierOutcome('tier2', { ...t2Res, skipped: false });
+        stdout.write(
+          `==> Tier 2 finished in ${formatMs(t2Res.durationMs)} (${t2Res.failed.length} failed)\n`,
+        );
+      } else {
+        timing.tier2.skipped = true;
+        if (skipTier2ForFailFast && tier2Tasks.length > 0) {
+          unrunFiles.push(...tier2Tasks.map((t) => t.file));
+          stdout.write(
+            `==> Skipping Tier 2 (${tier2Tasks.length} heavy file(s)) due to explicit --fail-fast\n`,
+          );
+        } else if (cancelState.cancelled && tier2Tasks.length > 0) {
+          unrunFiles.push(...tier2Tasks.map((t) => t.file));
+        }
+      }
+
+      const skipTier3ForFailFast = exitCode !== 0;
+      if (tier3Tasks.length > 0 && !cancelState.cancelled && !skipTier3ForFailFast) {
+        const effT3Concurrency = Math.min(opts.tier3Concurrency, opts.heavyConcurrency);
+        stdout.write(
+          `==> Running Tier 3 in LPT order (${tier3Tasks.length} file(s), concurrency=${effT3Concurrency}, hang=${tier3Hang}ms, hard=${tier3Hard}ms)\n`,
+        );
+        const t3Res = await runFilePool({
+          repoRoot: opts.repoRoot,
+          tasks: tier3Tasks,
+          tierLabel: 'tier3',
+          concurrency: effT3Concurrency,
+          passthroughArgs: opts.passthroughArgs,
+          stdout,
+          stderr,
+          hangTimeoutMs: tier3Hang,
+          hardTimeoutMs: tier3Hard,
+          failFast: true,
+          cancelState,
+          baseEnv: env,
+          getExtraEnv: () => getTierExtraEnv('tier3'),
+          workerTmpBase,
+        });
+        recordTierOutcome('tier3', { ...t3Res, skipped: false });
+        stdout.write(
+          `==> Tier 3 finished in ${formatMs(t3Res.durationMs)} (${t3Res.failed.length} failed)\n`,
+        );
+      } else {
+        timing.tier3.skipped = true;
+        if (skipTier3ForFailFast && tier3Tasks.length > 0) {
+          unrunFiles.push(...tier3Tasks.map((t) => t.file));
+          stdout.write(
+            `==> Skipping Tier 3 (${tier3Tasks.length} heavy browser file(s)) due to explicit --fail-fast\n`,
+          );
+        } else if (cancelState.cancelled && tier3Tasks.length > 0) {
+          unrunFiles.push(...tier3Tasks.map((t) => t.file));
+        }
+      }
+    } else {
+      const overlapped = await runOverlappingTiers({
         repoRoot: opts.repoRoot,
-        tasks: tier2Tasks,
-        tierLabel: 'tier2',
-        concurrency: opts.concurrency,
+        tier1Tasks,
+        tier2Tasks,
+        tier3Tasks,
+        tier1Concurrency: opts.tier1Concurrency,
+        tier2Concurrency: opts.tier2Concurrency,
+        tier3Concurrency: opts.tier3Concurrency,
+        heavyConcurrency: opts.heavyConcurrency,
+        tier1Hang,
+        tier1Hard,
+        tier2Hang,
+        tier2Hard,
+        tier3Hang,
+        tier3Hard,
         passthroughArgs: opts.passthroughArgs,
         stdout,
         stderr,
-        hangTimeoutMs: tier2Hang,
-        hardTimeoutMs: tier2Hard,
-        failFast: opts.failFast,
         cancelState,
+        baseEnv: env,
+        getTierExtraEnv,
+        workerTmpBase,
       });
-      timing.tier2.durationMs = t2Res.durationMs;
-      timing.tier2.results = t2Res.results.map(({ output, ...rest }) => rest);
-      combinedOutput += `\n${t2Res.combinedOutput}`;
-      if (t2Res.failedDiagnosticOutput) {
-        failedDiagnosticOutput += `${t2Res.failedDiagnosticOutput}\n`;
-      }
-      allFailures.push(...t2Res.failures);
-      cancelledFiles.push(...t2Res.cancelledFiles);
-      unrunFiles.push(...t2Res.unrunFiles);
-      stdout.write(
-        `==> Tier 2 finished in ${formatMs(t2Res.durationMs)} (${t2Res.failed.length} failed)\n`,
-      );
-      if (t2Res.failed.length > 0 && exitCode === 0) {
-        exitCode = t2Res.failed[0].exitCode || 1;
-      }
-    } else {
-      timing.tier2.skipped = true;
-      if (skipTier2ForFailFast && tier2Tasks.length > 0) {
-        unrunFiles.push(...tier2Tasks.map((t) => t.file));
-        stdout.write(
-          `==> Skipping Tier 2 (${tier2Tasks.length} heavy file(s)) due to explicit --fail-fast\n`,
-        );
-      } else if (cancelState.cancelled && tier2Tasks.length > 0) {
-        unrunFiles.push(...tier2Tasks.map((t) => t.file));
-      }
+      recordTierOutcome('tier1', overlapped.tier1);
+      recordTierOutcome('tier2', overlapped.tier2);
+      recordTierOutcome('tier3', overlapped.tier3);
     }
   } finally {
     process.off('SIGINT', onCancelSignal);
     process.off('SIGTERM', onCancelSignal);
+    await closeSharedChrome();
   }
 
   if (cancelState.cancelled) {
@@ -2006,7 +2697,11 @@ export async function runTestsCli(
     ...f,
   }));
 
-  const allFileResults = [...timing.tier1.results, ...timing.tier2.results];
+  const allFileResults = [
+    ...timing.tier1.results,
+    ...timing.tier2.results,
+    ...timing.tier3.results,
+  ];
   const allCases = allFileResults.flatMap((r) => (Array.isArray(r.cases) ? r.cases : []));
   const slowCases = allCases
     .filter((c) => typeof c.durationMs === 'number' && c.durationMs > opts.slowCaseMs)
@@ -2040,7 +2735,8 @@ export async function runTestsCli(
     const resourceHits = detectResourceErrors(failedDiagnosticOutput);
     const sigkillSeen =
       timing.tier1.results.some((r) => !r.passed && r.signal === 'SIGKILL') ||
-      timing.tier2.results.some((r) => !r.passed && r.signal === 'SIGKILL');
+      timing.tier2.results.some((r) => !r.passed && r.signal === 'SIGKILL') ||
+      timing.tier3.results.some((r) => !r.passed && r.signal === 'SIGKILL');
     if (sigkillSeen && !resourceHits.some((h) => h.code === 'SIGKILL')) {
       resourceHits.push({
         code: 'SIGKILL',
@@ -2068,9 +2764,11 @@ export async function runTestsCli(
       extraBases: selectionMeta.extraBases,
       tier1Files: tier1Tasks.map((t) => t.file),
       tier2Files: tier2Tasks.map((t) => t.file),
+      tier3Files: tier3Tasks.map((t) => t.file),
       totalDurationMs: timing.totalDurationMs,
       tier1DurationMs: timing.tier1.durationMs,
       tier2DurationMs: timing.tier2.durationMs,
+      tier3DurationMs: timing.tier3.durationMs,
       timingBreakdown,
       slowCaseThresholdMs: opts.slowCaseMs,
       slowCases,

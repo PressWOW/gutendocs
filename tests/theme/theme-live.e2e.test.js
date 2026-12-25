@@ -1,121 +1,148 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import net from 'node:net';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import * as parse5 from 'parse5';
+import { loadConfig } from '../../src/config/index.js';
+import { startPlaygroundSession } from '../../src/playground/index.js';
 import {
   findElements,
   getAttr,
   GUTENDOCS_SLOTS,
-  REPO_ROOT,
-  THEME_DIR,
 } from './fixture.js';
 
-async function getFreePort() {
-  return await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      server.close((err) => (err ? reject(err) : resolve(address.port)));
-    });
-    server.on('error', reject);
-  });
-}
+const SKIP_REASON =
+  process.env.GUTENDOCS_SKIP_LIVE_PLAYGROUND === '1'
+    ? 'GUTENDOCS_SKIP_LIVE_PLAYGROUND=1'
+    : false;
 
 test(
   'live WordPress Playground activates zero-PHP theme and renders valid CSS variables, flex chrome, single skip link, and all templates',
-  { timeout: 120_000 },
+  { skip: SKIP_REASON, timeout: 120_000 },
   async () => {
-    const cliBin = path.join(REPO_ROOT, 'node_modules/.bin/wp-playground-cli');
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gd-theme-pg-'));
-    const blueprintPath = path.join(tmpDir, 'blueprint.json');
-    const port = await getFreePort();
-
-    writeFileSync(
-      blueprintPath,
-      JSON.stringify({
-        steps: [
-          { step: 'activateTheme', themeFolderName: 'gutendocs' },
-          {
-            step: 'runPHP',
-            code: `<?php
-              require "/wordpress/wp-load.php";
-              $theme = wp_get_theme();
-              update_option("show_on_front", "page");
-              update_option("page_on_front", 2);
-              file_put_contents("/wordpress/theme-check.json", json_encode([
-                "name" => $theme->get("Name"),
-                "version" => $theme->get("Version"),
-                "is_block_theme" => $theme->is_block_theme(),
-                "stylesheet" => $theme->get_stylesheet(),
-                "errors" => $theme->errors() ? $theme->errors()->get_error_messages() : [],
-              ]));
-            `,
-          },
-        ],
-      }),
-    );
-
-    const child = spawn(
-      cliBin,
-      [
-        'server',
-        `--port=${port}`,
-        `--mount=${THEME_DIR}:/wordpress/wp-content/themes/gutendocs`,
-        `--blueprint=${blueprintPath}`,
-      ],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-
-    let stderr = '';
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
-    });
-
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gd-theme-live-'));
+    let session = null;
     try {
-      const deadline = Date.now() + 90_000;
-      let themeInfo = null;
-      while (Date.now() < deadline) {
-        if (child.exitCode !== null) {
-          throw new Error(`wp-playground-cli exited early (${child.exitCode}): ${stderr}`);
-        }
-        try {
-          const res = await fetch(`http://127.0.0.1:${port}/theme-check.json`);
-          if (res.status === 200) {
-            themeInfo = await res.json();
-            break;
-          }
-        } catch {
-          // Server still starting
-        }
-        await new Promise((r) => setTimeout(r, 300));
-      }
+      writeFileSync(
+        path.join(tmpDir, 'gutendocs.json'),
+        JSON.stringify({ version: 1, title: 'Gutendocs Theme Live' }, null, 2),
+        'utf8',
+      );
+      mkdirSync(path.join(tmpDir, 'docs', 'pages'), { recursive: true });
+      mkdirSync(path.join(tmpDir, 'docs', 'posts'), { recursive: true });
+      writeFileSync(
+        path.join(tmpDir, 'docs', 'pages', 'index.md'),
+        '---\ntitle: Home\n---\n\nLive theme page marker: gd-theme-live-home.\n',
+        'utf8',
+      );
+      writeFileSync(
+        path.join(tmpDir, 'docs', 'posts', 'sample.md'),
+        '---\ntitle: Sample Post\n---\n\nLive theme post marker: gd-theme-live-post.\n',
+        'utf8',
+      );
 
-      assert.ok(themeInfo, `WordPress Playground did not become ready: ${stderr}`);
-      assert.equal(themeInfo.name, 'Gutendocs');
-      assert.equal(themeInfo.is_block_theme, true);
-      assert.deepEqual(themeInfo.errors, []);
+      const config = loadConfig(tmpDir);
+      session = await startPlaygroundSession({
+        config,
+        mode: 'build',
+        includeDrafts: false,
+        workers: 1,
+      });
+
+      assert.equal(session.theme, 'gutendocs');
+      assert.equal(session.importedCount, 2);
+
+      const themeJsonPath = path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '..',
+        '..',
+        'src',
+        'theme',
+        'theme.json',
+      );
+      const themeJson = JSON.parse(readFileSync(themeJsonPath, 'utf8'));
+      assert.equal(themeJson.version, 3, 'src/theme/theme.json must declare version 3');
+      assert.ok(
+        typeof themeJson.styles?.css === 'string' && themeJson.styles.css.includes('.gd-site-header'),
+        'src/theme/theme.json must define styles.css including .gd-site-header',
+      );
 
       const routes = [
-        { name: 'front-page', urlPath: '/', status: 200, slots: GUTENDOCS_SLOTS },
-        { name: 'page', urlPath: '/?page_id=2', status: 200, slots: GUTENDOCS_SLOTS },
-        { name: 'single', urlPath: '/?p=1', status: 200, slots: GUTENDOCS_SLOTS },
-        { name: 'archive', urlPath: '/?cat=1', status: 200, slots: ['search', 'sidebar'] },
-        { name: '404', urlPath: '/?p=999999', status: 404, slots: ['search', 'sidebar'] },
+        {
+          name: 'page',
+          urlPath: '/',
+          status: 200,
+          slots: GUTENDOCS_SLOTS,
+          expectText: 'gd-theme-live-home',
+        },
+        {
+          name: 'single',
+          urlPath: '/posts/sample/',
+          status: 200,
+          slots: GUTENDOCS_SLOTS,
+          expectText: 'gd-theme-live-post',
+        },
+        {
+          name: 'archive',
+          urlPath: '/?cat=1',
+          status: 200,
+          slots: ['search', 'sidebar'],
+          redirect: 'follow',
+          expectTextRe: /\bUncategorized\b|Sample Post/i,
+          assertFinalUrl(rawUrl) {
+            const finalUrl = new URL(rawUrl);
+            const isCategoryArchive =
+              finalUrl.searchParams.get('cat') === '1' ||
+              /\/category\/[^/]+\/?$/.test(finalUrl.pathname);
+            assert.notEqual(
+              finalUrl.pathname + finalUrl.search,
+              '/',
+              `archive: /?cat=1 must not redirect to "/"; got ${rawUrl}`,
+            );
+            assert.equal(
+              isCategoryArchive,
+              true,
+              `archive: expected category archive final URL, got ${rawUrl}`,
+            );
+          },
+        },
+        {
+          name: '404',
+          urlPath: '/?p=999999',
+          status: 404,
+          slots: ['search', 'sidebar'],
+        },
       ];
 
       for (const route of routes) {
-        const res = await fetch(`http://127.0.0.1:${port}${route.urlPath}`);
+        const res = await fetch(`${session.playgroundOrigin}${route.urlPath}`, {
+          redirect: route.redirect ?? 'manual',
+        });
         assert.equal(res.status, route.status, `${route.name}: HTTP status`);
+        if (route.assertFinalUrl) {
+          route.assertFinalUrl(res.url);
+        }
         const html = await res.text();
         assert.doesNotMatch(
           html,
           /(Fatal error|Warning:|Notice:|Deprecated:)/i,
           `${route.name}: unexpected PHP diagnostic`,
         );
+        if (route.expectText) {
+          assert.ok(
+            html.includes(route.expectText),
+            `${route.name}: expected body marker "${route.expectText}"`,
+          );
+        }
+        if (route.expectTextRe) {
+          assert.match(
+            html,
+            route.expectTextRe,
+            `${route.name}: expected archive text matching ${route.expectTextRe}`,
+          );
+        }
 
         const doc = parse5.parse(html);
 
@@ -142,8 +169,8 @@ test(
           );
         }
 
-        // On front-page, verify every var(--wp--preset--*) and var(--wp--custom--*) used in Global Styles is defined by WordPress!
-        if (route.name === 'front-page') {
+        // On front-page, verify every var(--wp--preset--*) and var(--wp--custom--*) used in Global Styles is defined by WordPress
+        if (route.name === 'page') {
           const globalStyleEl = findElements(
             doc,
             (n) => n.tagName === 'style' && getAttr(n, 'id') === 'global-styles-inline-css',
@@ -163,10 +190,14 @@ test(
               `Live WordPress global-styles-inline-css references undefined variable ${cssVar}`,
             );
           }
+          assert.ok(
+            globalCss.includes('.gd-site-header'),
+            'Live WordPress global-styles-inline-css must compile styles.css from src/theme/theme.json',
+          );
         }
       }
     } finally {
-      child.kill('SIGTERM');
+      if (session) await session.stop().catch(() => {});
       rmSync(tmpDir, { recursive: true, force: true });
     }
   },

@@ -43,7 +43,10 @@
   "scripts": {
     "test": "node tests/runner/run-tests.js --full",
     "test:fast": "node tests/runner/run-tests.js --fast",
-    "test:select": "node tests/runner/run-tests.js --select"
+    "test:select": "node tests/runner/run-tests.js --select",
+    "test:tier1": "node tests/runner/run-tests.js --tier1",
+    "test:tier2": "node tests/runner/run-tests.js --tier2",
+    "test:tier3": "node tests/runner/run-tests.js --tier3"
   },
   "dependencies": {
     "@wp-playground/cli": "3.1.71",

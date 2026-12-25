@@ -3,7 +3,6 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import * as parse5 from 'parse5';
 import sharp from 'sharp';
 import { findElements, getAttr, hasAttr } from '../../src/build/html-utils.js';
 import { runCli } from '../../src/cli/index.js';
@@ -75,7 +74,7 @@ test(
       assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
       const distDir = path.join(docsProject, 'dist');
-      const { emittedFiles } = assertCleanBuiltHtmlAndLinks(distDir, 'docs', {
+      const { emittedFiles, astByAbsPath } = assertCleanBuiltHtmlAndLinks(distDir, 'docs', {
         requireSearchDialog: true,
       });
 
@@ -129,7 +128,8 @@ test(
       }
 
       // Navigation reachability / zero-orphan invariant from the home sidebar
-      const homeAst = parse5.parse(readFileSync(path.join(distDir, 'index.html'), 'utf8'));
+      const homeAst = astByAbsPath.get(path.join(distDir, 'index.html'));
+      assert.ok(homeAst, 'docs home AST must be present');
       const homeSidebar = findElements(homeAst, (n) => getAttr(n, 'data-gutendocs') === 'sidebar')[0];
       assert.ok(homeSidebar && !hasAttr(homeSidebar, 'hidden'), 'docs home sidebar must be visible and populated');
       const reachableOutputPaths = new Set();
@@ -145,14 +145,24 @@ test(
       assert.deepEqual(orphanPages, [], `docs pages unreachable from sidebar navigation: ${orphanPages.join(', ')}`);
 
       // Per-page invariants: SEO head, active sidebar link, ToC anchors, prev/next, responsive srcset, SVG no-srcset
+      const cssCache = new Map();
+      const imageMetaCache = new Map();
+      const getImageMetadata = (absPath) => {
+        let pending = imageMetaCache.get(absPath);
+        if (!pending) {
+          pending = sharp(absPath).metadata();
+          imageMetaCache.set(absPath, pending);
+        }
+        return pending;
+      };
+      const responsiveVariantChecks = [];
       let verifiedResponsiveVariants = 0;
       let sawSvgImg = false;
       let sawClientScript = false;
       for (const pageMeta of publishedPages) {
         const relPage = pageMeta.outputRelPath;
-        const pageAst = parse5.parse(
-          readFileSync(path.join(distDir, ...relPage.split('/')), 'utf8'),
-        );
+        const pageAst = astByAbsPath.get(path.join(distDir, ...relPage.split('/')));
+        assert.ok(pageAst, `${relPage}: parsed AST must be present`);
         const pageRssHrefs =
           expectedFeedUrls.length > 0 && expectedFeedFolders.includes(pageMeta.entry.folder)
             ? ['https://docs.gutendocs.com/feed.xml', `https://docs.gutendocs.com/${pageMeta.entry.folder}/feed.xml`]
@@ -228,14 +238,18 @@ test(
               const expectedWidth = Number(desc.replace(/w$/, ''));
               const resolved = resolveBuiltTarget(distDir, relPage, urlPart);
               assert.ok(resolved && existsSync(resolved.absPath), `${relPage}: missing srcset file ${urlPart}`);
-              const meta = await sharp(resolved.absPath).metadata();
-              assert.equal(meta.width, expectedWidth, `${relPage}: variant ${urlPart} width must match ${desc}`);
-              verifiedResponsiveVariants += 1;
+              responsiveVariantChecks.push({
+                relPage,
+                urlPart,
+                desc,
+                expectedWidth,
+                absPath: resolved.absPath,
+              });
             }
           }
         }
 
-        const pageCss = collectPageCss(distDir, relPage, pageAst);
+        const pageCss = collectPageCss(distDir, relPage, pageAst, cssCache);
         assert.doesNotMatch(
           pageCss,
           /--wp--preset--(?:color--(?:base|base-2|contrast|contrast-2|contrast-3|primary)|font-family--monospace)\b/,
@@ -248,6 +262,19 @@ test(
         if (scriptSrcs.some((src) => /gutendocs-client-[a-f0-9]+\.js$/.test(src))) {
           sawClientScript = true;
         }
+      }
+      for (const check of responsiveVariantChecks) {
+        getImageMetadata(check.absPath);
+      }
+      await Promise.allSettled(imageMetaCache.values());
+      for (const check of responsiveVariantChecks) {
+        const meta = await getImageMetadata(check.absPath);
+        assert.equal(
+          meta.width,
+          check.expectedWidth,
+          `${check.relPage}: variant ${check.urlPart} width must match ${check.desc}`,
+        );
+        verifiedResponsiveVariants += 1;
       }
       assert.ok(verifiedResponsiveVariants > 0, 'docs must emit and verify responsive raster srcset variants');
       assert.equal(sawSvgImg, true, 'docs must render at least one SVG image without srcset');
@@ -285,16 +312,14 @@ test(
           `Pagefind hit URL "${hit.url}" must resolve to a built page`,
         );
       }
-      const hasProseCopy = publishedPages.some((p) => {
-        const pageAst = parse5.parse(
-          readFileSync(path.join(distDir, ...p.outputRelPath.split('/')), 'utf8'),
-        );
+      const copyPage = publishedPages.find((p) => {
+        const pageAst = astByAbsPath.get(path.join(distDir, ...p.outputRelPath.split('/')));
+        assert.ok(pageAst, `${p.outputRelPath}: parsed AST must be present`);
         const body = findElements(pageAst, (n) => n.tagName === 'body')[0] ?? pageAst;
         return hasIndexableWord(body, /\bcopy\b/i);
       });
-      if (hasProseCopy) {
-        assert.ok(search.Copy.length >= 1, 'Pagefind search for "Copy" must return results when docs prose contains "copy"');
-      }
+      assert.ok(copyPage, 'expected at least one docs page with prose word "copy"');
+      assert.ok(search.Copy.length >= 1, 'Pagefind search for "Copy" must return results when docs prose contains "copy"');
       for (const item of search.Copy) {
         assert.doesNotMatch(
           item.excerpt || '',

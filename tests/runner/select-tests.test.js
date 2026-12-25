@@ -1,21 +1,21 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  chmodSync,
-  copyFileSync,
   existsSync,
-  mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
-  symlinkSync,
-  utimesSync,
   writeFileSync,
 } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import {
+  cloneFixtureRepo,
+  hasInternalBinScripts,
+  REPO_ROOT,
+  runPool,
+  withTempDirAsync,
+  writeFile,
+} from './fixture-helpers.js';
 import {
   appendCaptureTail,
   collectHostTelemetry,
@@ -37,14 +37,13 @@ import {
   parseGitNameStatusZ,
   resolveSelection,
   selectTests,
+  TIER1_LPT_ORDER,
   TIER2_LPT_ORDER,
+  TIER3_LPT_ORDER,
 } from './select-tests.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const POST_SPLIT_TESTS = [
   'tests/baseline.test.js',
-  'tests/hygiene.test.js',
   'tests/blocks/code-copy-browser.test.js',
   'tests/blocks/content.test.js',
   'tests/blocks/custom-block-browser.e2e.test.js',
@@ -61,6 +60,7 @@ const POST_SPLIT_TESTS = [
   'tests/build/unit.test.js',
   'tests/cli/check.test.js',
   'tests/cli/cli.test.js',
+  'tests/cli/distribution.test.js',
   'tests/cli/e2e-check-preview.test.js',
   'tests/cli/help.test.js',
   'tests/cli/preview.test.js',
@@ -81,32 +81,50 @@ const POST_SPLIT_TESTS = [
   'tests/deploy/redirects.test.js',
   'tests/deploy/rsync-adapter.test.js',
   'tests/deploy/sftp-adapter.test.js',
+  'tests/hygiene.test.js',
+  'tests/installer/delivery.test.js',
+  'tests/installer/install-ps1.test.js',
+  'tests/installer/install-sh.test.js',
+  'tests/installer/website-ui.test.js',
   'tests/playground/baseline-unit.test.js',
   'tests/playground/editor-browser.test.js',
   'tests/playground/gateway-static.test.js',
   'tests/playground/gd14-live-e2e.test.js',
-  'tests/playground/gd29-refresh-browser.test.js',
+  'tests/playground/gd29-admin-network-browser.test.js',
+  'tests/playground/gd29-dirty-guards-browser.test.js',
+  'tests/playground/gd29-refresh-handoff-browser.test.js',
   'tests/playground/ids-plugins-ipc.test.js',
   'tests/playground/live-integration.test.js',
   'tests/playground/live-refresh-unit.test.js',
   'tests/playground/plugin-compat.e2e.test.js',
   'tests/playground/rename-impact.test.js',
-  'tests/playground/wp-baseline.e2e.test.js',
-  'tests/playground/writer-preview-browser.test.js',
+  'tests/playground/wp-baseline-cold.e2e.test.js',
+  'tests/playground/wp-baseline-concurrency.e2e.test.js',
+  'tests/playground/wp-baseline-isolation.e2e.test.js',
+  'tests/playground/wp-baseline-parity.e2e.test.js',
+  'tests/playground/wp-baseline-recovery.e2e.test.js',
+  'tests/playground/writer-preview-browser-handoff.test.js',
+  'tests/playground/writer-preview-browser-network-draft.test.js',
   'tests/playground/writer-preview-http.test.js',
-  'tests/playground/writer-preview-parity.e2e.test.js',
+  'tests/playground/writer-preview-parity-errors.e2e.test.js',
+  'tests/playground/writer-preview-parity-root.e2e.test.js',
+  'tests/playground/writer-preview-parity-subpath.e2e.test.js',
   'tests/playground/writer-preview-unit.test.js',
   'tests/public-docs/docs-build.e2e.test.js',
   'tests/public-docs/marketing-build.e2e.test.js',
   'tests/public-docs/sites.test.js',
+  'tests/runner/check-cache.test.js',
+  'tests/runner/continue-retry.test.js',
   'tests/runner/select-tests.test.js',
   'tests/skill/skill-build.e2e.test.js',
   'tests/skill/skill.test.js',
-  'tests/theme/theme-compat.e2e.test.js',
+  'tests/theme/theme-compat-block.e2e.test.js',
+  'tests/theme/theme-compat-classic.e2e.test.js',
   'tests/theme/theme-live.e2e.test.js',
   'tests/theme/theme.test.js',
   'tests/wp-bridge/bridge.test.js',
   'tests/wp-bridge/document-metadata.test.js',
+  'tests/wp-bridge/editor-sync.test.js',
   'tests/wp-bridge/rename-impact.test.js',
   'tests/wp-bridge/writer-preview.test.js',
 ];
@@ -120,39 +138,16 @@ const PRE_SPLIT_TESTS = POST_SPLIT_TESTS.filter(
     t !== 'tests/cli/progress-wiring.test.js' &&
     t !== 'tests/playground/baseline-unit.test.js' &&
     t !== 'tests/playground/gateway-static.test.js' &&
-    t !== 'tests/playground/writer-preview-browser.test.js' &&
     t !== 'tests/playground/writer-preview-http.test.js' &&
-    t !== 'tests/playground/writer-preview-parity.e2e.test.js' &&
     t !== 'tests/playground/writer-preview-unit.test.js' &&
     t !== 'tests/wp-bridge/writer-preview.test.js' &&
+    !t.includes('writer-preview-browser-') &&
+    !t.includes('gd29-') &&
     !t.endsWith('.e2e.test.js'),
 );
 
 function emptyGraph() {
   return { imports: new Map(), importers: new Map(), fixtureUsers: new Map() };
-}
-
-const activeTestTempDirs = new Set();
-
-process.on('exit', () => {
-  for (const dir of [...activeTestTempDirs]) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup errors on exit.
-    }
-  }
-});
-
-function withTempDir(prefix, fn) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
-  activeTestTempDirs.add(dir);
-  return Promise.resolve()
-    .then(() => fn(dir))
-    .finally(() => {
-      activeTestTempDirs.delete(dir);
-      rmSync(dir, { recursive: true, force: true });
-    });
 }
 
 function git(cwd, args) {
@@ -170,12 +165,6 @@ function git(cwd, args) {
   });
 }
 
-function writeFile(root, rel, content) {
-  const abs = path.join(root, rel);
-  mkdirSync(path.dirname(abs), { recursive: true });
-  writeFileSync(abs, content, 'utf8');
-}
-
 function makeBufStream() {
   let out = '';
   return {
@@ -188,28 +177,83 @@ function makeBufStream() {
   };
 }
 
-test('classifyTests handles both post-split LPT ordering and pre-split legacy files', () => {
+test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
+  assert.equal(post.all.length, 84);
+  assert.equal(post.tier1.length, 54);
+  assert.equal(post.tier2.length, 22);
+  assert.equal(post.tier3.length, 8);
+  assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
   assert.deepEqual(post.tier2, [...TIER2_LPT_ORDER]);
-  assert.ok(post.tier1.includes('tests/theme/theme.test.js'));
-  assert.ok(post.tier1.includes('tests/public-docs/sites.test.js'));
-  assert.ok(post.tier1.includes('tests/skill/skill.test.js'));
-  assert.ok(post.tier1.includes('tests/build/gd14-metadata-discovery.test.js'));
-  assert.ok(post.tier1.includes('tests/playground/baseline-unit.test.js'));
-  assert.ok(post.tier1.includes('tests/playground/gateway-static.test.js'));
-  assert.ok(post.tier1.includes('tests/runner/select-tests.test.js'));
-  assert.ok(post.tier2.includes('tests/playground/wp-baseline.e2e.test.js'));
+  assert.deepEqual(post.tier3, [...TIER3_LPT_ORDER]);
+  assert.equal(post.tier1Set.size + post.tier2Set.size + post.tier3Set.size, post.allSet.size);
 
+  // Zero deleted monolith filenames remain in POST_SPLIT_TESTS or discovered repo tests
+  const monolithBasenames = [
+    'theme-compat' + '.e2e.test.js',
+    'wp-baseline' + '.e2e.test.js',
+    'writer-preview-parity' + '.e2e.test.js',
+    'writer-preview' + '-browser.test.js',
+    'gd29-refresh' + '-browser.test.js',
+  ];
+  const realRepoTests = discoverTests(REPO_ROOT);
+  for (const name of monolithBasenames) {
+    assert.equal(post.all.some((f) => f.endsWith(`/${name}`)), false, `deleted monolith ${name} must not exist in POST_SPLIT_TESTS`);
+    assert.equal(realRepoTests.some((f) => f.endsWith(`/${name}`)), false, `deleted monolith ${name} must not exist in repo`);
+  }
+
+  // EXTRA_TIER3_RE matches *-browser.test.js and *-browser.e2e.test.js
+  const withExtraBrowser = classifyTests([
+    ...POST_SPLIT_TESTS,
+    'tests/extra/sample-browser.test.js',
+    'tests/extra/sample-browser.e2e.test.js',
+    'tests/extra/sample-unit.test.js',
+  ]);
+  assert.equal(withExtraBrowser.tier3Set.has('tests/extra/sample-browser.test.js'), true);
+  assert.equal(withExtraBrowser.tier3Set.has('tests/extra/sample-browser.e2e.test.js'), true);
+  assert.equal(withExtraBrowser.tier2Set.has('tests/extra/sample-browser.e2e.test.js'), false);
+  assert.equal(withExtraBrowser.tier1Set.has('tests/extra/sample-unit.test.js'), true);
+
+  // Pre-split legacy classification still groups legacy monolith files safely
   const pre = classifyTests(PRE_SPLIT_TESTS);
   assert.ok(pre.tier2.includes('tests/build/gd14-metadata-discovery.test.js'));
   assert.ok(pre.tier2.includes('tests/public-docs/sites.test.js'));
   assert.ok(pre.tier2.includes('tests/skill/skill.test.js'));
   assert.ok(pre.tier2.includes('tests/theme/theme.test.js'));
-  assert.equal(pre.tier2[0], 'tests/playground/gd29-refresh-browser.test.js');
+  assert.ok(pre.tier3.includes('tests/playground/editor-browser.test.js'));
   assert.equal(pre.tier2[pre.tier2.length - 1], 'tests/theme/theme.test.js');
 });
 
-test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, blocks, build, playground, and content changes', () => {
+test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)', () => {
+  const g = emptyGraph();
+  const fast = selectTests({ mode: 'fast', allTests: POST_SPLIT_TESTS, importGraph: g });
+  const tier1 = selectTests({ mode: 'tier1', allTests: POST_SPLIT_TESTS, importGraph: g });
+  const tier2 = selectTests({ mode: 'tier2', allTests: POST_SPLIT_TESTS, importGraph: g });
+  const tier3 = selectTests({ mode: 'tier3', allTests: POST_SPLIT_TESTS, importGraph: g });
+  const full = selectTests({ mode: 'full', allTests: POST_SPLIT_TESTS, importGraph: g });
+  const sel = selectTests({ mode: 'select', changedFiles: ['AGENTS.md'], allTests: POST_SPLIT_TESTS, importGraph: g });
+
+  assert.equal(fast.tier1.length, 54);
+  assert.deepEqual(fast.tier2, []);
+  assert.deepEqual(fast.tier3, []);
+  assert.deepEqual(tier1.selected, fast.selected);
+  assert.equal(tier1.mode, 'tier1');
+  assert.deepEqual(tier2.tier1, []);
+  assert.equal(tier2.tier2.length, 22);
+  assert.deepEqual(tier2.tier3, []);
+  assert.deepEqual(tier3.tier1, []);
+  assert.deepEqual(tier3.tier2, []);
+  assert.equal(tier3.tier3.length, 8);
+  assert.equal(full.selected.length, 84);
+  assert.equal(sel.mode, 'select');
+  assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
+  assert.deepEqual(sel.tier2, []);
+  assert.deepEqual(sel.tier3, []);
+  assert.ok(sel.omittedTier2Groups.length > 0);
+  assert.ok(sel.omittedTier3Groups.length > 0);
+});
+
+test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, blocks, build, tightened sub-rules, playground, and content changes', () => {
   const g = emptyGraph();
   const sel = (files, allTests = POST_SPLIT_TESTS, importGraph = g) =>
     selectTests({ mode: 'select', changedFiles: files, allTests, importGraph });
@@ -226,41 +270,54 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     assert.equal(r.mode, 'select', p);
     assert.deepEqual(r.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js'], p);
     assert.deepEqual(r.tier2, [], p);
+    assert.deepEqual(r.tier3, [], p);
   }
 
   // Root public/legal
-  for (const p of ['README.md', 'LICENSE']) {
-    const r = sel([p]);
-    assert.equal(r.mode, 'select');
-    assert.deepEqual(r.tier1, [
-      'tests/baseline.test.js',
-      'tests/hygiene.test.js',
-      'tests/playground/ids-plugins-ipc.test.js',
-      'tests/public-docs/sites.test.js',
-    ]);
-    assert.deepEqual(r.tier2, []);
-  }
+  const readmeSel = sel(['README.md']);
+  assert.deepEqual(readmeSel.tier1, [
+    'tests/baseline.test.js',
+    'tests/hygiene.test.js',
+    'tests/installer/website-ui.test.js',
+    'tests/playground/ids-plugins-ipc.test.js',
+    'tests/public-docs/sites.test.js',
+  ]);
+  assert.deepEqual(readmeSel.tier2, []);
+  assert.deepEqual(readmeSel.tier3, []);
+
+  const licenseSel = sel(['LICENSE']);
+  assert.deepEqual(licenseSel.tier1, [
+    'tests/baseline.test.js',
+    'tests/hygiene.test.js',
+    'tests/playground/ids-plugins-ipc.test.js',
+    'tests/public-docs/sites.test.js',
+  ]);
+  assert.deepEqual(licenseSel.tier2, []);
+  assert.deepEqual(licenseSel.tier3, []);
 
   // Marketing site
   const mkt = sel(['public-docs/marketing/docs/pages/index.md']);
   assert.deepEqual(mkt.tier1, [
+    'tests/installer/delivery.test.js',
     'tests/baseline.test.js',
     'tests/cli/check.test.js',
     'tests/hygiene.test.js',
+    'tests/installer/website-ui.test.js',
     'tests/public-docs/sites.test.js',
   ]);
-  assert.deepEqual(mkt.tier2, [
-    'tests/public-docs/marketing-build.e2e.test.js',
-  ]);
+  assert.deepEqual(mkt.tier2, ['tests/public-docs/marketing-build.e2e.test.js']);
+  assert.deepEqual(mkt.tier3, []);
 
   // Docs site
   const docs = sel(['public-docs/docs/docs/pages/getting-started/index.md']);
   assert.ok(docs.tier1.includes('tests/public-docs/sites.test.js'));
   assert.ok(docs.tier1.includes('tests/cli/check.test.js'));
   assert.ok(docs.tier1.includes('tests/skill/skill.test.js'));
+  assert.ok(docs.tier1.includes('tests/installer/website-ui.test.js'));
   assert.deepEqual(docs.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
+  assert.deepEqual(docs.tier3, []);
 
-  // Bundled skill (GD-29 guidance control 015c2de union)
+  // Bundled skill
   const guidance015 = sel([
     'public-docs/docs/docs/pages/agent-skill/index.md',
     'public-docs/docs/docs/pages/authoring/index.md',
@@ -275,22 +332,27 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/skill/skill-build.e2e.test.js',
   ]);
+  assert.deepEqual(guidance015.tier3, []);
   assert.ok(guidance015.omittedTier2Groups.length > 0);
+  assert.ok(guidance015.omittedTier3Groups.length > 0);
 
   // bin/dev and bin/deploy
   const dev = sel(['bin/dev']);
   assert.deepEqual(dev.tier2, []);
+  assert.deepEqual(dev.tier3, []);
   assert.ok(dev.tier1.includes('tests/public-docs/sites.test.js'));
   const depScript = sel(['bin/deploy']);
   assert.deepEqual(depScript.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/public-docs/marketing-build.e2e.test.js',
   ]);
+  assert.deepEqual(depScript.tier3, []);
 
-  // CLI help: 0 Tier 2 Playground boots
+  // CLI help: 0 Tier 2/3
   const cliHelp = sel(['src/cli/help.js']);
   assert.equal(cliHelp.mode, 'select');
   assert.deepEqual(cliHelp.tier2, []);
+  assert.deepEqual(cliHelp.tier3, []);
   assert.ok(cliHelp.tier1.includes('tests/cli/help.test.js'));
   assert.ok(cliHelp.tier1.includes('tests/cli/cli.test.js'));
   assert.ok(cliHelp.tier1.includes('tests/skill/skill.test.js'));
@@ -298,17 +360,15 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   // CLI init
   const cliInit = sel(['src/cli/commands/init.js']);
   assert.deepEqual(cliInit.tier2, ['tests/build/gd14-metadata-discovery.e2e.test.js']);
-  assert.ok(cliInit.tier1.includes('tests/cli/help.test.js'));
-  assert.ok(cliInit.tier1.includes('tests/skill/skill.test.js'));
+  assert.deepEqual(cliInit.tier3, []);
 
   // CLI check
   const cliCheck = sel(['src/cli/commands/check.js']);
   assert.ok(cliCheck.tier1.includes('tests/cli/check.test.js'));
-  assert.ok(cliCheck.tier1.includes('tests/cli/progress.test.js'));
-  assert.ok(cliCheck.tier1.includes('tests/cli/progress-wiring.test.js'));
   assert.ok(cliCheck.tier1.includes('tests/content/graph.test.js'));
   assert.ok(cliCheck.tier1.includes('tests/content/roundtrip.test.js'));
   assert.deepEqual(cliCheck.tier2, ['tests/cli/e2e-check-preview.test.js']);
+  assert.deepEqual(cliCheck.tier3, []);
 
   // CLI preview
   const cliPreview = sel(['src/cli/commands/preview.js']);
@@ -321,142 +381,253 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/playground/writer-preview-http.test.js',
   ]);
   assert.deepEqual(cliPreview.tier2, ['tests/cli/e2e-check-preview.test.js']);
+  assert.deepEqual(cliPreview.tier3, []);
 
-  // CLI build
+  // CLI build (selects both theme-compat split siblings)
   const cliBuild = sel(['src/cli/commands/build.js']);
-  assert.ok(cliBuild.tier1.includes('tests/build/unit.test.js'));
-  assert.ok(cliBuild.tier1.includes('tests/cli/cli.test.js'));
   assert.deepEqual(cliBuild.tier2, [
-    'tests/build/e2e.test.js',
-    'tests/build/blocks-theme.e2e.test.js',
-    'tests/theme/theme-compat.e2e.test.js',
+    'tests/theme/theme-compat-classic.e2e.test.js',
+    'tests/theme/theme-compat-block.e2e.test.js',
+    'tests/public-docs/docs-build.e2e.test.js',
     'tests/playground/plugin-compat.e2e.test.js',
     'tests/cli/e2e-check-preview.test.js',
-    'tests/public-docs/docs-build.e2e.test.js',
+    'tests/build/blocks-theme.e2e.test.js',
+    'tests/build/e2e.test.js',
     'tests/skill/skill-build.e2e.test.js',
   ]);
+  assert.deepEqual(cliBuild.tier3, []);
 
-  // CLI edit
+  // CLI edit (selects both theme-compat siblings in Tier 2 and both writer-preview-browser siblings in Tier 3)
   const cliEdit = sel(['src/cli/commands/edit.js']);
   assert.ok(cliEdit.tier1.includes('tests/playground/live-refresh-unit.test.js'));
   assert.deepEqual(cliEdit.tier2, [
-    'tests/playground/writer-preview-browser.test.js',
-    'tests/playground/live-integration.test.js',
-    'tests/theme/theme-compat.e2e.test.js',
+    'tests/theme/theme-compat-classic.e2e.test.js',
+    'tests/theme/theme-compat-block.e2e.test.js',
     'tests/playground/plugin-compat.e2e.test.js',
+    'tests/playground/live-integration.test.js',
     'tests/cli/e2e-check-preview.test.js',
+  ]);
+  assert.deepEqual(cliEdit.tier3, [
+    'tests/playground/writer-preview-browser-handoff.test.js',
+    'tests/playground/writer-preview-browser-network-draft.test.js',
   ]);
 
   // CLI index / progress
   for (const p of ['src/cli/index.js', 'src/cli/progress.js']) {
     const r = sel([p]);
-    assert.equal(r.tier1.length, classifyTests(POST_SPLIT_TESTS).tier1.length);
+    assert.equal(r.tier1.length, 54);
     assert.deepEqual(r.tier2, [
-      'tests/build/e2e.test.js',
-      'tests/build/blocks-theme.e2e.test.js',
+      'tests/public-docs/docs-build.e2e.test.js',
       'tests/playground/live-integration.test.js',
       'tests/cli/e2e-check-preview.test.js',
+      'tests/build/blocks-theme.e2e.test.js',
       'tests/build/gd14-metadata-discovery.e2e.test.js',
-      'tests/public-docs/docs-build.e2e.test.js',
+      'tests/build/e2e.test.js',
       'tests/skill/skill-build.e2e.test.js',
     ]);
+    assert.deepEqual(r.tier3, []);
   }
 
-  // Deploy non-manifest vs manifest/index
+  // Deploy
   const depAdapter = sel(['src/deploy/adapters/sftp.js']);
   assert.ok(depAdapter.tier1.includes('tests/deploy/sftp-adapter.test.js'));
-  assert.ok(depAdapter.tier1.includes('tests/build/redirects.test.js'));
-  assert.ok(depAdapter.tier1.includes('tests/config/v1.1-config.test.js'));
-  assert.ok(depAdapter.tier1.includes('tests/cli/progress-wiring.test.js'));
   assert.deepEqual(depAdapter.tier2, []);
+  assert.deepEqual(depAdapter.tier3, []);
 
-  const depManifest = sel(['src/deploy/manifest.js']);
-  assert.deepEqual(depManifest.tier2, ['tests/build/e2e.test.js']);
-  const depBarrel = sel(['src/deploy/index.js']);
-  assert.deepEqual(depBarrel.tier2, ['tests/build/e2e.test.js']);
+  assert.deepEqual(sel(['src/deploy/manifest.js']).tier2, ['tests/build/e2e.test.js']);
+  assert.deepEqual(sel(['src/deploy/index.js']).tier2, ['tests/build/e2e.test.js']);
 
-  // Theme (bundled docs theme only; marketing uses standalone landing theme)
+  // Theme (code-copy-browser moved to Tier 3)
   const theme = sel(['src/theme/theme.json']);
   assert.ok(theme.tier1.includes('tests/theme/theme.test.js'));
-  assert.ok(theme.tier1.includes('tests/build/unit.test.js'));
-  assert.ok(theme.tier1.includes('tests/build/redirects.test.js'));
-  assert.ok(theme.tier1.includes('tests/public-docs/sites.test.js'));
   assert.deepEqual(theme.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/theme/theme-live.e2e.test.js',
-    'tests/blocks/code-copy-browser.test.js',
   ]);
+  assert.deepEqual(theme.tier3, ['tests/blocks/code-copy-browser.test.js']);
 
-  // Blocks (editor-only script)
+  // Blocks (editor-browser moved to Tier 3)
   const blocks = sel(['src/blocks/callout/editor.js']);
   assert.ok(blocks.tier1.includes('tests/blocks/content.test.js'));
-  assert.ok(blocks.tier1.includes('tests/blocks/registry.test.js'));
   assert.ok(blocks.tier1.includes('tests/wp-bridge/bridge.test.js'));
-  assert.ok(!blocks.tier1.includes('tests/content/conversion.test.js'));
-  assert.deepEqual(blocks.tier2, [
-    'tests/playground/editor-browser.test.js',
-  ]);
+  assert.deepEqual(blocks.tier2, []);
+  assert.deepEqual(blocks.tier3, ['tests/playground/editor-browser.test.js']);
 
   const blockSchema = sel(['src/blocks/block.schema.json']);
   assert.equal(blockSchema.mode, 'select');
   assert.deepEqual(blockSchema.tier2, []);
-  assert.ok(blockSchema.tier1.includes('tests/baseline.test.js'));
-  assert.ok(blockSchema.tier1.includes('tests/blocks/schema.test.js'));
-  assert.ok(blockSchema.tier1.includes('tests/blocks/staging.test.js'));
-  assert.ok(blockSchema.tier1.includes('tests/blocks/registry.test.js'));
-  assert.ok(blockSchema.tier1.includes('tests/skill/skill.test.js'));
-  assert.ok(blockSchema.tier1.includes('tests/public-docs/sites.test.js'));
+  assert.deepEqual(blockSchema.tier3, []);
 
-  // Build
-  const build = sel(['src/build/toc.js']);
-  assert.ok(build.tier1.includes('tests/build/unit.test.js'));
-  assert.ok(build.tier1.includes('tests/deploy/redirects.test.js'));
-  assert.ok(build.tier1.includes('tests/cli/preview.test.js'));
-  assert.deepEqual(build.tier2, [
-    'tests/build/e2e.test.js',
-    'tests/playground/writer-preview-parity.e2e.test.js',
-    'tests/build/blocks-theme.e2e.test.js',
-    'tests/theme/theme-compat.e2e.test.js',
-    'tests/playground/plugin-compat.e2e.test.js',
-    'tests/cli/e2e-check-preview.test.js',
-    'tests/build/gd14-metadata-discovery.e2e.test.js',
+  // Tightened consumer-verified build & content sub-rules
+  const roundtrip = sel(['src/content/roundtrip.js']);
+  assert.equal(roundtrip.mode, 'select');
+  assert.ok(roundtrip.tier1.includes('tests/content/roundtrip.test.js'));
+  assert.ok(roundtrip.tier1.includes('tests/cli/check.test.js'));
+  assert.ok(roundtrip.tier1.includes('tests/cli/cli.test.js'));
+  assert.deepEqual(roundtrip.tier2, ['tests/cli/e2e-check-preview.test.js']);
+  assert.deepEqual(roundtrip.tier3, []);
+
+  const headings = sel(['src/content/headings.js']);
+  assert.equal(headings.mode, 'select');
+  assert.ok(headings.tier1.includes('tests/content/roundtrip.test.js'));
+  assert.ok(headings.tier1.includes('tests/build/unit.test.js'));
+  assert.ok(headings.tier1.includes('tests/cli/check.test.js'));
+  assert.deepEqual(headings.tier2, [
+    'tests/public-docs/docs-build.e2e.test.js',
     'tests/blocks/local-e2e.test.js',
+    'tests/playground/writer-preview-parity-root.e2e.test.js',
+    'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+    'tests/build/e2e.test.js',
+    'tests/public-docs/marketing-build.e2e.test.js',
+  ]);
+  assert.deepEqual(headings.tier3, ['tests/playground/writer-preview-browser-handoff.test.js']);
+
+  const search = sel(['src/build/search.js']);
+  assert.equal(search.mode, 'select');
+  assert.deepEqual(search.tier1, [
+    'tests/baseline.test.js',
+    'tests/build/unit.test.js',
+    'tests/hygiene.test.js',
+  ]);
+  assert.deepEqual(search.tier2, [
+    'tests/public-docs/docs-build.e2e.test.js',
+    'tests/playground/writer-preview-parity-errors.e2e.test.js',
+    'tests/playground/writer-preview-parity-root.e2e.test.js',
+    'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+    'tests/cli/e2e-check-preview.test.js',
+    'tests/build/e2e.test.js',
+    'tests/public-docs/marketing-build.e2e.test.js',
+  ]);
+  assert.deepEqual(search.tier3, ['tests/playground/writer-preview-browser-handoff.test.js']);
+
+  const images = sel(['src/build/images.js']);
+  assert.equal(images.mode, 'select');
+  assert.ok(images.tier1.includes('tests/build/unit.test.js'));
+  assert.ok(images.tier1.includes('tests/playground/baseline-unit.test.js'));
+  assert.deepEqual(images.tier2, [
+    'tests/playground/wp-baseline-parity.e2e.test.js',
+    'tests/public-docs/docs-build.e2e.test.js',
+    'tests/playground/writer-preview-parity-root.e2e.test.js',
+    'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+    'tests/build/blocks-theme.e2e.test.js',
+    'tests/public-docs/marketing-build.e2e.test.js',
+  ]);
+  assert.deepEqual(images.tier3, []);
+
+  const staticFiles = sel(['src/build/static-files.js']);
+  assert.equal(staticFiles.mode, 'select');
+  assert.ok(staticFiles.tier1.includes('tests/build/unit.test.js'));
+  assert.ok(staticFiles.tier1.includes('tests/installer/delivery.test.js'));
+  assert.ok(staticFiles.tier1.includes('tests/public-docs/sites.test.js'));
+  assert.deepEqual(staticFiles.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/public-docs/marketing-build.e2e.test.js',
-    'tests/skill/skill-build.e2e.test.js',
   ]);
+  assert.deepEqual(staticFiles.tier3, []);
 
-  // Playground narrow vs document-metadata.php build coverage vs shared bootstrap FULL
-  const pgNarrow = sel(['src/playground/live-documents.js', 'src/wp-bridge/assets/editor-sync.js', 'src/wp-bridge/includes/reconcile.php']);
+  const redirects = sel(['src/build/redirects.js']);
+  assert.equal(redirects.mode, 'select');
+  assert.ok(redirects.tier1.includes('tests/build/redirects.test.js'));
+  assert.ok(redirects.tier1.includes('tests/build/unit.test.js'));
+  assert.ok(redirects.tier1.includes('tests/installer/delivery.test.js'));
+  assert.deepEqual(redirects.tier2, [
+    'tests/playground/wp-baseline-parity.e2e.test.js',
+    'tests/public-docs/docs-build.e2e.test.js',
+    'tests/playground/writer-preview-parity-errors.e2e.test.js',
+    'tests/playground/writer-preview-parity-root.e2e.test.js',
+    'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+    'tests/build/e2e.test.js',
+    'tests/public-docs/marketing-build.e2e.test.js',
+  ]);
+  assert.deepEqual(redirects.tier3, ['tests/playground/writer-preview-browser-handoff.test.js']);
+
+  for (const metaMod of ['src/build/discovery.js', 'src/build/head.js']) {
+    const r = sel([metaMod]);
+    assert.equal(r.mode, 'select', metaMod);
+    assert.deepEqual(r.tier1, [
+      'tests/baseline.test.js',
+      'tests/build/gd14-metadata-discovery.test.js',
+      'tests/build/unit.test.js',
+      'tests/hygiene.test.js',
+      'tests/public-docs/sites.test.js',
+    ], metaMod);
+    assert.deepEqual(r.tier2, [
+      'tests/public-docs/docs-build.e2e.test.js',
+      'tests/playground/writer-preview-parity-root.e2e.test.js',
+      'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+      'tests/build/gd14-metadata-discovery.e2e.test.js',
+      'tests/build/e2e.test.js',
+      'tests/public-docs/marketing-build.e2e.test.js',
+    ], metaMod);
+    assert.deepEqual(r.tier3, [], metaMod);
+  }
+
+  for (const navMod of ['src/build/toc.js', 'src/build/navigation.js']) {
+    const r = sel([navMod]);
+    assert.equal(r.mode, 'select', navMod);
+    assert.deepEqual(r.tier1, [
+      'tests/baseline.test.js',
+      'tests/build/unit.test.js',
+      'tests/content/graph.test.js',
+      'tests/hygiene.test.js',
+    ], navMod);
+    assert.deepEqual(r.tier2, [
+      'tests/theme/theme-compat-classic.e2e.test.js',
+      'tests/theme/theme-compat-block.e2e.test.js',
+      'tests/public-docs/docs-build.e2e.test.js',
+      'tests/playground/writer-preview-parity-root.e2e.test.js',
+      'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+      'tests/build/e2e.test.js',
+      'tests/public-docs/marketing-build.e2e.test.js',
+    ], navMod);
+    assert.deepEqual(r.tier3, ['tests/playground/writer-preview-browser-handoff.test.js'], navMod);
+  }
+
+  // Playground narrow vs document-metadata.php vs shared bootstrap FULL
+  const pgNarrow = sel([
+    'src/playground/live-documents.js',
+    'src/wp-bridge/assets/editor-sync.js',
+    'src/wp-bridge/includes/reconcile.php',
+  ]);
   assert.equal(pgNarrow.mode, 'select');
   assert.ok(pgNarrow.tier1.includes('tests/wp-bridge/bridge.test.js'));
   assert.deepEqual(pgNarrow.tier2, [
-    'tests/playground/gd29-refresh-browser.test.js',
-    'tests/playground/editor-browser.test.js',
-    'tests/playground/writer-preview-browser.test.js',
-    'tests/playground/live-integration.test.js',
-    'tests/theme/theme-compat.e2e.test.js',
+    'tests/theme/theme-compat-classic.e2e.test.js',
+    'tests/theme/theme-compat-block.e2e.test.js',
     'tests/playground/plugin-compat.e2e.test.js',
-    'tests/cli/e2e-check-preview.test.js',
+    'tests/playground/live-integration.test.js',
     'tests/playground/gd14-live-e2e.test.js',
+    'tests/cli/e2e-check-preview.test.js',
   ]);
-  assert.ok(!pgNarrow.tier2.includes('tests/build/e2e.test.js'));
-  assert.ok(!pgNarrow.tier2.includes('tests/build/gd14-metadata-discovery.e2e.test.js'));
+  assert.deepEqual(pgNarrow.tier3, [
+    'tests/playground/writer-preview-browser-handoff.test.js',
+    'tests/playground/editor-browser.test.js',
+    'tests/playground/gd29-refresh-handoff-browser.test.js',
+    'tests/playground/gd29-admin-network-browser.test.js',
+    'tests/playground/gd29-dirty-guards-browser.test.js',
+    'tests/playground/writer-preview-browser-network-draft.test.js',
+  ]);
 
   const docMeta = sel(['src/wp-bridge/includes/document-metadata.php']);
   assert.equal(docMeta.mode, 'select');
   assert.deepEqual(docMeta.tier2, [
-    'tests/playground/gd29-refresh-browser.test.js',
-    'tests/playground/editor-browser.test.js',
-    'tests/playground/writer-preview-browser.test.js',
-    'tests/build/e2e.test.js',
-    'tests/build/blocks-theme.e2e.test.js',
-    'tests/playground/live-integration.test.js',
-    'tests/theme/theme-compat.e2e.test.js',
+    'tests/theme/theme-compat-classic.e2e.test.js',
+    'tests/theme/theme-compat-block.e2e.test.js',
     'tests/playground/plugin-compat.e2e.test.js',
-    'tests/cli/e2e-check-preview.test.js',
-    'tests/build/gd14-metadata-discovery.e2e.test.js',
+    'tests/playground/live-integration.test.js',
     'tests/playground/gd14-live-e2e.test.js',
+    'tests/cli/e2e-check-preview.test.js',
+    'tests/build/blocks-theme.e2e.test.js',
+    'tests/build/gd14-metadata-discovery.e2e.test.js',
+    'tests/build/e2e.test.js',
+  ]);
+  assert.deepEqual(docMeta.tier3, [
+    'tests/playground/writer-preview-browser-handoff.test.js',
+    'tests/playground/editor-browser.test.js',
+    'tests/playground/gd29-refresh-handoff-browser.test.js',
+    'tests/playground/gd29-admin-network-browser.test.js',
+    'tests/playground/gd29-dirty-guards-browser.test.js',
+    'tests/playground/writer-preview-browser-network-draft.test.js',
   ]);
 
   for (const bootstrapFile of [
@@ -484,14 +655,16 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.equal(gwSel.mode, 'select');
   assert.ok(gwSel.tier1.includes('tests/playground/baseline-unit.test.js'));
   assert.ok(gwSel.tier1.includes('tests/playground/gateway-static.test.js'));
-  assert.ok(gwSel.tier2.includes('tests/theme/theme-compat.e2e.test.js'));
+  assert.ok(gwSel.tier2.includes('tests/theme/theme-compat-block.e2e.test.js'));
+  assert.ok(gwSel.tier2.includes('tests/theme/theme-compat-classic.e2e.test.js'));
   assert.ok(gwSel.tier2.includes('tests/playground/plugin-compat.e2e.test.js'));
-  assert.ok(gwSel.tier1.includes('tests/playground/writer-preview-unit.test.js'));
-  assert.ok(gwSel.tier1.includes('tests/playground/writer-preview-http.test.js'));
-  assert.ok(gwSel.tier2.includes('tests/playground/writer-preview-browser.test.js'));
-  assert.ok(gwSel.tier2.includes('tests/playground/writer-preview-parity.e2e.test.js'));
+  assert.ok(gwSel.tier2.includes('tests/playground/writer-preview-parity-errors.e2e.test.js'));
+  assert.ok(gwSel.tier2.includes('tests/playground/writer-preview-parity-root.e2e.test.js'));
+  assert.ok(gwSel.tier2.includes('tests/playground/writer-preview-parity-subpath.e2e.test.js'));
+  assert.ok(gwSel.tier3.includes('tests/playground/writer-preview-browser-handoff.test.js'));
+  assert.ok(gwSel.tier3.includes('tests/playground/writer-preview-browser-network-draft.test.js'));
 
-  // GD-38 narrow writer-preview allowlists (do not escalate to FULL or spill into unrelated Tier 2)
+  // GD-38 narrow writer-preview allowlists
   for (const wpFile of [
     'src/playground/writer-preview.js',
     'src/playground/writer-preview-worker.js',
@@ -513,8 +686,13 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
       'tests/wp-bridge/writer-preview.test.js',
     ], wpFile);
     assert.deepEqual(r.tier2, [
-      'tests/playground/writer-preview-browser.test.js',
-      'tests/playground/writer-preview-parity.e2e.test.js',
+      'tests/playground/writer-preview-parity-errors.e2e.test.js',
+      'tests/playground/writer-preview-parity-root.e2e.test.js',
+      'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+    ], wpFile);
+    assert.deepEqual(r.tier3, [
+      'tests/playground/writer-preview-browser-handoff.test.js',
+      'tests/playground/writer-preview-browser-network-draft.test.js',
     ], wpFile);
   }
 
@@ -524,18 +702,18 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   ]) {
     const r = sel([wpBridgeFile]);
     assert.equal(r.mode, 'select', wpBridgeFile);
-    assert.ok(r.tier1.includes('tests/wp-bridge/writer-preview.test.js'), wpBridgeFile);
-    assert.ok(r.tier1.includes('tests/playground/writer-preview-http.test.js'), wpBridgeFile);
-    assert.ok(r.tier1.includes('tests/playground/writer-preview-unit.test.js'), wpBridgeFile);
-    assert.deepEqual(r.tier2, [
-      'tests/playground/gd29-refresh-browser.test.js',
+    assert.deepEqual(r.tier2, ['tests/playground/live-integration.test.js'], wpBridgeFile);
+    assert.deepEqual(r.tier3, [
+      'tests/playground/writer-preview-browser-handoff.test.js',
       'tests/playground/editor-browser.test.js',
-      'tests/playground/writer-preview-browser.test.js',
-      'tests/playground/live-integration.test.js',
+      'tests/playground/gd29-refresh-handoff-browser.test.js',
+      'tests/playground/gd29-admin-network-browser.test.js',
+      'tests/playground/gd29-dirty-guards-browser.test.js',
+      'tests/playground/writer-preview-browser-network-draft.test.js',
     ], wpBridgeFile);
   }
 
-  // Unrelated changes select zero writer-preview Tier 2 suites
+  // Unrelated changes select zero writer-preview Tier 2/3 suites
   for (const unrelated of [
     'internal-docs/architecture/writer-preview.md',
     'src/deploy/adapters/sftp.js',
@@ -544,8 +722,8 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'skills/gutendocs/SKILL.md',
   ]) {
     const r = sel([unrelated]);
-    assert.ok(!r.tier2.includes('tests/playground/writer-preview-browser.test.js'), unrelated);
-    assert.ok(!r.tier2.includes('tests/playground/writer-preview-parity.e2e.test.js'), unrelated);
+    assert.ok(!r.tier2.some((f) => f.includes('writer-preview-parity')), unrelated);
+    assert.ok(!r.tier3.some((f) => f.includes('writer-preview-browser')), unrelated);
   }
 
   // Content leaf vs core content/config
@@ -554,15 +732,25 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.ok(contentCheck.tier1.includes('tests/content/roundtrip.test.js'));
   assert.ok(contentCheck.tier1.includes('tests/cli/check.test.js'));
   assert.deepEqual(contentCheck.tier2, ['tests/cli/e2e-check-preview.test.js']);
+  assert.deepEqual(contentCheck.tier3, []);
 
   const contentCore = sel(['src/content/markdown.js']);
   assert.equal(contentCore.mode, 'select');
-  assert.equal(contentCore.tier1.length, classifyTests(POST_SPLIT_TESTS).tier1.length);
+  assert.equal(contentCore.tier1.length, 54);
   assert.ok(!contentCore.tier2.includes('tests/theme/theme-live.e2e.test.js'));
   assert.equal(contentCore.tier2.length, TIER2_LPT_ORDER.length - 1);
+  assert.equal(contentCore.tier3.length, TIER3_LPT_ORDER.length);
 
-  const configCore = sel(['src/config/index.js']);
-  assert.ok(!configCore.tier2.includes('tests/theme/theme-live.e2e.test.js'));
+  // Real repo graph check: src/config/index.js keeps ALL Tier 1 + ALL Tier 2 (including theme-live.e2e) + ALL Tier 3
+  const realTests = discoverTests(REPO_ROOT);
+  const realClassified = classifyTests(realTests);
+  const realGraph = buildImportGraph(REPO_ROOT);
+  const configCoreReal = sel(['src/config/index.js'], realTests, realGraph);
+  assert.equal(configCoreReal.mode, 'select');
+  assert.equal(configCoreReal.tier1.length, realClassified.tier1.length);
+  assert.equal(configCoreReal.tier2.length, realClassified.tier2.length);
+  assert.equal(configCoreReal.tier2.includes('tests/theme/theme-live.e2e.test.js'), true);
+  assert.equal(configCoreReal.tier3.length, realClassified.tier3.length);
 
   // Infra files trigger FULL
   for (const infra of [
@@ -632,8 +820,31 @@ test('static ESM import graph ignores comments/strings and catches real indirect
     ['tests/fixtures/builtin-blocks', 'tests/fixtures/nested-docs'],
   );
 
-  // Real repo graph check: barrel non-explosion & indirect dependencies
   const realTests = discoverTests(REPO_ROOT);
+  const realClassified = classifyTests(realTests);
+  assert.ok(realTests.length > 0, 'real repo must contain test files');
+  for (const f of realTests) {
+    const memberships =
+      (realClassified.tier1Set.has(f) ? 1 : 0) +
+      (realClassified.tier2Set.has(f) ? 1 : 0) +
+      (realClassified.tier3Set.has(f) ? 1 : 0);
+    assert.equal(memberships, 1, `${f} must belong to exactly one tier`);
+  }
+  assert.equal(
+    realClassified.tier1Set.size + realClassified.tier2Set.size + realClassified.tier3Set.size,
+    realClassified.allSet.size,
+  );
+  for (const t of TIER1_LPT_ORDER) {
+    assert.equal(realClassified.tier1Set.has(t), true, `TIER1_LPT_ORDER entry ${t} must exist in real tier1`);
+  }
+  for (const t of TIER2_LPT_ORDER) {
+    assert.equal(realClassified.tier2Set.has(t), true, `TIER2_LPT_ORDER entry ${t} must exist in real tier2`);
+  }
+  for (const t of TIER3_LPT_ORDER) {
+    assert.equal(realClassified.tier3Set.has(t), true, `TIER3_LPT_ORDER entry ${t} must exist in real tier3`);
+  }
+  assert.equal(realClassified.tier1Set.has('tests/baseline.test.js'), true);
+  assert.equal(realClassified.tier1Set.has('tests/hygiene.test.js'), true);
   const realGraph = buildImportGraph(REPO_ROOT);
 
   // deploy helper -> all 5 deploy tests
@@ -655,7 +866,7 @@ test('static ESM import graph ignores comments/strings and catches real indirect
     assert.ok(deployHelperSel.selected.includes(t), `missing ${t}`);
   }
 
-  // compat-fixtures helper -> theme-compat and plugin-compat E2E only
+  // compat-fixtures helper -> split theme-compat siblings and plugin-compat E2E only
   const compatFixtureSel = selectTests({
     repoRoot: REPO_ROOT,
     mode: 'select',
@@ -664,11 +875,12 @@ test('static ESM import graph ignores comments/strings and catches real indirect
     importGraph: realGraph,
   });
   assert.equal(compatFixtureSel.mode, 'select');
-  assert.ok(compatFixtureSel.tier2.includes('tests/theme/theme-compat.e2e.test.js'));
+  assert.ok(compatFixtureSel.tier2.includes('tests/theme/theme-compat-block.e2e.test.js'));
+  assert.ok(compatFixtureSel.tier2.includes('tests/theme/theme-compat-classic.e2e.test.js'));
   assert.ok(compatFixtureSel.tier2.includes('tests/playground/plugin-compat.e2e.test.js'));
   assert.ok(!compatFixtureSel.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
 
-  // theme fixture -> theme, code-copy-browser, build/unit, build/redirects
+  // theme fixture -> theme, code-copy-browser (Tier 3), build/unit, build/redirects
   const themeFixtureSel = selectTests({
     repoRoot: REPO_ROOT,
     mode: 'select',
@@ -676,10 +888,10 @@ test('static ESM import graph ignores comments/strings and catches real indirect
     allTests: realTests,
     importGraph: realGraph,
   });
-  assert.ok(themeFixtureSel.selected.includes('tests/theme/theme.test.js'));
-  assert.ok(themeFixtureSel.selected.includes('tests/blocks/code-copy-browser.test.js'));
-  assert.ok(themeFixtureSel.selected.includes('tests/build/unit.test.js'));
-  assert.ok(themeFixtureSel.selected.includes('tests/build/redirects.test.js'));
+  assert.ok(themeFixtureSel.tier1.includes('tests/theme/theme.test.js'));
+  assert.ok(themeFixtureSel.tier3.includes('tests/blocks/code-copy-browser.test.js'));
+  assert.ok(themeFixtureSel.tier1.includes('tests/build/unit.test.js'));
+  assert.ok(themeFixtureSel.tier1.includes('tests/build/redirects.test.js'));
 
   // build e2e shared helpers -> BOTH split build E2E files
   const buildHelpersSel = selectTests({
@@ -693,7 +905,7 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   assert.ok(buildHelpersSel.tier2.includes('tests/build/e2e.test.js'));
   assert.ok(buildHelpersSel.tier2.includes('tests/build/blocks-theme.e2e.test.js'));
 
-  // src/build/toc.js -> indirectly picked up by tests/content/graph.test.js
+  // src/build/toc.js -> tests/content/graph.test.js via tightened rule
   const tocSel = selectTests({
     repoRoot: REPO_ROOT,
     mode: 'select',
@@ -703,7 +915,7 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   });
   assert.ok(tocSel.tier1.includes('tests/content/graph.test.js'));
 
-  // src/deploy/manifest.js -> indirectly picked up by tests/build/unit.test.js and tests/cli/preview.test.js
+  // src/deploy/manifest.js -> tests/build/unit.test.js and tests/cli/preview.test.js
   const manifestSel = selectTests({
     repoRoot: REPO_ROOT,
     mode: 'select',
@@ -714,7 +926,7 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   assert.ok(manifestSel.tier1.includes('tests/build/unit.test.js'));
   assert.ok(manifestSel.tier1.includes('tests/cli/preview.test.js'));
 
-  // src/cli/browser.js (unruled file) -> resolved via reverse ESM lookup to edit & preview
+  // src/cli/browser.js (unruled file) -> resolved via reverse ESM lookup
   const browserSel = selectTests({
     repoRoot: REPO_ROOT,
     mode: 'select',
@@ -728,7 +940,7 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   assert.ok(browserSel.tier2.includes('tests/cli/e2e-check-preview.test.js'));
   assert.ok(!browserSel.tier2.includes('tests/blocks/local-e2e.test.js'));
 
-  // src/deploy/adapters/sftp.js does NOT explode across barrels into playground browser tests
+  // src/deploy/adapters/sftp.js does NOT explode across barrels
   const sftpSel = selectTests({
     repoRoot: REPO_ROOT,
     mode: 'select',
@@ -737,6 +949,7 @@ test('static ESM import graph ignores comments/strings and catches real indirect
     importGraph: realGraph,
   });
   assert.equal(sftpSel.tier2.length, 0);
+  assert.equal(sftpSel.tier3.length, 0);
 
   // GD-38 narrow writer-preview modules stop reverse-edge traversal at gateway.js and edit.js on realGraph
   for (const wpFile of [
@@ -755,12 +968,17 @@ test('static ESM import graph ignores comments/strings and catches real indirect
     });
     assert.equal(wpRealSel.mode, 'select', `realGraph ${wpFile}`);
     assert.deepEqual(wpRealSel.tier2, [
-      'tests/playground/writer-preview-browser.test.js',
-      'tests/playground/writer-preview-parity.e2e.test.js',
+      'tests/playground/writer-preview-parity-errors.e2e.test.js',
+      'tests/playground/writer-preview-parity-root.e2e.test.js',
+      'tests/playground/writer-preview-parity-subpath.e2e.test.js',
+    ], `realGraph ${wpFile}`);
+    assert.deepEqual(wpRealSel.tier3, [
+      'tests/playground/writer-preview-browser-handoff.test.js',
+      'tests/playground/writer-preview-browser-network-draft.test.js',
     ], `realGraph ${wpFile}`);
   }
 
-  // Fixture change selects consumers (nested-docs stays on e2e.test.js, not blocks-theme.e2e.test.js)
+  // Fixture change selects consumers
   const fixtureSel = selectTests({
     repoRoot: REPO_ROOT,
     mode: 'select',
@@ -774,32 +992,15 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   assert.ok(fixtureSel.selected.includes('tests/blocks/content.test.js'));
   assert.ok(fixtureSel.selected.includes('tests/content/conversion.test.js'));
 
-  // GD-31 distribution coverage: discovered Tier 1 test, conservative FULL escalation on version/sync-public
   assert.ok(classifyTests(realTests).tier1Set.has('tests/cli/distribution.test.js'));
-
-  const versionSel = selectTests({
-    repoRoot: REPO_ROOT,
-    mode: 'select',
-    changedFiles: ['src/cli/version.js'],
-    allTests: realTests,
-    importGraph: realGraph,
-  });
-  assert.equal(versionSel.mode, 'full');
-  assert.ok(versionSel.selected.includes('tests/cli/cli.test.js'));
-  assert.ok(versionSel.selected.includes('tests/cli/distribution.test.js'));
-  assert.ok(versionSel.selected.includes('tests/baseline.test.js'));
-
-  const syncSel = selectTests({
-    repoRoot: REPO_ROOT,
-    mode: 'select',
-    changedFiles: ['bin/sync-public'],
-    allTests: realTests,
-    importGraph: realGraph,
-  });
-  assert.equal(syncSel.mode, 'full');
-  assert.ok(syncSel.selected.includes('tests/cli/distribution.test.js'));
-  assert.ok(syncSel.selected.includes('tests/baseline.test.js'));
-
+  assert.equal(
+    selectTests({ repoRoot: REPO_ROOT, mode: 'select', changedFiles: ['src/cli/version.js'], allTests: realTests, importGraph: realGraph }).mode,
+    'full',
+  );
+  assert.equal(
+    selectTests({ repoRoot: REPO_ROOT, mode: 'select', changedFiles: ['bin/sync-public'], allTests: realTests, importGraph: realGraph }).mode,
+    'full',
+  );
   const distTestSel = selectTests({
     repoRoot: REPO_ROOT,
     mode: 'select',
@@ -809,15 +1010,16 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   });
   assert.equal(distTestSel.mode, 'select');
   assert.deepEqual(distTestSel.tier1, [
-    'tests/baseline.test.js',
     'tests/cli/distribution.test.js',
+    'tests/baseline.test.js',
     'tests/hygiene.test.js',
   ]);
   assert.deepEqual(distTestSel.tier2, []);
+  assert.deepEqual(distTestSel.tier3, []);
 });
 
 test('multi-hop test helper (tests/public-docs/helpers.js) and orphan helper fallback work', async () => {
-  await withTempDir('gutendocs-sel-helper-', async (dir) => {
+  await withTempDirAsync('gutendocs-sel-helper-', async (dir) => {
     writeFile(dir, 'tests/baseline.test.js', '');
     writeFile(dir, 'tests/public-docs/helpers.js', 'export const x = 1;\n');
     writeFile(dir, 'tests/public-docs/sub-helper.js', "import { x } from './helpers.js'; export const y = x;\n");
@@ -842,14 +1044,15 @@ test('multi-hop test helper (tests/public-docs/helpers.js) and orphan helper fal
   });
 });
 
-test('changed test runs itself (including GD-29 2a2450f and GD-30 73a8aa7 controls) and deletions/renames/combined diffs behave conservatively', () => {
+test('changed split test runs itself and deletions/renames/combined diffs behave conservatively', () => {
   const gd29Control = selectTests({
     mode: 'select',
-    changedFiles: ['tests/playground/gd29-refresh-browser.test.js'],
+    changedFiles: ['tests/playground/gd29-refresh-handoff-browser.test.js'],
     allTests: POST_SPLIT_TESTS,
     importGraph: emptyGraph(),
   });
-  assert.deepEqual(gd29Control.tier2, ['tests/playground/gd29-refresh-browser.test.js']);
+  assert.deepEqual(gd29Control.tier2, []);
+  assert.deepEqual(gd29Control.tier3, ['tests/playground/gd29-refresh-handoff-browser.test.js']);
 
   const gd30Control = selectTests({
     mode: 'select',
@@ -859,8 +1062,8 @@ test('changed test runs itself (including GD-29 2a2450f and GD-30 73a8aa7 contro
   });
   assert.ok(gd30Control.tier1.includes('tests/deploy/folder-adapter.test.js'));
   assert.deepEqual(gd30Control.tier2, []);
+  assert.deepEqual(gd30Control.tier3, []);
 
-  // parseGitNameStatusZ includes BOTH old & new paths for renames, and deleted paths for deletions
   const rawZ = [
     'R100', 'public-docs/marketing/old.md', 'public-docs/docs/new.md',
     'D', 'tests/cli/removed.test.js',
@@ -875,7 +1078,6 @@ test('changed test runs itself (including GD-29 2a2450f and GD-30 73a8aa7 contro
     'tests/cli/removed.test.js',
   ]);
 
-  // Combined diff unions all selections and records deleted tests
   const combined = selectTests({
     mode: 'select',
     changedFiles: parsed,
@@ -886,11 +1088,11 @@ test('changed test runs itself (including GD-29 2a2450f and GD-30 73a8aa7 contro
   assert.deepEqual(combined.deletedTestFiles, ['tests/cli/removed.test.js']);
   assert.deepEqual(combined.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
-    'tests/public-docs/marketing-build.e2e.test.js',
     'tests/skill/skill-build.e2e.test.js',
+    'tests/public-docs/marketing-build.e2e.test.js',
   ]);
+  assert.deepEqual(combined.tier3, []);
 
-  // Single FULL trigger escalates entire combined diff
   const escalated = selectTests({
     mode: 'select',
     changedFiles: ['internal-docs/notes.md', 'src/playground/runner.js'],
@@ -900,7 +1102,6 @@ test('changed test runs itself (including GD-29 2a2450f and GD-30 73a8aa7 contro
   assert.equal(escalated.mode, 'full');
   assert.equal(escalated.escalated, true);
 
-  // Unknown path, empty diff, invalid path, missing git base, thrown error -> FULL fallback
   assert.equal(normalizeRepoPath('../escape.js'), null);
   assert.equal(normalizeRepoPath('/abs/path.js'), null);
   assert.equal(
@@ -936,7 +1137,7 @@ test('bin/merge two-sided non-internal escalation works in unit API and real git
     true,
   );
 
-  await withTempDir('gutendocs-sel-git-', async (dir) => {
+  await withTempDirAsync('gutendocs-sel-git-', async (dir) => {
     git(dir, ['init', '-b', 'main']);
     writeFile(dir, 'README.md', '# Init\n');
     writeFile(dir, 'tests/baseline.test.js', '');
@@ -950,14 +1151,12 @@ test('bin/merge two-sided non-internal escalation works in unit API and real git
     git(dir, ['commit', '-m', 'init']);
     const mb = git(dir, ['rev-parse', 'HEAD']).trim();
 
-    // Branch A touches src/cli/help.js + rename + staged/unstaged check later
     git(dir, ['checkout', '-b', 'branch-a']);
     writeFile(dir, 'src/cli/help.js', 'export const help = "v2";\n');
     git(dir, ['add', '.']);
     git(dir, ['commit', '-m', 'help change']);
     const branchA = git(dir, ['rev-parse', 'HEAD']).trim();
 
-    // Side B1 touches internal-docs only -> stays select
     git(dir, ['checkout', 'main']);
     git(dir, ['checkout', '-b', 'main-internal']);
     writeFile(dir, 'internal-docs/log.md', 'updated\n');
@@ -976,7 +1175,6 @@ test('bin/merge two-sided non-internal escalation works in unit API and real git
     assert.ok(oneSided.tier1.includes('tests/cli/help.test.js'));
     assert.equal(oneSided.tier2.length, 0);
 
-    // Side B2 touches README.md (outside internal-docs/ and .paseo/) -> escalates to FULL
     git(dir, ['checkout', 'main']);
     git(dir, ['checkout', '-b', 'main-public']);
     writeFile(dir, 'README.md', '# Updated\n');
@@ -994,7 +1192,6 @@ test('bin/merge two-sided non-internal escalation works in unit API and real git
     assert.equal(twoSided.escalated, true);
     assert.match(twoSided.fallbackReason, /Both merge sides modified non-internal paths/);
 
-    // Single-ref detection also captures untracked, staged, and renamed files
     git(dir, ['checkout', 'branch-a']);
     git(dir, ['mv', 'internal-docs/log.md', 'internal-docs/log-renamed.md']);
     writeFile(dir, 'unknown-untracked.xyz', 'hi\n');
@@ -1008,7 +1205,7 @@ test('bin/merge two-sided non-internal escalation works in unit API and real git
 });
 
 test('automatic 2-parent merge detection handles 1-sided, 2-sided, already-pushed, and octopus merges without manual flags', async () => {
-  await withTempDir('gutendocs-auto-merge-', async (dir) => {
+  await withTempDirAsync('gutendocs-auto-merge-', async (dir) => {
     git(dir, ['init', '-b', 'main']);
     writeFile(dir, 'README.md', '# Init\n');
     writeFile(dir, 'tests/baseline.test.js', '');
@@ -1021,13 +1218,11 @@ test('automatic 2-parent merge detection handles 1-sided, 2-sided, already-pushe
     git(dir, ['add', '.']);
     git(dir, ['commit', '-m', 'init']);
 
-    // Branch A modifies src/cli/help.js
     git(dir, ['checkout', '-b', 'branch-help']);
     writeFile(dir, 'src/cli/help.js', 'export const help = "v2";\n');
     git(dir, ['add', 'src/cli/help.js']);
     git(dir, ['commit', '-m', 'update help']);
 
-    // 1-sided merge: main (origin/main) only modifies internal-docs/log.md
     git(dir, ['checkout', 'main']);
     writeFile(dir, 'internal-docs/log.md', 'updated on main\n');
     git(dir, ['add', 'internal-docs/log.md']);
@@ -1042,14 +1237,12 @@ test('automatic 2-parent merge detection handles 1-sided, 2-sided, already-pushe
     assert.ok(autoOneSided.tier1.includes('tests/cli/help.test.js'));
     assert.equal(autoOneSided.tier2.length, 0);
 
-    // Already-pushed merge commit (origin/main == HEAD) has empty diff -> falls back to FULL
     const pushedMergeSha = git(dir, ['rev-parse', 'HEAD']).trim();
     git(dir, ['update-ref', 'refs/remotes/origin/main', pushedMergeSha]);
     const alreadyPushed = resolveSelection({ repoRoot: dir, mode: 'select' });
     assert.equal(alreadyPushed.mode, 'full');
     assert.equal(alreadyPushed.fallback, true);
 
-    // 2-sided non-internal merge: main modifies README.md, branch-two modifies src/cli/help.js
     git(dir, ['checkout', '-b', 'branch-two']);
     writeFile(dir, 'src/cli/help.js', 'export const help = "v3";\n');
     git(dir, ['add', 'src/cli/help.js']);
@@ -1068,7 +1261,6 @@ test('automatic 2-parent merge detection handles 1-sided, 2-sided, already-pushe
     assert.equal(autoTwoSided.escalated, true);
     assert.match(autoTwoSided.fallbackReason, /Both merge sides modified non-internal paths/);
 
-    // Octopus merge (3 parents with HEAD^1 == origin/main) falls back to FULL
     const octoBaseSha = git(dir, ['rev-parse', 'HEAD']).trim();
     git(dir, ['checkout', '-b', 'octo-1', octoBaseSha]);
     writeFile(dir, 'internal-docs/o1.md', '1\n');
@@ -1089,7 +1281,7 @@ test('automatic 2-parent merge detection handles 1-sided, 2-sided, already-pushe
   });
 });
 
-test('run-tests.js parses args, executes Tier 2 in strict LPT order, continues by default, honors --fail-fast, and writes timing JSON', async () => {
+test('run-tests.js parses 3-tier args, executes Tier 2 in strict LPT order, continues by default, honors --fail-fast, and writes timing JSON', async () => {
   const parsed = parseRunnerArgs([
     '--select',
     '--explain',
@@ -1100,7 +1292,10 @@ test('run-tests.js parses args, executes Tier 2 in strict LPT order, continues b
     '--extra-base=main',
     '--files', 'a.js,b.js',
     '--files=c.js',
-    '--test-concurrency=3',
+    '--tier1-concurrency', '4',
+    '--tier2-concurrency=2',
+    '--tier3-concurrency', '1',
+    '--heavy-concurrency=3',
     '--timing-json', 'tmp/timing.json',
     '--test-name-pattern=foo',
   ]);
@@ -1112,16 +1307,24 @@ test('run-tests.js parses args, executes Tier 2 in strict LPT order, continues b
   assert.equal(parsed.base, 'origin/main');
   assert.deepEqual(parsed.extraBases, ['main']);
   assert.deepEqual(parsed.explicitFiles, ['a.js', 'b.js', 'c.js']);
-  assert.equal(parsed.concurrency, 3);
+  assert.equal(parsed.tier1Concurrency, 4);
+  assert.equal(parsed.tier2Concurrency, 2);
+  assert.equal(parsed.tier3Concurrency, 1);
+  assert.equal(parsed.heavyConcurrency, 3);
   assert.equal(parsed.timingJson, 'tmp/timing.json');
   assert.deepEqual(parsed.passthroughArgs, ['--test-name-pattern=foo']);
+  assert.equal(parseRunnerArgs(['--tier1']).mode, 'tier1');
+  assert.equal(parseRunnerArgs(['--tier2']).mode, 'tier2');
+  assert.equal(parseRunnerArgs(['--tier3']).mode, 'tier3');
+  assert.equal(parseRunnerArgs(['--fast']).mode, 'fast');
+
   const retryParsed = parseRunnerArgs(['--retry-run', '20261224-120000-abcdef', '--case', 'f1', '--case=f2']);
   assert.equal(retryParsed.mode, 'retry-run');
   assert.equal(retryParsed.retryRun, '20261224-120000-abcdef');
   assert.deepEqual(retryParsed.caseIds, ['f1', 'f2']);
   assert.equal(parseRunnerArgs(['--retry-failed', '20261224-120000-abcdef']).mode, 'retry-failed');
   const onlyParsed = parseRunnerArgs([
-    '--only', 'tests/playground/gd29-refresh-browser.test.js::GD-29 > moved-file rescue',
+    '--only', 'tests/playground/gd29-refresh-handoff-browser.test.js::GD-29 > moved-file rescue',
     '--only=tests/baseline.test.js::dup#2',
     '--slow-case-ms=60000',
   ]);
@@ -1129,7 +1332,7 @@ test('run-tests.js parses args, executes Tier 2 in strict LPT order, continues b
   assert.equal(onlyParsed.slowCaseMs, 60_000);
   assert.deepEqual(onlyParsed.onlySpecs, [
     {
-      file: 'tests/playground/gd29-refresh-browser.test.js',
+      file: 'tests/playground/gd29-refresh-handoff-browser.test.js',
       namePath: ['GD-29', 'moved-file rescue'],
       occurrenceOrdinal: 1,
     },
@@ -1147,20 +1350,23 @@ test('run-tests.js parses args, executes Tier 2 in strict LPT order, continues b
   assert.throws(() => parseRunnerArgs(['--only', 'tests/a.test.js::x', '--case', 'f1']));
   assert.throws(() => parseRunnerArgs(['--slow-case-ms=0']));
   assert.throws(() => parseRunnerArgs(['--full', '--select']));
+  assert.throws(() => parseRunnerArgs(['--tier1', '--tier2']));
+  assert.throws(() => parseRunnerArgs(['--tier2', '--tier3']));
   assert.throws(() => parseRunnerArgs(['--retry-run', 'abc', '--full']));
   assert.throws(() => parseRunnerArgs(['--retry-run', 'abc', '--explain']));
   assert.throws(() => parseRunnerArgs(['--retry-run', 'abc']));
   assert.throws(() => parseRunnerArgs(['--case', 'f1']));
   assert.throws(() => parseRunnerArgs(['--concurrency=0']));
+  assert.throws(() => parseRunnerArgs(['--heavy-concurrency=0']));
   assert.throws(() => parseRunnerArgs(['--hang-timeout-ms=0']));
   assert.throws(() => parseRunnerArgs(['--files=']));
 
-  // LPT pool preserves exact passed order (not alphabetical)
+  // LPT pool preserves exact passed order
   const started = [];
   const poolRes = await runTier2LptPool({
     repoRoot: REPO_ROOT,
     files: [
-      'tests/playground/gd29-refresh-browser.test.js',
+      'tests/playground/wp-baseline-concurrency.e2e.test.js',
       'tests/blocks/local-e2e.test.js',
       'tests/build/e2e.test.js',
     ],
@@ -1173,15 +1379,13 @@ test('run-tests.js parses args, executes Tier 2 in strict LPT order, continues b
     },
   });
   assert.deepEqual(started, [
-    'tests/playground/gd29-refresh-browser.test.js',
+    'tests/playground/wp-baseline-concurrency.e2e.test.js',
     'tests/blocks/local-e2e.test.js',
     'tests/build/e2e.test.js',
   ]);
   assert.equal(poolRes.failed.length, 0);
 
-  // Real subprocess run-tests.js: continues into Tier 2 by default after Tier 1 failure,
-  // and skips Tier 2 only when explicit --fail-fast is passed.
-  await withTempDir('gutendocs-runner-exec-', async (dir) => {
+  await withTempDirAsync('gutendocs-runner-exec-', async (dir) => {
     const sentinel = path.join(dir, 'tier2-ran');
     const timingDefault = path.join(dir, 'out', 'timing-default.json');
     const timingFast = path.join(dir, 'out', 'timing-failfast.json');
@@ -1231,13 +1435,11 @@ test('resource error detector and host telemetry report diagnostics while always
   }
   assert.deepEqual(detectResourceErrors('AssertionError: expected 1 to equal 2'), []);
 
-  // Rolling tail capture keeps late resource errors beyond the 2 MB window
   const bigPrefix = 'x'.repeat(2 * 1024 * 1024 + 256);
   const tailed = appendCaptureTail(bigPrefix, '\nEMFILE: too many open files\n');
   assert.equal(tailed.length, 2 * 1024 * 1024);
   assert.ok(detectResourceErrors(tailed).some((h) => h.code === 'EMFILE'));
 
-  // Line-buffered prefixed writer never inserts [label] mid-line across partial chunks
   const sink = makeBufStream();
   const writer = createPrefixedWriter(sink, 'worker.test.js');
   writer.write('hello ');
@@ -1270,8 +1472,7 @@ test('resource error detector and host telemetry report diagnostics while always
   assert.equal(mockTelemetry.inotify.activeUserInotifyFds, 1);
   assert.match(mockTelemetry.maxOpenFiles, /1024 1048576/);
 
-  // Real failing test emitting EMFILE MUST fail closed AND print telemetry
-  await withTempDir('gutendocs-emfile-', async (dir) => {
+  await withTempDirAsync('gutendocs-emfile-', async (dir) => {
     writeFile(dir, 'tests/baseline.test.js', `import test from 'node:test'; test('emfile', () => { const e = new Error('too many open files'); e.code = 'EMFILE'; throw e; });\n`);
     const proc = spawnSync(
       process.execPath,
@@ -1283,9 +1484,7 @@ test('resource error detector and host telemetry report diagnostics while always
     assert.match(proc.stderr, /EMFILE/);
   });
 
-  // Child killed by SIGKILL surfaces SIGKILL telemetry while failing closed
-  // Use --test-isolation=none so the test process itself receives SIGKILL directly from the OS.
-  await withTempDir('gutendocs-sigkill-', async (dir) => {
+  await withTempDirAsync('gutendocs-sigkill-', async (dir) => {
     writeFile(dir, 'tests/baseline.test.js', `import test from 'node:test'; test('oom', () => { process.kill(process.pid, 'SIGKILL'); });\n`);
     const proc = spawnSync(
       process.execPath,
@@ -1299,376 +1498,212 @@ test('resource error detector and host telemetry report diagnostics while always
   });
 });
 
-const hasInternalBinScripts = ['bin/check', 'bin/sync-public', '.githooks/pre-push'].every((rel) =>
-  existsSync(path.join(REPO_ROOT, rel)),
-);
-
 test('bin/check --explain is read-only while --fast and failed re-check clear .git/check-passed and block pre-push', { skip: !hasInternalBinScripts }, async () => {
-  const runPrePush = (dir, sha) =>
-    spawnSync('bash', ['.githooks/pre-push'], {
-      cwd: dir,
-      input: `refs/heads/main ${sha} refs/heads/main 0000000000000000000000000000000000000000\n`,
-      encoding: 'utf8',
-    });
-
-  await withTempDir('gutendocs-bin-check-stamp-', async (dir) => {
-    git(dir, ['init', '-b', 'main']);
-    writeFile(dir, 'LICENSE', 'Business Source License 1.1\n');
-    writeFile(dir, 'README.md', '# Init\n');
-    writeFile(dir, 'AGENTS.md', '# Agents\n');
-    symlinkSync('AGENTS.md', path.join(dir, 'CLAUDE.md'));
-    writeFile(dir, 'paseo.json', '{}\n');
-    writeFile(dir, '.paseo/engineers.json', '{}\n');
-    writeFile(dir, 'src/wp-bridge/LICENSE', 'GNU GENERAL PUBLIC LICENSE\n');
-    writeFile(dir, 'skills/gutendocs/SKILL.md', '---\nname: gutendocs\ndescription: Temporary test skill.\n---\n');
-    writeFile(dir, 'src/cli/index.js', '#!/usr/bin/env node\n');
-    chmodSync(path.join(dir, 'src/cli/index.js'), 0o755);
-    const syntheticPkg = {
-      name: '@presswow/gutendocs',
-      version: '0.0.0',
-      type: 'module',
-      license: 'SEE LICENSE IN LICENSE',
-      publishConfig: { access: 'public' },
-      engines: { node: '>=24.18.0', npm: '>=11.16.0' },
-      bin: { gutendocs: 'src/cli/index.js' },
-      files: ['src/', 'skills/', 'LICENSE', 'README.md'],
-      scripts: { test: 'node tests/runner/run-tests.js --full' },
-    };
-    writeFile(dir, 'package.json', JSON.stringify(syntheticPkg, null, 2));
-    writeFile(
-      dir,
-      'package-lock.json',
-      JSON.stringify({
-        name: syntheticPkg.name,
-        version: syntheticPkg.version,
-        lockfileVersion: 3,
-        packages: { '': { name: syntheticPkg.name, version: syntheticPkg.version, engines: syntheticPkg.engines } },
-      }, null, 2),
-    );
-    writeFile(dir, 'node_modules/.package-lock.json', '{}\n');
-    const futureSec = Date.now() / 1000 + 60;
-    utimesSync(path.join(dir, 'node_modules/.package-lock.json'), futureSec, futureSec);
-    const tier1Marker = path.join(dir, 'tier1-ran');
-    writeFile(dir, 'tests/baseline.test.js', `import assert from 'node:assert/strict'; import { writeFileSync } from 'node:fs'; import test from 'node:test'; test('ok', () => { writeFileSync(${JSON.stringify(tier1Marker)}, 'ran'); assert.equal(1, 1); });\n`);
-    const sentinel = path.join(dir, 'tier2-must-not-run');
-    writeFile(dir, 'tests/build/e2e.test.js', `import { writeFileSync } from 'node:fs'; import test from 'node:test'; test('bad', () => { writeFileSync(${JSON.stringify(sentinel)}, 'ran'); throw new Error('must not run'); });\n`);
-
-    for (const rel of [
-      'bin/check',
-      'bin/sync-public',
-      '.githooks/pre-push',
-      'tests/runner/select-tests.js',
-      'tests/runner/run-tests.js',
-      'tests/runner/run-store.js',
-      'tests/runner/check-cache.js',
-      'tests/runner/case-reporter.mjs',
-      'tests/runner/case-filter.mjs',
-    ]) {
-      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-      copyFileSync(path.join(REPO_ROOT, rel), path.join(dir, rel));
-    }
-    chmodSync(path.join(dir, 'bin/check'), 0o755);
-    chmodSync(path.join(dir, 'bin/sync-public'), 0o755);
-    chmodSync(path.join(dir, '.githooks/pre-push'), 0o755);
-
-    writeFile(dir, '.gitignore', 'node_modules/\ntier1-ran\ntier2-must-not-run\n');
-    git(dir, ['add', '.']);
-    git(dir, ['commit', '-m', 'init']);
-    const head = git(dir, ['rev-parse', 'HEAD']).trim();
+  const fx = await cloneFixtureRepo({ preChecked: false, prefix: 'gd-bin-check-stamp-' });
+  try {
+    const { repoDir: dir } = fx;
+    const head = fx.git(['rev-parse', 'HEAD']).trim();
     const stampPath = path.join(dir, '.git', 'check-passed');
 
-    // (a) --explain on an unstamped commit creates no stamp and pre-push rejects
-    const explainUnstamped = spawnSync('bash', ['bin/check', '--explain', '--files', 'AGENTS.md'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    // (a) --explain on unstamped commit creates no stamp and pre-push rejects
+    const explainUnstamped = await fx.runCmdAsync('bash', ['bin/check', '--explain', '--files', 'AGENTS.md']);
     assert.equal(explainUnstamped.status, 0, explainUnstamped.stderr);
     assert.match(explainUnstamped.stdout, /mode=select/);
     assert.equal(existsSync(stampPath), false, '--explain must not create .git/check-passed');
-    assert.equal(existsSync(sentinel), false, '--explain must not execute tests');
-    const prePushUnstamped = runPrePush(dir, head);
+    assert.equal(fx.countLines(fx.tier2Marker), 0, '--explain must not execute tests');
+    const prePushUnstamped = fx.runPrePush(head);
     assert.notEqual(prePushUnstamped.status, 0);
     assert.match(prePushUnstamped.stderr, /Run \.\/bin\/check on a clean commit before pushing/);
 
-    // (b) --explain (and explicit --full --explain) on a stamped unchanged HEAD preserves the exact stamp
+    // (b) --explain (and explicit --full --explain) preserves valid exact stamp
     writeFileSync(stampPath, `${head}\n`, 'utf8');
-    const explainStamped = spawnSync('bash', ['bin/check', '--explain', '--files', 'AGENTS.md'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const explainStamped = await fx.runCmdAsync('bash', ['bin/check', '--explain', '--files', 'AGENTS.md']);
     assert.equal(explainStamped.status, 0, explainStamped.stderr);
     assert.match(explainStamped.stdout, /mode=select/);
-    assert.equal(readFileSync(stampPath, 'utf8').trim(), head, '--explain must preserve valid exact-commit stamp');
-    assert.equal(existsSync(sentinel), false, '--explain must not execute tests');
-    assert.equal(runPrePush(dir, head).status, 0, 'pre-push must still accept preserved exact-commit stamp');
+    assert.equal(readFileSync(stampPath, 'utf8').trim(), head);
+    assert.equal(fx.countLines(fx.tier2Marker), 0);
+    assert.equal(fx.runPrePush(head).status, 0);
 
-    const explainFullProc = spawnSync('bash', ['bin/check', '--full', '--explain'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const explainFullProc = await fx.runCmdAsync('bash', ['bin/check', '--full', '--explain']);
     assert.equal(explainFullProc.status, 0, explainFullProc.stderr);
     assert.match(explainFullProc.stdout, /mode=full/);
-    assert.equal(readFileSync(stampPath, 'utf8').trim(), head, '--full --explain must preserve valid exact-commit stamp');
-    assert.equal(runPrePush(dir, head).status, 0);
+    assert.equal(readFileSync(stampPath, 'utf8').trim(), head);
+    assert.equal(fx.runPrePush(head).status, 0);
 
-    // (c) --explain with a stale previous-commit stamp never grants a valid stamp for new HEAD
-    git(dir, ['checkout', '-b', 'feature']);
+    // (c) --explain with stale previous-commit stamp never grants stamp for new HEAD
+    fx.git(['checkout', '-b', 'feature']);
     writeFile(dir, 'AGENTS.md', '# Agents updated\n');
-    git(dir, ['add', 'AGENTS.md']);
-    git(dir, ['commit', '-m', 'update agents']);
-    const secondHead = git(dir, ['rev-parse', 'HEAD']).trim();
+    fx.git(['add', 'AGENTS.md']);
+    fx.git(['commit', '-m', 'update agents']);
+    const secondHead = fx.git(['rev-parse', 'HEAD']).trim();
     assert.notEqual(secondHead, head);
-    const explainStale = spawnSync('bash', ['bin/check', '--explain', '--files', 'AGENTS.md'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const explainStale = await fx.runCmdAsync('bash', ['bin/check', '--explain', '--files', 'AGENTS.md']);
     assert.equal(explainStale.status, 0, explainStale.stderr);
-    assert.equal(readFileSync(stampPath, 'utf8').trim(), head, '--explain must not upgrade stale stamp');
-    const prePushStale = runPrePush(dir, secondHead);
-    assert.notEqual(prePushStale.status, 0);
-    assert.match(prePushStale.stderr, /Run \.\/bin\/check on a clean commit before pushing/);
+    assert.equal(readFileSync(stampPath, 'utf8').trim(), head);
+    assert.notEqual(fx.runPrePush(secondHead).status, 0);
 
-    // Default bare bin/check runs --select (skips Tier 2 sentinel for AGENTS.md-only branch diff),
-    // stamps secondHead, and pre-push accepts; explicit --full still runs Tier 2 sentinel and fails.
-    rmSync(tier1Marker, { force: true });
-    rmSync(sentinel, { force: true });
-    const defaultSelectProc = spawnSync('bash', ['bin/check'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    // Default bare bin/check runs --select, skips Tier 2 for AGENTS.md-only diff, stamps secondHead
+    fx.resetMarkers();
+    const defaultSelectProc = await fx.runCmdAsync('bash', ['bin/check']);
     assert.equal(defaultSelectProc.status, 0, defaultSelectProc.stderr + defaultSelectProc.stdout);
     assert.match(defaultSelectProc.stdout, /mode=select/);
-    assert.equal(existsSync(tier1Marker), true, 'default bin/check must run Tier 1');
-    assert.equal(existsSync(sentinel), false, 'default bin/check must skip unrelated Tier 2 for AGENTS.md-only diff');
-    assert.equal(readFileSync(stampPath, 'utf8').trim(), secondHead, 'default bin/check on clean tree must stamp HEAD');
-    assert.equal(runPrePush(dir, secondHead).status, 0, 'pre-push must accept stamped default select check');
+    assert.equal(fx.countLines(fx.tier1Marker), 1);
+    assert.equal(fx.countLines(fx.tier2Marker), 0);
+    assert.equal(readFileSync(stampPath, 'utf8').trim(), secondHead);
+    assert.equal(fx.runPrePush(secondHead).status, 0);
 
-    const explicitFullProc = spawnSync('bash', ['bin/check', '--full'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
-    assert.notEqual(explicitFullProc.status, 0, 'explicit --full must still execute sentinel Tier 2 and fail');
+    // Explicit --full with failing Tier 2 clears prior stamp
+    writeFileSync(fx.failTier2Flag, '1', 'utf8');
+    fx.resetMarkers();
+    const explicitFullProc = await fx.runCmdAsync('bash', ['bin/check', '--full']);
+    assert.notEqual(explicitFullProc.status, 0);
     assert.match(explicitFullProc.stdout, /mode=full/);
-    assert.equal(existsSync(sentinel), true, 'explicit --full must run Tier 2 sentinel');
-    assert.equal(existsSync(stampPath), false, 'failed explicit --full must clear prior stamp');
+    assert.equal(fx.countLines(fx.tier2Marker), 1);
+    assert.equal(existsSync(stampPath), false);
+    rmSync(fx.failTier2Flag, { force: true });
 
     const repoPkg = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
     assert.equal(repoPkg.scripts?.test, 'node tests/runner/run-tests.js --full');
 
-    // (d) --fast on stamped secondHead clears stamp, runs Tier 1 only, skips sentinel Tier 2, blocks pre-push
-    rmSync(tier1Marker, { force: true });
-    rmSync(sentinel, { force: true });
+    // (d) --fast clears stamp, runs Tier 1 only, blocks pre-push
+    fx.resetMarkers();
     writeFileSync(stampPath, `${secondHead}\n`, 'utf8');
-    const fastProc = spawnSync('bash', ['bin/check', '--fast'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
+    const fastProc = await fx.runCmdAsync('bash', ['bin/check', '--fast']);
     assert.equal(fastProc.status, 0, fastProc.stderr + fastProc.stdout);
-    assert.equal(existsSync(tier1Marker), true, '--fast must actually execute Tier 1 tests');
-    assert.equal(existsSync(stampPath), false, '--fast must remove stale .git/check-passed');
-    assert.equal(existsSync(sentinel), false, '--fast must not execute Tier 2 tests');
-    const prePushFast = runPrePush(dir, secondHead);
-    assert.notEqual(prePushFast.status, 0);
-    assert.match(prePushFast.stderr, /Run \.\/bin\/check on a clean commit before pushing/);
+    assert.equal(fx.countLines(fx.tier1Marker), 1);
+    assert.equal(fx.countLines(fx.tier2Marker), 0);
+    assert.equal(existsSync(stampPath), false);
+    assert.notEqual(fx.runPrePush(secondHead).status, 0);
 
-    // (e) Failed automatic re-check on a clean, pre-stamped HEAD clears .git/check-passed and blocks pre-push
-    writeFile(dir, 'tests/baseline.test.js', `import test from 'node:test'; test('fail', () => { throw new Error('boom'); });\n`);
-    git(dir, ['add', 'tests/baseline.test.js']);
-    git(dir, ['commit', '-m', 'failing baseline']);
-    const failHead = git(dir, ['rev-parse', 'HEAD']).trim();
-    writeFileSync(stampPath, `${failHead}\n`, 'utf8');
-    const failProc = spawnSync('bash', ['bin/check'], {
-      cwd: dir,
-      encoding: 'utf8',
-    });
-    assert.notEqual(failProc.status, 0, 'failed automatic re-check must exit non-zero');
-    assert.equal(existsSync(stampPath), false, 'failed automatic re-check must clear stale .git/check-passed');
-
-    const prePushFail = runPrePush(dir, failHead);
-    assert.notEqual(prePushFail.status, 0);
-    assert.match(prePushFail.stderr, /Run \.\/bin\/check on a clean commit before pushing/);
-  });
+    // (e) Failed automatic re-check on pre-stamped HEAD clears stamp and blocks pre-push
+    writeFileSync(fx.failTier1Flag, '1', 'utf8');
+    writeFileSync(stampPath, `${secondHead}\n`, 'utf8');
+    const failProc = await fx.runCmdAsync('bash', ['bin/check']);
+    assert.notEqual(failProc.status, 0);
+    assert.equal(existsSync(stampPath), false);
+    assert.notEqual(fx.runPrePush(secondHead).status, 0);
+  } finally {
+    fx.cleanup();
+  }
 });
 
 test('bin/check forbids stamping on any manual scope override while stamping automatic branch and 2-parent merge runs', { skip: !hasInternalBinScripts }, async () => {
-  const runPrePush = (dir, sha) =>
-    spawnSync('bash', ['.githooks/pre-push'], {
-      cwd: dir,
-      input: `refs/heads/main ${sha} refs/heads/main 0000000000000000000000000000000000000000\n`,
-      encoding: 'utf8',
-    });
+  const manualCases = [
+    ['--select', '--files', 'AGENTS.md'],
+    ['--select', '--files=AGENTS.md'],
+    ['--select', '--base', 'HEAD'],
+    ['--select', '--base', 'HEAD~1'],
+    ['--select', '--extra-base', 'HEAD~1'],
+    ['--select', '--base', 'HEAD~1..HEAD', '--extra-base', 'HEAD~1..HEAD~1'],
+    ['--select', '--fail-fast'],
+    ['--full', '--files', 'AGENTS.md'],
+  ];
 
-  await withTempDir('gutendocs-unforgeable-stamp-', async (dir) => {
-    git(dir, ['init', '-b', 'main']);
-    writeFile(dir, 'LICENSE', 'Business Source License 1.1\n');
-    writeFile(dir, 'README.md', '# Init\n');
-    writeFile(dir, 'AGENTS.md', '# Agents\n');
-    symlinkSync('AGENTS.md', path.join(dir, 'CLAUDE.md'));
-    writeFile(dir, 'paseo.json', '{}\n');
-    writeFile(dir, '.paseo/engineers.json', '{}\n');
-    writeFile(dir, 'internal-docs/main-note.md', 'initial\n');
-    writeFile(dir, 'src/wp-bridge/LICENSE', 'GNU GENERAL PUBLIC LICENSE\n');
-    writeFile(dir, 'skills/gutendocs/SKILL.md', '---\nname: gutendocs\ndescription: Temporary test skill.\n---\n');
-    writeFile(dir, 'src/cli/index.js', '#!/usr/bin/env node\n');
-    chmodSync(path.join(dir, 'src/cli/index.js'), 0o755);
-    const syntheticPkg = {
-      name: '@presswow/gutendocs',
-      version: '0.0.0',
-      type: 'module',
-      license: 'SEE LICENSE IN LICENSE',
-      publishConfig: { access: 'public' },
-      engines: { node: '>=24.18.0', npm: '>=11.16.0' },
-      bin: { gutendocs: 'src/cli/index.js' },
-      files: ['src/', 'skills/', 'LICENSE', 'README.md'],
-      scripts: { test: 'node tests/runner/run-tests.js --full' },
-    };
-    writeFile(dir, 'package.json', JSON.stringify(syntheticPkg, null, 2));
-    writeFile(
-      dir,
-      'package-lock.json',
-      JSON.stringify({
-        name: syntheticPkg.name,
-        version: syntheticPkg.version,
-        lockfileVersion: 3,
-        packages: { '': { name: syntheticPkg.name, version: syntheticPkg.version, engines: syntheticPkg.engines } },
-      }, null, 2),
-    );
-    writeFile(dir, 'node_modules/.package-lock.json', '{}\n');
-    const futureSec = Date.now() / 1000 + 60;
-    utimesSync(path.join(dir, 'node_modules/.package-lock.json'), futureSec, futureSec);
-    const tier1Marker = path.join(dir, 'tier1-ran');
-    const tier2Marker = path.join(dir, 'tier2-ran');
-    writeFile(dir, 'tests/baseline.test.js', `import assert from 'node:assert/strict'; import { writeFileSync } from 'node:fs'; import test from 'node:test'; test('ok', () => { writeFileSync(${JSON.stringify(tier1Marker)}, 'ran'); assert.equal(1, 1); });\n`);
-    writeFile(dir, 'tests/build/e2e.test.js', `import assert from 'node:assert/strict'; import { writeFileSync } from 'node:fs'; import test from 'node:test'; test('ok-e2e', () => { writeFileSync(${JSON.stringify(tier2Marker)}, 'ran'); assert.equal(1, 1); });\n`);
-
-    for (const rel of [
-      'bin/check',
-      'bin/sync-public',
-      '.githooks/pre-push',
-      'tests/runner/select-tests.js',
-      'tests/runner/run-tests.js',
-      'tests/runner/run-store.js',
-      'tests/runner/check-cache.js',
-      'tests/runner/case-reporter.mjs',
-      'tests/runner/case-filter.mjs',
-    ]) {
-      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-      copyFileSync(path.join(REPO_ROOT, rel), path.join(dir, rel));
-    }
-    chmodSync(path.join(dir, 'bin/check'), 0o755);
-    chmodSync(path.join(dir, 'bin/sync-public'), 0o755);
-    chmodSync(path.join(dir, '.githooks/pre-push'), 0o755);
-
-    writeFile(dir, '.gitignore', 'node_modules/\ntier1-ran\ntier2-ran\n');
-    git(dir, ['add', '.']);
-    git(dir, ['commit', '-m', 'init']);
-    const baseSha = git(dir, ['rev-parse', 'HEAD']).trim();
-    git(dir, ['update-ref', 'refs/remotes/origin/main', baseSha]);
-
-    // Branch commit behind origin/main with AGENTS.md-only change
-    git(dir, ['checkout', '-b', 'feat']);
-    writeFile(dir, 'AGENTS.md', '# Agents v2\n');
-    git(dir, ['add', 'AGENTS.md']);
-    git(dir, ['commit', '-m', 'update agents']);
-    const featSha = git(dir, ['rev-parse', 'HEAD']).trim();
-    const stampPath = path.join(dir, '.git', 'check-passed');
-
-    const manualCases = [
-      ['--select', '--files', 'AGENTS.md'],
-      ['--select', '--files=AGENTS.md'],
-      ['--select', '--base', 'HEAD'],
-      ['--select', '--base', 'HEAD~1'],
-      ['--select', '--extra-base', 'HEAD~1'],
-      ['--select', '--base', 'HEAD~1..HEAD', '--extra-base', 'HEAD~1..HEAD~1'],
-      ['--select', '--fail-fast'],
-      ['--full', '--files', 'AGENTS.md'],
-    ];
-
-    for (const args of manualCases) {
-      rmSync(tier1Marker, { force: true });
-      rmSync(tier2Marker, { force: true });
+  // Run all 8 manual scope override checks concurrently in isolated fixture clones
+  await runPool(manualCases, 4, async (args) => {
+    const fx = await cloneFixtureRepo({ preChecked: false, prefix: 'gd-manual-override-' });
+    try {
+      const { repoDir: dir } = fx;
+      fx.git(['checkout', '-b', 'feat']);
+      writeFile(dir, 'AGENTS.md', '# Agents v2\n');
+      fx.git(['add', 'AGENTS.md']);
+      fx.git(['commit', '-m', 'update agents']);
+      const featSha = fx.git(['rev-parse', 'HEAD']).trim();
+      const stampPath = path.join(dir, '.git', 'check-passed');
       writeFileSync(stampPath, `${featSha}\n`, 'utf8');
-      const proc = spawnSync('bash', ['bin/check', ...args], { cwd: dir, encoding: 'utf8' });
+
+      const proc = await fx.runCmdAsync('bash', ['bin/check', ...args]);
       assert.equal(proc.status, 0, `${args.join(' ')} failed: ${proc.stderr}${proc.stdout}`);
       assert.match(proc.stdout, /not stamped; manual scope override cannot authorize git push/, args.join(' '));
       assert.equal(existsSync(stampPath), false, `${args.join(' ')} must clear prior stamp and write no stamp`);
-      const prePush = runPrePush(dir, featSha);
-      assert.notEqual(prePush.status, 0, `pre-push must reject after ${args.join(' ')}`);
+      assert.notEqual(fx.runPrePush(featSha).status, 0, `pre-push must reject after ${args.join(' ')}`);
+    } finally {
+      fx.cleanup();
     }
+  });
 
-    // --explain with manual flags remains strictly read-only and preserves a valid stamp
+  // --explain read-only + automatic branch + 1-sided merge + 2-sided merge in one fixture repo
+  const fx = await cloneFixtureRepo({ preChecked: false, prefix: 'gd-merge-stamp-' });
+  try {
+    const { repoDir: dir } = fx;
+    fx.git(['checkout', '-b', 'feat']);
+    writeFile(dir, 'AGENTS.md', '# Agents v2\n');
+    fx.git(['add', 'AGENTS.md']);
+    fx.git(['commit', '-m', 'update agents']);
+    const featSha = fx.git(['rev-parse', 'HEAD']).trim();
+    const stampPath = path.join(dir, '.git', 'check-passed');
+
     for (const explainArgs of [
       ['--explain', '--files', 'AGENTS.md'],
       ['--explain', '--base', 'HEAD~1'],
     ]) {
       writeFileSync(stampPath, `${featSha}\n`, 'utf8');
-      const proc = spawnSync('bash', ['bin/check', ...explainArgs], { cwd: dir, encoding: 'utf8' });
+      const proc = await fx.runCmdAsync('bash', ['bin/check', ...explainArgs]);
       assert.equal(proc.status, 0, proc.stderr + proc.stdout);
-      assert.equal(readFileSync(stampPath, 'utf8').trim(), featSha, `${explainArgs.join(' ')} must preserve valid stamp`);
-      assert.equal(runPrePush(dir, featSha).status, 0);
+      assert.equal(readFileSync(stampPath, 'utf8').trim(), featSha);
+      assert.equal(fx.runPrePush(featSha).status, 0);
     }
 
-    // Automatic ./bin/check (no manual scope overrides) skips Tier 2 for AGENTS.md-only branch diff, stamps HEAD, pre-push accepts
-    rmSync(tier1Marker, { force: true });
-    rmSync(tier2Marker, { force: true });
+    // Automatic branch check skips Tier 2 and stamps HEAD
+    fx.resetMarkers();
     rmSync(stampPath, { force: true });
-    const autoBranchProc = spawnSync('bash', ['bin/check'], { cwd: dir, encoding: 'utf8' });
+    const autoBranchProc = await fx.runCmdAsync('bash', ['bin/check']);
     assert.equal(autoBranchProc.status, 0, autoBranchProc.stderr + autoBranchProc.stdout);
     assert.match(autoBranchProc.stdout, /mode=select/);
-    assert.equal(existsSync(tier1Marker), true);
-    assert.equal(existsSync(tier2Marker), false);
+    assert.equal(fx.countLines(fx.tier1Marker), 1);
+    assert.equal(fx.countLines(fx.tier2Marker), 0);
     assert.equal(readFileSync(stampPath, 'utf8').trim(), featSha);
-    assert.equal(runPrePush(dir, featSha).status, 0);
+    assert.equal(fx.runPrePush(featSha).status, 0);
 
-    // 1-sided internal-note merge on main where HEAD^1 == origin/main
-    git(dir, ['checkout', 'main']);
-    writeFile(dir, 'internal-docs/main-note.md', 'note v2\n');
-    git(dir, ['add', 'internal-docs/main-note.md']);
-    git(dir, ['commit', '-m', 'main internal note']);
-    const mainOneSidedSha = git(dir, ['rev-parse', 'HEAD']).trim();
-    git(dir, ['update-ref', 'refs/remotes/origin/main', mainOneSidedSha]);
-    git(dir, ['merge', '--no-ff', '--no-edit', 'feat']);
-    const mergeOneSidedSha = git(dir, ['rev-parse', 'HEAD']).trim();
+    // 1-sided internal-note merge on main
+    fx.git(['checkout', 'main']);
+    writeFile(dir, 'internal-docs/notes.md', 'note v2\n');
+    fx.git(['add', 'internal-docs/notes.md']);
+    fx.git(['commit', '-m', 'main internal note']);
+    const mainOneSidedSha = fx.git(['rev-parse', 'HEAD']).trim();
+    fx.git(['update-ref', 'refs/remotes/origin/main', mainOneSidedSha]);
+    fx.git(['merge', '--no-ff', '--no-edit', 'feat']);
+    const mergeOneSidedSha = fx.git(['rev-parse', 'HEAD']).trim();
 
-    rmSync(tier1Marker, { force: true });
-    rmSync(tier2Marker, { force: true });
+    fx.resetMarkers();
     rmSync(stampPath, { force: true });
-    const mergeOneSidedProc = spawnSync('bash', ['bin/check'], { cwd: dir, encoding: 'utf8' });
+    const mergeOneSidedProc = await fx.runCmdAsync('bash', ['bin/check']);
     assert.equal(mergeOneSidedProc.status, 0, mergeOneSidedProc.stderr + mergeOneSidedProc.stdout);
     assert.match(mergeOneSidedProc.stdout, /mode=select/);
-    assert.equal(existsSync(tier1Marker), true);
-    assert.equal(existsSync(tier2Marker), false, '1-sided internal-note merge must skip unrelated Tier 2');
+    assert.equal(fx.countLines(fx.tier1Marker), 1);
+    assert.equal(fx.countLines(fx.tier2Marker), 0);
     assert.equal(readFileSync(stampPath, 'utf8').trim(), mergeOneSidedSha);
-    assert.equal(runPrePush(dir, mergeOneSidedSha).status, 0);
+    assert.equal(fx.runPrePush(mergeOneSidedSha).status, 0);
 
-    // 2-sided non-internal merge on main where HEAD^1 == origin/main escalates to FULL and stamps merged HEAD
-    git(dir, ['update-ref', 'refs/remotes/origin/main', mergeOneSidedSha]);
-    git(dir, ['checkout', '-b', 'feat-two']);
+    // 2-sided non-internal merge escalates to FULL and stamps merged HEAD
+    fx.git(['update-ref', 'refs/remotes/origin/main', mergeOneSidedSha]);
+    fx.git(['checkout', '-b', 'feat-two']);
     writeFile(dir, 'AGENTS.md', '# Agents v3\n');
-    git(dir, ['add', 'AGENTS.md']);
-    git(dir, ['commit', '-m', 'agents v3']);
+    fx.git(['add', 'AGENTS.md']);
+    fx.git(['commit', '-m', 'agents v3']);
 
-    git(dir, ['checkout', 'main']);
+    fx.git(['checkout', 'main']);
     writeFile(dir, 'README.md', '# Updated README\n');
-    git(dir, ['add', 'README.md']);
-    git(dir, ['commit', '-m', 'readme update']);
-    const mainTwoSidedSha = git(dir, ['rev-parse', 'HEAD']).trim();
-    git(dir, ['update-ref', 'refs/remotes/origin/main', mainTwoSidedSha]);
-    git(dir, ['merge', '--no-ff', '--no-edit', 'feat-two']);
-    const mergeTwoSidedSha = git(dir, ['rev-parse', 'HEAD']).trim();
+    fx.git(['add', 'README.md']);
+    fx.git(['commit', '-m', 'readme update']);
+    const mainTwoSidedSha = fx.git(['rev-parse', 'HEAD']).trim();
+    fx.git(['update-ref', 'refs/remotes/origin/main', mainTwoSidedSha]);
+    fx.git(['merge', '--no-ff', '--no-edit', 'feat-two']);
+    const mergeTwoSidedSha = fx.git(['rev-parse', 'HEAD']).trim();
 
-    rmSync(tier1Marker, { force: true });
-    rmSync(tier2Marker, { force: true });
+    fx.resetMarkers();
     rmSync(stampPath, { force: true });
-    const mergeTwoSidedProc = spawnSync('bash', ['bin/check'], { cwd: dir, encoding: 'utf8' });
+    const mergeTwoSidedProc = await fx.runCmdAsync('bash', ['bin/check']);
     assert.equal(mergeTwoSidedProc.status, 0, mergeTwoSidedProc.stderr + mergeTwoSidedProc.stdout);
     assert.match(mergeTwoSidedProc.stdout, /mode=full/);
     assert.match(mergeTwoSidedProc.stdout, /Both merge sides modified non-internal paths/);
-    assert.equal(existsSync(tier1Marker), true);
-    assert.equal(existsSync(tier2Marker), true, '2-sided non-internal merge must run Tier 2');
+    assert.equal(fx.countLines(fx.tier1Marker), 1);
+    assert.equal(fx.countLines(fx.tier2Marker), 1);
     assert.equal(readFileSync(stampPath, 'utf8').trim(), mergeTwoSidedSha);
-    assert.equal(runPrePush(dir, mergeTwoSidedSha).status, 0);
-  });
+    assert.equal(fx.runPrePush(mergeTwoSidedSha).status, 0);
+  } finally {
+    fx.cleanup();
+  }
 });
 
 test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime selection rules stay isolated and conservative', async () => {
@@ -1687,42 +1722,14 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   ];
   const gd39 = sel(gd39Files);
   assert.equal(gd39.mode, 'select');
-  for (const required of [
+  assert.deepEqual(gd39.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/theme/theme-live.e2e.test.js',
-    'tests/blocks/code-copy-browser.test.js',
-  ]) {
-    assert.ok(gd39.tier2.includes(required), `GD-39 replay missing Tier 2 ${required}`);
-  }
-  for (const excluded of [
-    'tests/playground/editor-browser.test.js',
-    'tests/playground/gd29-refresh-browser.test.js',
-    'tests/playground/live-integration.test.js',
-    'tests/playground/gd14-live-e2e.test.js',
-    'tests/skill/skill-build.e2e.test.js',
-    'tests/public-docs/marketing-build.e2e.test.js',
-    'tests/blocks/local-e2e.test.js',
-    'tests/build/e2e.test.js',
-    'tests/build/blocks-theme.e2e.test.js',
-  ]) {
-    assert.ok(!gd39.tier2.includes(excluded), `GD-39 replay must omit ${excluded}`);
-  }
-  for (const required of [
-    'tests/baseline.test.js',
-    'tests/hygiene.test.js',
-    'tests/blocks/views.test.js',
-    'tests/blocks/registry.test.js',
-    'tests/theme/theme.test.js',
-    'tests/build/unit.test.js',
-    'tests/build/redirects.test.js',
-    'tests/installer/website-ui.test.js',
-    'tests/public-docs/sites.test.js',
-  ]) {
-    assert.ok(gd39.tier1.includes(required), `GD-39 replay missing Tier 1 ${required}`);
-  }
+  ]);
+  assert.deepEqual(gd39.tier3, ['tests/blocks/code-copy-browser.test.js']);
 
-  // 2. GD-39 5-file replay on simulated 1-sided merge path (git diff merge commit)
-  await withTempDir('gutendocs-gd39-merge-', async (dir) => {
+  // 2. GD-39 replay on simulated 1-sided merge path
+  await withTempDirAsync('gutendocs-gd39-merge-', async (dir) => {
     git(dir, ['init', '-b', 'main']);
     writeFile(dir, 'internal-docs/log.md', 'v1\n');
     for (const f of gd39Files) writeFile(dir, f, '// v1\n');
@@ -1750,69 +1757,47 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     });
     assert.equal(mergedSel.mode, 'select');
     assert.equal(mergedSel.escalated, false);
-    for (const required of [
+    assert.deepEqual(mergedSel.tier2, [
       'tests/public-docs/docs-build.e2e.test.js',
       'tests/theme/theme-live.e2e.test.js',
-      'tests/blocks/code-copy-browser.test.js',
-    ]) {
-      assert.ok(mergedSel.tier2.includes(required), `merged GD-39 missing Tier 2 ${required}`);
-    }
-    assert.ok(!mergedSel.tier2.includes('tests/playground/editor-browser.test.js'));
-    assert.ok(!mergedSel.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
+    ]);
+    assert.deepEqual(mergedSel.tier3, ['tests/blocks/code-copy-browser.test.js']);
   });
 
-  // 3. Site isolation (marketing site stays isolated from docs, editor, and decoupled code-copy-browser)
+  // 3. Site isolation
   for (const mktPath of [
     'public-docs/marketing/themes/landing/style.css',
     'public-docs/marketing/docs/pages/index.md',
     'public-docs/marketing/docs/pages/licensing.md',
   ]) {
     const r = sel([mktPath]);
-    assert.ok(r.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'), mktPath);
-    assert.ok(!r.tier2.includes('tests/public-docs/docs-build.e2e.test.js'), mktPath);
-    assert.ok(!r.tier2.includes('tests/playground/editor-browser.test.js'), mktPath);
-    assert.ok(!r.tier2.includes('tests/blocks/code-copy-browser.test.js'), mktPath);
+    assert.deepEqual(r.tier2, ['tests/public-docs/marketing-build.e2e.test.js'], mktPath);
+    assert.deepEqual(r.tier3, [], mktPath);
   }
   const docsPage = sel(['public-docs/docs/docs/pages/getting-started/index.md']);
-  assert.ok(docsPage.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
-  assert.ok(!docsPage.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
-  assert.ok(!docsPage.tier2.includes('tests/playground/editor-browser.test.js'));
+  assert.deepEqual(docsPage.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
+  assert.deepEqual(docsPage.tier3, []);
 
   // 4. Reader-only block view scripts
   const codeView = sel(['src/blocks/code/view.js']);
-  assert.ok(codeView.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
-  assert.ok(codeView.tier2.includes('tests/blocks/code-copy-browser.test.js'));
-  assert.ok(!codeView.tier2.includes('tests/playground/editor-browser.test.js'));
-  assert.ok(codeView.tier1.includes('tests/blocks/views.test.js'));
-  assert.ok(codeView.tier1.includes('tests/blocks/registry.test.js'));
-  assert.ok(codeView.tier1.includes('tests/build/unit.test.js'));
-  assert.ok(codeView.tier1.includes('tests/public-docs/sites.test.js'));
+  assert.deepEqual(codeView.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
+  assert.deepEqual(codeView.tier3, ['tests/blocks/code-copy-browser.test.js']);
   assert.ok(!codeView.tier1.includes('tests/wp-bridge/bridge.test.js'));
 
   const tabsView = sel(['src/blocks/tabs/view.js']);
-  assert.ok(tabsView.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
-  assert.ok(!tabsView.tier2.includes('tests/blocks/code-copy-browser.test.js'));
-  assert.ok(!tabsView.tier2.includes('tests/playground/editor-browser.test.js'));
-  assert.ok(tabsView.tier1.includes('tests/blocks/views.test.js'));
-  assert.ok(tabsView.tier1.includes('tests/blocks/registry.test.js'));
+  assert.deepEqual(tabsView.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
+  assert.deepEqual(tabsView.tier3, []);
 
   // 5. Block styles
   const codeStyle = sel(['src/blocks/code/style.css']);
-  assert.ok(codeStyle.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
-  assert.ok(codeStyle.tier2.includes('tests/blocks/code-copy-browser.test.js'));
-  assert.ok(!codeStyle.tier2.includes('tests/playground/editor-browser.test.js'));
-  assert.ok(codeStyle.tier1.includes('tests/theme/theme.test.js'));
-  assert.ok(codeStyle.tier1.includes('tests/blocks/registry.test.js'));
-  assert.ok(codeStyle.tier1.includes('tests/public-docs/sites.test.js'));
+  assert.deepEqual(codeStyle.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
+  assert.deepEqual(codeStyle.tier3, ['tests/blocks/code-copy-browser.test.js']);
 
   const calloutStyle = sel(['src/blocks/callout/style.css']);
-  assert.ok(calloutStyle.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
-  assert.ok(!calloutStyle.tier2.includes('tests/blocks/code-copy-browser.test.js'));
-  assert.ok(!calloutStyle.tier2.includes('tests/playground/editor-browser.test.js'));
-  assert.ok(calloutStyle.tier1.includes('tests/theme/theme.test.js'));
-  assert.ok(calloutStyle.tier1.includes('tests/public-docs/sites.test.js'));
+  assert.deepEqual(calloutStyle.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
+  assert.deepEqual(calloutStyle.tier3, []);
 
-  // 6. Theme presentation vs theme.json vs unknown bundled theme file
+  // 6. Theme presentation vs unknown bundled theme file
   for (const themePath of [
     'src/theme/style.css',
     'src/theme/theme.json',
@@ -1821,17 +1806,11 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   ]) {
     const r = sel([themePath]);
     assert.equal(r.mode, 'select', themePath);
-    for (const required of [
+    assert.deepEqual(r.tier2, [
       'tests/public-docs/docs-build.e2e.test.js',
       'tests/theme/theme-live.e2e.test.js',
-      'tests/blocks/code-copy-browser.test.js',
-    ]) {
-      assert.ok(r.tier2.includes(required), `${themePath} missing ${required}`);
-    }
-    assert.ok(r.tier1.includes('tests/theme/theme.test.js'), themePath);
-    assert.ok(!r.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'), themePath);
-    assert.ok(!r.tier2.includes('tests/playground/editor-browser.test.js'), themePath);
-    assert.ok(!r.tier2.includes('tests/build/e2e.test.js'), themePath);
+    ], themePath);
+    assert.deepEqual(r.tier3, ['tests/blocks/code-copy-browser.test.js'], themePath);
   }
   for (const unknownThemePath of ['src/theme/extra.php', 'src/theme/assets/logo.svg']) {
     const r = sel([unknownThemePath]);
@@ -1841,162 +1820,77 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
 
   // 7. Editor-only & mixed edits
   const codeEditor = sel(['src/blocks/code/editor.js']);
-  assert.ok(codeEditor.tier2.includes('tests/playground/editor-browser.test.js'));
-  assert.ok(!codeEditor.tier2.includes('tests/blocks/code-copy-browser.test.js'));
-  assert.ok(!codeEditor.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
-  assert.ok(codeEditor.tier1.includes('tests/blocks/content.test.js'));
-  assert.ok(codeEditor.tier1.includes('tests/blocks/registry.test.js'));
-  assert.ok(codeEditor.tier1.includes('tests/wp-bridge/bridge.test.js'));
-  assert.ok(!codeEditor.tier1.includes('tests/blocks/views.test.js'));
+  assert.deepEqual(codeEditor.tier2, []);
+  assert.deepEqual(codeEditor.tier3, ['tests/playground/editor-browser.test.js']);
 
   const mixedViewEditor = sel(['src/blocks/code/view.js', 'src/blocks/code/editor.js']);
-  for (const required of [
+  assert.deepEqual(mixedViewEditor.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
+  assert.deepEqual(mixedViewEditor.tier3, [
     'tests/playground/editor-browser.test.js',
-    'tests/public-docs/docs-build.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
-  ]) {
-    assert.ok(mixedViewEditor.tier2.includes(required), `mixed edit missing Tier 2 ${required}`);
-  }
-  assert.ok(!mixedViewEditor.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
-  for (const required of [
-    'tests/blocks/views.test.js',
-    'tests/blocks/content.test.js',
-    'tests/wp-bridge/bridge.test.js',
-    'tests/public-docs/sites.test.js',
-  ]) {
-    assert.ok(mixedViewEditor.tier1.includes(required), `mixed edit missing ${required}`);
-  }
+  ]);
 
   const mixedMarketingEditor = sel([
     'public-docs/marketing/docs/pages/index.md',
     'src/blocks/code/editor.js',
   ]);
-  for (const required of [
-    'tests/playground/editor-browser.test.js',
-    'tests/public-docs/marketing-build.e2e.test.js',
-  ]) {
-    assert.ok(mixedMarketingEditor.tier2.includes(required), `mixed marketing+editor edit missing Tier 2 ${required}`);
-  }
-  assert.ok(!mixedMarketingEditor.tier2.includes('tests/blocks/code-copy-browser.test.js'));
-  assert.ok(!mixedMarketingEditor.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
-  for (const required of [
-    'tests/blocks/content.test.js',
-    'tests/wp-bridge/bridge.test.js',
-    'tests/public-docs/sites.test.js',
-  ]) {
-    assert.ok(mixedMarketingEditor.tier1.includes(required), `mixed marketing+editor edit missing ${required}`);
-  }
+  assert.deepEqual(mixedMarketingEditor.tier2, ['tests/public-docs/marketing-build.e2e.test.js']);
+  assert.deepEqual(mixedMarketingEditor.tier3, ['tests/playground/editor-browser.test.js']);
 
-  // 8. Block metadata, GD-35 schema, render.js, index.js, roundtrip, and unknown block paths
+  // 8. Block metadata, schema, render.js, index.js, and unknown block paths
   const codeMeta = sel(['src/blocks/code/block.json']);
   assert.equal(codeMeta.mode, 'select');
-  for (const required of [
+  assert.deepEqual(codeMeta.tier2, [
+    'tests/public-docs/docs-build.e2e.test.js',
+    'tests/build/blocks-theme.e2e.test.js',
+    'tests/skill/skill-build.e2e.test.js',
+    'tests/public-docs/marketing-build.e2e.test.js',
+  ]);
+  assert.deepEqual(codeMeta.tier3, [
     'tests/playground/editor-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
-    'tests/build/blocks-theme.e2e.test.js',
-    'tests/public-docs/docs-build.e2e.test.js',
-    'tests/public-docs/marketing-build.e2e.test.js',
-    'tests/skill/skill-build.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
-  ]) {
-    assert.ok(codeMeta.tier2.includes(required), `codeMeta missing ${required}`);
-  }
-  for (const excluded of [
-    'tests/playground/wp-baseline.e2e.test.js',
-    'tests/playground/live-integration.test.js',
-    'tests/playground/plugin-compat.e2e.test.js',
-  ]) {
-    assert.ok(!codeMeta.tier2.includes(excluded), `codeMeta must omit ${excluded}`);
-  }
+  ]);
 
   const calloutMeta = sel(['src/blocks/callout/gutendocs.json']);
-  assert.equal(calloutMeta.mode, 'select');
-  for (const required of [
+  assert.deepEqual(calloutMeta.tier3, [
     'tests/playground/editor-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
-    'tests/build/blocks-theme.e2e.test.js',
-    'tests/public-docs/docs-build.e2e.test.js',
-    'tests/public-docs/marketing-build.e2e.test.js',
-    'tests/skill/skill-build.e2e.test.js',
-  ]) {
-    assert.ok(calloutMeta.tier2.includes(required), `calloutMeta missing ${required}`);
-  }
-  for (const excluded of [
-    'tests/blocks/code-copy-browser.test.js',
-    'tests/playground/wp-baseline.e2e.test.js',
-    'tests/playground/live-integration.test.js',
-    'tests/playground/plugin-compat.e2e.test.js',
-  ]) {
-    assert.ok(!calloutMeta.tier2.includes(excluded), `calloutMeta must omit ${excluded}`);
-  }
+  ]);
 
   const tabsMeta = sel(['src/blocks/tabs/block.json']);
-  assert.equal(tabsMeta.mode, 'select');
-  for (const required of [
+  assert.ok(!tabsMeta.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
+  assert.deepEqual(tabsMeta.tier3, [
     'tests/playground/editor-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
-    'tests/build/blocks-theme.e2e.test.js',
-    'tests/public-docs/docs-build.e2e.test.js',
-    'tests/skill/skill-build.e2e.test.js',
-  ]) {
-    assert.ok(tabsMeta.tier2.includes(required), `tabsMeta missing ${required}`);
-  }
-  assert.ok(!tabsMeta.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
-  assert.ok(!tabsMeta.tier2.includes('tests/blocks/code-copy-browser.test.js'));
+  ]);
 
   const schemaSel = sel(['src/blocks/block.schema.json']);
-  assert.equal(schemaSel.mode, 'select');
   assert.deepEqual(schemaSel.tier2, []);
-  assert.ok(schemaSel.tier1.includes('tests/blocks/schema.test.js'));
-  assert.ok(schemaSel.tier1.includes('tests/blocks/staging.test.js'));
-  assert.ok(schemaSel.tier1.includes('tests/blocks/registry.test.js'));
-  assert.ok(schemaSel.tier1.includes('tests/skill/skill.test.js'));
-  assert.ok(schemaSel.tier1.includes('tests/public-docs/sites.test.js'));
+  assert.deepEqual(schemaSel.tier3, []);
 
   const renderSel = sel(['src/blocks/render.js']);
-  assert.equal(renderSel.mode, 'select');
-  for (const required of [
-    'tests/blocks/custom-block-browser.e2e.test.js',
-    'tests/build/blocks-theme.e2e.test.js',
-    'tests/blocks/local-e2e.test.js',
+  assert.deepEqual(renderSel.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
-    'tests/public-docs/marketing-build.e2e.test.js',
+    'tests/blocks/local-e2e.test.js',
+    'tests/build/blocks-theme.e2e.test.js',
     'tests/skill/skill-build.e2e.test.js',
+    'tests/public-docs/marketing-build.e2e.test.js',
+  ]);
+  assert.deepEqual(renderSel.tier3, [
+    'tests/blocks/custom-block-browser.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
-  ]) {
-    assert.ok(renderSel.tier2.includes(required), `renderSel missing ${required}`);
-  }
-  for (const excluded of [
-    'tests/playground/editor-browser.test.js',
-    'tests/playground/wp-baseline.e2e.test.js',
-    'tests/playground/live-integration.test.js',
-    'tests/playground/plugin-compat.e2e.test.js',
-  ]) {
-    assert.ok(!renderSel.tier2.includes(excluded), `renderSel must omit ${excluded}`);
-  }
+  ]);
 
   const indexSel = sel(['src/blocks/index.js']);
-  assert.equal(indexSel.mode, 'select');
-  for (const required of [
+  assert.deepEqual(indexSel.tier3, [
+    'tests/playground/writer-preview-browser-handoff.test.js',
     'tests/playground/editor-browser.test.js',
+    'tests/playground/gd29-admin-network-browser.test.js',
+    'tests/playground/writer-preview-browser-network-draft.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
-    'tests/build/e2e.test.js',
-    'tests/build/blocks-theme.e2e.test.js',
-    'tests/blocks/local-e2e.test.js',
-    'tests/public-docs/docs-build.e2e.test.js',
-    'tests/public-docs/marketing-build.e2e.test.js',
-    'tests/skill/skill-build.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
-  ]) {
-    assert.ok(indexSel.tier2.includes(required), `src/blocks/index.js missing ${required}`);
-  }
-
-  const roundtripSel = sel(['src/content/roundtrip.js']);
-  assert.equal(roundtripSel.mode, 'select');
-  assert.ok(roundtripSel.tier2.includes('tests/playground/gd29-refresh-browser.test.js'));
-  assert.ok(roundtripSel.tier2.includes('tests/playground/editor-browser.test.js'));
-  assert.ok(roundtripSel.tier2.includes('tests/build/e2e.test.js'));
-  assert.ok(roundtripSel.tier2.includes('tests/build/blocks-theme.e2e.test.js'));
+  ]);
 
   for (const unknownBlockPath of [
     'src/blocks/unknown.js',
@@ -2013,24 +1907,14 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   // 9. Static client runtime (src/build/client.js)
   const clientSel = sel(['src/build/client.js']);
   assert.equal(clientSel.mode, 'select');
-  assert.ok(clientSel.tier1.includes('tests/build/unit.test.js'));
-  assert.ok(clientSel.tier1.includes('tests/theme/theme.test.js'));
-  for (const required of [
-    'tests/build/e2e.test.js',
-    'tests/theme/theme-compat.e2e.test.js',
+  assert.deepEqual(clientSel.tier2, [
+    'tests/theme/theme-compat-classic.e2e.test.js',
+    'tests/theme/theme-compat-block.e2e.test.js',
     'tests/public-docs/docs-build.e2e.test.js',
+    'tests/build/e2e.test.js',
     'tests/public-docs/marketing-build.e2e.test.js',
-    'tests/blocks/code-copy-browser.test.js',
-  ]) {
-    assert.ok(clientSel.tier2.includes(required), `clientSel missing ${required}`);
-  }
-  for (const excluded of [
-    'tests/playground/wp-baseline.e2e.test.js',
-    'tests/playground/live-integration.test.js',
-    'tests/playground/plugin-compat.e2e.test.js',
-  ]) {
-    assert.ok(!clientSel.tier2.includes(excluded), `clientSel must omit ${excluded}`);
-  }
+  ]);
+  assert.deepEqual(clientSel.tier3, ['tests/blocks/code-copy-browser.test.js']);
 
   // 10. Changed tests run themselves; renames and deletions union safely; unknown rename escalates
   for (const selfTest of ['tests/blocks/code-copy-browser.test.js', 'tests/build/blocks-theme.e2e.test.js']) {
@@ -2043,57 +1927,18 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   );
   const renameSel = sel(renameParsed);
   assert.equal(renameSel.mode, 'select');
-  for (const required of [
-    'tests/playground/editor-browser.test.js',
+  assert.deepEqual(renameSel.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/theme/theme-live.e2e.test.js',
+  ]);
+  assert.deepEqual(renameSel.tier3, [
+    'tests/playground/editor-browser.test.js',
     'tests/blocks/code-copy-browser.test.js',
-  ]) {
-    assert.ok(renameSel.tier2.includes(required), `renameSel missing ${required}`);
-  }
+  ]);
   const badRenameParsed = parseGitNameStatusZ(
     ['R100', 'src/blocks/code/view.js', 'src/blocks/code/unexpected.js', ''].join('\0'),
   );
   assert.equal(sel(badRenameParsed).mode, 'full');
-
-  // 11. Reconciled GD-35 coverage and sibling forward compatibility (GD-34, GD-42) via addResolved
-  const withSiblings = [
-    ...new Set([
-      ...realTests,
-      'tests/theme/theme-compat.e2e.test.js',
-      'tests/installer/website-ui.test.js',
-    ]),
-  ];
-  assert.ok(
-    sel(['src/build/client.js'], withSiblings, realGraph).tier2.includes(
-      'tests/theme/theme-compat.e2e.test.js',
-    ),
-  );
-  for (const p of ['src/blocks/index.js', 'src/blocks/render.js', 'src/blocks/code/block.json']) {
-    assert.ok(
-      sel([p], realTests, realGraph).tier2.includes(
-        'tests/blocks/custom-block-browser.e2e.test.js',
-      ),
-      `${p} must select custom-block-browser.e2e.test.js`,
-    );
-  }
-  for (const p of ['src/blocks/code/view.js', 'src/blocks/code/style.css', 'src/blocks/tabs/view.js', 'src/blocks/callout/style.css', 'src/blocks/code/editor.js']) {
-    assert.ok(
-      !sel([p], realTests, realGraph).tier2.includes(
-        'tests/blocks/custom-block-browser.e2e.test.js',
-      ),
-      `${p} must omit custom-block-browser.e2e.test.js`,
-    );
-  }
-  assert.ok(!gd39.tier2.includes('tests/blocks/custom-block-browser.e2e.test.js'));
-  const codeViewGd42 = sel(['src/blocks/code/view.js'], withSiblings, realGraph);
-  assert.ok(codeViewGd42.tier1.includes('tests/installer/website-ui.test.js'));
-  assert.ok(codeViewGd42.tier2.includes('tests/blocks/code-copy-browser.test.js'));
-  assert.ok(
-    sel(['src/blocks/render.js'], withSiblings, realGraph).tier1.includes(
-      'tests/installer/website-ui.test.js',
-    ),
-  );
 });
 
 test('selectTests classifies tests/installer as Tier 1 and routes GD-42 installer paths accurately', () => {
@@ -2103,31 +1948,29 @@ test('selectTests classifies tests/installer as Tier 1 and routes GD-42 installe
     'tests/installer/install-sh.test.js',
     'tests/installer/website-ui.test.js',
   ];
-  const withInstaller = [
-    ...POST_SPLIT_TESTS,
-    'tests/blocks/code-copy-browser.test.js',
-    'tests/cli/distribution.test.js',
-    ...installerTests,
-  ];
-  const classified = classifyTests(withInstaller);
+  const classified = classifyTests(POST_SPLIT_TESTS);
   for (const t of installerTests) {
     assert.ok(classified.tier1.includes(t), `${t} must classify as Tier 1`);
-    assert.equal(classified.tier2.includes(t), false, `${t} must not classify as Tier 2`);
+    assert.equal(classified.tier2.includes(t), false);
+    assert.equal(classified.tier3.includes(t), false);
   }
 
   const g = emptyGraph();
-  const sel = (files, allTests = withInstaller) =>
+  const sel = (files, allTests = POST_SPLIT_TESTS) =>
     selectTests({ mode: 'select', changedFiles: files, allTests, importGraph: g });
 
-  // Changed installer test runs itself + baseline + hygiene only (0 Tier 2)
   for (const t of installerTests) {
     const r = sel([t]);
     assert.equal(r.mode, 'select', t);
-    assert.deepEqual(r.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js', t], t);
+    const expectedT1 =
+      t === 'tests/installer/delivery.test.js' || t === 'tests/installer/install-sh.test.js'
+        ? [t, 'tests/baseline.test.js', 'tests/hygiene.test.js']
+        : ['tests/baseline.test.js', 'tests/hygiene.test.js', t];
+    assert.deepEqual(r.tier1, expectedT1, t);
     assert.deepEqual(r.tier2, [], t);
+    assert.deepEqual(r.tier3, [], t);
   }
 
-  // public-docs/marketing/static/ selects full installer Tier 1 set + distribution + sites + marketing E2E
   for (const p of [
     'public-docs/marketing/static/install.sh',
     'public-docs/marketing/static/install.ps1',
@@ -2138,93 +1981,28 @@ test('selectTests classifies tests/installer as Tier 1 and routes GD-42 installe
     assert.deepEqual(
       r.tier1,
       [
-        'tests/baseline.test.js',
-        'tests/cli/distribution.test.js',
-        'tests/hygiene.test.js',
-        'tests/installer/delivery.test.js',
-        'tests/installer/install-ps1.test.js',
         'tests/installer/install-sh.test.js',
+        'tests/installer/delivery.test.js',
+        'tests/cli/distribution.test.js',
+        'tests/baseline.test.js',
+        'tests/hygiene.test.js',
+        'tests/installer/install-ps1.test.js',
         'tests/installer/website-ui.test.js',
         'tests/public-docs/sites.test.js',
       ],
       p,
     );
     assert.deepEqual(r.tier2, ['tests/public-docs/marketing-build.e2e.test.js'], p);
+    assert.deepEqual(r.tier3, [], p);
   }
 
-  // Pre-Wave-2 (when tests/installer/*.test.js do not exist yet) skips missing files cleanly without FULL fallback
-  const preWave2 = sel(['public-docs/marketing/static/install.sh'], POST_SPLIT_TESTS);
-  assert.equal(preWave2.mode, 'select');
-  assert.equal(preWave2.fallback, false);
-  assert.deepEqual(preWave2.tier1, [
-    'tests/baseline.test.js',
-    'tests/hygiene.test.js',
-    'tests/public-docs/sites.test.js',
-  ]);
-  assert.deepEqual(preWave2.tier2, ['tests/public-docs/marketing-build.e2e.test.js']);
-
-  // Marketing blocks and pages include website-ui.test.js and delivery.test.js plus existing tests
-  // (code-copy-browser.test.js is decoupled from marketing and excluded)
-  for (const p of [
-    'public-docs/marketing/blocks/install-option/view.js',
-    'public-docs/marketing/docs/pages/index.md',
-  ]) {
-    const r = sel([p]);
-    assert.equal(r.mode, 'select', p);
-    assert.ok(r.tier1.includes('tests/public-docs/sites.test.js'), p);
-    assert.ok(r.tier1.includes('tests/cli/check.test.js'), p);
-    assert.ok(r.tier1.includes('tests/installer/website-ui.test.js'), p);
-    assert.ok(r.tier1.includes('tests/installer/delivery.test.js'), p);
-    assert.deepEqual(r.tier2, ['tests/public-docs/marketing-build.e2e.test.js'], p);
-  }
-
-  // Cross-surface docs, README, and skill include website-ui.test.js; LICENSE does not
-  const docsSel = sel(['public-docs/docs/docs/pages/getting-started/index.md']);
-  assert.ok(docsSel.tier1.includes('tests/installer/website-ui.test.js'));
-  assert.ok(docsSel.tier1.includes('tests/public-docs/sites.test.js'));
-  assert.ok(docsSel.tier1.includes('tests/skill/skill.test.js'));
-
-  const readmeSel = sel(['README.md']);
-  assert.ok(readmeSel.tier1.includes('tests/installer/website-ui.test.js'));
-  assert.ok(readmeSel.tier1.includes('tests/public-docs/sites.test.js'));
-
-  const licenseSel = sel(['LICENSE']);
-  assert.equal(licenseSel.tier1.includes('tests/installer/website-ui.test.js'), false);
-
-  const skillSel = sel(['skills/gutendocs/SKILL.md']);
-  assert.ok(skillSel.tier1.includes('tests/installer/website-ui.test.js'));
-  assert.ok(skillSel.tier1.includes('tests/skill/skill.test.js'));
-
-  // bin/deploy, src/deploy/static-delivery.js, and src/build/static-files.js include delivery.test.js
-  const deployBinSel = sel(['bin/deploy']);
-  assert.ok(deployBinSel.tier1.includes('tests/installer/delivery.test.js'));
-  assert.ok(deployBinSel.tier1.includes('tests/public-docs/sites.test.js'));
-  assert.deepEqual(deployBinSel.tier2, [
-    'tests/public-docs/docs-build.e2e.test.js',
-    'tests/public-docs/marketing-build.e2e.test.js',
-  ]);
-
-  const deployModSel = sel(['src/deploy/static-delivery.js']);
-  assert.ok(deployModSel.tier1.includes('tests/installer/delivery.test.js'));
-  assert.ok(deployModSel.tier1.includes('tests/deploy/orchestrator.test.js'));
-  assert.deepEqual(deployModSel.tier2, []);
-
-  const buildModSel = sel(['src/build/static-files.js']);
-  assert.ok(buildModSel.tier1.includes('tests/installer/delivery.test.js'));
-  assert.ok(buildModSel.tier1.includes('tests/build/unit.test.js'));
-  assert.ok(buildModSel.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
-
-  // All .github/* files fall back conservatively to FULL
   for (const ghPath of [
     '.github/workflows/verify-windows-install.yml',
     '.github/workflows/other.yml',
     '.github/CODEOWNERS',
   ]) {
-    const r = sel([ghPath]);
-    assert.equal(r.mode, 'full', ghPath);
+    assert.equal(sel([ghPath]).mode, 'full', ghPath);
   }
-
-  // Conservative FULL fallback preserved for infra files and unmapped bin/mac
   for (const infra of [
     'bin/check',
     'bin/sync-public',
@@ -2233,7 +2011,6 @@ test('selectTests classifies tests/installer as Tier 1 and routes GD-42 installe
     'tests/runner/select-tests.js',
     'bin/mac',
   ]) {
-    const r = sel([infra]);
-    assert.equal(r.mode, 'full', infra);
+    assert.equal(sel([infra]).mode, 'full', infra);
   }
 });

@@ -343,10 +343,12 @@ export async function runBuild({
 
   try {
     // 2. Start fresh read-only headless Playground session (source writes & auto-login disabled)
+    const buildWorkers = includedDocuments.length >= 12 ? 2 : 1;
     const sessionOpts = {
       config,
       mode: 'build',
       includeDrafts,
+      workers: buildWorkers,
       contentAdapter,
       wpVersionFetcher,
       progress,
@@ -373,74 +375,147 @@ export async function runBuild({
       current: 0,
       total: includedDocuments.length,
     });
-    const renderedPages = [];
-    for (const doc of includedDocuments) {
-      throwIfBuildAborted(signal);
-      const routeUrl = `${session.playgroundOrigin}${doc.route}`;
-      let res;
-      try {
-        res = await fetchImpl(routeUrl, {
-          method: 'GET',
-          redirect: 'manual',
-          ...(signal ? { signal } : {}),
-        });
-      } catch (err) {
-        if (signal?.aborted) {
-          throwIfBuildAborted(signal);
+    const renderConcurrency = buildWorkers > 1 ? Math.min(buildWorkers, includedDocuments.length) : 1;
+    const renderedPages = new Array(includedDocuments.length);
+    const renderAbortController = new AbortController();
+    const onCallerAbort = () => renderAbortController.abort(signal.reason);
+    if (signal) {
+      if (signal.aborted) {
+        renderAbortController.abort(signal.reason);
+      } else {
+        signal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+    }
+    const renderErrors = new Map();
+    let nextIndex = 0;
+    let completed = 0;
+
+    async function renderWorker() {
+      while (!renderAbortController.signal.aborted) {
+        const idx = nextIndex;
+        if (idx >= includedDocuments.length) {
+          return;
         }
-        throw new BuildError(
-          `HTTP request failed while rendering route "${doc.route}" for "${doc.relPath}": ${err.message}`,
-          {
-            stage: 'render',
-            path: doc.relPath,
-            target: doc.route,
-            cause: err,
-          },
-        );
-      }
+        nextIndex += 1;
+        const doc = includedDocuments[idx];
+        const routeUrl = `${session.playgroundOrigin}${doc.route}`;
+        try {
+          let res;
+          try {
+            res = await fetchImpl(routeUrl, {
+              method: 'GET',
+              redirect: 'manual',
+              signal: renderAbortController.signal,
+            });
+          } catch (err) {
+            if (signal?.aborted || renderAbortController.signal.aborted) {
+              return;
+            }
+            throw new BuildError(
+              `HTTP request failed while rendering route "${doc.route}" for "${doc.relPath}": ${err.message}`,
+              {
+                stage: 'render',
+                path: doc.relPath,
+                target: doc.route,
+                cause: err,
+              },
+            );
+          }
 
-      if (res.status >= 300 && res.status < 400) {
-        const location = res.headers.get('location') || '(none)';
-        throw new BuildError(
-          `Unexpected redirect (HTTP ${res.status} -> "${location}") while rendering route "${doc.route}" for "${doc.relPath}".`,
-          {
-            stage: 'render',
-            path: doc.relPath,
-            target: doc.route,
-            hint: 'Ensure WordPress permalinks and plugins serve canonical Gutendocs routes without redirecting.',
-          },
-        );
-      }
+          if (renderAbortController.signal.aborted) {
+            return;
+          }
 
-      if (res.status < 200 || res.status >= 300) {
-        throw new BuildError(
-          `Failed to render route "${doc.route}" for "${doc.relPath}" (HTTP ${res.status}).`,
-          {
-            stage: 'render',
-            path: doc.relPath,
-            target: doc.route,
-            hint: 'Check that the document imported cleanly and no active plugin or theme broke route resolution.',
-          },
-        );
-      }
+          if (res.status >= 300 && res.status < 400) {
+            const location = res.headers.get('location') || '(none)';
+            throw new BuildError(
+              `Unexpected redirect (HTTP ${res.status} -> "${location}") while rendering route "${doc.route}" for "${doc.relPath}".`,
+              {
+                stage: 'render',
+                path: doc.relPath,
+                target: doc.route,
+                hint: 'Ensure WordPress permalinks and plugins serve canonical Gutendocs routes without redirecting.',
+              },
+            );
+          }
 
-      const rawHtml = await res.text();
-      if (!rawHtml.trim()) {
-        throw new BuildError(
-          `Empty HTML response while rendering route "${doc.route}" for "${doc.relPath}".`,
-          {
-            stage: 'render',
-            path: doc.relPath,
-            target: doc.route,
-          },
-        );
-      }
+          if (res.status < 200 || res.status >= 300) {
+            throw new BuildError(
+              `Failed to render route "${doc.route}" for "${doc.relPath}" (HTTP ${res.status}).`,
+              {
+                stage: 'render',
+                path: doc.relPath,
+                target: doc.route,
+                hint: 'Check that the document imported cleanly and no active plugin or theme broke route resolution.',
+              },
+            );
+          }
 
-      renderedPages.push({ doc, rawHtml });
-      progress?.update?.({
-        current: renderedPages.length,
-        total: includedDocuments.length,
-      });
+          let rawHtml;
+          try {
+            rawHtml = await res.text();
+          } catch (err) {
+            if (signal?.aborted || renderAbortController.signal.aborted) {
+              return;
+            }
+            throw new BuildError(
+              `HTTP request failed while rendering route "${doc.route}" for "${doc.relPath}": ${err.message}`,
+              {
+                stage: 'render',
+                path: doc.relPath,
+                target: doc.route,
+                cause: err,
+              },
+            );
+          }
+
+          if (renderAbortController.signal.aborted) {
+            return;
+          }
+
+          if (!rawHtml.trim()) {
+            throw new BuildError(
+              `Empty HTML response while rendering route "${doc.route}" for "${doc.relPath}".`,
+              {
+                stage: 'render',
+                path: doc.relPath,
+                target: doc.route,
+              },
+            );
+          }
+
+          renderedPages[idx] = { doc, rawHtml };
+          completed += 1;
+          progress?.update?.({
+            current: completed,
+            total: includedDocuments.length,
+          });
+        } catch (err) {
+          if (signal?.aborted) {
+            renderAbortController.abort(signal.reason);
+            return;
+          }
+          renderErrors.set(idx, err);
+          renderAbortController.abort(err);
+          return;
+        }
+      }
+    }
+
+    try {
+      await Promise.all(Array.from({ length: renderConcurrency }, () => renderWorker()));
+    } finally {
+      if (signal) {
+        signal.removeEventListener('abort', onCallerAbort);
+      }
+    }
+
+    if (signal?.aborted) {
+      throwIfBuildAborted(signal);
+    }
+    if (renderErrors.size > 0) {
+      const lowestIdx = Math.min(...renderErrors.keys());
+      throw renderErrors.get(lowestIdx);
     }
     progress?.done?.();
 

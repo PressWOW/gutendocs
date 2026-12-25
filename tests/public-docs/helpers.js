@@ -342,10 +342,13 @@ export function assertCleanBuiltHtmlAndLinks(distDir, siteName, { requireSearchD
       .replace(/(<pre\b[^>]*>)[\s\S]*?(<\/pre>)/gi, '$1$2')
       .replace(/(<code\b[^>]*>)[\s\S]*?(<\/code>)/gi, '$1$2');
 
+  const htmlByAbsPath = new Map();
   for (const rel of emittedFiles) {
     if (rel.startsWith('pagefind/')) continue;
     if (rel.endsWith('.html')) {
-      const content = readFileSync(path.join(distDir, ...rel.split('/')), 'utf8');
+      const abs = path.join(distDir, ...rel.split('/'));
+      const content = readFileSync(abs, 'utf8');
+      htmlByAbsPath.set(abs, content);
       assert.doesNotMatch(content, codeLeakRe, `${siteName}: leaked session/WP URL in ${rel}`);
       assert.doesNotMatch(
         stripCodeBodies(content),
@@ -369,7 +372,11 @@ export function assertCleanBuiltHtmlAndLinks(distDir, siteName, { requireSearchD
   const redirectStubAbsPaths = new Set();
   for (const rel of htmlFiles) {
     const abs = path.join(distDir, ...rel.split('/'));
-    const rawHtml = readFileSync(abs, 'utf8');
+    let rawHtml = htmlByAbsPath.get(abs);
+    if (rawHtml === undefined) {
+      rawHtml = readFileSync(abs, 'utf8');
+      htmlByAbsPath.set(abs, rawHtml);
+    }
     const ast = parse5.parse(rawHtml);
     astByAbsPath.set(abs, ast);
     const isRedirectStub = isGeneratedRedirectStub(rawHtml);
@@ -591,7 +598,7 @@ export function assertCleanBuiltHtmlAndLinks(distDir, siteName, { requireSearchD
     }
   }
 
-  return { emittedFiles, htmlFiles };
+  return { emittedFiles, htmlFiles, astByAbsPath, htmlByAbsPath };
 }
 
 export async function queryBuiltPagefind(distDir, queries) {
@@ -611,10 +618,18 @@ export async function queryBuiltPagefind(distDir, queries) {
   const origin = `http://127.0.0.1:${port}`;
   const base = `${origin}/`;
 
-  const prevLocation = globalThis.location;
-  const prevWindow = globalThis.window;
-  const prevDocument = globalThis.document;
-  const origFetch = globalThis.fetch;
+  const prevHas = {
+    location: Object.prototype.hasOwnProperty.call(globalThis, 'location'),
+    window: Object.prototype.hasOwnProperty.call(globalThis, 'window'),
+    document: Object.prototype.hasOwnProperty.call(globalThis, 'document'),
+    fetch: Object.prototype.hasOwnProperty.call(globalThis, 'fetch'),
+  };
+  const prevVals = {
+    location: globalThis.location,
+    window: globalThis.window,
+    document: globalThis.document,
+    fetch: globalThis.fetch,
+  };
 
   try {
     globalThis.location = { origin, href: base };
@@ -623,7 +638,7 @@ export async function queryBuiltPagefind(distDir, queries) {
       currentScript: null,
       querySelector: () => ({ getAttribute: () => 'en' }),
     };
-    globalThis.fetch = (u, opts) => origFetch(new URL(u, base).href, opts);
+    globalThis.fetch = (u, opts) => prevVals.fetch(new URL(u, base).href, opts);
 
     const pfClient = await import(
       `${path.join(distDir, 'pagefind', 'pagefind.js')}?q=${Date.now()}-${Math.random()}`
@@ -639,15 +654,15 @@ export async function queryBuiltPagefind(distDir, queries) {
     await pfClient.destroy?.();
     return resultsByQuery;
   } finally {
-    globalThis.fetch = origFetch;
-    globalThis.location = prevLocation;
-    globalThis.window = prevWindow;
-    globalThis.document = prevDocument;
+    for (const key of ['location', 'window', 'document', 'fetch']) {
+      if (prevHas[key]) globalThis[key] = prevVals[key];
+      else delete globalThis[key];
+    }
     await new Promise((resolve) => server.close(resolve));
   }
 }
 
-export function collectPageCss(distDir, pageRelPath, ast) {
+export function collectPageCss(distDir, pageRelPath, ast, cssCache = new Map()) {
   let combined = '';
   for (const styleEl of findElements(ast, (n) => n.tagName === 'style')) {
     combined += `${textContent(styleEl)}\n`;
@@ -655,8 +670,14 @@ export function collectPageCss(distDir, pageRelPath, ast) {
   for (const linkEl of findElements(ast, (n) => n.tagName === 'link' && getAttr(n, 'rel') === 'stylesheet')) {
     const href = getAttr(linkEl, 'href');
     const resolved = resolveBuiltTarget(distDir, pageRelPath, href);
-    if (resolved && existsSync(resolved.absPath)) {
-      combined += `${readFileSync(resolved.absPath, 'utf8')}\n`;
+    if (!resolved) continue;
+    let css = cssCache.get(resolved.absPath);
+    if (css === undefined && existsSync(resolved.absPath)) {
+      css = readFileSync(resolved.absPath, 'utf8');
+      cssCache.set(resolved.absPath, css);
+    }
+    if (css !== undefined) {
+      combined += `${css}\n`;
     }
   }
   return combined;
