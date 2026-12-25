@@ -1,41 +1,43 @@
 ---
+# docs-goal: Route readers to the right section by situation and show the project layout.
+# docs-audience: All readers
+# docs-proficiency: beginner
 title: Gutendocs documentation
 order: 0
 seo:
-  description: Start with Gutendocs, write in Gutenberg or Markdown, build a static site, and find the guide for each part of the workflow.
+  description: Start with Gutendocs, write in Gutenberg or Markdown, run and publish a static site, customize extensions, or look up exact reference options.
 ---
 
 Writers edit pages visually in Gutenberg, the WordPress block editor. Developers and coding agents edit the same Markdown files directly. Gutendocs builds those files into a searchable static site.
 
 When you save a page in Gutenberg, Gutendocs updates its Markdown file. Saving does not publish the page to your website.
 
-## Find your task
+## Choose your starting point
 
-- [Someone sent me an editor link (browser only)](getting-started/index.md#if-you-only-have-a-browser)
-- [I have a project and want to edit a page](getting-started/index.md#edit-visually)
-- [I want to set up a new project](getting-started/index.md)
-- [I want to edit Markdown in a text editor](authoring/index.md)
-- [I want to use a coding agent](agent-skill/index.md)
-- [I want to publish a site](getting-started/cli-reference.md#publish-a-site)
-- [I need a command option](getting-started/cli-reference.md)
-- [I need a project setting](configuration/index.md)
+::::cards
+:::card {"title":"Someone sent me an editor link","href":"write-pages/edit-in-gutenberg.md#if-you-only-have-a-browser"}
+Edit and preview pages in your browser with no terminal, install, or local project files.
+:::
+:::card {"title":"Try Gutendocs","href":"try-gutendocs/index.md"}
+Understand how Gutendocs works, install the CLI, create a starter project, or bring existing Markdown.
+:::
+:::card {"title":"Run your site","href":"run-your-site/index.md"}
+Structure sections, publish with dry runs, host on any static server, set up SEO and feeds, and work in Git.
+:::
+:::card {"title":"Customize","href":"customize/index.md"}
+Build custom blocks, themes, WordPress plugins, and deploy adapters inside your project.
+:::
+::::
+
+Also in this site:
+
+- [Write pages](write-pages/index.md): visual editing in [Edit in Gutenberg](write-pages/edit-in-gutenberg.md), direct editing in [Authoring in Markdown](authoring/index.md), [Content blocks](blocks/index.md), and the [Agent skill](agent-skill/index.md).
+- [Look it up](look-it-up/index.md): [Configuration](configuration/index.md) for `gutendocs.json`, [CLI reference](getting-started/cli-reference.md) for `init`, `edit`, `check`, `build`, `preview`, and `deploy`, and [Page settings](look-it-up/page-settings.md) for YAML frontmatter.
+- [Help](help/index.md): [Troubleshooting](help/troubleshooting.md), [Changelog](changelog/index.md), and [Licensing](licensing/index.md).
 
 ## The first edit
 
-In [Getting started](getting-started/index.md#edit-visually), you change the starter note title from `Next steps` to `Before you begin` in Gutenberg, check the Markdown after saving, and preview the page. A second change with a text editor or a coding agent is an optional follow-up on the same page.
-
-## Commands
-
-| Command | What it does |
-| --- | --- |
-| `gutendocs init [directory]` | Creates a new project. |
-| `gutendocs edit` | Opens the project in Gutenberg. |
-| `gutendocs check` | Checks configuration, frontmatter, links, and images. |
-| `gutendocs build` | Writes the static site to `dist/` by default. |
-| `gutendocs preview` | Shows the built site in a browser. |
-| `gutendocs deploy [target]` | Builds the site and copies or uploads it to a target in `gutendocs.json`. |
-
-For command options, see [CLI reference](getting-started/cli-reference.md). For `gutendocs.json` settings, see [Configuration](configuration/index.md). For callouts, tabs, code, steps, cards, and version badges, see [Built-in blocks](blocks/index.md).
+In [Getting started](getting-started/index.md#edit-visually), you change the starter note title from `Next steps` to `Before you begin` in Gutenberg, inspect the Markdown after saving, and preview the page. A second change with a text editor or a coding agent is an optional follow-up on the same page.
 
 ## Project files
 

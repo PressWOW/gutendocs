@@ -175,10 +175,10 @@ test(
 
       assert.deepEqual(summary.warnings, []);
       assert.equal(stderr.toString(), '');
-      assert.match(
-        stdout.toString(),
-        /^No siteUrl configured\. Skipping canonical and social URLs, sitemap and RSS\.\nBuilt 3 pages, \d+ assets?, indexed 3 pages -> dist\/\n$/,
-      );
+      assert.equal(summary.renderedPages, 3);
+      assert.equal(summary.indexedPages, 3);
+      assert.match(stdout.toString(), /Built 3 pages, \d+ assets?, indexed 3 pages -> dist\//);
+      assert.doesNotMatch(stdout.toString(), /Warning \[blocks\]/);
 
       const distDir = config.paths.output;
       for (const rel of ['index.html', 'json-form/index.html', 'saved/index.html']) {
@@ -284,10 +284,10 @@ test(
       const stderr = createBufferStream();
       const summary = await runBuild({ config, stdout, stderr });
 
-      assert.match(
-        stdout.toString(),
-        /^No siteUrl configured\. Skipping canonical and social URLs, sitemap and RSS\.\nBuilt 2 pages, \d+ assets?, indexed 2 pages -> dist\/\n$/,
-      );
+      assert.equal(summary.renderedPages, 2);
+      assert.equal(summary.indexedPages, 2);
+      assert.match(stdout.toString(), /Built 2 pages, \d+ assets?, indexed 2 pages -> dist\//);
+      assert.doesNotMatch(stdout.toString(), /Warning \[blocks\]/);
       assert.equal(summary.warnings.length, 2);
       assert.match(summary.warnings[0], /^Warning \[blocks\]:.*my-docs\/clue.*pages\/index\.md:5.*<div>/);
       assert.match(summary.warnings[1], /^Warning \[blocks\]:.*my-docs\/clue.*pages\/legacy\.md:5.*raw Gutenberg wrapper/);

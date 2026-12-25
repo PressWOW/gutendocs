@@ -379,32 +379,13 @@ test('install-option block metadata, sidecar, registration, hygiene, and CSS saf
   assert.equal(/https?:\/\//.test(editorJs), false, 'editor.js must not reference external runtime assets');
   assert.equal(/https?:\/\//.test(INSTALL_OPTION_VIEW_SOURCE), false, 'view.js must not reference external runtime assets');
 
-  // CSS safety: zero > child combinators, zero external URLs/imports, GD-39 resets, narrow viewport rules
+  // CSS safety: zero > child combinators, zero external URLs/imports, progressive enhancement for copy control, hidden/focus/motion, and overflow/min-width<=320px
   assert.equal(cssCode.includes('>'), false, 'style.css must have zero > child combinators');
   assert.equal(/\burl\s*\(/i.test(cssCode), false, 'style.css must not use url(...)');
   assert.equal(/@import\b/i.test(cssCode), false, 'style.css must not use @import');
-  assert.match(cssCode, /\.gd-install-option\[hidden\]\s*\{[^}]*display:\s*none/s);
   assert.match(cssCode, /\.gd-install-option\s+\.gd-code__copy\s*\{[^}]*display:\s*none/s);
-  assert.match(cssCode, /\.gd-install-option\[data-gd-install-js='true'\]\s+\.gd-code__copy[\s\S]*?display:\s*inline-flex/);
-  assert.match(
-    cssCode,
-    /\.gd-landing-home\s+\.gd-landing-prose\s+\.gd-install-option\s+p:first-of-type,\s*\.gd-landing-home\s+\.gd-landing-prose\s+\.gd-install-option\s+p:nth-of-type\(2\)\s*\{[^}]*font-size:\s*inherit[^}]*line-height:\s*inherit[^}]*color:\s*inherit/s,
-  );
-  assert.match(
-    cssCode,
-    /\.gd-landing-home\s+\.gd-landing-prose\s+\.gd-install-option\s+p:last-child\s*\{[^}]*margin-bottom:\s*0/s,
-  );
-  assert.match(
-    cssCode,
-    /\.gd-landing-home\s+\.gd-landing-prose\s+\.gd-install-option\s+p:nth-of-type\(2\)\s+a\s*\{[^}]*display:\s*inline[^}]*border:\s*0[^}]*box-shadow:\s*none[^}]*background-color:\s*transparent[^}]*padding:\s*0/s,
-  );
-  assert.match(
-    cssCode,
-    /\.gd-landing-home\s+\.gd-landing-prose\s+\.gd-install-option\s+p:nth-of-type\(2\)\s+a:hover\s*\{[^}]*background-color:\s*transparent/s,
-  );
-  assert.match(cssCode, /\.gd-install-option\s+\.gd-code__pre\s*\{[^}]*white-space:\s*pre-wrap[^}]*overflow-wrap:\s*anywhere[^}]*user-select:\s*text/s);
-  assert.match(cssCode, /\.gd-install-option\s+\.gd-code__body\s*\{[^}]*white-space:\s*pre-wrap[^}]*overflow-wrap:\s*anywhere[^}]*user-select:\s*text/s);
-  assert.match(cssCode, /@media\s*\(max-width:\s*26rem\)/);
+  assert.match(cssCode, /\.gd-install-option\[data-gd-install-js='true'\]\s+\.gd-code__copy[\s\S]*?display:\s*inline-flex/s);
+  assert.match(cssCode, /\.gd-install-option\[hidden\]\s*\{[^}]*display:\s*none/s);
   assert.match(cssCode, /\.gd-install-tabs__tab:focus-visible\s*\{[^}]*outline:/s);
   assert.match(cssCode, /\.gd-install-option:focus-visible[\s\S]*?\{[^}]*outline:/s);
   assert.match(cssCode, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
@@ -942,22 +923,26 @@ test('install-option view.js copy controls copy verbatim command, support keyboa
   }
 });
 
-// 4. Cross-surface consistency & PM Windows gate
-test('public docs, README, SKILL, and changelog obey Windows gate, policy rules, and link consistency', () => {
+// 4. Negative security/policy gates across public docs, README, SKILL, and changelog
+test('public docs, README, SKILL, and changelog obey Windows gate, npm policy, and ticket-ID rules', () => {
+  const mdFiles = [];
+  const walkMd = (dir) => {
+    for (const item of collectFilesRecursive(dir)) {
+      if (item.stat.isFile() && item.path.endsWith('.md')) mdFiles.push(item.path);
+    }
+  };
+  walkMd(path.join(REPO_ROOT, 'public-docs'));
   const surfaces = [
-    'README.md',
-    'public-docs/marketing/docs/pages/index.md',
-    'public-docs/docs/docs/pages/getting-started/index.md',
-    'public-docs/docs/docs/pages/getting-started/cli-reference.md',
-    'public-docs/docs/docs/pages/changelog/index.md',
-    'skills/gutendocs/SKILL.md',
+    path.join(REPO_ROOT, 'README.md'),
+    path.join(REPO_ROOT, 'skills', 'gutendocs', 'SKILL.md'),
+    ...mdFiles,
   ];
 
   // Broadened gate catching piped, parenthesized, multiline, backtick-continued, and DownloadString patterns.
   const psOneLinerPattern =
     /\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[\s\S]{0,160}(?:\||`|\n|\)\s*)\s*(?:iex|Invoke-Expression)\b|\b(?:iex|Invoke-Expression)\b[\s\S]{0,160}\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString)\b|install\.ps1[\s\S]{0,80}\|\s*(?:iex|pwsh|powershell)/i;
-  for (const rel of surfaces) {
-    const full = path.join(REPO_ROOT, rel);
+  for (const full of surfaces) {
+    const rel = path.relative(REPO_ROOT, full);
     const text = readFileSync(full, 'utf8');
     assert.equal(psOneLinerPattern.test(text), false, `${rel} must not advertise an unverified PowerShell one-liner`);
     assert.equal(/-(?:executionpolicy|ep|ex|exec)[\s:]+['"]?(?:bypass|unrestricted)/i.test(text), false, `${rel} must not recommend execution-policy bypass`);
@@ -965,48 +950,10 @@ test('public docs, README, SKILL, and changelog obey Windows gate, policy rules,
   }
 
   const changelog = readFileSync(path.join(REPO_ROOT, 'public-docs', 'docs', 'docs', 'pages', 'changelog', 'index.md'), 'utf8');
-  assert.match(changelog, /^## Unreleased$/m);
   assert.equal(/\bGD-\d+\b/.test(changelog), false, 'public changelog must not leak internal ticket IDs');
-
-  const readme = readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
-  const marketingHome = readFileSync(path.join(REPO_ROOT, 'public-docs', 'marketing', 'docs', 'pages', 'index.md'), 'utf8');
-  const gettingStarted = readFileSync(path.join(REPO_ROOT, 'public-docs', 'docs', 'docs', 'pages', 'getting-started', 'index.md'), 'utf8');
-  const cliRef = readFileSync(path.join(REPO_ROOT, 'public-docs', 'docs', 'docs', 'pages', 'getting-started', 'cli-reference.md'), 'utf8');
-
-  assert.ok(readme.includes('https://docs.gutendocs.com/changelog/'));
-  assert.ok(marketingHome.includes('https://docs.gutendocs.com/changelog/'));
-  for (const docText of [readme, gettingStarted, cliRef]) {
-    assert.ok(docText.includes('24.18.0'));
-    assert.ok(docText.includes('11.16.0'));
-    assert.ok(docText.includes('--allow-git=root'));
-  }
-  assert.ok(readme.includes('0.0.0 (github PressWOW/gutendocs#<sha>)'));
-  assert.ok(cliRef.includes('0.0.0 (github PressWOW/gutendocs#<sha>)'));
-  assert.ok(readme.includes('gutendocs init my-docs'));
-  assert.ok(gettingStarted.includes('gutendocs init my-docs'));
-  // GD-38 browser-only preview boundary remains intact in Getting Started.
-  assert.match(gettingStarted, /^### If you only have a browser$/m);
-
-  // skills/gutendocs/SKILL.md required install/update/removal contract
-  const skill = readFileSync(path.join(REPO_ROOT, 'skills', 'gutendocs', 'SKILL.md'), 'utf8');
-  for (const required of [
-    'curl -fsSL https://gutendocs.com/install.sh | bash',
-    '[View script](https://gutendocs.com/install.sh)',
-    '24.18.0',
-    '11.16.0',
-    '--allow-git=root',
-    '0.0.0 (github PressWOW/gutendocs#<sha>)',
-    'Verification pending',
-    'GUTENDOCS_COMMIT',
-    'GUTENDOCS_REPLACE_SHA',
-    'gutendocs init my-docs',
-    'npm uninstall -g @presswow/gutendocs',
-  ]) {
-    assert.ok(skill.includes(required), `skills/gutendocs/SKILL.md missing required installer text: ${required}`);
-  }
 });
 
-test('GD-39 landing theme invariants hold for public-docs/marketing/themes/landing', () => {
+test('landing theme invariants hold for public-docs/marketing/themes/landing', () => {
   const landingDir = path.join(REPO_ROOT, 'public-docs', 'marketing', 'themes', 'landing');
   assert.equal(existsSync(landingDir), true, 'public-docs/marketing/themes/landing must exist');
 
@@ -1022,74 +969,4 @@ test('GD-39 landing theme invariants hold for public-docs/marketing/themes/landi
   const cleanCss = stripCssComments(stylesCss);
   assert.equal(cleanCss.includes('>'), false, 'landing theme styles.css must have zero > combinators');
   assert.equal(/\burl\s*\(\s*['"]?https?:/i.test(cleanCss), false, 'landing theme must not load external assets via url()');
-});
-
-test('Phase 2 marketing home ## Install invariants hold for public-docs/marketing/docs/pages/index.md', () => {
-  const marketingHome = readFileSync(path.join(REPO_ROOT, 'public-docs', 'marketing', 'docs', 'pages', 'index.md'), 'utf8');
-  assert.match(marketingHome, /^## Install$/m, 'marketing home must contain ## Install');
-
-  const workflowIdx = marketingHome.indexOf('## One page, changed in both editors');
-  const installIdx = marketingHome.indexOf('## Install');
-  assert.ok(workflowIdx > 0 && installIdx > workflowIdx, '## Install must appear after ## One page, changed in both editors');
-
-  const bodyAfterFrontmatter = marketingHome.replace(/^---[\s\S]*?---\n+/, '');
-  const paragraphs = bodyAfterFrontmatter.split(/\n\n+/).map((p) => p.trim()).filter(Boolean);
-  assert.match(
-    paragraphs[0],
-    /Writers edit pages in Gutenberg[\s\S]*same local Markdown files/,
-    'hero paragraph 1 shared-Markdown workflow text must remain intact',
-  );
-  assert.match(
-    paragraphs[1],
-    /^\[Get started\]\(https:\/\/docs\.gutendocs\.com\/getting-started\/\)\s+\[Install\]\(#install\)$/,
-    'hero paragraph 2 must place [Install](#install) right beside [Get started](...)',
-  );
-
-  // Render real marketing home through parseDocument + buildPostContent + parse5.
-  const doc = parseDocument(Buffer.from(marketingHome), registry);
-  const renderedHtml = buildPostContent(doc, { blocks: registry.blocks }).replace(/<!--\s*\/?wp:[^>]*-->/g, '');
-  const frag = parseFragment(renderedHtml);
-  const sections = [];
-  const anchors = [];
-  const walk = (node) => {
-    const attrs = new Map((node.attrs ?? []).map((a) => [a.name, a.value]));
-    assert.equal(attrs.has('hidden'), false, 'static marketing HTML must not hide OS options');
-    if (node.tagName === 'section' && (attrs.get('class') ?? '').includes('gd-install-option')) {
-      sections.push({ os: attrs.get('data-os'), node });
-    }
-    if (node.tagName === 'a') {
-      anchors.push(attrs.get('href') ?? '');
-    }
-    for (const child of node.childNodes ?? []) walk(child);
-  };
-  walk(frag);
-  assert.deepEqual(sections.map((s) => s.os), ['macos', 'linux', 'windows']);
-  assert.ok(anchors.includes('#install'), 'rendered marketing home must include href="#install" jump link');
-
-  const installSection = marketingHome.slice(installIdx);
-  assert.equal(/::::tabs\b/.test(installSection), false, '## Install must use install-option, not gutendocs/tabs');
-  for (const slug of ['macos', 'linux']) {
-    const match = new RegExp(`:::install-option\\s+\\{"slug":"${slug}"[^}]*\\}([\\s\\S]*?):::`).exec(installSection);
-    assert.ok(match, `expected closed ${slug} install-option block`);
-    assert.ok(match[1].includes('bash / zsh'), `${slug} block must label shell (bash / zsh)`);
-    assert.ok(match[1].includes('curl -fsSL https://gutendocs.com/install.sh | bash'), `${slug} block must include install.sh command`);
-    assert.match(match[1], /\[View script\]\(https:\/\/gutendocs\.com\/install\.sh\)/i, `${slug} block must link View script`);
-    assert.match(match[1], /https:\/\/docs\.gutendocs\.com\/getting-started\/#macos-and-linux/, `${slug} block must link to docs inspection steps`);
-    assert.equal(match[1].includes('curl -fsS -o install.sh'), false, `${slug} block must not inline inspection commands on marketing home`);
-  }
-  const winMatch = /:::install-option\s+\{"slug":"windows"[^}]*\}([\s\S]*?):::/.exec(installSection);
-  assert.ok(winMatch, 'expected closed windows install-option block');
-  assert.match(winMatch[1], /Verification pending/i, 'windows block must plainly show verification-pending status');
-  assert.match(winMatch[1], /https:\/\/docs\.gutendocs\.com\/getting-started\/#windows/, 'windows block must link to docs Windows status and prerequisites');
-  const psOneLinerPattern =
-    /\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[\s\S]{0,160}(?:\||`|\n|\)\s*)\s*(?:iex|Invoke-Expression)\b|\b(?:iex|Invoke-Expression)\b[\s\S]{0,160}\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString)\b|install\.ps1[\s\S]{0,80}\|\s*(?:iex|pwsh|powershell)/i;
-  assert.equal(psOneLinerPattern.test(winMatch[1]), false, 'windows block must not publish a PowerShell one-liner before Windows proof');
-  assert.match(installSection, /\[View script\]\(https:\/\/gutendocs\.com\/install\.sh\)/i);
-  assert.match(installSection, /inspect/i);
-  assert.match(installSection, /not a stable release|not a stable npm release|moving `main`|current public source/i);
-  assert.equal(marketingHome.includes('--allow-git=root'), false, 'marketing home must not repeat raw --allow-git=root npm command (lives in docs/README/SKILL)');
-  assert.equal(marketingHome.includes('curl -fsS -o install.sh'), false, 'marketing home must not inline download-and-inspect commands (lives in docs)');
-  assert.ok(installSection.includes('https://docs.gutendocs.com/getting-started/'));
-  assert.ok(installSection.includes('https://docs.gutendocs.com/getting-started/cli-reference/'));
-  assert.ok(installSection.includes('https://docs.gutendocs.com/getting-started/#if-you-only-have-a-browser'));
 });

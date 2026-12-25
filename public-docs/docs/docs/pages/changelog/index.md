@@ -1,6 +1,10 @@
 ---
+# docs-goal: List user-visible changes by release
+# docs-audience: All readers
+# docs-proficiency: beginner
 title: Changelog
 order: 65
+parent: help/index
 seo:
   description: Changes to editing, checking, previewing and publishing sites with Gutendocs.
 feed: false
@@ -12,7 +16,8 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Added
 
-- Install Gutendocs from the website on macOS and Linux with one command that downloads a first-party install script for the current public source, with a script link, an inspect-before-run flow, and a direct npm fallback. Windows shows Verification pending with manual prerequisites instead of a copyable command. Check the installed revision with `gutendocs --version`, then start with `gutendocs init my-docs`.
+- The documentation is reorganized by reader situation: Try Gutendocs, Write pages, Run your site, Customize, Look it up, and Help. New pages cover how Gutendocs works, moving existing Markdown into a project, editing in Gutenberg, accessible pages, site structure, publishing, hosting, search visibility, team workflows, troubleshooting, and page settings. Content blocks now have one page per block.
+- Install Gutendocs from the website on macOS and Linux with one command that downloads a first-party install script for the current public source, with a script link, an inspect-before-run flow, and a direct npm fallback. Windows uses manual prerequisite steps and the direct npm install. Check the installed revision with `gutendocs --version`, then start with `gutendocs init my-docs`.
 - Readers can link directly to a section and copy complete commands from plain code blocks.
 - Install Gutendocs in one command from the public GitHub repository without keeping a source checkout. `gutendocs --version` prints the installed public commit, and you can upgrade, roll back to a recorded commit, or uninstall and reinstall without changing project files or a customized agent skill.
 - Write in the WordPress block editor or edit the same Markdown files directly. New projects include a [guide for coding agents](../agent-skill/index.md).

@@ -70,8 +70,6 @@ test('root help invocations (no args, --help, -h, help) exit 0 with usage on std
       assert.equal(sub.status, 0, `subprocess ${JSON.stringify(args)} failed: ${sub.stderr}`);
       assert.equal(sub.stderr, '', `subprocess ${JSON.stringify(args)} wrote to stderr`);
       assert.match(sub.stdout, /Usage: gutendocs <command> \[options\]/);
-      assert.match(sub.stdout, /Build the static site in dist\/ by default/);
-      assert.doesNotMatch(sub.stdout, /paths\.output/);
       for (const cmd of SUBCOMMANDS) {
         assert.match(sub.stdout, new RegExp(`\\b${cmd.name}\\b`));
         const cmdLine = sub.stdout
@@ -122,10 +120,6 @@ test('all six subcommands support --help and -h from an empty directory with exi
           assert.match(sub.stdout, /-q, --quiet/, `"${cmd.name}" help must document -q, --quiet`);
         } else {
           assert.doesNotMatch(sub.stdout, /--quiet/, `"${cmd.name}" help must not document --quiet`);
-        }
-        if (cmd.name === 'build') {
-          assert.match(sub.stdout, /Build the static site in dist\/ by default\./);
-          assert.doesNotMatch(sub.stdout, /paths\.output/);
         }
         assert.deepEqual(
           readdirSync(dir),

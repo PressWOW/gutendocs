@@ -1,7 +1,10 @@
 ---
+# docs-goal: Define every command and option
+# docs-audience: All readers
+# docs-proficiency: intermediate
 title: CLI reference
-order: 20
-parent: getting-started/index
+order: 10
+parent: look-it-up/index
 seo:
   description: Command options for gutendocs edit, preview, build, and deploy, launch token recovery, and publishing a site.
 ---
@@ -12,30 +15,21 @@ Use these options for custom server settings, draft builds, and publishing. For 
 
 You need Node.js, npm, and Git. `package.json` declares Node.js `>=24.18.0` and npm `>=11.16.0`. Git must be on `PATH` with HTTPS support, and the global npm prefix must be user-writable and on `PATH`. You do not need PHP, a database, or a WordPress installation.
 
-The declared versions are the minimum. Verified configurations:
-
-- Linux x64: Ubuntu 24.04.5 LTS (glibc 2.39), bash 5.2.21, Node.js 26.15.1, npm 12.2.3, Git 2.43.0.
-- macOS arm64 (Apple Silicon): macOS 26.6.2, stock /bin/bash 3.2.57 and /bin/zsh 5.9, Node.js 24.20.0, npm 11.19.0, Git 2.54.0.
-
-Use a compatible Node.js and npm pair. Use a Node.js version that the chosen npm supports. For example, npm 12.2.3 permits Node.js 24.18.0 and later in the 24 range and Node.js 26 and later, and excludes Node.js 25. Run `node -v` and `npm -v` and check the pair before you install.
+Use a compatible Node.js and npm pair. For example, npm 12.2.3 works with Node.js 24.18.0 and later in the 24 range and with Node.js 26 and later, and does not work with Node.js 25. Run `node -v` and `npm -v` to check the pair before you install. Pagefind ships prebuilt binaries for macOS, Linux, and Windows on `x64` and `arm64`, and for FreeBSD on `x64`.
 
 If only Bun is installed, install Node.js first. Gutendocs uses WordPress Playground and PHP-WASM, which require Node.js `>=24.18.0`. Bun alone cannot run this install.
 
-If the global npm prefix is not writable, use a user-local prefix in your home directory instead of `sudo`. The installer lists the proposed prefix, npm user config, and shell profile or user `Path` changes, explains how to undo them, and asks for your explicit consent before changing them. After that setup, open a fresh terminal and run `gutendocs --version` there. Do not treat a result from the install terminal as fresh-terminal proof.
+If the global npm prefix is not writable, use a user-local prefix in your home directory instead of `sudo`. The installer lists the proposed prefix, npm user config, and shell profile or user `Path` changes, explains how to undo them, and asks for your consent before changing them. After that setup, open a new terminal window and run `gutendocs --version` there.
 
-macOS x64 (Intel), Linux arm64, Linux musl, and Windows x64/arm64 remain unverified. Pagefind has prebuilt binaries for macOS, Linux, and Windows on `x64` and `arm64`, and for FreeBSD on `x64`. It has no prebuilt binary for `linux-arm`, `linuxmusl`, or `win32-ia32`. A prebuilt binary alone does not prove the full install works.
+### Windows
 
-### Windows status
-
-**Verification pending**
-
-Native Windows verification is still pending. There is no copyable Windows one-liner yet. Install Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair and Git for Windows manually, add the global npm prefix to the user `Path`, and verify `node -v`, `npm -v`, `git --version`, and `gutendocs --version` in a fresh terminal. The default PowerShell execution policy may block local scripts. Do not change that policy to work around it.
+On Windows, install Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair and Git for Windows manually. Add the global npm prefix to the user `Path`. Install with the direct npm command below, then open a new terminal window and check `node -v`, `npm -v`, `git --version`, and `gutendocs --version`. The default PowerShell execution policy may block local scripts. Do not change that policy to work around it.
 
 ## Install, upgrade, and source fallback
 
 Gutendocs is source-available. It is not published as a stable npm package yet.
 
-Before you run the website command, read this source statement: the command downloads and executes a first-party install script, and the script installs the current GitHub `main` snapshot. It does not install a stable npm release.
+The website command downloads and runs a first-party install script. The script installs the current GitHub `main` snapshot. It does not install a stable npm release.
 
 On macOS and Linux, in `bash` or `zsh` (the script runs Bash), run:
 
@@ -65,7 +59,7 @@ You do not need to keep a source checkout for either install.
 
 On npm 12, the install blocks install scripts for `ssh2` and the optional `cpu-features` and `fs-ext-extra-prebuilt` packages, and it may warn about the deprecated `@octokit/webhooks-types` package. SFTP deploys, builds, and search work with the scripts blocked. You do not need to approve the scripts.
 
-If your Git config rewrites HTTPS URLs to SSH with `url.*.insteadOf`, the anonymous HTTPS install can fail. Check that rewrite if the install fails, and check that Git can reach GitHub over HTTPS without credentials.
+If your Git config rewrites HTTPS URLs to SSH, the anonymous HTTPS install can fail. For the fix steps, see [Troubleshooting](../help/troubleshooting.md).
 
 Record the installed version before you upgrade or roll back:
 
@@ -94,7 +88,7 @@ Replace `<sha>` and `<40-hex-sha>` with the full SHA that `gutendocs --version` 
 
 Running the installer again for the same SHA is a safe rerun. It verifies the installed CLI and leaves the working install in place. If the SHA differs, stop any running Gutendocs session first. The installer shows the old and new SHA and asks for explicit consent before it replaces the install, and it keeps the previous working version until the new install verifies. For an unattended replacement, export `GUTENDOCS_REPLACE_SHA=<old-40-hex-sha>` with the verified old SHA. Without that match, the unattended run stops.
 
-Upgrade to the current `main` snapshot by running the website installer or the direct npm install again, then check the version in a fresh terminal:
+Upgrade to the current `main` snapshot by running the website installer or the direct npm install again, then check the version in a new terminal window:
 
 ```sh title="upgrade.sh"
 npm install -g --allow-git=root github:PressWOW/gutendocs
@@ -103,7 +97,7 @@ gutendocs --version
 
 Roll back by exporting the saved public SHA as `GUTENDOCS_COMMIT` and running the website installer again, or by running the pinned direct npm command above. After any install, update, or rollback, the verified receipt is `0.0.0 (github PressWOW/gutendocs#<sha>)` and the next step is `gutendocs init my-docs`.
 
-If a download or install is interrupted, do not assume the install succeeded. Run `gutendocs --version` in a fresh terminal. If it prints the previous SHA, the previous install still works and you can retry. If the command is missing or prints a different SHA, reinstall the recorded SHA with the pin commands above before you continue.
+If a download or install is interrupted, do not assume the install succeeded. Run `gutendocs --version` in a new terminal window. If it prints the previous SHA, the previous install still works and you can retry. If the command is missing or prints a different SHA, reinstall the recorded SHA with the pin commands above before you continue.
 
 Uninstall Gutendocs with:
 
@@ -244,13 +238,13 @@ If a link points to a file that does not exist, `gutendocs check` reports the fi
 docs/pages/guide.md:10:25: error [broken-link] target="missing.md" Broken internal link "missing.md": destination document does not exist. Fix: Update the link to an existing document route or relative Markdown file.
 ```
 
-Fix the link to point to an existing file, or add the missing file. Run `gutendocs check` again.
+For the fix steps by symptom, see [Troubleshooting](../help/troubleshooting.md).
 
-`gutendocs check` exits with code `0` when there are no errors. Warnings do not fail the check and also exit with code `0`. Errors exit with code `1`. Run `gutendocs check` in CI to stop a job when a page has an error. `gutendocs check` validates structure, frontmatter, links, and assets; it does not verify that documented commands, flags, or outputs are factually accurate.
+`gutendocs check` exits with code `0` when there are no errors. Warnings also exit with code `0`. Errors exit with code `1`.
 
 ## Files to keep in Git
 
-Keep `gutendocs.json` and the files under `docs/` in Git. Do not keep `dist/` and `.gutendocs/` in Git. Both folders contain build output. A new project excludes both folders in `.gitignore`.
+Keep `gutendocs.json` and the files under `docs/` in Git. Do not keep `dist/` and `.gutendocs/` in Git. Both folders hold build output, and a new project excludes them in `.gitignore`. For review and CI guidance, see [Work as a team](../run-your-site/work-as-a-team.md).
 
 ## Site URL, metadata, sitemap, and feeds
 

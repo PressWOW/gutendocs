@@ -22,7 +22,7 @@ Create a project folder.
 
 A developer or coding agent changes one line in the same file to `Create an empty project folder.` After a check and a build, the preview shows both changes on the same page.
 
-The [Getting started tutorial](https://docs.gutendocs.com/getting-started/) gives the full steps for this change.
+[Getting started](https://docs.gutendocs.com/getting-started/) gives the steps for the first change in Gutenberg. [Your first build](https://docs.gutendocs.com/getting-started/first-build/) gives the check, build, and preview steps, including the second change in a text editor or with a coding agent.
 
 ![Diagram with three stacked boxes: a writer in the Gutenberg editor at the top, the shared Markdown file in the middle, and a developer or AI agent in a text editor at the bottom. Both sides edit the same file.](workflow.svg)
 
@@ -31,7 +31,7 @@ The [Getting started tutorial](https://docs.gutendocs.com/getting-started/) give
 The install command downloads and runs a first-party script that installs the current public source from GitHub `main` (not a stable npm release yet).
 
 :::install-option {"slug":"macos","title":"macOS"}
-Requires Node.js `>=24.18.0`, npm `>=11.16.0`, and Git. Verified on Apple Silicon (arm64); Intel (x64) is unverified.
+Requires Node.js `>=24.18.0`, npm `>=11.16.0`, and Git.
 
 ```sh title="bash / zsh"
 curl -fsSL https://gutendocs.com/install.sh | bash
@@ -41,7 +41,7 @@ curl -fsSL https://gutendocs.com/install.sh | bash
 :::
 
 :::install-option {"slug":"linux","title":"Linux"}
-Requires Node.js `>=24.18.0`, npm `>=11.16.0`, and Git. Verified on glibc x64; arm64 and musl are unverified.
+Requires Node.js `>=24.18.0`, npm `>=11.16.0`, and Git.
 
 ```sh title="bash / zsh"
 curl -fsSL https://gutendocs.com/install.sh | bash
@@ -51,18 +51,18 @@ curl -fsSL https://gutendocs.com/install.sh | bash
 :::
 
 :::install-option {"slug":"windows","title":"Windows"}
-**Verification pending** (PowerShell). Native Windows verification is not complete yet, so no one-line installer command is published here.
+On Windows, install Node.js, npm, and Git for Windows first, then install with the direct npm command.
 
-See [Windows prerequisites and status](https://docs.gutendocs.com/getting-started/#windows) for manual setup requirements.
+See [Windows steps](https://docs.gutendocs.com/getting-started/#windows) for the manual setup steps.
 :::
 
 Need direct npm install, inspection steps, or full compatibility details? See [Getting started](https://docs.gutendocs.com/getting-started/) and the [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/).
 
-If you already have an editor link, you do not need to install anything; see [If you only have a browser](https://docs.gutendocs.com/getting-started/#if-you-only-have-a-browser).
+If you already have an editor link, you do not need to install anything; see [Edit in Gutenberg](https://docs.gutendocs.com/write-pages/edit-in-gutenberg/#if-you-only-have-a-browser).
 
 ## See it in use
 
-Read the [live documentation](https://docs.gutendocs.com) and the [Built-in blocks guide](https://docs.gutendocs.com/blocks/), then read the guide's [source file](https://github.com/PressWOW/gutendocs/blob/main/public-docs/docs/docs/pages/blocks/index.md) to see the Markdown behind a live Gutendocs page. Get the source and file issues at [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs).
+Read the [live documentation](https://docs.gutendocs.com) and the [Content blocks guide](https://docs.gutendocs.com/blocks/), then read the guide's [source file](https://github.com/PressWOW/gutendocs/blob/main/public-docs/docs/docs/pages/blocks/index.md) to see the Markdown behind a live Gutendocs page. Get the source and file issues at [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs).
 
 See [what changed in Gutendocs](https://docs.gutendocs.com/changelog/).
 
@@ -74,6 +74,6 @@ Production use is free if you are an individual using Gutendocs for personal or 
 
 Free use does not include offering Gutendocs to third parties as a hosted or managed documentation service competing with EVERYWOW AG products or services. This exclusion applies in all cases.
 
-All other production use requires a commercial license. Each release converts to Apache-2.0 three years after its release date.
+All other production use requires a commercial license. Each release converts to Apache-2.0 three years after its first public release date, or on the fourth anniversary of its first public distribution, whichever comes first.
 
 The [Licensing](licensing.md) page has the full terms, including the separate GPL-2.0-or-later license for `src/wp-bridge/`.

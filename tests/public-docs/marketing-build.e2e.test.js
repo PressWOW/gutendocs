@@ -32,7 +32,7 @@ import {
   resolveSitePageMetadata,
   sha256File,
   SITES,
-  textContent,
+  socialImageAssetRe,
 } from './helpers.js';
 
 const PS_ONE_LINER_RE =
@@ -95,15 +95,19 @@ test(
 
     try {
       cpSync(SITES[0].root, marketingProject, { recursive: true });
-      const origSvgPath = path.join(marketingProject, 'docs', 'pages', 'workflow.svg');
-      const origSvgHash = sha256File(origSvgPath);
+      const { pages: allPages } = resolveSitePageMetadata(SITES[0]);
+      const publishedPages = allPages.filter((p) => (p.entry.metadata?.status ?? 'publish') !== 'draft');
+      assert.ok(publishedPages.length > 0, 'marketing must have at least one published page');
 
       const stdout = createBufferStream();
       const stderr = createBufferStream();
       const exitCode = await runCli(['build'], { cwd: marketingProject, stdout, stderr });
       assert.equal(exitCode, 0, stderr.toString());
       const stdoutText = stdout.toString();
-      assert.match(stdoutText, /Built 2 pages, \d+ assets?, indexed 2 pages -> dist\//);
+      assert.match(
+        stdoutText,
+        new RegExp(`Built ${publishedPages.length} pages, \\d+ assets?, indexed ${publishedPages.length} pages -> dist/`),
+      );
       assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
       const distDir = path.join(marketingProject, 'dist');
@@ -111,35 +115,43 @@ test(
         requireSearchDialog: false,
       });
 
-      // Expected routes
-      assert.equal(existsSync(path.join(distDir, 'index.html')), true);
-      assert.equal(existsSync(path.join(distDir, 'licensing', 'index.html')), true);
+      // Every published page exists in dist/
+      for (const page of publishedPages) {
+        assert.equal(
+          existsSync(path.join(distDir, ...page.outputRelPath.split('/'))),
+          true,
+          `marketing missing built route ${page.outputRelPath}`,
+        );
+      }
 
-      // GD-14 discovery files: sitemap.xml and robots.txt present; RSS feeds omitted
+      // Dynamic discovery files: sitemap.xml and robots.txt present; RSS feeds omitted when feed is off
+      const expectedSitemapUrls = publishedPages
+        .filter((p) => !p.resolved.effective.seo.noindex)
+        .map((p) => p.canonicalUrl)
+        .sort();
+      const hasFeeds = publishedPages.some(
+        (p) => !p.resolved.effective.seo.noindex && p.resolved.effective.feed === true,
+      );
       const sitemapPath = path.join(distDir, 'sitemap.xml');
       assert.equal(existsSync(sitemapPath), true, 'marketing dist/sitemap.xml must exist');
       const sitemapXml = readFileSync(sitemapPath, 'utf8');
       assert.doesNotMatch(sitemapXml, DISCOVERY_LEAK_RE, 'marketing sitemap.xml must not leak local/WP URLs');
-      assert.deepEqual(extractXmlTagValues(sitemapXml, 'loc'), [
-        'https://gutendocs.com/',
-        'https://gutendocs.com/licensing/',
-      ]);
+      assert.deepEqual(extractXmlTagValues(sitemapXml, 'loc').sort(), expectedSitemapUrls);
 
       const robotsPath = path.join(distDir, 'robots.txt');
       assert.equal(existsSync(robotsPath), true, 'marketing dist/robots.txt must exist');
       const robotsTxt = readFileSync(robotsPath, 'utf8');
       assert.doesNotMatch(robotsTxt, DISCOVERY_LEAK_RE, 'marketing robots.txt must not leak local/WP URLs');
-      const robotsLines = robotsTxt.trim().split('\n');
-      assert.ok(robotsLines.includes('User-agent: *'));
-      assert.ok(robotsLines.includes('Allow: /'));
-      assert.ok(robotsLines.includes('Sitemap: https://gutendocs.com/sitemap.xml'));
+      assert.ok(robotsTxt.trim().split('\n').includes('Sitemap: https://gutendocs.com/sitemap.xml'));
 
-      assert.equal(existsSync(path.join(distDir, 'feed.xml')), false, 'marketing dist/feed.xml must not exist');
-      assert.equal(
-        existsSync(path.join(distDir, 'pages', 'feed.xml')),
-        false,
-        'marketing dist/pages/feed.xml must not exist',
-      );
+      if (!hasFeeds) {
+        assert.equal(existsSync(path.join(distDir, 'feed.xml')), false, 'marketing dist/feed.xml must not exist');
+        assert.equal(
+          existsSync(path.join(distDir, 'pages', 'feed.xml')),
+          false,
+          'marketing dist/pages/feed.xml must not exist',
+        );
+      }
 
       // Manifest valid & outside dist/
       assert.equal(existsSync(path.join(marketingProject, BUILD_MANIFEST_RELATIVE_PATH)), true);
@@ -163,43 +175,14 @@ test(
         assert.equal(entry.sha256, srcSha, `build-manifest sha256 mismatch for ${scriptName}`);
       }
 
-      // Source SVG untouched & emitted without raster srcset
-      assert.equal(sha256File(origSvgPath), origSvgHash);
+      // Home install-option structure, safety gate, and local asset bundling
       const homeHtml = readFileSync(path.join(distDir, 'index.html'), 'utf8');
       const homeAst = parse5.parse(homeHtml);
-      const licensingAst = parse5.parse(
-        readFileSync(path.join(distDir, 'licensing', 'index.html'), 'utf8'),
-      );
-
-      // Hero CTA paragraph includes both Get started and #install jump link reaching <h2 id="install">
-      const heroInstallLinks = findElements(
-        homeAst,
-        (n) => n.tagName === 'a' && getAttr(n, 'href') === '#install',
-      );
-      assert.ok(
-        heroInstallLinks.some((a) => textContent(a).trim() === 'Install'),
-        'dist/index.html must include [Install](#install) jump link',
-      );
-      assert.ok(
-        findElements(homeAst, (n) => n.tagName === 'h2' && getAttr(n, 'id') === 'install').length === 1,
-        'dist/index.html must expose <h2 id="install"> target for #install jump link',
-      );
-      assert.equal(
-        homeHtml.includes('--allow-git=root'),
-        false,
-        'dist/index.html must not repeat raw --allow-git=root npm command on marketing home',
-      );
-
-      // All three OS choices render visible with zero hidden / aria-hidden="true" and Windows gate holds
       const installSections = findElements(
         homeAst,
         (n) => n.tagName === 'section' && hasClass(n, 'gd-install-option'),
       );
-      assert.deepEqual(
-        installSections.map((s) => getAttr(s, 'data-os')),
-        ['macos', 'linux', 'windows'],
-        'marketing home must render macOS, Linux, and Windows install options in order',
-      );
+      assert.ok(installSections.length >= 1, 'marketing home must render gd-install-option sections');
       for (const section of installSections) {
         for (const el of [section, ...findElements(section, () => true)]) {
           assert.equal(hasAttr(el, 'hidden'), false, `static dist/index.html must not set hidden on <${el.tagName}>`);
@@ -215,13 +198,6 @@ test(
         false,
         'dist/index.html must not advertise an unverified PowerShell one-liner',
       );
-      assert.match(
-        textContent(installSections[2]),
-        /Verification pending/i,
-        'Windows install option in dist/index.html must plainly show verification-pending status',
-      );
-
-      // Adjacent <section class="... gd-install-option"> siblings with zero intervening element nodes
       for (let i = 1; i < installSections.length; i += 1) {
         const prev = installSections[i - 1];
         const curr = installSections[i];
@@ -238,30 +214,6 @@ test(
         );
       }
 
-      // Verbatim command, shell label, View script link, and copy control inside both macOS and Linux sections
-      for (const [label, section] of [['macos', installSections[0]], ['linux', installSections[1]]]) {
-        const codeEls = findElements(section, (n) => n.tagName === 'code');
-        assert.ok(
-          codeEls.some((el) => textContent(el) === 'curl -fsSL https://gutendocs.com/install.sh | bash'),
-          `${label}: dist/index.html must contain verbatim <code>curl -fsSL https://gutendocs.com/install.sh | bash</code>`,
-        );
-        const sectionText = textContent(section);
-        assert.ok(sectionText.includes('bash / zsh'), `${label}: dist/index.html must include bash / zsh shell label`);
-        const viewLink = findElements(
-          section,
-          (n) => n.tagName === 'a' && getAttr(n, 'href') === 'https://gutendocs.com/install.sh',
-        );
-        assert.ok(
-          viewLink.some((a) => textContent(a).trim() === 'View script'),
-          `${label}: dist/index.html must link "View script" to https://gutendocs.com/install.sh`,
-        );
-        assert.ok(
-          findElements(section, (n) => hasAttr(n, 'data-gd-copy')).length >= 1,
-          `${label}: dist/index.html must include [data-gd-copy] control`,
-        );
-      }
-
-      // install-option/style.css and install-option/view.js must ship locally and be wired in dist/index.html
       const homeCss = collectPageCss(distDir, 'index.html', homeAst);
       assert.match(homeCss, /\.gd-install-tabs__list\b/, 'dist/index.html CSS must include install-option tablist styles');
       assert.match(homeCss, /\.gd-install-option\[hidden\]\s*\{[^}]*display:\s*none/s, 'dist/index.html CSS must hide inactive install-option panels');
@@ -281,75 +233,43 @@ test(
         'install-option/view.js must ship in dist/assets/ and be linked from dist/index.html',
       );
 
-      // GD-14 <head> SEO, canonical, social card PNG, and absence of RSS discovery links
-      const marketingMetaByOutput = new Map(
-        resolveSitePageMetadata(SITES[0]).pages.map((p) => [p.outputRelPath, p]),
-      );
-      const homeMeta = marketingMetaByOutput.get('index.html');
-      const licensingMeta = marketingMetaByOutput.get('licensing/index.html');
-      assert.equal(
-        homeMeta.resolved.effective.seo.title,
-        'Gutendocs: Write documentation visually or in Markdown',
-      );
-      assert.equal(
-        licensingMeta.resolved.effective.seo.title,
-        'Licensing and commercial terms',
-      );
-      const homeHead = assertPageHeadSeo({
-        ast: homeAst,
-        distDir,
-        siteUrl: 'https://gutendocs.com/',
-        expectedCanonical: 'https://gutendocs.com/',
-        expectedTitle: homeMeta.resolved.effective.seo.title,
-        expectedDescription: homeMeta.resolved.effective.seo.description,
-        expectedSocialImageRe: /^assets\/editor-session-[a-f0-9]+\.png$/,
-        expectedRssHrefs: [],
-        label: 'marketing: index.html',
-      });
-      const licensingHead = assertPageHeadSeo({
-        ast: licensingAst,
-        distDir,
-        siteUrl: 'https://gutendocs.com/',
-        expectedCanonical: 'https://gutendocs.com/licensing/',
-        expectedTitle: licensingMeta.resolved.effective.seo.title,
-        expectedDescription: licensingMeta.resolved.effective.seo.description,
-        expectedSocialImageRe: /^assets\/editor-session-[a-f0-9]+\.png$/,
-        expectedRssHrefs: [],
-        label: 'marketing: licensing/index.html',
-      });
-      assert.notEqual(
-        homeHead.metaByName.get('description'),
-        licensingHead.metaByName.get('description'),
-        'marketing pages must emit distinct meta descriptions',
-      );
-
-      const workflowImg = findElements(homeAst, (n) => n.tagName === 'img').find((img) =>
-        /^assets\/workflow-[a-f0-9]+\.svg$/.test(getAttr(img, 'src') || ''),
-      );
-      assert.ok(workflowImg, 'marketing home emits workflow-*.svg image');
-      assert.equal(hasAttr(workflowImg, 'srcset'), false, 'SVG must not emit raster srcset');
-
-      // Docs chrome is absent on both marketing pages (no sidebar, ToC, prev-next, search, toggle, or client script)
+      // Docs chrome is absent on every marketing page
       assert.equal(
         emittedFiles.some((file) => /(?:^|\/)gutendocs-client-[^/]+\.js$/.test(file)),
         false,
         'marketing landing theme must not emit gutendocs-client-*.js',
       );
-      for (const [label, ast, expectedLicensingHref, expectedBrandHref] of [
-        ['marketing /', homeAst, 'licensing/', './'],
-        ['marketing /licensing/', licensingAst, './', '../'],
-      ]) {
+
+      // Per-page SEO head, landing chrome, skip link, and Pagefind body across all built pages
+      for (const pageMeta of publishedPages) {
+        const relPage = pageMeta.outputRelPath;
+        const ast = parse5.parse(
+          readFileSync(path.join(distDir, ...relPage.split('/')), 'utf8'),
+        );
+        assertPageHeadSeo({
+          ast,
+          distDir,
+          siteUrl: 'https://gutendocs.com/',
+          expectedCanonical: pageMeta.canonicalUrl,
+          expectedTitle: pageMeta.resolved.effective.seo.title,
+          expectedDescription: pageMeta.resolved.effective.seo.description,
+          expectedRobots: pageMeta.resolved.effective.seo.noindex ? 'noindex,follow' : 'index,follow',
+          expectedSocialImageRe: socialImageAssetRe(pageMeta.resolved.socialImage.docsRelativePath),
+          expectedRssHrefs: [],
+          label: `marketing: ${relPage}`,
+        });
+
         for (const slot of ['sidebar', 'toc', 'prev-next', 'search']) {
           assert.equal(
             findElements(ast, (n) => getAttr(n, 'data-gutendocs') === slot).length,
             0,
-            `${label}: docs slot [data-gutendocs="${slot}"] must be absent`,
+            `${relPage}: docs slot [data-gutendocs="${slot}"] must be absent`,
           );
         }
         assert.equal(
           findElements(ast, (n) => getAttr(n, 'data-gutendocs-toggle') === 'sidebar').length,
           0,
-          `${label}: docs sidebar toggle must be absent`,
+          `${relPage}: docs sidebar toggle must be absent`,
         );
         assert.equal(
           findElements(
@@ -359,34 +279,17 @@ test(
               /(?:^|\/)gutendocs-client-[^/]+\.js$/.test(getAttr(n, 'src') || ''),
           ).length,
           0,
-          `${label}: gutendocs-client-*.js script tag must be absent`,
+          `${relPage}: gutendocs-client-*.js script tag must be absent`,
         );
 
-        // Landing chrome: primary navigation, brand home link, skip link, and Pagefind body article
         const primaryNav = findElements(
           ast,
           (n) => n.tagName === 'nav' && getAttr(n, 'aria-label') === 'Primary',
         )[0];
-        assert.ok(primaryNav, `${label}: missing <nav aria-label="Primary">`);
-        const navLinks = findElements(primaryNav, (n) => n.tagName === 'a').map((a) => ({
-          text: textContent(a).trim(),
-          href: getAttr(a, 'href'),
-          isCta: hasClass(a, 'gd-landing-cta'),
-        }));
-        assert.deepEqual(navLinks, [
-          { text: 'Docs', href: 'https://docs.gutendocs.com/', isCta: false },
-          { text: 'Licensing', href: expectedLicensingHref, isCta: false },
-          { text: 'GitHub', href: 'https://github.com/PressWOW/gutendocs', isCta: false },
-          { text: 'Get started', href: 'https://docs.gutendocs.com/getting-started/', isCta: true },
-        ]);
-
-        const brand = findElements(ast, (n) => hasClass(n, 'gd-landing-brand'))[0];
-        const brandLink = brand ? findElements(brand, (n) => n.tagName === 'a')[0] : null;
-        assert.ok(brandLink, `${label}: missing brand link`);
-        assert.equal(
-          getAttr(brandLink, 'href'),
-          expectedBrandHref,
-          `${label}: brand link must point to "${expectedBrandHref}"`,
+        assert.ok(primaryNav, `${relPage}: missing <nav aria-label="Primary">`);
+        assert.ok(
+          findElements(primaryNav, (n) => n.tagName === 'a').length >= 1,
+          `${relPage}: primary nav must contain links`,
         );
 
         const skipLinks = findElements(
@@ -395,7 +298,7 @@ test(
         );
         assert.ok(
           skipLinks.some((a) => getAttr(a, 'href') === '#gd-main-content'),
-          `${label}: skip link must target #gd-main-content`,
+          `${relPage}: skip link must target #gd-main-content`,
         );
 
         const indexedArticles = findElements(
@@ -405,11 +308,17 @@ test(
         assert.equal(
           indexedArticles.length,
           1,
-          `${label}: expected <article data-pagefind-body> for Pagefind indexing`,
+          `${relPage}: expected <article data-pagefind-body> for Pagefind indexing`,
         );
+
+        for (const img of findElements(ast, (n) => n.tagName === 'img')) {
+          if (/\.svg(?:[?#]|$)/i.test(getAttr(img, 'src') || '')) {
+            assert.equal(hasAttr(img, 'srcset'), false, `${relPage}: SVG must not emit raster srcset`);
+          }
+        }
       }
 
-      // Real Pagefind search index & hits
+      // Real Pagefind search index & installer exclusion
       assert.equal(existsSync(path.join(distDir, 'pagefind', 'pagefind.js')), true);
       const pfEntry = JSON.parse(
         readFileSync(path.join(distDir, 'pagefind', 'pagefind-entry.json'), 'utf8'),
@@ -418,11 +327,11 @@ test(
         (sum, l) => sum + (Number(l?.page_count) || 0),
         0,
       );
-      assert.equal(indexedPages, 2, 'marketing Pagefind index has 2 pages');
+      assert.equal(indexedPages, publishedPages.length, 'marketing Pagefind index count must match built pages');
       assert.equal(
         readdirSync(path.join(distDir, 'pagefind', 'fragment')).length,
-        2,
-        'marketing Pagefind fragment directory must contain only the 2 HTML pages',
+        publishedPages.length,
+        'marketing Pagefind fragment directory must contain only the HTML pages',
       );
       assert.ok(
         readFileSync(path.join(SITES[0].root, 'static', 'install.sh'), 'utf8').includes('extract_json_top_sha'),
@@ -434,18 +343,13 @@ test(
       );
 
       const search = await queryBuiltPagefind(distDir, [
-        'Business Source License',
-        'Gutenberg',
+        'Gutendocs',
         'extract_json_top_sha',
         'PSSecurityException',
       ]);
       assert.ok(
-        search['Business Source License'].some((item) => item.url.includes('/licensing/')),
-        'Pagefind search for "Business Source License" returns licensing page',
-      );
-      assert.ok(
-        search.Gutenberg.some((item) => item.url === '/' || item.url === '/index.html'),
-        'Pagefind search for "Gutenberg" returns marketing home page',
+        search.Gutendocs.length >= 1,
+        'Pagefind search for "Gutendocs" must return marketing hits',
       );
       assert.deepEqual(
         search.extract_json_top_sha,

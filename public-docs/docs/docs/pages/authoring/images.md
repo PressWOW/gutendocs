@@ -1,4 +1,7 @@
 ---
+# docs-goal: Store and reference images so builds pass
+# docs-audience: Writers and developers
+# docs-proficiency: beginner
 title: Images and assets
 order: 10
 parent: authoring/index

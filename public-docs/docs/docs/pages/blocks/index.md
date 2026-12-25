@@ -1,157 +1,71 @@
 ---
-title: Built-in blocks
-order: 40
+# docs-goal: Explain how Gutenberg core blocks and Gutendocs documentation blocks map to Markdown and index every block guide.
+# docs-audience: Writers and developers
+# docs-proficiency: beginner
+title: Content blocks
+order: 30
+parent: write-pages/index
 seo:
-  description: Callouts, tabs, enhanced code, steps, cards, and version badges, each shown live with the Markdown syntax that creates it.
+  description: Overview of Gutenberg core blocks and Gutendocs documentation blocks, how each maps to Markdown or block markup, and guides for individual blocks.
 ---
 
-Gutendocs ships with six blocks for common documentation patterns: callouts, tabs, enhanced code, steps, cards, and version badges. Each block below renders live, paired with the Markdown syntax that creates it. Directives open with at least three colons plus the block name and close with the same number of colons. Nested directives use more colons on the outside than on the inside.
+You can use the main WordPress core blocks in Gutenberg alongside six Gutendocs blocks built for documentation. How a block is stored in your `.md` file depends on whether Markdown has a lossless form for it.
 
-## Callouts
+## How blocks map to Markdown
 
-Four tones share one block. Write `note`, `tip`, `warning`, or `danger`, with an optional title in brackets:
+- **Blocks stored as plain Markdown**: eight core blocks are stored as plain Markdown with no block comments: [Paragraph](paragraph.md), [Heading](heading.md), [List](list.md), [Quote](quote.md), [Table](table.md), [Code](code.md), [Image](image.md), and [Separator](separator.md). If you set custom styling on one of these blocks in Gutenberg, such as a font or a color, Gutendocs stores that block as block markup so the styling stays in the file.
+- **Other Gutenberg core blocks**: layout and media blocks that have no plain Markdown equivalent (such as Group, Columns, Details, Cover, or Gallery) are saved as balanced Gutenberg block comments (`<!-- wp:... --> ... <!-- /wp:... -->`) in your `.md` file. Plain Markdown can still sit inside container blocks, and untouched blocks stay byte for byte as written. See [Authoring in Markdown](../authoring/index.md#markdown-and-gutenberg-blocks-together).
+- **Gutendocs documentation blocks**: six built-in blocks ([Callout](callout.md), [Tabs](tabs.md), [Steps](steps.md), [Cards](cards.md), [Enhanced code](enhanced-code.md), and [Version badge](since.md)) map to short colon directives or titled code fences in Markdown.
 
-:::note[Before you start]
-Back up your `gutendocs.json` before you restructure deploy targets.
+For the full catalog of WordPress core blocks and their block settings, see the [WordPress core blocks reference](https://developer.wordpress.org/block-editor/reference-guides/core-blocks/). The subpages below cover the core blocks most used in documentation plus every built-in Gutendocs block.
+
+:::warning[Unsupported blocks on save]
+A synced pattern (`core/block`) with a `ref` and a navigation block (`core/navigation`) with a `ref` are not supported when saving from Gutenberg, because both point to content stored in the database outside your Markdown file. Remove the `ref` or replace the block before saving.
 :::
 
-:::tip[Keyboard shortcut]
-Press Ctrl+K or Cmd+K on any built page to open search.
-:::
+## Text and structure
 
-:::warning[Drafts and production]
-Building with `--include-drafts` adds draft pages to the output. Don’t deploy that build to production.
-:::
+These seven core blocks are stored as plain Markdown.
 
-:::danger[Deleting deployed files]
-`gutendocs deploy --delete` removes previously deployed files that are no longer in the build. Run it with `--dry-run` first and read the list.
-:::
+- [Paragraph](paragraph.md) - Body text with inline formatting and links.
+- [Heading](heading.md) - Section headings. Levels H2 through H4 appear in the on-page table of contents.
+- [List](list.md) - Bulleted and numbered lists, including nested items.
+- [Quote](quote.md) - Blockquotes for citations and highlighted remarks.
+- [Table](table.md) - Pipe tables with optional column alignment.
+- [Code](code.md) - Plain fenced code blocks without a filename header.
+- [Separator](separator.md) - Horizontal thematic break between sections.
 
-```md title="callouts.md"
-:::note[Before you start]
-Back up your `gutendocs.json` before you restructure deploy targets.
-:::
+## Media
 
-:::tip[Keyboard shortcut]
-Press Ctrl+K or Cmd+K on any built page to open search.
-:::
-```
+Image is stored as plain Markdown. The other media blocks are stored as Gutenberg block markup and use local files under `docs/`.
 
-Escape a closing bracket inside a title with a backslash, as in `:::note[Setup\] guide]`. You can also write attributes as JSON, as in `:::note {"tone":"warning"}`.
+- [Image](image.md) - Local images with alt text and responsive build output.
+- [Gallery](gallery.md) - Grid of local images.
+- [Audio](audio.md) - Local audio file with browser playback controls.
+- [Video](video.md) - Local video file with browser playback controls.
+- [Cover](cover.md) - Image or color banner with overlaid text.
+- [File](file.md) - Download link and button for a local file.
 
-## Tabs
+## Layout
 
-A `tabs` block holds `tab` children. Each tab needs a label. Add an optional `key` to keep matching tabs in sync across groups, even when their visible labels differ:
+Layout blocks have no plain Markdown equivalent and are stored as Gutenberg block comments in your `.md` file.
 
-::::tabs
-:::tab {"label":"macOS","key":"macos"}
-Run `gutendocs edit` in Terminal. Your browser opens on its own.
-:::
-:::tab {"label":"Windows","key":"windows"}
-Run `gutendocs edit` in PowerShell. If no browser opens, use the printed address.
-:::
-:::tab {"label":"Linux","key":"linux"}
-Run `gutendocs edit` in your shell. Pass `--no-open` on headless machines.
-:::
-::::
+- [Group](group.md) - Container that groups related blocks together.
+- [Columns](columns.md) - Multi-column horizontal layout.
+- [Buttons](buttons.md) - One or more styled link buttons.
+- [Details](details.md) - Collapsible disclosure section with a summary line.
+- [Spacer](spacer.md) - Empty vertical space between blocks.
+- [Media and text](media-text.md) - Two-column pairing of a local image and text.
 
-````md title="tabs.md"
-::::tabs
-:::tab {"label":"macOS","key":"macos"}
-Run `gutendocs edit` in Terminal.
-:::
-:::tab {"label":"Windows","key":"windows"}
-Run `gutendocs edit` in PowerShell.
-:::
-:::tab {"label":"Linux","key":"linux"}
-Run `gutendocs edit` in your shell.
-:::
-::::
-````
+## Gutendocs documentation blocks
 
-Tabs use tab semantics: arrow keys move between them, Home and End jump to the first and last tab, and the reader’s choice is remembered where the browser allows it.
+These six blocks ship with Gutendocs and use short Markdown directives (or a titled code fence for Enhanced code). Directives start at column 0 with at least three colons and close with the same number of colons; nested directives use more colons on the outer container.
 
-## Enhanced code
+- [Callout](callout.md) - `note`, `tip`, `warning`, and `danger` callout boxes.
+- [Tabs](tabs.md) - Tabbed panels with optional synchronized selection keys.
+- [Steps](steps.md) - Numbered procedure lists.
+- [Cards](cards.md) - Linked navigation card grids.
+- [Enhanced code](enhanced-code.md) - Code blocks with a filename header and copy button.
+- [Version badge](since.md) - `since` version markers, standalone or inline.
 
-A fenced code block becomes the enhanced code block, with a filename header and a copy button, only when its opening line has a language identifier, a double-quoted `title="..."`, and nothing else. Otherwise, it stays a plain `core/code` block:
-
-```sh title="scripts/release.sh"
-gutendocs build
-gutendocs deploy docs-server --dry-run
-```
-
-````md title="code.md"
-```sh title="scripts/release.sh"
-gutendocs build
-gutendocs deploy docs-server --dry-run
-```
-````
-
-Always check a remote target with `--dry-run` before deploying. [CLI reference](../getting-started/cli-reference.md#publish-a-site) shows the commands for a dry run and for publishing.
-
-## Steps
-
-Use an ordered list in `steps` when readers must follow actions in order. The built page keeps the numbering and list structure for screen readers:
-
-:::steps
-1. Create the project with `gutendocs init mysite`.
-2. Write your first page in `docs/pages/index.md`.
-3. Edit it with `gutendocs edit`.
-4. Publish it with `gutendocs build` and a deploy target you’ve checked with `--dry-run`.
-:::
-
-```md title="steps.md"
-:::steps
-1. Create the project with `gutendocs init mysite`.
-2. Write your first page in `docs/pages/index.md`.
-:::
-```
-
-## Cards
-
-A `cards` block holds `card` children. Each card needs a `title` and takes an optional `href`. Relative `.md` links are validated during the build, like any other page link:
-
-::::cards
-:::card {"title":"Getting started","href":"../getting-started/index.md"}
-Install, create a project, and make your first edit.
-:::
-:::card {"title":"Configuration","href":"../configuration/index.md"}
-Every field in `gutendocs.json`, with defaults and limits.
-:::
-:::card {"title":"Authoring","href":"../authoring/index.md"}
-Frontmatter, folders, links, and images.
-:::
-:::card {"title":"Extending Gutendocs","href":"../extending/index.md"}
-Your own blocks, themes, plugins, and deploy adapters.
-:::
-::::
-
-````md title="cards.md"
-::::cards
-:::card {"title":"Getting started","href":"../getting-started/index.md"}
-Install, create a project, and make your first edit.
-:::
-::::
-````
-
-## Version badges
-
-The `since` block marks the version that introduced a feature. Use it as a standalone block:
-
-:::since {"version":"1.0"}
-:::
-
-```md title="since.md"
-:::since {"version":"1.0"}
-:::
-```
-
-To place a badge inside a paragraph, write the paragraph with explicit block markup. Putting the block comment directly in plain Markdown splits the paragraph:
-
-```md title="since-inline.md"
-<!-- wp:paragraph -->
-<p>Available since <!-- wp:gutendocs/since {"version":"1.0"} /--> in every project.</p>
-<!-- /wp:paragraph -->
-```
-
-Use the badge where a reader decides whether a feature applies to their installation, not as decoration at the top of every page.
+Need a block that is not listed here? Build your own lightweight block plugin in `blocks/<slug>/` with no PHP or build step. See [Extending Gutendocs](../extending/index.md#lightweight-block-plugins).

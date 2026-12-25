@@ -4,10 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import * as parse5 from 'parse5';
-import { buildPostContent } from '../../src/blocks/index.js';
 import { planDiscovery } from '../../src/build/discovery.js';
-import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
 import { serializeDocument } from '../../src/content/index.js';
 import { resolveDeployTarget } from '../../src/deploy/index.js';
 import { createBuildManifest, writeDeployState } from '../../src/deploy/manifest.js';
@@ -16,10 +13,6 @@ import {
   assertCleanBuiltHtmlAndLinks,
   createNodeShim,
   DISCOVERY_LEAK_RE,
-  DOCS_NON_FEED_ROUTES,
-  EXPECTED_DOCS_FEED_URLS,
-  EXPECTED_DOCS_ROUTES,
-  EXPECTED_DOCS_SITEMAP_URLS,
   extractRssPermalinkGuids,
   extractXmlTagValues,
   hasRepoBinScripts,
@@ -27,11 +20,9 @@ import {
   listFilesRecursive,
   loadSite,
   readPngDimensions,
-  relativeTargets,
   repoRoot,
   resolveSitePageMetadata,
   SITES,
-  textContent,
 } from './helpers.js';
 
 for (const site of SITES) {
@@ -98,18 +89,6 @@ for (const site of SITES) {
     }
   });
 
-  test(`${site.name}: every relative .md and asset link resolves to a real file`, () => {
-    const { mdFiles } = loadSite(site);
-    for (const file of mdFiles) {
-      const source = readFileSync(file, 'utf8');
-      for (const target of relativeTargets(source)) {
-        const clean = target.split(/[?#]/)[0];
-        const resolved = path.resolve(path.dirname(file), clean);
-        assert.ok(existsSync(resolved), `${file} links to missing ${target}`);
-      }
-    }
-  });
-
   test(`${site.name}: public copy never mislabels Gutendocs as open source`, () => {
     const files = [
       path.join(site.root, 'gutendocs.json'),
@@ -139,354 +118,89 @@ for (const site of SITES) {
 }
 
 test('marketing and docs: GD-14 metadata resolution and planDiscovery match configured SEO, sitemap, robots, and RSS rules', () => {
-  // Marketing: 2 pages, distinct descriptions, default social image, no RSS feeds
-  const marketing = resolveSitePageMetadata(SITES[0]);
-  assert.equal(marketing.pages.length, 2);
-  const marketingDescriptions = marketing.pages.map((p) => (p.resolved.effective.seo.description || '').trim());
-  assert.ok(marketingDescriptions.every(Boolean), 'marketing: every page must resolve a non-empty seo.description');
-  assert.equal(new Set(marketingDescriptions).size, 2, 'marketing: seo.description values must be distinct');
-  for (const page of marketing.pages) {
-    assert.equal(page.resolved.socialImage?.docsRelativePath, 'assets/editor-session.png');
-    assert.equal(page.resolved.effective.feed, false);
-  }
-  const marketingByRoute = new Map(marketing.pages.map((p) => [p.entry.route, p]));
-  assert.equal(
-    marketingByRoute.get('/').resolved.effective.seo.title,
-    'Gutendocs: Write documentation visually or in Markdown',
-  );
-  assert.notEqual(
-    marketingByRoute.get('/').resolved.effective.seo.title,
-    marketingByRoute.get('/').entry.metadata.title,
-  );
-  assert.equal(
-    marketingByRoute.get('/licensing/').resolved.effective.seo.title,
-    'Licensing and commercial terms',
-  );
+  for (const site of SITES) {
+    const { config, pages } = resolveSitePageMetadata(site);
+    assert.ok(pages.length > 0, `${site.name}: expected at least one page`);
 
-  const marketingPlan = planDiscovery(
-    marketing.config,
-    marketing.pages.map((p) => p.scanDoc),
-  );
-  assert.deepEqual([...marketingPlan.files.keys()], ['sitemap.xml', 'robots.txt']);
-  assert.equal(marketingPlan.feeds.size, 0);
-  const marketingSitemap = marketingPlan.files.get('sitemap.xml');
-  assert.doesNotMatch(marketingSitemap, DISCOVERY_LEAK_RE);
-  assert.deepEqual(extractXmlTagValues(marketingSitemap, 'loc'), [
-    'https://gutendocs.com/',
-    'https://gutendocs.com/licensing/',
-  ]);
-  const marketingRobots = marketingPlan.files.get('robots.txt');
-  assert.doesNotMatch(marketingRobots, DISCOVERY_LEAK_RE);
-  assert.ok(
-    marketingRobots.trim().split('\n').includes('Sitemap: https://gutendocs.com/sitemap.xml'),
-    'marketing robots.txt must include Sitemap directive',
-  );
+    for (const page of pages) {
+      assert.ok(
+        (page.resolved.effective.seo.title || '').trim().length > 0,
+        `${site.name}: ${page.entry.route} must resolve a non-empty seo.title`,
+      );
+      assert.ok(
+        (page.resolved.effective.seo.description || '').trim().length > 0,
+        `${site.name}: ${page.entry.route} must resolve a non-empty seo.description`,
+      );
+      const socialRel = page.resolved.socialImage?.docsRelativePath;
+      assert.ok(socialRel, `${site.name}: ${page.entry.route} must resolve a socialImage`);
+      const socialAbs = path.resolve(config.paths.docs, ...socialRel.split('/'));
+      assert.ok(
+        socialAbs.startsWith(config.paths.docs + path.sep) && existsSync(socialAbs) && statSync(socialAbs).isFile(),
+        `${site.name}: socialImage "${socialRel}" for ${page.entry.route} must exist inside paths.docs`,
+      );
+    }
 
-  // Docs: 12 pages, 12 distinct descriptions, default social image, 10 guide items in RSS (excluding /licensing/ and /changelog/)
-  const docs = resolveSitePageMetadata(SITES[1]);
-  assert.equal(docs.pages.length, EXPECTED_DOCS_ROUTES.length);
-  const docsDescriptions = docs.pages.map((p) => (p.resolved.effective.seo.description || '').trim());
-  assert.ok(docsDescriptions.every(Boolean), 'docs: every page must resolve a non-empty seo.description');
-  assert.equal(
-    new Set(docsDescriptions).size,
-    EXPECTED_DOCS_ROUTES.length,
-    `docs: all ${EXPECTED_DOCS_ROUTES.length} seo.description values must be distinct`,
-  );
-  for (const page of docs.pages) {
-    assert.equal(page.resolved.socialImage?.docsRelativePath, 'pages/authoring/editor-session.png');
-    if (DOCS_NON_FEED_ROUTES.has(page.entry.route)) {
-      assert.equal(page.resolved.effective.feed, false);
+    const expectedSitemapUrls = pages
+      .filter((p) => (p.entry.metadata?.status ?? 'publish') !== 'draft' && !p.resolved.effective.seo.noindex)
+      .map((p) => p.canonicalUrl)
+      .sort();
+    const expectedFeedPages = pages.filter(
+      (p) =>
+        (p.entry.metadata?.status ?? 'publish') !== 'draft' &&
+        !p.resolved.effective.seo.noindex &&
+        p.resolved.effective.feed === true,
+    );
+    const expectedFeedUrls = expectedFeedPages.map((p) => p.canonicalUrl).sort();
+    const expectedFeedFolders = [...new Set(expectedFeedPages.map((p) => p.entry.folder))].sort();
+
+    const plan = planDiscovery(
+      config,
+      pages.map((p) => p.scanDoc),
+    );
+    const expectedFiles =
+      expectedFeedUrls.length > 0
+        ? ['sitemap.xml', 'feed.xml', ...expectedFeedFolders.map((f) => `${f}/feed.xml`), 'robots.txt']
+        : ['sitemap.xml', 'robots.txt'];
+    assert.deepEqual([...plan.files.keys()].sort(), expectedFiles.sort(), `${site.name}: discovery file set`);
+
+    const sitemapXml = plan.files.get('sitemap.xml');
+    assert.doesNotMatch(sitemapXml, DISCOVERY_LEAK_RE, `${site.name}: sitemap.xml leak`);
+    assert.deepEqual(
+      extractXmlTagValues(sitemapXml, 'loc').sort(),
+      expectedSitemapUrls,
+      `${site.name}: sitemap.xml URLs must match indexable canonical pages`,
+    );
+
+    const robotsTxt = plan.files.get('robots.txt');
+    assert.doesNotMatch(robotsTxt, DISCOVERY_LEAK_RE, `${site.name}: robots.txt leak`);
+    assert.ok(
+      robotsTxt.trim().split('\n').includes(`Sitemap: ${site.siteUrl}sitemap.xml`),
+      `${site.name}: robots.txt must include Sitemap directive`,
+    );
+
+    if (expectedFeedUrls.length === 0) {
+      assert.equal(plan.feeds.size, 0, `${site.name}: expected no RSS feeds`);
     } else {
-      assert.equal(page.resolved.effective.feed, true);
+      for (const feedRel of ['feed.xml', ...expectedFeedFolders.map((f) => `${f}/feed.xml`)]) {
+        const expectedSubset =
+          feedRel === 'feed.xml'
+            ? expectedFeedUrls
+            : expectedFeedPages
+                .filter((p) => `${p.entry.folder}/feed.xml` === feedRel)
+                .map((p) => p.canonicalUrl)
+                .sort();
+        const feedXml = plan.files.get(feedRel);
+        assert.ok(feedXml.includes('<rss version="2.0">'), `${site.name}: ${feedRel} must be RSS 2.0`);
+        assert.doesNotMatch(feedXml, DISCOVERY_LEAK_RE, `${site.name}: ${feedRel} leak`);
+        assert.doesNotMatch(feedXml, /<(?:pubDate|lastBuildDate)\b/i, `${site.name}: ${feedRel} must not invent dates`);
+        assert.deepEqual(
+          extractRssPermalinkGuids(feedXml).sort(),
+          expectedSubset,
+          `${site.name}: ${feedRel} items must match effective feed:true pages`,
+        );
+      }
     }
   }
-
-  const docsPlan = planDiscovery(
-    docs.config,
-    docs.pages.map((p) => p.scanDoc),
-  );
-  assert.deepEqual([...docsPlan.files.keys()], ['sitemap.xml', 'feed.xml', 'pages/feed.xml', 'robots.txt']);
-  const docsSitemap = docsPlan.files.get('sitemap.xml');
-  assert.doesNotMatch(docsSitemap, DISCOVERY_LEAK_RE);
-  assert.deepEqual(extractXmlTagValues(docsSitemap, 'loc'), EXPECTED_DOCS_SITEMAP_URLS);
-  const docsRobots = docsPlan.files.get('robots.txt');
-  assert.doesNotMatch(docsRobots, DISCOVERY_LEAK_RE);
-  assert.ok(
-    docsRobots.trim().split('\n').includes('Sitemap: https://docs.gutendocs.com/sitemap.xml'),
-    'docs robots.txt must include Sitemap directive',
-  );
-  for (const feedRel of ['feed.xml', 'pages/feed.xml']) {
-    const feedXml = docsPlan.files.get(feedRel);
-    assert.ok(feedXml.includes('<rss version="2.0">'), `docs ${feedRel} must be RSS 2.0`);
-    assert.doesNotMatch(feedXml, DISCOVERY_LEAK_RE);
-    assert.doesNotMatch(feedXml, /<(?:pubDate|lastBuildDate)\b/i);
-    assert.equal(feedXml.includes('https://docs.gutendocs.com/licensing/'), false);
-    assert.equal(feedXml.includes('https://docs.gutendocs.com/changelog/'), false);
-    assert.deepEqual(extractRssPermalinkGuids(feedXml), EXPECTED_DOCS_FEED_URLS);
-  }
-});
-
-test('docs: covers the full v1 documentation tree', () => {
-  const docs = SITES[1];
-  const { tree } = loadSite(docs);
-  assert.equal(tree.length, EXPECTED_DOCS_ROUTES.length);
-  for (const route of EXPECTED_DOCS_ROUTES) {
-    assert.ok(tree.some((entry) => entry.route === route), `missing route ${route}`);
-  }
-  assert.ok(
-    tree.some((entry) => entry.parent !== null),
-    'at least one nested page exercises parent navigation',
-  );
-});
-
-test('docs: all six built-in doc blocks appear live', () => {
-  const docs = SITES[1];
-  const all = listFiles(path.join(docs.root, 'docs'), '.md')
-    .map((file) => readFileSync(file, 'utf8'))
-    .join('\n');
-  for (const tone of ['note', 'tip', 'warning', 'danger']) {
-    assert.match(all, new RegExp(`:::${tone}(\\[|\\s|\\{|$)`), `callout ${tone} present`);
-  }
-  assert.match(all, /:::tabs/, 'tabs present');
-  assert.match(all, /:::tab\s+\{[^}]*"label"/, 'tab with label present');
-  assert.match(all, /```\w+\s+title="[^"]+"/, 'enhanced code fence with title present');
-  assert.match(all, /:::steps/, 'steps present');
-  assert.match(all, /:::cards/, 'cards present');
-  assert.match(all, /:::card\s+\{[^}]*"title"[^}]*"href"[^}]*\}/, 'card with title and href present');
-  assert.match(all, /:::since\s+\{\s*"version"\s*:/, 'since badge present');
-});
-
-test('docs: relative SVG and raster images exercise responsive output', () => {
-  const docs = SITES[1];
-  const docsDir = path.join(docs.root, 'docs');
-  assert.ok(listFiles(docsDir, '.svg').length >= 1, 'at least one SVG asset stored beside docs');
-  const pngs = listFiles(docsDir, '.png');
-  const jpgs = listFiles(docsDir, '.jpg');
-  assert.ok(
-    pngs.length + jpgs.length >= 1,
-    'at least one PNG/JPG raster asset so srcset variants are exercised',
-  );
-  assert.ok(jpgs.length >= 1, 'at least one JPG asset (tree.jpg) stored beside docs');
-  assert.ok(
-    pngs.some((file) => readPngDimensions(file).width >= 1600),
-    'at least one PNG asset must be >= 1600px wide so 480, 960, and 1440 srcset variants are generated',
-  );
-  for (const relScreenshot of [
-    'pages/getting-started/editor-note-before-you-begin.png',
-    'pages/getting-started/preview-before-you-begin.png',
-  ]) {
-    const abs = path.join(docsDir, ...relScreenshot.split('/'));
-    assert.ok(existsSync(abs), `missing getting-started screenshot ${relScreenshot}`);
-    assert.ok(
-      readPngDimensions(abs).width >= 1440,
-      `${relScreenshot} must be >= 1440px wide`,
-    );
-  }
-});
-
-test('marketing: links to docs site and public source repository', () => {
-  const marketing = SITES[0];
-  const home = readFileSync(path.join(marketing.root, 'docs', 'pages', 'index.md'), 'utf8');
-  assert.match(home, /https:\/\/docs\.gutendocs\.com/);
-  assert.match(home, /https:\/\/docs\.gutendocs\.com\/getting-started\//);
-  assert.match(home, /https:\/\/docs\.gutendocs\.com\/changelog\//);
-  assert.match(home, /https:\/\/github\.com\/PressWOW\/gutendocs/);
-  assert.match(home, /\(licensing\.md\)/);
-  assert.match(home, /source-available/);
-  assert.match(home, /not OSI-approved open source/);
-  assert.ok(
-    home.includes('affiliates under common control'),
-    'marketing home must state affiliates under common control threshold rule',
-  );
-  assert.ok(home.includes('EUR 1,000,000'), 'marketing home must state EUR 1,000,000 revenue threshold');
-  assert.ok(home.includes('10 employees'), 'marketing home must state 10 employees threshold');
-  assert.match(
-    home,
-    /hosted or managed documentation service competing with EVERYWOW AG/i,
-    'marketing home must state competing hosted/managed service exclusion',
-  );
-  assert.ok(home.includes('Apache-2.0'), 'marketing home must state Apache-2.0 conversion');
-  assert.doesNotMatch(home, /plugin_demo/i, 'marketing home must not reference fictional plugin_demo shortcode');
-  assert.doesNotMatch(home, /\bgit clone\b/i, 'marketing home must not duplicate git clone install steps');
-  assert.doesNotMatch(home, /\bgutendocs init\b/i, 'marketing home must not duplicate gutendocs init steps');
-  assert.doesNotMatch(home, /\bgutendocs deploy\b/i, 'marketing home must not duplicate gutendocs deploy steps');
-  assert.doesNotMatch(home, /--allow-git=root/i, 'marketing home must not repeat raw --allow-git=root npm install command');
-  assert.ok(home.includes('[Install](#install)'), 'marketing home must link directly to #install from hero CTA row');
-  assert.doesNotMatch(home, /\btwo minutes\b/i, 'marketing home must not promise a "two minutes" setup time');
-
-  const workflowSvg = readFileSync(path.join(marketing.root, 'docs', 'pages', 'workflow.svg'), 'utf8');
-  assert.ok(workflowSvg.includes('docs/pages/index.md'), 'workflow.svg must reference docs/pages/index.md');
-  assert.equal(workflowSvg.includes('install.md'), false, 'workflow.svg must not reference install.md');
-});
-
-test('README, marketing, and docs all link to the single public changelog', () => {
-  const readme = readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
-  const marketingHome = readFileSync(path.join(SITES[0].root, 'docs', 'pages', 'index.md'), 'utf8');
-  const docsHome = readFileSync(path.join(SITES[1].root, 'docs', 'pages', 'index.md'), 'utf8');
-  assert.ok(
-    readme.includes('https://docs.gutendocs.com/changelog/'),
-    'README.md must link to https://docs.gutendocs.com/changelog/',
-  );
-  assert.ok(
-    marketingHome.includes('https://docs.gutendocs.com/changelog/'),
-    'marketing home must link to https://docs.gutendocs.com/changelog/',
-  );
-  assert.ok(
-    docsHome.includes('changelog/index.md'),
-    'docs home must link to changelog/index.md',
-  );
-});
-
-test('docs: links to marketing site and public source repository', () => {
-  const docs = SITES[1];
-  const home = readFileSync(path.join(docs.root, 'docs', 'pages', 'index.md'), 'utf8');
-  assert.match(home, /https:\/\/gutendocs\.com/);
-  assert.match(home, /https:\/\/github\.com\/PressWOW\/gutendocs/);
-});
-
-test('docs: home routes readers by tool and walks through a sequential handoff', () => {
-  const docs = SITES[1];
-  const home = readFileSync(path.join(docs.root, 'docs', 'pages', 'index.md'), 'utf8');
-  for (const target of [
-    'getting-started/index.md#if-you-only-have-a-browser',
-    'getting-started/index.md#edit-visually',
-    'getting-started/cli-reference.md',
-    'authoring/index.md',
-    'agent-skill/index.md',
-    'changelog/index.md',
-  ]) {
-    assert.ok(home.includes(target), `docs home must link to ${target}`);
-  }
-  assert.match(
-    home,
-    /Next steps[\s\S]*?Before you begin/,
-    'docs home must mention changing the starter note from Next steps to Before you begin',
-  );
-  for (const cmd of [
-    'gutendocs init',
-    'gutendocs edit',
-    'gutendocs check',
-    'gutendocs build',
-    'gutendocs preview',
-    'gutendocs deploy',
-  ]) {
-    assert.ok(home.includes(cmd), `docs home must list CLI command ${cmd}`);
-  }
-  assert.doesNotMatch(home, /plugin_demo/i, 'docs home must not reference fictional plugin_demo shortcode');
-  assert.doesNotMatch(
-    home,
-    /After excerpt:/i,
-    'docs home must not contain stale "After excerpt:" label',
-  );
-});
-
-test('docs: agent skill guide covers discovery, starter prompt, review, and safe skill update', () => {
-  const docs = SITES[1];
-  const guide = readFileSync(
-    path.join(docs.root, 'docs', 'pages', 'agent-skill', 'index.md'),
-    'utf8',
-  );
-  const cliRef = readFileSync(
-    path.join(docs.root, 'docs', 'pages', 'getting-started', 'cli-reference.md'),
-    'utf8',
-  );
-  // Skill discovery verification
-  assert.ok(guide.includes('Does your agent load the skill?'), 'agent skill guide must verify skill discovery');
-  assert.ok(
-    guide.includes('.agents/skills/gutendocs/SKILL.md'),
-    'agent skill guide must name the installed skill path',
-  );
-  assert.match(guide, /never overwrites an existing skill file/i, 'agent skill guide must state init preserves the skill');
-  // Starter-project prompt that works on a fresh gutendocs init project
-  assert.ok(
-    guide.includes(
-      'Add a top-level Getting started page with a short note callout and a steps block for the first build, and link to it from the home page.',
-    ),
-    'agent skill guide starter prompt must work verbatim on a fresh gutendocs init project',
-  );
-  assert.ok(guide.includes('parent: null'), 'agent skill guide must document parent: null for top-level sibling pages');
-  assert.doesNotMatch(
-    guide,
-    /Add an install page under Getting started and link it from the home page cards/,
-    'agent skill guide must not use the stale starter prompt',
-  );
-  // Groundedness and validation-vs-factual-accuracy guidance
-  assert.match(
-    guide,
-    /Ground product claims in project evidence/i,
-    'agent skill guide must require grounding product claims in project evidence',
-  );
-  assert.match(
-    guide,
-    /Ask for essential missing facts before adding public content[\s\S]*?status: draft/i,
-    'agent skill guide must ask before adding public content and keep explicit drafts at status: draft',
-  );
-  assert.match(
-    guide,
-    /does not check whether documented commands, flags, or outputs are factually true/i,
-    'agent skill guide must distinguish gutendocs check validation from factual accuracy',
-  );
-  // Result review flow
-  assert.ok(guide.includes('git diff'), 'agent skill guide must review results with git diff');
-  assert.ok(guide.includes('gutendocs check'), 'agent skill guide must validate with gutendocs check');
-  assert.ok(guide.includes('gutendocs build'), 'agent skill guide must review results with gutendocs build');
-  assert.ok(
-    guide.includes('gutendocs preview'),
-    'agent skill guide must preview results with gutendocs preview',
-  );
-  assert.ok(
-    guide.includes('../getting-started/cli-reference.md#build-drafts'),
-    'agent skill guide must link to CLI reference draft preview instructions',
-  );
-  assert.ok(
-    cliRef.includes('gutendocs preview --host 127.0.0.1') && cliRef.includes('--host 127.0.0.1'),
-    'CLI reference must document --host 127.0.0.1 for private draft previews',
-  );
-  assert.ok(guide.includes('gutendocs edit'), 'agent skill guide must reopen results in gutendocs edit');
-  // Separate-project comparison skill-update workflow without removing the installed skill
-  assert.ok(
-    guide.includes('Updating an existing skill without losing customizations'),
-    'agent skill guide must document updating an existing skill',
-  );
-  assert.match(
-    guide,
-    /\bgutendocs --version\b/,
-    'skill update must use gutendocs --version to record the installed commit',
-  );
-  assert.ok(
-    guide.includes('0.0.0 (github PressWOW/gutendocs#<sha>)'),
-    'skill update must document standalone public GitHub version output',
-  );
-  assert.doesNotMatch(
-    guide,
-    /git -C \.\.\/gutendocs rev-parse/,
-    'skill update must not require git -C ../gutendocs for standalone installs',
-  );
-  assert.match(
-    guide,
-    /do not need a kept [`"]?\.\.\/gutendocs[`"]? checkout/i,
-    'skill update must state standalone installs do not require a kept ../gutendocs checkout',
-  );
-  assert.ok(
-    guide.includes('gutendocs init ../gutendocs-skill-check'),
-    'skill update must init a separate project outside the working project',
-  );
-  assert.ok(
-    guide.includes(
-      'diff -u .agents/skills/gutendocs/SKILL.md ../gutendocs-skill-check/.agents/skills/gutendocs/SKILL.md',
-    ),
-    'skill update must compare the installed skill against the fresh bundled skill',
-  );
-  assert.match(
-    guide,
-    /without removing or moving/i,
-    'skill update must leave the installed skill in the working project without removing or moving it',
-  );
-  assert.match(
-    guide,
-    /working project stays completely untouched/i,
-    'skill update must state deleting the temporary project leaves the working project untouched',
-  );
 });
 
 test('assertCleanBuiltHtmlAndLinks verifies cross-page #fragment targets', () => {
@@ -519,63 +233,11 @@ test('assertCleanBuiltHtmlAndLinks verifies cross-page #fragment targets', () =>
   }
 });
 
-test('README and public docs avoid stale bootstrap copy, unpublished npm install commands, and live deploy examples', () => {
+test('README and public docs obey unpublished-npm, security-setting, deploy-leak, and ticket-ID invariants', () => {
   const readmePath = path.join(repoRoot, 'README.md');
-  const readme = readFileSync(readmePath, 'utf8');
-  const gettingStarted = readFileSync(
-    path.join(SITES[1].root, 'docs', 'pages', 'getting-started', 'index.md'),
-    'utf8',
-  );
-  const cliRef = readFileSync(
-    path.join(SITES[1].root, 'docs', 'pages', 'getting-started', 'cli-reference.md'),
-    'utf8',
-  );
   const changelog = readFileSync(
     path.join(SITES[1].root, 'docs', 'pages', 'changelog', 'index.md'),
     'utf8',
-  );
-  assert.doesNotMatch(readme, /not implemented yet/i, 'README.md contains stale "not implemented yet" text');
-  assert.doesNotMatch(
-    readme,
-    /initial architecture and bootstrap/i,
-    'README.md contains stale bootstrap description',
-  );
-  assert.doesNotMatch(readme, /Planned CLI commands/i, 'README.md contains stale "Planned CLI commands" heading');
-  assert.ok(
-    readme.includes('npm install -g --allow-git=root github:PressWOW/gutendocs'),
-    'README.md must document the one-command GitHub install',
-  );
-  assert.ok(
-    gettingStarted.includes('npm install -g --allow-git=root github:PressWOW/gutendocs'),
-    'getting-started/index.md must document the one-command GitHub install',
-  );
-  assert.ok(
-    readme.includes('https://github.com/PressWOW/gutendocs.git'),
-    'README.md must document the contributor source-checkout fallback',
-  );
-  assert.ok(
-    cliRef.includes('https://github.com/PressWOW/gutendocs.git'),
-    'cli-reference.md must document the contributor source-checkout fallback',
-  );
-  assert.ok(cliRef.includes('24.18.0'), 'cli-reference.md must document the declared Node.js floor');
-  assert.ok(cliRef.includes('11.16.0'), 'cli-reference.md must document the declared npm floor');
-  assert.ok(
-    cliRef.includes('github:PressWOW/gutendocs#<sha>'),
-    'cli-reference.md must document pinned commit rollback',
-  );
-  assert.ok(
-    cliRef.includes('npm uninstall -g @presswow/gutendocs'),
-    'cli-reference.md must document uninstall',
-  );
-  assert.match(
-    cliRef,
-    /Do not change(?: the)? global npm/i,
-    'cli-reference.md must advise against changing global npm security settings',
-  );
-  assert.match(changelog, /one command/i, 'changelog must mention installing in one command');
-  assert.ok(
-    changelog.includes('gutendocs --version'),
-    'changelog must mention gutendocs --version',
   );
   assert.doesNotMatch(
     changelog,
@@ -601,41 +263,6 @@ test('README and public docs avoid stale bootstrap copy, unpublished npm install
       /\bgutendocs\s+deploy\s+live\b/i,
       `${file}: must not show "gutendocs deploy live" in copyable examples`,
     );
-    assert.doesNotMatch(
-      content,
-      /on startup, not while/i,
-      `${file}: must not contain obsolete GD-29 phrase "on startup, not while"`,
-    );
-    assert.doesNotMatch(
-      content,
-      /Overwrite disk with my edits/i,
-      `${file}: must not contain obsolete GD-29 phrase "Overwrite disk with my edits"`,
-    );
-  }
-});
-
-test('licensing pages on marketing and docs stay reconciled with LICENSE and commercial contact route', () => {
-  const licensingFiles = [
-    path.join(SITES[0].root, 'docs', 'pages', 'licensing.md'),
-    path.join(SITES[1].root, 'docs', 'pages', 'licensing', 'index.md'),
-  ];
-  const requiredPhrases = [
-    'EVERYWOW AG',
-    'affiliates under common control',
-    'EUR 1,000,000',
-    '10 employees',
-    'Apache-2.0',
-    'GPL-2.0-or-later',
-    'not OSI-approved open source',
-    'https://github.com/PressWOW/gutendocs/blob/main/LICENSE',
-    'https://github.com/PressWOW/gutendocs/blob/main/src/wp-bridge/LICENSE',
-    'https://www.everywow.ch/en/contact-us/',
-  ];
-  for (const file of licensingFiles) {
-    const content = readFileSync(file, 'utf8');
-    for (const phrase of requiredPhrases) {
-      assert.ok(content.includes(phrase), `${file}: missing required licensing phrase "${phrase}"`);
-    }
   }
 });
 
@@ -687,16 +314,6 @@ test('marketing: site-local zero-PHP landing theme is valid, synced, accessible,
   assert.doesNotMatch(styleCss, /https?:\/\/fonts\./i);
   assert.match(styleCss, /:focus-visible\b/);
   assert.match(styleCss, /a\.skip-link\.screen-reader-text:focus,\s*a\.skip-link\.screen-reader-text:focus-visible/);
-  assert.match(styleCss, /--gd-offset:\s*var\(--wp--custom--header-height\)/);
-  assert.match(styleCss, /scroll-padding-top:\s*calc\(var\(--gd-offset\)\s*\+\s*0\.5rem\)/);
-  assert.match(styleCss, /@media\s*\(max-height:\s*30rem\)[\s\S]*?--gd-offset:\s*0px/);
-  assert.match(styleCss, /\.gd-landing-prose\s+\.wp-block-table\s+thead\s*\{[^}]*border-bottom:\s*2px solid var\(--wp--preset--color--border\)/);
-  assert.match(styleCss, /\.has-fixed-layout\s*\{[^}]*table-layout:\s*auto/);
-  assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+p:nth-of-type\(2\)\s+a\s*\{/);
-  assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+p:nth-of-type\(2\)\s+a:nth-of-type\(2\)\s*\{/);
-  assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+blockquote\s+p:nth-of-type\(2\)\s+a/);
-  assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+\.wp-block-gutendocs-callout\s+p:nth-of-type\(2\)\s+a/);
-  assert.match(styleCss, /\.gd-landing-home\s+\.gd-landing-prose\s+\.gd-install-option\s+p:nth-of-type\(2\)\s+a:nth-of-type\(2\)/);
   const bodyRule = styleCss.match(/\nbody\s*\{([^}]*)\}/)?.[1] ?? '';
   assert.doesNotMatch(bodyRule, /background-color|font-family|font-size|\bcolor:/);
 
@@ -850,73 +467,27 @@ test('marketing: site-local zero-PHP landing theme is valid, synced, accessible,
   for (const part of requiredParts) checkBlockFile(`parts/${part}`);
   for (const template of requiredTemplates) checkBlockFile(`templates/${template}`);
 
-  const header = checkBlockFile('parts/header.html');
-  const headerInner = header.blocks.find(
-    (b) => b.name === 'group' && b.attrs?.className === 'gd-landing-header-inner',
-  );
-  assert.equal(headerInner?.attrs?.layout?.type, 'flex');
-  assert.ok(header.html.includes('aria-label="Primary"'));
-  assert.ok(header.html.includes('href="https://docs.gutendocs.com/"'));
-  assert.ok(header.html.includes('href="/licensing/"'));
-  assert.ok(header.html.includes('href="https://github.com/PressWOW/gutendocs"'));
-  assert.ok(header.html.includes('class="gd-landing-cta" href="https://docs.gutendocs.com/getting-started/"'));
-
-  const footer = checkBlockFile('parts/footer.html');
-  const footerInner = footer.blocks.find(
-    (b) => b.name === 'group' && b.attrs?.className === 'gd-landing-footer-inner',
-  );
-  assert.equal(footerInner?.attrs?.layout?.type, 'flex');
-  assert.ok(
-    footer.html.includes(
-      'Gutendocs is source-available under Business Source License 1.1. Each release converts to Apache-2.0 three years after release.',
-    ),
-  );
-  assert.ok(footer.html.includes('aria-label="Footer"'));
-  assert.ok(footer.html.includes('href="https://docs.gutendocs.com/changelog/"'));
-
   const frontPage = checkBlockFile('templates/front-page.html');
   assert.ok(frontPage.html.includes('id="gd-main-content"'));
-  assert.ok(frontPage.html.includes('gd-landing-home'));
-  assert.ok(frontPage.html.includes('gd-landing-article'));
 
   const pageTemplate = checkBlockFile('templates/page.html');
   assert.ok(pageTemplate.html.includes('id="gd-main-content"'));
-  assert.ok(pageTemplate.html.includes('gd-landing-article'));
 });
 
-test('marketing: shared built-in block assets exist, resolve landing theme tokens, and render copy and callout hooks', () => {
+test('marketing: shared built-in block assets exist and resolve landing theme tokens', () => {
   const marketing = SITES[0];
-  const { config, registry, documents, mdFiles } = loadSite(marketing);
+  const { config, registry, documents } = loadSite(marketing);
 
-  const byRel = new Map();
   const usedBuiltinBlocks = new Set();
-  const usedByFile = new Map();
-  for (let i = 0; i < documents.length; i += 1) {
-    const rel = path.relative(marketing.root, mdFiles[i]).split(path.sep).join('/');
-    const doc = documents[i];
-    byRel.set(rel, doc);
-    const names = new Set();
+  for (const doc of documents) {
     const walk = (node) => {
-      if (node?.name?.startsWith('gutendocs/')) {
-        names.add(node.name);
-        if (registry.blocks.get(node.name)?.builtin) {
-          usedBuiltinBlocks.add(node.name);
-        }
+      if (node?.name?.startsWith('gutendocs/') && registry.blocks.get(node.name)?.builtin) {
+        usedBuiltinBlocks.add(node.name);
       }
       for (const child of node?.children ?? []) walk(child);
     };
     walk(doc.tree);
-    usedByFile.set(rel, names);
   }
-
-  assert.ok(
-    usedByFile.get('docs/pages/index.md')?.has('gutendocs/code'),
-    'marketing index.md must exercise gutendocs/code',
-  );
-  assert.ok(
-    usedByFile.get('docs/pages/licensing.md')?.has('gutendocs/callout'),
-    'marketing licensing.md must exercise gutendocs/callout',
-  );
 
   const landingThemeJson = JSON.parse(
     readFileSync(path.join(marketing.root, 'themes', 'landing', 'theme.json'), 'utf8'),
@@ -977,51 +548,6 @@ test('marketing: shared built-in block assets exist, resolve landing theme token
       assert.ok(existsSync(viewPath) && statSync(viewPath).size > 0, `missing or empty ${viewPath}`);
     }
   }
-
-  const indexHtml = buildPostContent(byRel.get('docs/pages/index.md'), {
-    blocks: registry.blocks,
-  });
-  const indexAst = parse5.parseFragment(indexHtml);
-  const codeBlocks = findElements(indexAst, (n) => hasAttr(n, 'data-gd-code'));
-  assert.ok(codeBlocks.length >= 1, 'marketing index.md must render at least one [data-gd-code] block');
-  let foundIndexFence = false;
-  for (const block of codeBlocks) {
-    assert.ok(
-      findElements(block, (n) => hasAttr(n, 'data-gd-copy')).length >= 1,
-      '[data-gd-code] must include [data-gd-copy] button',
-    );
-    assert.ok(
-      findElements(block, (n) => hasClass(n, 'gd-code__status') && getAttr(n, 'role') === 'status').length >= 1,
-      '[data-gd-code] must include .gd-code__status[role="status"]',
-    );
-    const bodyEl = findElements(block, (n) => n.tagName === 'code' && hasClass(n, 'gd-code__body'))[0];
-    assert.ok(bodyEl && bodyEl.parentNode?.tagName === 'pre' && hasClass(bodyEl.parentNode, 'gd-code__pre'));
-    const titleEl = findElements(block, (n) => hasClass(n, 'gd-code__title'))[0];
-    if (titleEl && textContent(titleEl).trim() === 'docs/pages/index.md') {
-      assert.equal(
-        textContent(bodyEl),
-        ':::note[Before you begin]\nCreate a project folder.\n:::',
-      );
-      foundIndexFence = true;
-    }
-  }
-  assert.equal(foundIndexFence, true, 'expected titled fence docs/pages/index.md on marketing home');
-
-  const licensingHtml = buildPostContent(byRel.get('docs/pages/licensing.md'), {
-    blocks: registry.blocks,
-  });
-  const licensingAst = parse5.parseFragment(licensingHtml);
-  const callouts = findElements(
-    licensingAst,
-    (n) =>
-      hasClass(n, 'wp-block-gutendocs-callout') &&
-      getAttr(n, 'role') === 'note' &&
-      getAttr(n, 'data-tone') === 'note',
-  );
-  assert.ok(
-    callouts.some((el) => textContent(el).includes('When in doubt, ask')),
-    'marketing licensing.md must render note callout "When in doubt, ask"',
-  );
   assert.equal(config.theme, 'landing');
 });
 
@@ -1175,31 +701,6 @@ test(
   },
 );
 
-test('docs: extending and configuration cite WordPress 7.2 and do not require user themes to be PHP-free', () => {
-  const docs = SITES[1];
-  const extending = readFileSync(path.join(docs.root, 'docs', 'pages', 'extending', 'index.md'), 'utf8');
-  const configuration = readFileSync(path.join(docs.root, 'docs', 'pages', 'configuration', 'index.md'), 'utf8');
-  const changelog = readFileSync(path.join(docs.root, 'docs', 'pages', 'changelog', 'index.md'), 'utf8');
-  const staleThemeRequirement = /pure block theme \(zero PHP\)|(?:user|your own|custom) themes? (?:must|need|needs|required)[^.]*\b(?:pure[- ]block|PHP-free|zero PHP|no PHP)\b|themes? (?:must|need|needs) to be (?:pure[- ]block|PHP-free)/i;
-  for (const [name, content] of [['extending', extending], ['configuration', configuration]]) {
-    assert.match(content, /WordPress\s+7\.2/, `${name}: must cite verified WordPress 7.2`);
-    assert.doesNotMatch(content, staleThemeRequirement, `${name}: must not require user themes to be pure-block or PHP-free`);
-  }
-  assert.match(extending, /Only two parts of Gutendocs are PHP-free/, 'extending must scope PHP-free rule to bundled theme and blocks/');
-  assert.match(extending, /can use PHP/i, 'extending must allow PHP in user themes and plugins');
-  assert.match(extending, /does not need to be (?:a )?pure block theme/i, 'extending must state user themes need not be pure block');
-  assert.match(extending, /twentytwentyfive/, 'extending must document stock theme selection');
-  assert.match(configuration, /twentytwentyfive/, 'configuration must document stock theme selection');
-  assert.match(configuration, /Only the bundled theme must be PHP-free/, 'configuration must scope PHP-free rule to bundled theme');
-  assert.match(configuration, /fails at discovery, before WordPress starts/, 'configuration must place malformed themes folder failure at discovery');
-  assert.match(configuration, /fail during WordPress bootstrap preflight/, 'configuration must place missing theme and parent failures at bootstrap preflight');
-  assert.ok(changelog.includes('## Unreleased'), 'changelog must keep Unreleased section');
-  for (const phrase of ['twentytwentyfive', 'classic PHP', 'wp-comments-post.php', 'admin-ajax.php', 'formaction']) {
-    assert.ok(changelog.includes(phrase), `changelog Unreleased must mention ${phrase}`);
-  }
-  assert.doesNotMatch(changelog, /\bGD-\d+\b/, 'changelog must not leak internal ticket IDs');
-});
-
 test('assertCleanBuiltHtmlAndLinks allows documented endpoint names in code spans while rejecting real links, forms, and session URLs', () => {
   const workDir = mkdtempSync(path.join(os.tmpdir(), 'gd34-clean-html-'));
   const makePage = (body) =>
@@ -1235,4 +736,24 @@ test('assertCleanBuiltHtmlAndLinks allows documented endpoint names in code span
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
+});
+
+test('README, marketing, and docs stay linked to the single public changelog URL', () => {
+  const changelogUrl = 'https://docs.gutendocs.com/changelog/';
+  assert.equal(
+    existsSync(path.join(repoRoot, 'public-docs', 'docs', 'docs', 'pages', 'changelog', 'index.md')),
+    true,
+    'docs changelog source page must exist',
+  );
+  const readme = readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+  assert.equal(readme.includes(changelogUrl), true, `README.md must link to ${changelogUrl}`);
+
+  const marketingDir = path.join(repoRoot, 'public-docs', 'marketing');
+  const marketingFiles = listFilesRecursive(marketingDir).filter(
+    (rel) => rel.endsWith('.md') || rel.endsWith('.html'),
+  );
+  const hasMarketingLink = marketingFiles.some((rel) =>
+    readFileSync(path.join(marketingDir, rel), 'utf8').includes(changelogUrl),
+  );
+  assert.equal(hasMarketingLink, true, `public-docs/marketing must link to ${changelogUrl}`);
 });

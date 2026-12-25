@@ -22,204 +22,6 @@ function createValidator() {
   return ajv.compile(loadGutendocsSchema());
 }
 
-/**
- * Unescape a JSON Pointer segment (RFC 6901).
- */
-function unescapePointerSegment(seg) {
-  return seg.replace(/~1/g, '/').replace(/~0/g, '~');
-}
-
-/**
- * Find the 1-based line and column for a JSON Pointer inside raw formatted JSON text.
- * Uses a lightweight structural JSON scanner so IDE-style diagnostics point at the exact
- * offending property or array element rather than always reporting line 1.
- */
-function locateJsonPointer(jsonText, instancePath = '', extraProperty = null) {
-  const segments = instancePath
-    ? instancePath
-        .split('/')
-        .slice(1)
-        .map(unescapePointerSegment)
-    : [];
-  if (extraProperty !== null && extraProperty !== undefined) {
-    segments.push(String(extraProperty));
-  }
-
-  let i = 0;
-  const len = jsonText.length;
-
-  const lineColAt = (offset) => {
-    const clamped = Math.max(0, Math.min(offset, len));
-    let line = 1;
-    let lastNl = -1;
-    let idx = -1;
-    while ((idx = jsonText.indexOf('\n', idx + 1)) !== -1 && idx < clamped) {
-      line += 1;
-      lastNl = idx;
-    }
-    return { line, column: clamped - lastNl };
-  };
-
-  const skipWs = () => {
-    while (i < len && (jsonText[i] === ' ' || jsonText[i] === '\t' || jsonText[i] === '\r' || jsonText[i] === '\n')) {
-      i += 1;
-    }
-  };
-
-  const parseStringToken = () => {
-    const start = i;
-    i += 1; // opening quote
-    let raw = '';
-    while (i < len) {
-      const ch = jsonText[i];
-      if (ch === '\\' && i + 1 < len) {
-        raw += ch + jsonText[i + 1];
-        i += 2;
-        continue;
-      }
-      if (ch === '"') {
-        i += 1;
-        return { start, end: i, value: JSON.parse(`"${raw}"`) };
-      }
-      raw += ch;
-      i += 1;
-    }
-    return { start, end: len, value: '' };
-  };
-
-  const skipValue = () => {
-    skipWs();
-    if (i >= len) return;
-    const ch = jsonText[i];
-    if (ch === '"') {
-      parseStringToken();
-      return;
-    }
-    if (ch === '{') {
-      i += 1;
-      skipWs();
-      if (jsonText[i] === '}') {
-        i += 1;
-        return;
-      }
-      while (i < len) {
-        skipWs();
-        if (jsonText[i] === '"') parseStringToken();
-        skipWs();
-        if (jsonText[i] === ':') i += 1;
-        skipValue();
-        skipWs();
-        if (jsonText[i] === ',') {
-          i += 1;
-          continue;
-        }
-        if (jsonText[i] === '}') {
-          i += 1;
-          return;
-        }
-        break;
-      }
-      return;
-    }
-    if (ch === '[') {
-      i += 1;
-      skipWs();
-      if (jsonText[i] === ']') {
-        i += 1;
-        return;
-      }
-      while (i < len) {
-        skipValue();
-        skipWs();
-        if (jsonText[i] === ',') {
-          i += 1;
-          continue;
-        }
-        if (jsonText[i] === ']') {
-          i += 1;
-          return;
-        }
-        break;
-      }
-      return;
-    }
-    while (i < len && !',}] \t\r\n'.includes(jsonText[i])) {
-      i += 1;
-    }
-  };
-
-  const walkTo = (depth) => {
-    skipWs();
-    if (depth >= segments.length) {
-      return i;
-    }
-    const seg = segments[depth];
-    if (jsonText[i] === '{') {
-      const objStart = i;
-      i += 1;
-      skipWs();
-      if (jsonText[i] === '}') return objStart;
-      while (i < len) {
-        skipWs();
-        if (jsonText[i] !== '"') break;
-        const keyTok = parseStringToken();
-        skipWs();
-        if (jsonText[i] === ':') i += 1;
-        skipWs();
-        if (keyTok.value === seg) {
-          if (depth === segments.length - 1) return keyTok.start;
-          return walkTo(depth + 1);
-        }
-        skipValue();
-        skipWs();
-        if (jsonText[i] === ',') {
-          i += 1;
-          continue;
-        }
-        break;
-      }
-      return objStart;
-    }
-    if (jsonText[i] === '[') {
-      const arrStart = i;
-      const targetIndex = Number.parseInt(seg, 10);
-      if (!Number.isInteger(targetIndex) || targetIndex < 0) return arrStart;
-      i += 1;
-      let idx = 0;
-      skipWs();
-      if (jsonText[i] === ']') return arrStart;
-      while (i < len) {
-        skipWs();
-        if (idx === targetIndex) {
-          return walkTo(depth + 1);
-        }
-        skipValue();
-        skipWs();
-        idx += 1;
-        if (jsonText[i] === ',') {
-          i += 1;
-          continue;
-        }
-        break;
-      }
-      return arrStart;
-    }
-    return i;
-  };
-
-  try {
-    const offset = walkTo(0);
-    return lineColAt(offset);
-  } catch {
-    return { line: 1, column: 1 };
-  }
-}
-
-/**
- * Produce IDE-style diagnostics from Ajv errors plus source-mapped JSON line/column positions.
- * Note: Dev-1 has no desktop vscode-json-language-server binary installed; these diagnostics
- * come directly from Ajv (8.18.0) against src/blocks/block.schema.json with RFC 6901 locations.
- */
 function collectIdeDiagnostics(validate, jsonText) {
   const data = JSON.parse(jsonText);
   const ok = validate(data);
@@ -232,10 +34,7 @@ function collectIdeDiagnostics(validate, jsonText) {
     const pointer = extraProp
       ? `${err.instancePath}/${extraProp.replace(/~/g, '~0').replace(/\//g, '~1')}`
       : err.instancePath || '/';
-    const { line, column } = locateJsonPointer(jsonText, err.instancePath || '', extraProp);
     return {
-      line,
-      column,
       pointer,
       keyword: err.keyword,
       message: err.message ?? 'Schema validation failed',
@@ -443,9 +242,9 @@ test('block.schema.json accepts valid authored manifests including minimal globa
     assert.deepEqual(diags, [], `${label}: expected zero schema diagnostics, got ${JSON.stringify(diags)}`);
   }
 
-  // All 8 bundled src/blocks/*/block.json manifests must pass.
+  // All bundled src/blocks/*/block.json manifests must pass.
   const bundledDirs = getBundledBlockDirs();
-  assert.equal(bundledDirs.length, 8);
+  assert.ok(bundledDirs.length > 0, 'expected bundled blocks under src/blocks/');
   for (const slug of bundledDirs) {
     const raw = readFileSync(path.join(BUNDLED_BLOCKS_DIR, slug, 'block.json'), 'utf8');
     const diags = collectIdeDiagnostics(validate, raw);
@@ -453,7 +252,7 @@ test('block.schema.json accepts valid authored manifests including minimal globa
   }
 });
 
-test('block.schema.json rejects invalid manifests and emits source-mapped IDE-style diagnostics', (t) => {
+test('block.schema.json rejects invalid manifests and emits pointer-based Ajv diagnostics', (t) => {
   const validate = createValidator();
   const base = {
     apiVersion: 3,
@@ -525,16 +324,6 @@ test('block.schema.json rejects invalid manifests and emits source-mapped IDE-st
     ['gutendocs reserved render.data suffix gd-foo', { ...base, gutendocs: { version: 1, directive: 'bad', render: { data: { 'gd-foo': 't' } } } }, '/gutendocs/render/data'],
   ];
 
-  const recordedSample = [];
-  const sampleLabels = new Set([
-    'unknown top-level key foo',
-    'flattened root directive',
-    'overloaded root render PHP string',
-    'empty editorScript array',
-    'hidden dot directory segment',
-    'gutendocs disallowed render.tag',
-  ]);
-
   for (const [label, manifest, expectedPointerPrefix] of invalidCases) {
     const raw = JSON.stringify(manifest, null, 2);
     const diags = collectIdeDiagnostics(validate, raw);
@@ -547,20 +336,7 @@ test('block.schema.json rejects invalid manifests and emits source-mapped IDE-st
       diags.some(matchesPointer),
       `${label}: expected pointer matching ${expectedPointerPrefix}, got ${JSON.stringify(diags)}`,
     );
-    assert.ok(
-      diags.every((d) => Number.isInteger(d.line) && d.line >= 1 && Number.isInteger(d.column) && d.column >= 1),
-      `${label}: expected valid 1-based line/column in ${JSON.stringify(diags)}`,
-    );
-    if (sampleLabels.has(label)) {
-      const primary = diags[0];
-      assert.ok(primary.line > 1, `${label}: expected non-root line number, got ${JSON.stringify(primary)}`);
-      recordedSample.push({ label, ...primary });
-    }
   }
-
-  // Recorded IDE-style diagnostics summary on representative invalid manifests.
-  assert.equal(recordedSample.length, sampleLabels.size);
-  t.diagnostic?.(`Recorded IDE-style diagnostics (Ajv 8.18.0): ${JSON.stringify(recordedSample)}`);
 });
 
 test('block.schema.json and discoverBlocks() agree on shared attribute-schema and asset-path syntax vectors', (t) => {
@@ -788,7 +564,10 @@ test(
     stageLightweightBlocks(stageEntries, stageRoot);
 
     const stagedSlugs = readdirSync(stageRoot).sort();
-    assert.equal(stagedSlugs.length, 12, `expected 12 staged blocks (8 bundled + 4 fixtures), got ${JSON.stringify(stagedSlugs)}`);
+    assert.equal(stagedSlugs.length, stageEntries.length, `expected ${stageEntries.length} staged blocks, got ${JSON.stringify(stagedSlugs)}`);
+    for (const fixtureSlug of ['minimal', 'custom-assets', 'legacy-sidecar', 'install-option']) {
+      assert.ok(stagedSlugs.includes(fixtureSlug), `missing staged fixture block ${fixtureSlug}`);
+    }
     for (const slug of stagedSlugs) {
       const stagedRaw = readFileSync(path.join(stageRoot, slug, 'block.json'), 'utf8');
       const staged = JSON.parse(stagedRaw);

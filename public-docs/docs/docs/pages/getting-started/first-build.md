@@ -1,4 +1,7 @@
 ---
+# docs-goal: Check, build, and preview a first edit
+# docs-audience: New users
+# docs-proficiency: beginner
 title: Your first build
 order: 10
 parent: getting-started/index
@@ -8,7 +11,7 @@ seo:
 
 Before you start, finish the first edit in [Getting started](index.md) and stop `gutendocs edit` with `Ctrl+C`. Or open a second terminal in the project folder.
 
-Check the project, build the site, and open the built page. Publishing is a separate step in [CLI reference](cli-reference.md#publish-a-site).
+Check the project, build the site, and open the built page. To put the site on a host, see [Publish your site](../run-your-site/publish-your-site.md).
 
 ## Check the project
 
@@ -80,4 +83,4 @@ Gutendocs does not merge simultaneous edits. Save in Gutenberg before editing th
 
 `gutendocs preview` shows the files in `dist/`. After you edit a Markdown file, an image, or `gutendocs.json`, run `gutendocs build` again and refresh the browser. If `dist/` has no built files, `gutendocs preview` stops and tells you to run `gutendocs build`.
 
-For WordPress downloads, page addresses, server options, and exit codes, see [CLI reference](cli-reference.md). Site settings are in [Configuration](../configuration/index.md).
+For server options and command flags, see [CLI reference](cli-reference.md). Site settings are in [Configuration](../configuration/index.md). To publish the built site to a host, see [Publish your site](../run-your-site/publish-your-site.md).

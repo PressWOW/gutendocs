@@ -28,10 +28,9 @@ import {
 } from '../theme/fixture.js';
 
 const REPO_ROOT = path.resolve(THEME_DIR, '../..');
-const MARKETING_ROOT = path.join(REPO_ROOT, 'public-docs/marketing');
-const LANDING_THEME_DIR = path.join(MARKETING_ROOT, 'themes/landing');
 const CODE_BLOCK_STYLE_PATH = path.join(REPO_ROOT, 'src/blocks/code/style.css');
 const CODE_BLOCK_VIEW_PATH = path.join(REPO_ROOT, 'src/blocks/code/view.js');
+const SAMPLE_ENHANCED_CODE = ':::note[Before you begin]\nCreate a project folder.\n:::';
 
 const activeChildProcs = new Set();
 const activeTempDirs = new Set();
@@ -462,74 +461,16 @@ function escapeHtml(text) {
     .replaceAll('"', '&quot;');
 }
 
-function renderLandingFrontPage({ title, contentHtml }) {
-  const landingThemeJson = JSON.parse(
-    readFileSync(path.join(LANDING_THEME_DIR, 'theme.json'), 'utf8'),
-  );
-  const landingStyleCss = readFileSync(path.join(LANDING_THEME_DIR, 'style.css'), 'utf8');
+function renderEnhancedCodeFixturePage({ title, contentHtml }) {
+  const themeJson = JSON.parse(readFileSync(path.join(THEME_DIR, 'theme.json'), 'utf8'));
+  const styleCss = readFileSync(path.join(THEME_DIR, 'style.css'), 'utf8');
   assert.equal(
-    landingThemeJson.styles?.css,
-    compactStyleCss(landingStyleCss),
-    'public-docs/marketing/themes/landing/theme.json styles.css must stay synced with style.css',
+    themeJson.styles?.css,
+    compactStyleCss(styleCss),
+    'src/theme/theme.json styles.css must stay synced with src/theme/style.css',
   );
 
-  const readLandingFile = (rel) => readFileSync(path.join(LANDING_THEME_DIR, rel), 'utf8');
-  let bodyInner = readLandingFile('templates/front-page.html');
-  bodyInner = bodyInner.replace(
-    /<!--\s*wp:template-part\s+(\{[\s\S]*?\})\s*\/-->/g,
-    (_m, rawAttrs) => {
-      const attrs = JSON.parse(rawAttrs);
-      const tag = attrs.tagName || 'div';
-      const classList = ['wp-block-template-part', attrs.className].filter(Boolean).join(' ');
-      return `<${tag} class="${escapeHtml(classList)}">\n${readLandingFile(`parts/${attrs.slug}.html`)}\n</${tag}>`;
-    },
-  );
-  bodyInner = bodyInner.replace(
-    /<!--\s*wp:group\s+(\{[\s\S]*?\})\s*-->\s*<([a-z0-9-]+)([^>]*)class="([^"]*)"([^>]*)>/gi,
-    (_m, rawAttrs, tag, beforeClass, classValue, afterClass) => {
-      const attrs = JSON.parse(rawAttrs);
-      const layoutType = attrs.layout?.type ?? 'default';
-      const layoutClass =
-        layoutType === 'flex'
-          ? 'is-layout-flex wp-block-group-is-layout-flex'
-          : layoutType === 'constrained'
-            ? 'is-layout-constrained wp-block-group-is-layout-constrained'
-            : 'is-layout-flow wp-block-group-is-layout-flow';
-      return `<${tag}${beforeClass}class="${classValue} ${layoutClass}"${afterClass}>`;
-    },
-  );
-  bodyInner = bodyInner.replace(
-    /<!--\s*wp:site-title\s+(\{[\s\S]*?\})\s*\/-->/g,
-    (_m, rawAttrs) => {
-      const attrs = JSON.parse(rawAttrs);
-      const level = attrs.level ?? 1;
-      const tag = level === 0 ? 'p' : `h${level}`;
-      const classList = ['wp-block-site-title', attrs.className].filter(Boolean).join(' ');
-      return `<${tag} class="${escapeHtml(classList)}"><a href="/marketing.html">Gutendocs</a></${tag}>`;
-    },
-  );
-  bodyInner = bodyInner.replace(
-    /<!--\s*wp:post-title\s+(\{[\s\S]*?\})\s*\/-->/g,
-    (_m, rawAttrs) => {
-      const attrs = JSON.parse(rawAttrs);
-      const tag = `h${attrs.level ?? 2}`;
-      const classList = ['wp-block-post-title', attrs.className].filter(Boolean).join(' ');
-      return `<${tag} class="${escapeHtml(classList)}">${escapeHtml(title)}</${tag}>`;
-    },
-  );
-  bodyInner = bodyInner.replace(
-    /<!--\s*wp:post-content\s+(\{[\s\S]*?\})\s*\/-->/g,
-    (_m, rawAttrs) => {
-      const attrs = JSON.parse(rawAttrs);
-      const classList = ['entry-content', 'wp-block-post-content', attrs.className]
-        .filter(Boolean)
-        .join(' ');
-      return `<div class="${escapeHtml(classList)}">\n${contentHtml}\n</div>`;
-    },
-  );
-  bodyInner = bodyInner.replace(/<!--\s*\/?wp:[\s\S]*?-->/g, '').trim();
-
-  const wpBaseCss = buildThemeJsonGlobalStylesCss(landingThemeJson);
+  const wpBaseCss = buildThemeJsonGlobalStylesCss(themeJson);
   return [
     '<!doctype html>',
     '<html lang="en">',
@@ -538,52 +479,57 @@ function renderLandingFrontPage({ title, contentHtml }) {
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>${escapeHtml(title)} - Gutendocs</title>`,
     `<style id="global-styles-inline-css">\n${wpBaseCss}\n</style>`,
-    `<style id="gutendocs-theme-css">\n${landingThemeJson.styles.css}\n</style>`,
+    `<style id="gutendocs-theme-css">\n${themeJson.styles.css}\n</style>`,
     '<link rel="stylesheet" href="assets/code-style.css">',
     '</head>',
     '<body>',
-    '<a class="skip-link screen-reader-text" id="wp-skip-link" href="#gd-main-content">Skip to content</a>',
-    '<div class="wp-site-blocks">',
-    bodyInner,
-    '</div>',
+    '<main id="gd-main-content" class="wp-site-blocks">',
+    `<h1>${escapeHtml(title)}</h1>`,
+    `<div class="entry-content wp-block-post-content">\n${contentHtml}\n</div>`,
+    '</main>',
     '<script defer src="assets/code-view.js"></script>',
     '</body>',
     '</html>',
   ].join('\n');
 }
 
-function buildMarketingRenderedPages(stagingDir) {
+function buildEnhancedCodeFixturePages(stagingDir) {
   const assetsDir = path.join(stagingDir, 'assets');
   mkdirSync(assetsDir, { recursive: true });
   copyFileSync(CODE_BLOCK_STYLE_PATH, path.join(assetsDir, 'code-style.css'));
   copyFileSync(CODE_BLOCK_VIEW_PATH, path.join(assetsDir, 'code-view.js'));
-  copyFileSync(
-    path.join(MARKETING_ROOT, 'docs/pages/workflow.svg'),
-    path.join(stagingDir, 'workflow.svg'),
-  );
 
-  const registry = discoverBlocks({ blocks: path.join(MARKETING_ROOT, 'blocks') });
-  const homeMd = readFileSync(path.join(MARKETING_ROOT, 'docs/pages/index.md'));
-  const homeDoc = parseDocument(homeMd, registry);
-  const homeContentHtml = buildPostContent(homeDoc, { blocks: registry.blocks })
+  const registry = discoverBlocks();
+  const sampleMd = [
+    '---',
+    'title: Enhanced Code Fixture',
+    '---',
+    '',
+    '```md title="sample.md"',
+    SAMPLE_ENHANCED_CODE,
+    '```',
+    '',
+  ].join('\n');
+  const sampleDoc = parseDocument(Buffer.from(sampleMd), registry);
+  const sampleContentHtml = buildPostContent(sampleDoc, { blocks: registry.blocks })
     .replace(/<!--\s*\/?wp:[\s\S]*?-->/g, '')
     .trim();
-  assert.match(homeContentHtml, /<div class="wp-block-gutendocs-code gd-code" data-gd-code/);
+  assert.match(sampleContentHtml, /<div class="wp-block-gutendocs-code gd-code" data-gd-code/);
   writeFileSync(
-    path.join(stagingDir, 'marketing.html'),
-    renderLandingFrontPage({
-      title: homeDoc.metadata?.title || 'Write documentation visually or in Markdown',
-      contentHtml: homeContentHtml,
+    path.join(stagingDir, 'enhanced.html'),
+    renderEnhancedCodeFixturePage({
+      title: 'Enhanced Code Fixture',
+      contentHtml: sampleContentHtml,
     }),
     'utf8',
   );
 
   const overflowMd = [
     '---',
-    'title: Marketing Enhanced Code Overflow',
+    'title: Enhanced Code Overflow Fixture',
     '---',
     '',
-    '```sh title="bash / zsh"',
+    '```sh title="overflow.sh"',
     LONG_PLAIN_COMMAND,
     '```',
     '',
@@ -594,9 +540,9 @@ function buildMarketingRenderedPages(stagingDir) {
     .trim();
   assert.match(overflowContentHtml, /<div class="wp-block-gutendocs-code gd-code" data-gd-code/);
   writeFileSync(
-    path.join(stagingDir, 'marketing-overflow.html'),
-    renderLandingFrontPage({
-      title: 'Marketing Enhanced Code Overflow',
+    path.join(stagingDir, 'enhanced-overflow.html'),
+    renderEnhancedCodeFixturePage({
+      title: 'Enhanced Code Overflow Fixture',
       contentHtml: overflowContentHtml,
     }),
     'utf8',
@@ -861,7 +807,7 @@ describe(
         stagingDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-code-copy-dist-'));
         activeTempDirs.add(stagingDir);
         buildRenderedPage(stagingDir);
-        buildMarketingRenderedPages(stagingDir);
+        buildEnhancedCodeFixturePages(stagingDir);
         server = await startStaticServer(stagingDir);
         browser = await launchHeadlessChromium(CHROME_BINARY);
       },
@@ -1311,24 +1257,36 @@ describe(
     );
 
     it(
-      'marketing landing theme: real titled fence from index.md styles and copies via shared view.js and style.css',
+      'enhanced code fixture: titled fence styles via theme tokens and copies via shared view.js and style.css',
       { timeout: 25_000 },
       async () => {
         const page = await openRenderedPage(browser.cdp, server.origin, {
           width: 420,
           height: 844,
-          routePath: '/marketing.html',
+          routePath: '/enhanced.html',
         });
         try {
           await page.waitFor(
-            'marketing enhanced code block rendered',
+            'enhanced code block rendered',
             `Boolean(document.querySelector('[data-gd-code] [data-gd-copy]') && document.querySelector('[data-gd-code] .gd-code__status[role="status"]'))`,
           );
 
           const layout = await page.evaluate(`
+            const resolveColorToken = (name) => {
+              const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+              if (!raw) throw new Error('Missing CSS custom property: ' + name);
+              const probe = document.createElement('span');
+              probe.style.color = 'var(' + name + ')';
+              document.body.appendChild(probe);
+              try {
+                return getComputedStyle(probe).color;
+              } finally {
+                probe.remove();
+              }
+            };
             const blocks = [...document.querySelectorAll('[data-gd-code]')];
-            const target = blocks.find((b) => b.querySelector('.gd-code__title')?.textContent?.trim() === 'docs/pages/index.md');
-            if (!target) throw new Error('Expected titled block docs/pages/index.md');
+            const target = blocks.find((b) => b.querySelector('.gd-code__title')?.textContent?.trim() === 'sample.md');
+            if (!target) throw new Error('Expected titled block sample.md');
             const pre = target.querySelector('.gd-code__pre');
             const body = target.querySelector('.gd-code__body');
             const btn = target.querySelector('[data-gd-copy]');
@@ -1341,13 +1299,17 @@ describe(
             const statusRect = status.getBoundingClientRect();
             return {
               plainWrappers: document.querySelectorAll('.gd-plain-code').length,
+              bodyColor: getComputedStyle(document.body).color,
               borderTopColor: codeStyle.borderTopColor,
+              expectedBorderStrong: resolveColorToken('--wp--preset--color--border-strong'),
               preBackground: preStyle.backgroundColor,
+              expectedSurface: resolveColorToken('--wp--preset--color--surface'),
               preOverflowX: preStyle.overflowX,
               bodyWhiteSpace: bodyStyle.whiteSpace,
               btnWidth: btnRect.width,
               btnHeight: btnRect.height,
               btnBackground: btnStyle.backgroundColor,
+              accentToken: resolveColorToken('--wp--preset--color--accent'),
               btnText: btn.textContent,
               statusWidth: statusRect.width,
               statusHeight: statusRect.height,
@@ -1357,43 +1319,71 @@ describe(
           `);
 
           assert.equal(layout.plainWrappers, 0, 'enhanced [data-gd-code] must not get .gd-plain-code wrapper');
-          assert.equal(layout.borderTopColor, 'rgb(100, 116, 139)', 'expected landing border-strong token on .gd-code');
-          assert.equal(layout.preBackground, 'rgb(247, 248, 250)', 'expected landing surface token on .gd-code__pre');
+          assert.notEqual(layout.expectedBorderStrong, layout.bodyColor, 'border-strong token must not fall back to body text color');
+          assert.equal(layout.borderTopColor, layout.expectedBorderStrong, 'expected border-strong token on .gd-code');
+          assert.equal(layout.preBackground, layout.expectedSurface, 'expected surface token on .gd-code__pre');
           assert.equal(layout.preOverflowX, 'auto');
           assert.equal(layout.bodyWhiteSpace, 'pre');
           assert.ok(layout.btnWidth >= 60 && layout.btnHeight >= 36, `copy button too small: ${JSON.stringify(layout)}`);
-          assert.notEqual(layout.btnBackground, 'rgb(15, 82, 186)', 'copy button must not inherit accent background');
+          assert.notEqual(layout.accentToken, layout.bodyColor, 'accent token must not fall back to body text color');
+          assert.notEqual(layout.btnBackground, layout.accentToken, 'copy button must not inherit accent background');
           assert.ok(layout.statusWidth <= 1 && layout.statusHeight <= 1, `status region must stay visually hidden: ${JSON.stringify(layout)}`);
           assert.ok(layout.docScrollWidth <= layout.innerWidth, `page overflowed horizontally: ${JSON.stringify(layout)}`);
           assert.equal(layout.btnText, 'Copy');
 
-          await page.seedClipboard('sentinel-marketing-enhanced-copy');
+          await page.seedClipboard('sentinel-enhanced-copy');
           await page.clickCopyButton('[data-gd-code] [data-gd-copy]');
           await page.waitFor(
-            'marketing Copied! state',
-            `document.querySelector('[data-gd-code] [data-gd-copy]').textContent === 'Copied!'
-              && document.querySelector('[data-gd-code] [data-gd-copy]').getAttribute('data-copied') === 'true'
-              && document.querySelector('[data-gd-code] .gd-code__status[role="status"]').textContent === 'Copied to clipboard.'
-              && getComputedStyle(document.querySelector('[data-gd-code] [data-gd-copy]')).color === 'rgb(22, 101, 52)'`,
+            'enhanced Copied! state',
+            `(() => {
+              const btn = document.querySelector('[data-gd-code] [data-gd-copy]');
+              const status = document.querySelector('[data-gd-code] .gd-code__status[role="status"]');
+              const raw = getComputedStyle(document.documentElement).getPropertyValue('--wp--preset--color--success').trim();
+              if (!raw) throw new Error('Missing CSS custom property: --wp--preset--color--success');
+              const probe = document.createElement('span');
+              probe.style.color = 'var(--wp--preset--color--success)';
+              document.body.appendChild(probe);
+              let expectedSuccess = '';
+              try {
+                expectedSuccess = getComputedStyle(probe).color;
+              } finally {
+                probe.remove();
+              }
+              return btn.textContent === 'Copied!'
+                && btn.getAttribute('data-copied') === 'true'
+                && status.textContent === 'Copied to clipboard.'
+                && getComputedStyle(btn).color === expectedSuccess;
+            })()`,
           );
 
           const during = await page.evaluate(`
+            const raw = getComputedStyle(document.documentElement).getPropertyValue('--wp--preset--color--success').trim();
+            if (!raw) throw new Error('Missing CSS custom property: --wp--preset--color--success');
+            const probe = document.createElement('span');
+            probe.style.color = 'var(--wp--preset--color--success)';
+            document.body.appendChild(probe);
+            let expectedSuccess = '';
+            try {
+              expectedSuccess = getComputedStyle(probe).color;
+            } finally {
+              probe.remove();
+            }
             const btn = document.querySelector('[data-gd-code] [data-gd-copy]');
             const status = document.querySelector('[data-gd-code] .gd-code__status[role="status"]');
             return {
+              bodyColor: getComputedStyle(document.body).color,
               color: getComputedStyle(btn).color,
+              expectedSuccess,
               statusText: status.textContent,
             };
           `);
-          assert.equal(during.color, 'rgb(22, 101, 52)', 'expected landing --wp--preset--color--success on Copied!');
+          assert.notEqual(during.expectedSuccess, during.bodyColor, 'success token must not fall back to body text color');
+          assert.equal(during.color, during.expectedSuccess, 'expected --wp--preset--color--success on Copied!');
           assert.equal(during.statusText, 'Copied to clipboard.');
-          assert.equal(
-            await page.readClipboard(),
-            ':::note[Before you begin]\nCreate a project folder.\n:::',
-          );
+          assert.equal(await page.readClipboard(), SAMPLE_ENHANCED_CODE);
 
           await page.waitFor(
-            'real 2s reset after marketing copy',
+            'real 2s reset after enhanced copy',
             `document.querySelector('[data-gd-code] [data-gd-copy]').textContent === 'Copy'
               && document.querySelector('[data-gd-code] [data-gd-copy]').getAttribute('data-copied') === null
               && document.querySelector('[data-gd-code] .gd-code__status[role="status"]').textContent === ''`,
@@ -1412,17 +1402,17 @@ describe(
     );
 
     it(
-      'marketing landing theme: overflowing enhanced code copies exact multiline text with stable end scroll and width',
+      'enhanced code fixture: overflowing enhanced code copies exact multiline text with stable end scroll and width',
       { timeout: 25_000 },
       async () => {
         const page = await openRenderedPage(browser.cdp, server.origin, {
           width: 420,
           height: 844,
-          routePath: '/marketing-overflow.html',
+          routePath: '/enhanced-overflow.html',
         });
         try {
           await page.waitFor(
-            'marketing overflow enhanced code block',
+            'enhanced overflow code block',
             `Boolean(document.querySelector('[data-gd-code] [data-gd-copy]') && document.querySelector('[data-gd-code] .gd-code__pre'))`,
           );
 
@@ -1451,12 +1441,12 @@ describe(
               scrollWidth: pre.scrollWidth,
             };
           `);
-          assertPinnedToEnd(before, 'marketing enhanced before');
+          assertPinnedToEnd(before, 'enhanced before');
 
-          await page.seedClipboard('sentinel-marketing-overflow-copy');
+          await page.seedClipboard('sentinel-enhanced-overflow-copy');
           await page.clickCopyButton('[data-gd-code] [data-gd-copy]');
           await page.waitFor(
-            'marketing overflow Copied! state',
+            'enhanced overflow Copied! state',
             `document.querySelector('[data-gd-code] [data-gd-copy]').textContent === 'Copied!'
               && document.querySelector('[data-gd-code] [data-gd-copy]').getAttribute('data-copied') === 'true'
               && document.querySelector('[data-gd-code] .gd-code__status[role="status"]').textContent === 'Copied to clipboard.'`,
@@ -1471,7 +1461,7 @@ describe(
             };
           `);
           assert.equal(await page.readClipboard(), LONG_PLAIN_COMMAND);
-          assertPinnedToEnd(during, 'marketing enhanced during Copied!');
+          assertPinnedToEnd(during, 'enhanced during Copied!');
           assert.ok(
             Math.abs(during.scrollLeft - before.scrollLeft) <= 1,
             `expected stable scrollLeft during Copied!: before=${before.scrollLeft} during=${during.scrollLeft}`,
@@ -1482,7 +1472,7 @@ describe(
           );
 
           await page.waitFor(
-            'real 2s reset after marketing overflow copy',
+            'real 2s reset after enhanced overflow copy',
             `document.querySelector('[data-gd-code] [data-gd-copy]').textContent === 'Copy'
               && document.querySelector('[data-gd-code] [data-gd-copy]').getAttribute('data-copied') === null
               && document.querySelector('[data-gd-code] .gd-code__status[role="status"]').textContent === ''`,
@@ -1497,7 +1487,7 @@ describe(
               scrollWidth: pre.scrollWidth,
             };
           `);
-          assertPinnedToEnd(after, 'marketing enhanced after reset');
+          assertPinnedToEnd(after, 'enhanced after reset');
           assert.ok(
             Math.abs(after.scrollLeft - before.scrollLeft) <= 1,
             `expected stable scrollLeft after reset: before=${before.scrollLeft} after=${after.scrollLeft}`,
@@ -1519,21 +1509,21 @@ describe(
     );
 
     it(
-      'marketing landing theme: enhanced code Copy failed shows error token, leaves clipboard sentinel intact, and resets',
+      'enhanced code fixture: Copy failed shows error token, leaves clipboard sentinel intact, and resets',
       { timeout: 25_000 },
       async () => {
         const page = await openRenderedPage(browser.cdp, server.origin, {
           width: 420,
           height: 844,
-          routePath: '/marketing-overflow.html',
+          routePath: '/enhanced-overflow.html',
         });
         try {
           await page.waitFor(
-            'marketing enhanced code block for Copy failed',
+            'enhanced code block for Copy failed',
             `Boolean(document.querySelector('[data-gd-code] [data-gd-copy]') && document.querySelector('[data-gd-code] .gd-code__status[role="status"]'))`,
           );
 
-          await page.seedClipboard('sentinel-marketing-enhanced-fail');
+          await page.seedClipboard('sentinel-enhanced-fail');
           await page.evaluate(`
             Object.defineProperty(navigator.clipboard, 'writeText', {
               configurable: true,
@@ -1544,31 +1534,60 @@ describe(
 
           await page.clickCopyButton('[data-gd-code] [data-gd-copy]');
           await page.waitFor(
-            'marketing enhanced Copy failed state',
-            `document.querySelector('[data-gd-code] [data-gd-copy]').textContent === 'Copy failed'
-              && document.querySelector('[data-gd-code] [data-gd-copy]').getAttribute('data-copy-error') === 'true'
-              && document.querySelector('[data-gd-code] .gd-code__status[role="status"]').textContent === 'Copy failed.'
-              && getComputedStyle(document.querySelector('[data-gd-code] [data-gd-copy]')).color === 'rgb(185, 28, 28)'`,
+            'enhanced Copy failed state',
+            `(() => {
+              const btn = document.querySelector('[data-gd-code] [data-gd-copy]');
+              const status = document.querySelector('[data-gd-code] .gd-code__status[role="status"]');
+              const raw = getComputedStyle(document.documentElement).getPropertyValue('--wp--preset--color--error').trim();
+              if (!raw) throw new Error('Missing CSS custom property: --wp--preset--color--error');
+              const probe = document.createElement('span');
+              probe.style.color = 'var(--wp--preset--color--error)';
+              document.body.appendChild(probe);
+              let expectedError = '';
+              try {
+                expectedError = getComputedStyle(probe).color;
+              } finally {
+                probe.remove();
+              }
+              return btn.textContent === 'Copy failed'
+                && btn.getAttribute('data-copy-error') === 'true'
+                && status.textContent === 'Copy failed.'
+                && getComputedStyle(btn).color === expectedError;
+            })()`,
           );
 
           const during = await page.evaluate(`
+            const raw = getComputedStyle(document.documentElement).getPropertyValue('--wp--preset--color--error').trim();
+            if (!raw) throw new Error('Missing CSS custom property: --wp--preset--color--error');
+            const probe = document.createElement('span');
+            probe.style.color = 'var(--wp--preset--color--error)';
+            document.body.appendChild(probe);
+            let expectedError = '';
+            try {
+              expectedError = getComputedStyle(probe).color;
+            } finally {
+              probe.remove();
+            }
             const btn = document.querySelector('[data-gd-code] [data-gd-copy]');
             const status = document.querySelector('[data-gd-code] .gd-code__status[role="status"]');
             return {
+              bodyColor: getComputedStyle(document.body).color,
               color: getComputedStyle(btn).color,
+              expectedError,
               statusText: status.textContent,
             };
           `);
-          assert.equal(during.color, 'rgb(185, 28, 28)', 'expected landing --wp--preset--color--error on Copy failed');
+          assert.notEqual(during.expectedError, during.bodyColor, 'error token must not fall back to body text color');
+          assert.equal(during.color, during.expectedError, 'expected --wp--preset--color--error on Copy failed');
           assert.equal(during.statusText, 'Copy failed.');
           assert.equal(
             await page.readClipboard(),
-            'sentinel-marketing-enhanced-fail',
+            'sentinel-enhanced-fail',
             'failed enhanced copy must leave clipboard sentinel intact',
           );
 
           await page.waitFor(
-            'real 2s reset after marketing enhanced Copy failed',
+            'real 2s reset after enhanced Copy failed',
             `document.querySelector('[data-gd-code] [data-gd-copy]').textContent === 'Copy'
               && document.querySelector('[data-gd-code] [data-gd-copy]').getAttribute('data-copy-error') === null
               && document.querySelector('[data-gd-code] .gd-code__status[role="status"]').textContent === ''`,

@@ -272,9 +272,7 @@ test('parsePluginHeaders and discoverPlugins enforce exact 8192-byte header boun
   });
 });
 
-test('discoverBlocks is removed from src/playground while discoverThemes (stock, override, malformed fail-fast) and canonical src/blocks discovery work', () => {
-  assert.equal(Object.hasOwn(pluginsModule, 'discoverBlocks'), false);
-  assert.equal(Object.hasOwn(playgroundModule, 'discoverBlocks'), false);
+test('discoverThemes (stock, override, malformed fail-fast) and canonical src/blocks discovery work', () => {
   withTempDir((dir) => {
     const themesDir = path.join(dir, 'themes');
     const bundledDir = path.join(dir, 'bundled-gutendocs');
@@ -395,7 +393,7 @@ test('discoverBlocks is removed from src/playground while discoverThemes (stock,
 
     const registry = discoverCanonicalBlocks({ blocks: blocksDir });
     assert.ok(registry.blocks.has('docs/callout'));
-    assert.equal(registry.blocks.size, 9);
+    assert.equal(registry.blocks.size, discoverCanonicalBlocks({}).blocks.size + 1);
 
     // PHP inside lightweight block is rejected
     writeFileSync(path.join(blocksDir, 'callout', 'bad.php'), '<?php // illegal');

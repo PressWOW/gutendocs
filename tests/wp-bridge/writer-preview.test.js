@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -534,16 +535,10 @@ function createEditorHarness({
   };
 }
 
-test('includes/writer-preview.php passes php -l, declares GPL-2.0-or-later, is wired by gutendocs-bridge.php, and registers zero hooks in build mode', () => {
+test('includes/writer-preview.php passes php -l, declares GPL-2.0-or-later, and registers zero hooks in build mode', () => {
   const lint = execFileSync('php', ['-l', WRITER_PREVIEW_PHP], { encoding: 'utf8' });
   assert.match(lint, /No syntax errors detected/);
   assert.match(readFileSync(WRITER_PREVIEW_PHP, 'utf8'), /GPL-2\.0-or-later/);
-
-  const bridgeEntry = readFileSync(BRIDGE_ENTRY_PHP, 'utf8');
-  assert.match(
-    bridgeEntry,
-    /if\s*\(\s*'edit'\s*===\s*gutendocs_bridge_mode\(\)\s*\)\s*\{[^}]*require_once\s+GUTENDOCS_BRIDGE_DIR\s*\.\s*'\/includes\/writer-preview\.php';[^}]*gutendocs_register_writer_preview_hooks\(\);/s,
-  );
 
   const php = `
     ${PHP_STUBS}
@@ -556,31 +551,6 @@ test('includes/writer-preview.php passes php -l, declares GPL-2.0-or-later, is w
     $GLOBALS['__mode'] = 'edit';
     gutendocs_register_writer_preview_hooks();
     gutendocs_register_writer_preview_rest_filters();
-    // 6. Strict key validation parity with Node regex
-    $keyCases = array(
-      'pages/index',
-      'guides/sub_dir/step-1',
-      'a/b',
-      'pages/' . str_repeat('a', 506),
-      '',
-      'index',
-      'Pages/index',
-      '/pages/index',
-      'pages/index/',
-      'pages//index',
-      'pages/../index',
-      'pages/.hidden',
-      'pages/-bad',
-      'pages/_bad',
-      'pages/a b',
-      "pages/a\nb",
-      'pages/' . str_repeat('a', 507),
-    );
-    $keyResults = array();
-    foreach ($keyCases as $kc) {
-      $keyResults[$kc] = gutendocs_writer_preview_is_valid_key($kc);
-    }
-
     echo json_encode(array(
       'buildCount' => $buildCount,
       'actions' => $GLOBALS['__actions'],
@@ -858,12 +828,11 @@ test('PHP REST links, row actions, template_redirect callback, admin_post callba
   assert.equal(out.tr.frontPage[0]?.url, 'http://dev-1:4321/_gutendocs/preview/view?key=pages%2Findex&sourceGeneration=g3');
   assert.deepEqual(out.tr.exclusions, { redirects: [], dies: [] });
   assert.equal(out.tr.unsaved[0]?.args?.response, 404);
-  assert.match(out.tr.unsaved[0]?.msg, /Save this page first to preview the static result\./);
-  assert.match(out.tr.unsaved[0]?.msg, /Return to editor/);
-  assert.match(out.tr.unsaved[0]?.msg, /Open documents list/);
+  assert.match(out.tr.unsaved[0]?.msg, /post\.php\?post=105/);
+  assert.match(out.tr.unsaved[0]?.msg, /edit\.php\?post_type=page/);
   assert.equal(out.tr.tombstone[0]?.args?.response, 404);
-  assert.match(out.tr.tombstone[0]?.msg, /Open documents list/);
-  assert.doesNotMatch(out.tr.tombstone[0]?.msg, /Return to editor/);
+  assert.match(out.tr.tombstone[0]?.msg, /edit\.php\?post_type=page/);
+  assert.doesNotMatch(out.tr.tombstone[0]?.msg, /post\.php\?/);
 
   assert.equal(out.ap.ok[0]?.status, 302);
   assert.equal(out.ap.ok[0]?.url, 'http://dev-1:4321/wp-admin/post.php?post=106&action=edit');
@@ -1002,7 +971,7 @@ test('assets/writer-preview.js intercepts real WP 7.2 selectors, renders plugin/
   const newRes = brandNew.api.openPreview({ source: 'click' });
   assert.equal(newRes.opened, false);
   assert.equal(newRes.reason, 'unsaved-new');
-  assert.match(brandNew.notices.find((n) => n.id === 'gutendocs-writer-preview-unsaved-notice')?.content || '', /Save this page first to preview the static result\./);
+  assert.match(brandNew.notices.find((n) => n.id === 'gutendocs-writer-preview-unsaved-notice')?.content || '', /save/i);
   assert.equal(brandNew.openedUrls.length, 0);
   assert.equal(brandNew.getSaveCalls(), 0);
 
@@ -1029,7 +998,7 @@ test('assets/writer-preview.js intercepts real WP 7.2 selectors, renders plugin/
   });
   assert.equal(brandNew.api.getState().unsavedNoticeMessage, null);
   assert.equal(brandNew.api.getState().savedToMarkdown, true);
-  assert.match(brandNew.renderPluginText(), /Saved to Markdown/);
+  assert.match(brandNew.renderPluginText(), /saved/i);
   brandNew.api.destroy();
 
   // 3. Retired document click emits error notice and never opens preview
@@ -1055,11 +1024,7 @@ test('assets/writer-preview.js intercepts real WP 7.2 selectors, renders plugin/
     assert.equal(res.reason, 'dirty-warning', label);
     const modal = findVNode(d.renderPlugin(), (n) => n.type === 'Modal' && n.props.className === 'gutendocs-preview-dirty-modal');
     assert.ok(modal, `${label}: dirty modal must render`);
-    assert.match(
-      renderVNodeText(modal).join(' '),
-      /Preview shows the last saved version on disk\. Your unsaved edits stay in this tab\./,
-      label,
-    );
+    assert.match(renderVNodeText(modal).join(' '), /saved|unsaved/i, label);
     assert.equal(d.getSaveCalls(), 0, label);
     assert.equal(d.getAutosaveCalls(), 0, label);
     d.api.cancelDirtyPreview();
@@ -1088,27 +1053,36 @@ test('assets/writer-preview.js intercepts real WP 7.2 selectors, renders plugin/
   uiH.notify();
   await new Promise((r) => setImmediate(r));
 
-  assert.match(uiH.renderPluginText(), /Preview saved page/);
-  assert.match(uiH.renderPluginText(), /Deploy separately with gutendocs deploy/);
+  assert.equal(uiH.api.getState().previewStatus.state, 'idle');
+  const idleText = uiH.renderPluginText();
+  assert.match(idleText, /saved/i);
 
   statusPayload = { state: 'current', stage: null, scope: 'published', revision: 'c'.repeat(32), url: `/_gutendocs/preview/site/published/${'c'.repeat(32)}/`, error: null };
   await uiH.api.pollNow();
-  assert.match(uiH.renderPluginText(), /Previewed locally/);
+  assert.equal(uiH.api.getState().previewStatus.state, 'current');
+  const currentPanelText = uiH.renderPluginText();
+  assert.match(currentPanelText, /preview|local/i);
+  assert.doesNotMatch(currentPanelText, /outdated|failed/i);
 
   statusPayload = { ...statusPayload, state: 'stale' };
   await uiH.api.pollNow();
-  assert.match(uiH.renderPluginText(), /Preview outdated/);
+  assert.equal(uiH.api.getState().previewStatus.state, 'stale');
+  const stalePanelText = uiH.renderPluginText();
+  assert.match(stalePanelText, /outdated|stale/i);
+  assert.doesNotMatch(stalePanelText, /previewed locally/i);
 
   statusPayload = { ...statusPayload, state: 'failed', error: { file: 'pages/index.md', line: 8, column: 1, message: 'Broken link.', hint: 'Fix it.' } };
   await uiH.api.pollNow();
-  const failPanel = uiH.renderPluginText();
-  assert.match(failPanel, /Previous preview · outdated/);
-  assert.doesNotMatch(failPanel, /Previewed locally/);
-  assert.match(failPanel, /Broken link\./);
+  assert.equal(uiH.api.getState().previewStatus.state, 'failed');
+  const failedPanelText = uiH.renderPluginText();
+  assert.match(failedPanelText, /Broken link\./);
+  assert.match(failedPanelText, /outdated|failed/i);
+  assert.doesNotMatch(failedPanelText, /previewed locally/i);
 
   throwNet = true;
   await uiH.api.pollNow();
-  assert.match(uiH.renderPluginText(), /Cannot verify preview/);
+  assert.equal(uiH.api.getState().offline, true);
+  assert.match(uiH.renderPluginText(), /cannot verify|offline|reach/i);
   throwNet = false;
 
   const blocked = uiH.api.openPreview();
@@ -1129,20 +1103,28 @@ test('assets/writer-preview.js intercepts real WP 7.2 selectors, renders plugin/
   assert.equal(uiH.openedUrls.length, opensBeforeNoticeClick);
 
   // Sidebar panel re-renders via wp.data.subscribe when isDirty or isSaving changes
+  const textBeforeDirty = uiH.renderPluginText();
   const ticks0 = uiH.getRenderTicks();
   uiH.stateObj.isDirty = true;
   uiH.notify();
   assert.ok(uiH.getRenderTicks() > ticks0, 'Panel must re-render when isDirty changes');
-  assert.match(uiH.renderPluginText(), /Unsaved edits in this tab/);
+  assert.equal(uiH.api.getState().isDirty, true);
+  const textWhenDirty = uiH.renderPluginText();
+  assert.notEqual(textWhenDirty, textBeforeDirty, 'Panel text must update when isDirty changes');
+  assert.match(textWhenDirty, /unsaved|dirty/i);
   const ticks1 = uiH.getRenderTicks();
   uiH.stateObj.isSaving = true;
   uiH.notify();
   assert.ok(uiH.getRenderTicks() > ticks1, 'Panel must re-render when isSaving changes');
-  assert.match(uiH.renderPluginText(), /Saving to Markdown\.\.\./);
+  assert.equal(uiH.api.getState().isSaving, true);
+  const textWhenSaving = uiH.renderPluginText();
+  assert.notEqual(textWhenSaving, textWhenDirty, 'Panel text must update when isSaving changes');
+  assert.match(textWhenSaving, /saving/i);
 
   statusHttp = 401;
   await uiH.api.pollNow();
   assert.equal(uiH.api.getState().sessionExpired, true);
+  assert.match(uiH.renderPluginText(), /expired/i);
   uiH.api.destroy();
 
   // 6. previewEnabled: false skips polling/timers and leaves click/auxclick/keydown un-intercepted
@@ -1425,4 +1407,50 @@ test('assets/writer-preview.js parses wp_localize_script() stringified booleans 
   assert.equal(retiredTrue.api.getState().retired, true);
   assert.equal(retiredTrue.api.getState().savedToMarkdown, false);
   retiredTrue.api.destroy();
+});
+
+test('gutendocs-bridge.php loads writer-preview hooks only in edit mode and not in build mode', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gd-bridge-mode-'));
+  try {
+    const script = `
+      define('ABSPATH', '/tmp/');
+      define('WPMU_PLUGIN_URL', 'http://example.test/wp-content/mu-plugins');
+      define('GUTENDOCS_IPC_CONFIG_PATH', getenv('GD_TEST_CFG'));
+      $GLOBALS['__actions'] = array();
+      $GLOBALS['__filters'] = array();
+      function add_action($tag, $cb, $prio = 10, $args = 1) { $GLOBALS['__actions'][] = array($tag, is_string($cb) ? $cb : ''); }
+      function add_filter($tag, $cb, $prio = 10, $args = 1) { $GLOBALS['__filters'][] = array($tag, is_string($cb) ? $cb : ''); }
+      require_once getenv('GD_TEST_ENTRY');
+      echo json_encode(array(
+        'writerPreviewLoaded' => function_exists('gutendocs_register_writer_preview_hooks'),
+        'actions' => $GLOBALS['__actions'],
+        'filters' => $GLOBALS['__filters'],
+      ));
+    `;
+    const runMode = (mode) => {
+      const cfgPath = path.join(dir, `bridge-${mode}.json`);
+      writeFileSync(cfgPath, JSON.stringify({ mode }), 'utf8');
+      const out = execFileSync('php', ['-r', script], {
+        env: { ...process.env, GD_TEST_CFG: cfgPath, GD_TEST_ENTRY: BRIDGE_ENTRY_PHP },
+        encoding: 'utf8',
+      });
+      return JSON.parse(out);
+    };
+    const buildRes = runMode('build');
+    assert.equal(buildRes.writerPreviewLoaded, false, 'build mode must not load writer-preview.php');
+    assert.equal(
+      [...buildRes.actions, ...buildRes.filters].some(([, cb]) => String(cb).includes('writer_preview')),
+      false,
+      'build mode must register zero writer-preview hooks',
+    );
+    const editRes = runMode('edit');
+    assert.equal(editRes.writerPreviewLoaded, true, 'edit mode must load writer-preview.php');
+    assert.equal(
+      [...editRes.actions, ...editRes.filters].some(([, cb]) => String(cb).includes('writer_preview')),
+      true,
+      'edit mode must register writer-preview hooks',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

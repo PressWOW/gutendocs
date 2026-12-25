@@ -1,6 +1,10 @@
 ---
+# docs-goal: Set up, prompt, review, and update a coding agent that writes pages
+# docs-audience: Developers using coding agents
+# docs-proficiency: intermediate
 title: Agent skill
 order: 60
+parent: write-pages/index
 seo:
   description: Teach a coding agent to write Gutendocs pages with the bundled skill, review its edits file by file, and update the skill safely.
 ---
@@ -15,25 +19,15 @@ Writers edit pages visually in Gutenberg, the WordPress block editor. Developers
 
 ## Install the CLI before you use the skill
 
-Install Gutendocs first. Gutendocs is source-available and is not published as a stable npm package yet. On macOS and Linux, the website installer downloads and runs a first-party install script that installs the current GitHub `main` snapshot:
+Install Gutendocs first, then run `gutendocs --version`. [Getting started](../getting-started/index.md) has the install command and prerequisites, and [CLI reference](../getting-started/cli-reference.md) has pin, rollback, and recovery steps.
 
-```sh title="install.sh"
-curl -fsSL https://gutendocs.com/install.sh | bash
-```
+## Does your agent load the skill?
 
-[View script](https://gutendocs.com/install.sh), or inspect one download in an empty directory before you run it. Do not fetch it again between review and execution:
+`.agents/skills/` is the Agent Skills convention, but not every coding agent looks there. Check how your agent discovers skills before you use the prompt below:
 
-```sh title="inspect-install.sh"
-curl -fsS -o install.sh https://gutendocs.com/install.sh
-less install.sh
-bash ./install.sh
-```
-
-The direct npm fallback is `npm install -g --allow-git=root github:PressWOW/gutendocs`. The `--allow-git=root` flag applies only to that invocation. Do not change global npm settings and do not use `sudo`. You need Node.js `>=24.18.0`, npm `>=11.16.0` as a compatible pair, and Git on `PATH` with HTTPS support. If only Bun is installed, install Node.js first, because WordPress Playground and PHP-WASM require Node.js `>=24.18.0`.
-
-Windows is **Verification pending**. There is no copyable Windows one-liner yet. Install the Node.js, npm, and Git for Windows prerequisites manually, add the global npm prefix to the user `Path`, and verify the tools in a fresh terminal. Windows x64, Windows arm64, macOS x64 (Intel), Linux arm64, and Linux musl are unverified until they are run.
-
-After you install, run `gutendocs --version`. A public install prints `0.0.0 (github PressWOW/gutendocs#<sha>)`. Record that SHA before an update or rollback. To pin or roll back, export `GUTENDOCS_COMMIT=<40-hex-sha>` before the website installer, or run `npm install -g --allow-git=root "github:PressWOW/gutendocs#<sha>"`. Remove the CLI with `npm uninstall -g @presswow/gutendocs`. Install, update, rollback, and removal leave projects and a customized `.agents/skills/gutendocs/SKILL.md` untouched. Full setup and recovery steps are in [Getting started](../getting-started/index.md) and [CLI reference](../getting-started/cli-reference.md).
+1. Look for the skill in your agent's loaded or available skills after you open the project. Names and menus differ between agents.
+2. If your agent uses a different folder or file, point it directly at `.agents/skills/gutendocs/SKILL.md` and ask it to follow that file.
+3. If you're unsure, ask the agent which frontmatter fields and block directives it would use for a new page, and compare its answer with the skill file.
 
 ## Copyable prompt for a starter project
 
@@ -46,16 +40,8 @@ Add a top-level Getting started page with a short note callout and a steps block
 Check the result:
 
 1. Open `docs/pages/getting-started.md` and check for `parent: null`, the note, and the build steps. Open `docs/pages/index.md` and check that the new link points to `getting-started.md` and that existing blocks are unchanged.
-2. Run `gutendocs check`, then `gutendocs build`, then `gutendocs preview`. Open the new page in the preview. `gutendocs check` validates configuration, frontmatter, links, and assets. It does not check whether documented commands, flags, or outputs are factually true. Read the page to confirm every product claim matches your project.
+2. Run `gutendocs check`, then `gutendocs build`, then `gutendocs preview`. Open the new page in the preview. `gutendocs check` validates configuration, frontmatter, links, and assets. Read the page to confirm every product claim matches your project.
 3. Stop the preview with `Ctrl+C`. Run `gutendocs edit` and open the new page in Gutenberg to check that it loads before the next edit.
-
-## Does your agent load the skill?
-
-`.agents/skills/` is the Agent Skills convention, but not every coding agent looks there. Check how your agent discovers skills before you assume it has read this one:
-
-1. Look for the skill in your agent's loaded or available skills after you open the project. Names and menus differ between agents.
-2. If your agent uses a different folder or file, point it directly at `.agents/skills/gutendocs/SKILL.md` and ask it to follow that file.
-3. If you're unsure, ask the agent which frontmatter fields and block directives it would use for a new page, and compare its answer with the skill file.
 
 ## What the skill covers
 

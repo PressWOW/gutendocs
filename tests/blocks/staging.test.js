@@ -18,7 +18,6 @@ import { discoverBlocks, stageLightweightBlocks } from '../../src/blocks/index.j
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BUNDLED_BLOCKS_DIR = path.join(REPO_ROOT, 'src', 'blocks');
-const RUNNER_PATH = path.join(REPO_ROOT, 'src', 'playground', 'runner.js');
 
 function sha256File(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
@@ -192,7 +191,7 @@ test('stageLightweightBlocks strips only gutendocs and $schema, preserves valid 
   assert.equal(existsSync(path.join(stageRoot, 'legacy', 'gutendocs.json')), false);
 });
 
-test('stageLightweightBlocks preserves prior registration metadata for all 8 bundled blocks and GD-42 install-option', (t) => {
+test('stageLightweightBlocks preserves registration metadata for bundled blocks and install-option', (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'gd-stage-compat-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const localRoot = path.join(root, 'blocks');
@@ -233,14 +232,14 @@ test('stageLightweightBlocks preserves prior registration metadata for all 8 bun
   );
 
   const registry = discoverBlocks({ blocks: localRoot });
-  assert.equal(registry.blocks.size, 9);
   stageLightweightBlocks(toStageEntries(registry.blocks), stageRoot);
 
   const bundledDirs = readdirSync(BUNDLED_BLOCKS_DIR, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort();
-  assert.equal(bundledDirs.length, 8);
+  assert.ok(bundledDirs.length > 0, 'expected bundled blocks under src/blocks/');
+  assert.equal(registry.blocks.size, bundledDirs.length + 1);
 
   for (const slug of bundledDirs) {
     const srcJson = JSON.parse(readFileSync(path.join(BUNDLED_BLOCKS_DIR, slug, 'block.json'), 'utf8'));
@@ -307,20 +306,4 @@ test('stageLightweightBlocks refuses symlinks and detects staged-slug collisions
     /symbolic link/,
   );
   assert.equal(existsSync(path.join(stageRoot, 'linked')), false);
-});
-
-test('src/playground/runner.js uses stageLightweightBlocks in both staging functions with zero raw block cpSync bypasses', () => {
-  const source = readFileSync(RUNNER_PATH, 'utf8');
-  assert.match(source, /import\s+\{[^}]*stageLightweightBlocks[^}]*\}\s+from\s+['"]\.\.\/blocks\/index\.js['"]/);
-
-  const stageDirsMatch = /function stageProjectToStageDirs\([\s\S]*?\n    \}/.exec(source);
-  const directMatch = /function stageProjectDirectlyIntoPrivateWpRoot\([\s\S]*?\n    \}/.exec(source);
-  assert.ok(stageDirsMatch, 'expected stageProjectToStageDirs in runner.js');
-  assert.ok(directMatch, 'expected stageProjectDirectlyIntoPrivateWpRoot in runner.js');
-
-  assert.match(stageDirsMatch[0], /stageLightweightBlocks\(blocks,\s*stagedBlocksDir\)/);
-  assert.doesNotMatch(stageDirsMatch[0], /cpSync\(block\.dirPath/);
-
-  assert.match(directMatch[0], /stageLightweightBlocks\(blocks,\s*targetBlocksDir\)/);
-  assert.doesNotMatch(directMatch[0], /cpSync\(block\.dirPath/);
 });

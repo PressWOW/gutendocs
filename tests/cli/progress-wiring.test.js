@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -229,8 +229,6 @@ test('arg parsers support -q and --quiet while retaining existing validation and
   const code = await runCli(['--help'], { stdout: out, stderr: createCapturingStream() });
   assert.equal(code, 0);
   assert.match(out.toString(), /build \[--include-drafts\] \[-q\|--quiet\]/);
-  assert.match(out.toString(), /Build the static site in dist\/ by default/);
-  assert.doesNotMatch(out.toString(), /paths\.output/);
   assert.match(out.toString(), /edit \[--host HOST\] \[--port N\] \[--no-open\] \[-q\|--quiet\]/);
   assert.match(out.toString(), /deploy \[target\] \[--dry-run\] \[--skip-build\] \[--delete\] \[-q\|--quiet\]/);
 
@@ -251,10 +249,6 @@ test('arg parsers support -q and --quiet while retaining existing validation and
         assert.equal(cmdErr.toString(), '', `"gutendocs ${cmd} ${flag}" must emit zero stderr progress on TTY`);
         if (cmd === 'build' || cmd === 'edit' || cmd === 'deploy') {
           assert.match(cmdOut.toString(), /-q, --quiet/);
-        }
-        if (cmd === 'build') {
-          assert.match(cmdOut.toString(), /Build the static site in dist\/ by default\./);
-          assert.doesNotMatch(cmdOut.toString(), /paths\.output/);
         }
       }
     }
@@ -1705,15 +1699,6 @@ test(
   }
 });
 
-test('PHP bridge defines bootstrap/import phase markers inside src/wp-bridge without altering bootstrap-status.json contract', () => {
-  const php = readFileSync(path.join(REPO_ROOT, 'src', 'wp-bridge', 'includes', 'import.php'), 'utf8');
-  assert.match(php, /function gutendocs_write_bootstrap_phase\(/);
-  assert.match(php, /bootstrap-phase\.json/);
-  assert.match(php, /gutendocs_write_bootstrap_phase\(\s*'bootstrap'\s*\)/);
-  assert.match(php, /gutendocs_write_bootstrap_phase\(\s*'import'\s*\)/);
-  assert.match(php, /gutendocs_write_bootstrap_status\(/);
-});
-
 test('formatCliError redacts gateway and deploy secrets and private paths across every field without importing gateway', () => {
   const projectRoot = '/tmp/my-docs-project';
   const env = { DEPLOY_SECRET_TOKEN: 'envSecretVal999' };
@@ -1766,4 +1751,36 @@ test('formatCliError redacts gateway and deploy secrets and private paths across
   assert.match(relFormatted, /Missing file at docs\/pages\/index\.md/);
   assert.doesNotMatch(relFormatted, /\/tmp\/my-docs-project/);
   assert.match(relFormatted, /Fix: Fix docs\/pages\/index\.md and retry "gutendocs build"\./);
+});
+
+test('PHP gutendocs_write_bootstrap_phase writes bootstrap and import markers to bootstrap-phase.json', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gd-bootstrap-phase-'));
+  try {
+    const ipcPhp = path.join(REPO_ROOT, 'src', 'wp-bridge', 'includes', 'ipc.php');
+    const importPhp = path.join(REPO_ROOT, 'src', 'wp-bridge', 'includes', 'import.php');
+    const script = `
+      define('ABSPATH', '/tmp/');
+      function wp_json_encode($value, $flags = 0) { return json_encode($value, $flags); }
+      function gutendocs_bridge_config(): array { return array('ipcDir' => getenv('GD_TEST_IPC_DIR')); }
+      require_once getenv('GD_TEST_IPC_PHP');
+      require_once getenv('GD_TEST_IMPORT_PHP');
+      gutendocs_write_bootstrap_phase(getenv('GD_TEST_PHASE'));
+    `;
+    const phasePath = path.join(dir, 'bootstrap-phase.json');
+    for (const phase of ['bootstrap', 'import']) {
+      execFileSync('php', ['-r', script], {
+        env: {
+          ...process.env,
+          GD_TEST_IPC_DIR: dir,
+          GD_TEST_IPC_PHP: ipcPhp,
+          GD_TEST_IMPORT_PHP: importPhp,
+          GD_TEST_PHASE: phase,
+        },
+        stdio: 'pipe',
+      });
+      assert.deepEqual(JSON.parse(readFileSync(phasePath, 'utf8')), { phase });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

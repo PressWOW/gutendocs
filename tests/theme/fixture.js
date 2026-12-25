@@ -2,6 +2,13 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as parse5 from 'parse5';
+import {
+  applyPagefindMarkers,
+  applySlotsAndPagefind,
+  renderSearchSlotHtml,
+} from '../../src/build/slots.js';
+
+export { applyPagefindMarkers };
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(currentDir, '../..');
@@ -335,61 +342,7 @@ function hasClass(node, className) {
 }
 
 /**
- * Stamp Pagefind indexing boundaries onto rendered HTML (the GD-7 static build contract):
- * - Marks the primary article body (`article.gd-article`, or fallback `<article>`/`<main>`)
- *   with `data-pagefind-body` when `indexable` is true.
- * - Marks outer chrome landmarks (`header`, `aside`, `footer`, `nav` outside `bodyTarget`),
- *   `#wp-skip-link`, `[data-gutendocs]` slots, and code copy-button chrome with `data-pagefind-ignore`.
- */
-export function applyPagefindMarkers(document, { indexable = true } = {}) {
-  let bodyTarget = null;
-  if (indexable) {
-    const existingBody = findElements(document, (n) => hasAttr(n, 'data-pagefind-body'));
-    if (existingBody.length > 0) {
-      bodyTarget = existingBody[0];
-    } else {
-      bodyTarget =
-        findElements(
-          document,
-          (n) => n.tagName === 'article' && hasClass(n, 'gd-article'),
-        )[0] ??
-        findElements(document, (n) => n.tagName === 'article')[0] ??
-        findElements(document, (n) => n.tagName === 'main')[0] ??
-        null;
-
-      if (bodyTarget) {
-        setAttr(bodyTarget, 'data-pagefind-body', '');
-      }
-    }
-  }
-
-  walkElements(document, (node) => {
-    const id = getAttr(node, 'id');
-    const isAlwaysChrome =
-      id === 'wp-skip-link' ||
-      hasAttr(node, 'data-gutendocs') ||
-      hasClass(node, 'gd-code__actions') ||
-      hasClass(node, 'gd-code__copy') ||
-      hasAttr(node, 'data-gd-copy') ||
-      hasClass(node, 'gd-code__status');
-    const isOuterLandmarkChrome =
-      (node.tagName === 'header' ||
-        node.tagName === 'footer' ||
-        node.tagName === 'nav' ||
-        node.tagName === 'aside') &&
-      !isDescendantOf(node, bodyTarget);
-
-    if (isAlwaysChrome || isOuterLandmarkChrome) {
-      setAttr(node, 'data-pagefind-ignore', '');
-    }
-  });
-}
-
-/**
- * Populate data-gutendocs slots and apply Pagefind markers in rendered HTML using parse5.
- * - Present slots with non-empty HTML receive parsed child nodes and lose any hidden attribute.
- * - Present slots with empty/null/undefined values stay empty and receive `hidden=""` for clean omission.
- * - Missing slots (such as in a custom user block theme) are ignored cleanly without error.
+ * Populate data-gutendocs slots and apply Pagefind markers via production `src/build/slots.js`.
  */
 export function populateGutendocsSlots(
   html,
@@ -397,31 +350,7 @@ export function populateGutendocsSlots(
   { indexable = true } = {},
 ) {
   const document = parse5.parse(html);
-  const populated = [];
-  const omitted = [];
-
-  walkElements(document, (node) => {
-    const slotName = getAttr(node, 'data-gutendocs');
-    if (!slotName) return;
-
-    const value = slots[slotName];
-    if (typeof value === 'string' && value.trim().length > 0) {
-      const fragment = parse5.parseFragment(node, value);
-      node.childNodes = fragment.childNodes.map((child) => {
-        child.parentNode = node;
-        return child;
-      });
-      removeAttr(node, 'hidden');
-      populated.push(slotName);
-    } else {
-      node.childNodes = [];
-      setAttr(node, 'hidden', '');
-      omitted.push(slotName);
-    }
-  });
-
-  applyPagefindMarkers(document, { indexable });
-
+  const { populated, omitted } = applySlotsAndPagefind(document, { slots, indexable });
   return {
     html: parse5.serialize(document),
     populated,
@@ -430,22 +359,10 @@ export function populateGutendocsSlots(
 }
 
 /**
- * Canonical sample slot HTML payloads matching the GD-7 / GD-8 contract.
+ * Canonical sample slot HTML payloads for theme tests (search uses production `renderSearchSlotHtml()`).
  */
 export const SAMPLE_SLOTS = Object.freeze({
-  search: [
-    '<button type="button" class="gd-search-trigger" aria-haspopup="dialog" aria-controls="gd-search-dialog" data-gutendocs-search-trigger>',
-    '<span>Search docs</span>',
-    '<kbd>⌘K</kbd>',
-    '</button>',
-    '<dialog id="gd-search-dialog" class="gd-search-dialog" aria-label="Search documentation" data-gutendocs-search-modal>',
-    '<div class="gd-search-controls">',
-    '<input type="search" class="gd-search-input" placeholder="Search documentation..." aria-label="Search documentation" autocomplete="off" autofocus>',
-    '<button type="button" class="gd-search-close" aria-label="Close search">Close</button>',
-    '</div>',
-    '<div class="gd-search-results" role="region" aria-label="Search results" aria-live="polite"></div>',
-    '</dialog>',
-  ].join(''),
+  search: renderSearchSlotHtml(),
   sidebar: [
     '<div class="gd-nav-section">',
     '<p class="gd-nav-section-title">Documentation</p>',

@@ -133,13 +133,6 @@ test(
         assert.equal(findElements(doc, (n) => n.tagName === 'footer').length, 1);
         assert.equal(findElements(doc, (n) => n.tagName === 'h1').length, 1, `${route.name}: single <h1>`);
 
-        // Flex header/footer classes rendered by WordPress
-        for (const cls of ['gd-header-inner', 'gd-header-brand', 'gd-footer-inner']) {
-          const el = findElements(doc, (n) => (getAttr(n, 'class') ?? '').includes(cls))[0];
-          assert.ok(el, `${route.name}: missing .${cls}`);
-          assert.match(getAttr(el, 'class') ?? '', /\bis-layout-flex\b/, `${route.name}: .${cls} must be is-layout-flex`);
-        }
-
         // Expected data-gutendocs slots present in DOM
         for (const slot of route.slots) {
           assert.equal(

@@ -1,6 +1,10 @@
 ---
+# docs-goal: Add custom blocks, themes, WordPress plugins, and deploy adapters
+# docs-audience: Developers
+# docs-proficiency: advanced
 title: Extending Gutendocs
 order: 50
+parent: customize/index
 seo:
   description: Add custom blocks, themes, WordPress plugins, and deploy adapters to a Gutendocs project, with the contract each one follows.
 ---
@@ -22,7 +26,7 @@ Only two parts of Gutendocs are PHP-free by design. The bundled `gutendocs` them
 
 Your own themes and plugins are different. A theme in `themes/<slug>/`, an installed stock WordPress theme, and a plugin in `plugins/<slug>/` can use PHP. That PHP runs inside WordPress during `gutendocs edit` and `gutendocs build`. The deployed static site has no WordPress PHP runtime and no database, so anything that needs a live backend at read time needs a static alternative. See the plugin and theme sections below.
 
-Compatibility on this page was verified on WordPress 7.2.
+The examples on this page use WordPress 7.2.
 
 ## WordPress plugins
 
@@ -121,7 +125,7 @@ Use deploy plugins for cloud targets. An adapter moves finished files and cannot
 
 The active theme is the `theme` slug in `gutendocs.json`. Your theme does not need to be a pure block theme and does not need to be PHP-free. Only the bundled `gutendocs` theme has that property. Standard themes can use PHP, and that PHP runs during `gutendocs edit` and `gutendocs build`. The deployed static site has no PHP runtime.
 
-Compatibility in this section was verified on WordPress 7.2, with and without the optional `data-gutendocs` and `data-pagefind-*` slots described below.
+This section uses WordPress 7.2. The optional `data-gutendocs` and `data-pagefind-*` slots below work with the themes described here.
 
 ### How Gutendocs selects a theme
 

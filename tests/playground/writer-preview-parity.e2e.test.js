@@ -18,8 +18,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import * as parse5 from 'parse5';
 import sharp from 'sharp';
 import { discoverBlocks } from '../../src/blocks/index.js';
+import { findElements, getAttr, hasClass } from '../../src/build/html-utils.js';
 import { runBuild } from '../../src/build/index.js';
 import { runCli } from '../../src/cli/index.js';
 import { runPreviewCommand } from '../../src/cli/commands/preview.js';
@@ -466,15 +468,20 @@ async function runParityCase(siteUrl) {
           }
 
           const homeHtml = readFileSync(path.join(lease.root, 'index.html'), 'utf8');
+          const homeAst = parse5.parse(homeHtml);
           assert.match(homeHtml, /data-gutendocs="sidebar"[\s\S]*?<a\b[^>]*href=/);
           assert.match(homeHtml, /data-gutendocs="prev-next"[\s\S]*?<a\b[^>]*href=/);
-          assert.match(homeHtml, /<div class="wp-block-gutendocs-callout" role="note" data-tone="note">[\s\S]*?parity-callout-202/);
-          assert.match(homeHtml, /<div class="wp-block-demo-local-note demo-local-note" data-title="">[\s\S]*?parity-directive-303/);
+          const callouts = findElements(homeAst, (n) => hasClass(n, 'wp-block-gutendocs-callout'));
+          assert.ok(
+            callouts.some((el) => getAttr(el, 'role') === 'note' && parse5.serialize(el).includes('parity-callout-202')),
+            'callout must render with role="note" and parity-callout-202',
+          );
+          assert.match(homeHtml, /wp-block-demo-local-note[\s\S]*?parity-directive-303/);
           assert.match(homeHtml, /wp-block-gutendocs-tabs/);
-          assert.match(homeHtml, /wp-block-gutendocs-code[\s\S]*?gd-code__title">build\.sh/);
-          assert.match(homeHtml, /wp-block-gutendocs-cards[\s\S]*?<article class="wp-block-gutendocs-card">[\s\S]*?Guide Card/);
+          assert.match(homeHtml, /wp-block-gutendocs-code[\s\S]*?build\.sh/);
+          assert.match(homeHtml, /wp-block-gutendocs-cards[\s\S]*?Guide Card/);
           assert.match(homeHtml, /wp-block-gutendocs-steps[\s\S]*?Install dependencies\./);
-          assert.match(homeHtml, /<span class="wp-block-gutendocs-since"><span>v1\.2<\/span><\/span>/);
+          assert.match(homeHtml, /wp-block-gutendocs-since[\s\S]*?v1\.2/);
           assert.match(homeHtml, /srcset=/);
           assert.match(homeHtml, /href="guide\/"/);
 

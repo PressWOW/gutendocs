@@ -199,16 +199,101 @@ test('PHP bridge enables supports, builds strict REST schema, isolates edit vs v
   assert.deepEqual(res.relpathBad, [null, null, null, null, null, null]);
 });
 
-test('document-panel.js parses cleanly, contains zero loopback URL literals, and has no second Save button', () => {
+test('document-panel.js parses cleanly, contains zero loopback URL literals, updates overrides via editPost, and never calls savePost', () => {
   const source = readFileSync(path.join(BRIDGE_DIR, 'assets', 'document-panel.js'), 'utf8');
   assert.doesNotThrow(() => new vm.Script(source));
   assert.doesNotMatch(source, /127\.0\.0\.1|localhost|\[::1\]/);
-  assert.match(source, /PluginDocumentSettingPanel/);
-  assert.match(source, /registerPlugin\('gutendocs-document-panel'/);
-  assert.match(source, /Reset/);
-  assert.match(source, /Overridden/);
-  assert.match(source, /Inherited/);
-  assert.doesNotMatch(source, /savePost/);
+
+  const registered = new Map();
+  const editCalls = [];
+  let saveCalls = 0;
+  let editedMeta = { _gutendocs_overrides: { seo: { title: 'Initial SEO Title' } } };
+  const h = (type, props = null, ...children) =>
+    typeof type === 'function'
+      ? type({ ...(props ?? {}), children: children.flat() })
+      : { type, props: props ?? {}, children: children.flat() };
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (pred(node)) out.push(node);
+    for (const c of node.children ?? []) findAll(c, pred, out);
+    return out;
+  };
+  const sandbox = {
+    window: { addEventListener() {}, removeEventListener() {} },
+    gutendocsDocumentPanelState: {
+      metadataFields: [
+        {
+          path: 'seo.title',
+          binding: { kind: 'override' },
+          fallback: 'title',
+          panel: { group: 'seo', control: 'text', label: 'SEO title' },
+        },
+      ],
+      overrides: { seo: { title: 'Initial SEO Title' } },
+      inherited: {},
+      effective: { seo: { title: 'Initial SEO Title' } },
+      provenance: { 'seo.title': 'entry' },
+      featuredImage: null,
+    },
+    wp: {
+      element: {
+        createElement: h,
+        Fragment: 'Fragment',
+        useEffect() {},
+        useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+      },
+      i18n: { __: (s) => s },
+      components: {
+        TextControl: 'TextControl',
+        TextareaControl: 'TextareaControl',
+        SelectControl: 'SelectControl',
+        Button: 'Button',
+        BaseControl: 'BaseControl',
+      },
+      editor: { PluginDocumentSettingPanel: 'PluginDocumentSettingPanel' },
+      plugins: { registerPlugin: (name, def) => registered.set(name, def) },
+      data: {
+        useSelect: (fn) =>
+          fn((store) =>
+            store === 'core/editor'
+              ? {
+                  getCurrentPost: () => ({}),
+                  getEditedPostAttribute: (attr) => (attr === 'meta' ? editedMeta : 'Doc Title'),
+                }
+              : null,
+          ),
+        useDispatch: () => ({
+          editPost: (patch) => {
+            editCalls.push(patch);
+            if (patch.meta) editedMeta = patch.meta;
+          },
+          savePost: () => {
+            saveCalls += 1;
+          },
+        }),
+      },
+    },
+  };
+  vm.runInNewContext(source, sandbox, { filename: 'document-panel.js' });
+  assert.equal(registered.size, 1, 'document-panel.js must register one editor plugin');
+  const [{ render }] = registered.values();
+  const tree = render();
+  const input = findAll(tree, (n) => n.type === 'TextControl')[0];
+  assert.ok(input, 'panel must render TextControl for seo.title');
+  input.props.onChange('Updated SEO Title');
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(editCalls.at(-1)?.meta?._gutendocs_overrides)),
+    { seo: { title: 'Updated SEO Title' } },
+  );
+
+  const resetBtn = findAll(tree, (n) => n.type === 'Button' && typeof n.props.onClick === 'function')[0];
+  assert.ok(resetBtn, 'overridden field must expose a reset control');
+  resetBtn.props.onClick();
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(editCalls.at(-1)?.meta?._gutendocs_overrides)),
+    {},
+  );
+  assert.equal(saveCalls, 0, 'document panel must never trigger savePost');
 });
 
 test('DocumentStore v1.1 saves overrides + featuredImage, clears without deleting asset, rebases on move, and rejects invalid overrides', async () => {

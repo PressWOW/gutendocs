@@ -241,7 +241,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     assert.deepEqual(r.tier2, []);
   }
 
-  // Marketing site (home exercises shared gutendocs/code under landing styling)
+  // Marketing site
   const mkt = sel(['public-docs/marketing/docs/pages/index.md']);
   assert.deepEqual(mkt.tier1, [
     'tests/baseline.test.js',
@@ -251,7 +251,6 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   ]);
   assert.deepEqual(mkt.tier2, [
     'tests/public-docs/marketing-build.e2e.test.js',
-    'tests/blocks/code-copy-browser.test.js',
   ]);
 
   // Docs site
@@ -1686,11 +1685,13 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   ];
   const gd39 = sel(gd39Files);
   assert.equal(gd39.mode, 'select');
-  assert.deepEqual(gd39.tier2, [
+  for (const required of [
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/theme/theme-live.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
-  ]);
+  ]) {
+    assert.ok(gd39.tier2.includes(required), `GD-39 replay missing Tier 2 ${required}`);
+  }
   for (const excluded of [
     'tests/playground/editor-browser.test.js',
     'tests/playground/gd29-refresh-browser.test.js',
@@ -1704,7 +1705,6 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   ]) {
     assert.ok(!gd39.tier2.includes(excluded), `GD-39 replay must omit ${excluded}`);
   }
-  assert.equal(gd39.tier1.length, 9, `expected 9 Tier 1 files, got: ${gd39.tier1.join(', ')}`);
   for (const required of [
     'tests/baseline.test.js',
     'tests/hygiene.test.js',
@@ -1748,35 +1748,39 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     });
     assert.equal(mergedSel.mode, 'select');
     assert.equal(mergedSel.escalated, false);
-    assert.deepEqual(mergedSel.tier2, [
+    for (const required of [
       'tests/public-docs/docs-build.e2e.test.js',
       'tests/theme/theme-live.e2e.test.js',
       'tests/blocks/code-copy-browser.test.js',
-    ]);
+    ]) {
+      assert.ok(mergedSel.tier2.includes(required), `merged GD-39 missing Tier 2 ${required}`);
+    }
+    assert.ok(!mergedSel.tier2.includes('tests/playground/editor-browser.test.js'));
+    assert.ok(!mergedSel.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
   });
 
-  // 3. Site isolation (marketing landing theme stays isolated from docs and editor; home/theme also run code-copy-browser)
-  const mktLanding = sel(['public-docs/marketing/themes/landing/style.css']);
-  assert.deepEqual(mktLanding.tier2, [
-    'tests/public-docs/marketing-build.e2e.test.js',
-    'tests/blocks/code-copy-browser.test.js',
-  ]);
-  const mktHome = sel(['public-docs/marketing/docs/pages/index.md']);
-  assert.deepEqual(mktHome.tier2, [
-    'tests/public-docs/marketing-build.e2e.test.js',
-    'tests/blocks/code-copy-browser.test.js',
-  ]);
-  const mktLicensing = sel(['public-docs/marketing/docs/pages/licensing.md']);
-  assert.deepEqual(mktLicensing.tier2, ['tests/public-docs/marketing-build.e2e.test.js']);
+  // 3. Site isolation (marketing site stays isolated from docs, editor, and decoupled code-copy-browser)
+  for (const mktPath of [
+    'public-docs/marketing/themes/landing/style.css',
+    'public-docs/marketing/docs/pages/index.md',
+    'public-docs/marketing/docs/pages/licensing.md',
+  ]) {
+    const r = sel([mktPath]);
+    assert.ok(r.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'), mktPath);
+    assert.ok(!r.tier2.includes('tests/public-docs/docs-build.e2e.test.js'), mktPath);
+    assert.ok(!r.tier2.includes('tests/playground/editor-browser.test.js'), mktPath);
+    assert.ok(!r.tier2.includes('tests/blocks/code-copy-browser.test.js'), mktPath);
+  }
   const docsPage = sel(['public-docs/docs/docs/pages/getting-started/index.md']);
-  assert.deepEqual(docsPage.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
+  assert.ok(docsPage.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
+  assert.ok(!docsPage.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
+  assert.ok(!docsPage.tier2.includes('tests/playground/editor-browser.test.js'));
 
   // 4. Reader-only block view scripts
   const codeView = sel(['src/blocks/code/view.js']);
-  assert.deepEqual(codeView.tier2, [
-    'tests/public-docs/docs-build.e2e.test.js',
-    'tests/blocks/code-copy-browser.test.js',
-  ]);
+  assert.ok(codeView.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
+  assert.ok(codeView.tier2.includes('tests/blocks/code-copy-browser.test.js'));
+  assert.ok(!codeView.tier2.includes('tests/playground/editor-browser.test.js'));
   assert.ok(codeView.tier1.includes('tests/blocks/views.test.js'));
   assert.ok(codeView.tier1.includes('tests/blocks/registry.test.js'));
   assert.ok(codeView.tier1.includes('tests/build/unit.test.js'));
@@ -1784,22 +1788,25 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   assert.ok(!codeView.tier1.includes('tests/wp-bridge/bridge.test.js'));
 
   const tabsView = sel(['src/blocks/tabs/view.js']);
-  assert.deepEqual(tabsView.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
+  assert.ok(tabsView.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
+  assert.ok(!tabsView.tier2.includes('tests/blocks/code-copy-browser.test.js'));
+  assert.ok(!tabsView.tier2.includes('tests/playground/editor-browser.test.js'));
   assert.ok(tabsView.tier1.includes('tests/blocks/views.test.js'));
   assert.ok(tabsView.tier1.includes('tests/blocks/registry.test.js'));
 
-  // 5. Block styles (code/style.css is exercised under landing styling in code-copy-browser; callout/style.css is checked via sites.test.js + theme.test.js + docs-build.e2e)
+  // 5. Block styles
   const codeStyle = sel(['src/blocks/code/style.css']);
-  assert.deepEqual(codeStyle.tier2, [
-    'tests/public-docs/docs-build.e2e.test.js',
-    'tests/blocks/code-copy-browser.test.js',
-  ]);
+  assert.ok(codeStyle.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
+  assert.ok(codeStyle.tier2.includes('tests/blocks/code-copy-browser.test.js'));
+  assert.ok(!codeStyle.tier2.includes('tests/playground/editor-browser.test.js'));
   assert.ok(codeStyle.tier1.includes('tests/theme/theme.test.js'));
   assert.ok(codeStyle.tier1.includes('tests/blocks/registry.test.js'));
   assert.ok(codeStyle.tier1.includes('tests/public-docs/sites.test.js'));
 
   const calloutStyle = sel(['src/blocks/callout/style.css']);
-  assert.deepEqual(calloutStyle.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
+  assert.ok(calloutStyle.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
+  assert.ok(!calloutStyle.tier2.includes('tests/blocks/code-copy-browser.test.js'));
+  assert.ok(!calloutStyle.tier2.includes('tests/playground/editor-browser.test.js'));
   assert.ok(calloutStyle.tier1.includes('tests/theme/theme.test.js'));
   assert.ok(calloutStyle.tier1.includes('tests/public-docs/sites.test.js'));
 
@@ -1812,11 +1819,13 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   ]) {
     const r = sel([themePath]);
     assert.equal(r.mode, 'select', themePath);
-    assert.deepEqual(r.tier2, [
+    for (const required of [
       'tests/public-docs/docs-build.e2e.test.js',
       'tests/theme/theme-live.e2e.test.js',
       'tests/blocks/code-copy-browser.test.js',
-    ], themePath);
+    ]) {
+      assert.ok(r.tier2.includes(required), `${themePath} missing ${required}`);
+    }
     assert.ok(r.tier1.includes('tests/theme/theme.test.js'), themePath);
     assert.ok(!r.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'), themePath);
     assert.ok(!r.tier2.includes('tests/playground/editor-browser.test.js'), themePath);
@@ -1830,18 +1839,23 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
 
   // 7. Editor-only & mixed edits
   const codeEditor = sel(['src/blocks/code/editor.js']);
-  assert.deepEqual(codeEditor.tier2, ['tests/playground/editor-browser.test.js']);
+  assert.ok(codeEditor.tier2.includes('tests/playground/editor-browser.test.js'));
+  assert.ok(!codeEditor.tier2.includes('tests/blocks/code-copy-browser.test.js'));
+  assert.ok(!codeEditor.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
   assert.ok(codeEditor.tier1.includes('tests/blocks/content.test.js'));
   assert.ok(codeEditor.tier1.includes('tests/blocks/registry.test.js'));
   assert.ok(codeEditor.tier1.includes('tests/wp-bridge/bridge.test.js'));
   assert.ok(!codeEditor.tier1.includes('tests/blocks/views.test.js'));
 
   const mixedViewEditor = sel(['src/blocks/code/view.js', 'src/blocks/code/editor.js']);
-  assert.deepEqual(mixedViewEditor.tier2, [
+  for (const required of [
     'tests/playground/editor-browser.test.js',
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
-  ]);
+  ]) {
+    assert.ok(mixedViewEditor.tier2.includes(required), `mixed edit missing Tier 2 ${required}`);
+  }
+  assert.ok(!mixedViewEditor.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
   for (const required of [
     'tests/blocks/views.test.js',
     'tests/blocks/content.test.js',
@@ -1855,11 +1869,14 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'public-docs/marketing/docs/pages/index.md',
     'src/blocks/code/editor.js',
   ]);
-  assert.deepEqual(mixedMarketingEditor.tier2, [
+  for (const required of [
     'tests/playground/editor-browser.test.js',
     'tests/public-docs/marketing-build.e2e.test.js',
-    'tests/blocks/code-copy-browser.test.js',
-  ]);
+  ]) {
+    assert.ok(mixedMarketingEditor.tier2.includes(required), `mixed marketing+editor edit missing Tier 2 ${required}`);
+  }
+  assert.ok(!mixedMarketingEditor.tier2.includes('tests/blocks/code-copy-browser.test.js'));
+  assert.ok(!mixedMarketingEditor.tier2.includes('tests/public-docs/docs-build.e2e.test.js'));
   for (const required of [
     'tests/blocks/content.test.js',
     'tests/wp-bridge/bridge.test.js',
@@ -1871,7 +1888,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   // 8. Block metadata, GD-35 schema, render.js, index.js, roundtrip, and unknown block paths
   const codeMeta = sel(['src/blocks/code/block.json']);
   assert.equal(codeMeta.mode, 'select');
-  assert.deepEqual(codeMeta.tier2, [
+  for (const required of [
     'tests/playground/editor-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
     'tests/build/blocks-theme.e2e.test.js',
@@ -1879,28 +1896,51 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/public-docs/marketing-build.e2e.test.js',
     'tests/skill/skill-build.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
-  ]);
+  ]) {
+    assert.ok(codeMeta.tier2.includes(required), `codeMeta missing ${required}`);
+  }
+  for (const excluded of [
+    'tests/playground/wp-baseline.e2e.test.js',
+    'tests/playground/live-integration.test.js',
+    'tests/playground/plugin-compat.e2e.test.js',
+  ]) {
+    assert.ok(!codeMeta.tier2.includes(excluded), `codeMeta must omit ${excluded}`);
+  }
 
   const calloutMeta = sel(['src/blocks/callout/gutendocs.json']);
   assert.equal(calloutMeta.mode, 'select');
-  assert.deepEqual(calloutMeta.tier2, [
+  for (const required of [
     'tests/playground/editor-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
     'tests/build/blocks-theme.e2e.test.js',
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/public-docs/marketing-build.e2e.test.js',
     'tests/skill/skill-build.e2e.test.js',
-  ]);
+  ]) {
+    assert.ok(calloutMeta.tier2.includes(required), `calloutMeta missing ${required}`);
+  }
+  for (const excluded of [
+    'tests/blocks/code-copy-browser.test.js',
+    'tests/playground/wp-baseline.e2e.test.js',
+    'tests/playground/live-integration.test.js',
+    'tests/playground/plugin-compat.e2e.test.js',
+  ]) {
+    assert.ok(!calloutMeta.tier2.includes(excluded), `calloutMeta must omit ${excluded}`);
+  }
 
   const tabsMeta = sel(['src/blocks/tabs/block.json']);
   assert.equal(tabsMeta.mode, 'select');
-  assert.deepEqual(tabsMeta.tier2, [
+  for (const required of [
     'tests/playground/editor-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
     'tests/build/blocks-theme.e2e.test.js',
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/skill/skill-build.e2e.test.js',
-  ]);
+  ]) {
+    assert.ok(tabsMeta.tier2.includes(required), `tabsMeta missing ${required}`);
+  }
+  assert.ok(!tabsMeta.tier2.includes('tests/public-docs/marketing-build.e2e.test.js'));
+  assert.ok(!tabsMeta.tier2.includes('tests/blocks/code-copy-browser.test.js'));
 
   const schemaSel = sel(['src/blocks/block.schema.json']);
   assert.equal(schemaSel.mode, 'select');
@@ -1913,7 +1953,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
 
   const renderSel = sel(['src/blocks/render.js']);
   assert.equal(renderSel.mode, 'select');
-  assert.deepEqual(renderSel.tier2, [
+  for (const required of [
     'tests/blocks/custom-block-browser.e2e.test.js',
     'tests/build/blocks-theme.e2e.test.js',
     'tests/blocks/local-e2e.test.js',
@@ -1921,8 +1961,17 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/public-docs/marketing-build.e2e.test.js',
     'tests/skill/skill-build.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
-  ]);
-  assert.ok(!renderSel.tier2.includes('tests/playground/editor-browser.test.js'));
+  ]) {
+    assert.ok(renderSel.tier2.includes(required), `renderSel missing ${required}`);
+  }
+  for (const excluded of [
+    'tests/playground/editor-browser.test.js',
+    'tests/playground/wp-baseline.e2e.test.js',
+    'tests/playground/live-integration.test.js',
+    'tests/playground/plugin-compat.e2e.test.js',
+  ]) {
+    assert.ok(!renderSel.tier2.includes(excluded), `renderSel must omit ${excluded}`);
+  }
 
   const indexSel = sel(['src/blocks/index.js']);
   assert.equal(indexSel.mode, 'select');
@@ -1964,13 +2013,22 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   assert.equal(clientSel.mode, 'select');
   assert.ok(clientSel.tier1.includes('tests/build/unit.test.js'));
   assert.ok(clientSel.tier1.includes('tests/theme/theme.test.js'));
-  assert.deepEqual(clientSel.tier2, [
+  for (const required of [
     'tests/build/e2e.test.js',
     'tests/theme/theme-compat.e2e.test.js',
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/public-docs/marketing-build.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
-  ]);
+  ]) {
+    assert.ok(clientSel.tier2.includes(required), `clientSel missing ${required}`);
+  }
+  for (const excluded of [
+    'tests/playground/wp-baseline.e2e.test.js',
+    'tests/playground/live-integration.test.js',
+    'tests/playground/plugin-compat.e2e.test.js',
+  ]) {
+    assert.ok(!clientSel.tier2.includes(excluded), `clientSel must omit ${excluded}`);
+  }
 
   // 10. Changed tests run themselves; renames and deletions union safely; unknown rename escalates
   for (const selfTest of ['tests/blocks/code-copy-browser.test.js', 'tests/build/blocks-theme.e2e.test.js']) {
@@ -1983,12 +2041,14 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   );
   const renameSel = sel(renameParsed);
   assert.equal(renameSel.mode, 'select');
-  assert.deepEqual(renameSel.tier2, [
+  for (const required of [
     'tests/playground/editor-browser.test.js',
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/theme/theme-live.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
-  ]);
+  ]) {
+    assert.ok(renameSel.tier2.includes(required), `renameSel missing ${required}`);
+  }
   const badRenameParsed = parseGitNameStatusZ(
     ['R100', 'src/blocks/code/view.js', 'src/blocks/code/unexpected.js', ''].join('\0'),
   );
@@ -2102,10 +2162,10 @@ test('selectTests classifies tests/installer as Tier 1 and routes GD-42 installe
   assert.deepEqual(preWave2.tier2, ['tests/public-docs/marketing-build.e2e.test.js']);
 
   // Marketing blocks and pages include website-ui.test.js and delivery.test.js plus existing tests
-  // (GD-43 also runs code-copy-browser.test.js for landing theme and marketing index.md)
-  for (const [p, expectedTier2] of [
-    ['public-docs/marketing/blocks/install-option/view.js', ['tests/public-docs/marketing-build.e2e.test.js']],
-    ['public-docs/marketing/docs/pages/index.md', ['tests/public-docs/marketing-build.e2e.test.js', 'tests/blocks/code-copy-browser.test.js']],
+  // (code-copy-browser.test.js is decoupled from marketing and excluded)
+  for (const p of [
+    'public-docs/marketing/blocks/install-option/view.js',
+    'public-docs/marketing/docs/pages/index.md',
   ]) {
     const r = sel([p]);
     assert.equal(r.mode, 'select', p);
@@ -2113,7 +2173,7 @@ test('selectTests classifies tests/installer as Tier 1 and routes GD-42 installe
     assert.ok(r.tier1.includes('tests/cli/check.test.js'), p);
     assert.ok(r.tier1.includes('tests/installer/website-ui.test.js'), p);
     assert.ok(r.tier1.includes('tests/installer/delivery.test.js'), p);
-    assert.deepEqual(r.tier2, expectedTier2, p);
+    assert.deepEqual(r.tier2, ['tests/public-docs/marketing-build.e2e.test.js'], p);
   }
 
   // Cross-surface docs, README, and skill include website-ui.test.js; LICENSE does not

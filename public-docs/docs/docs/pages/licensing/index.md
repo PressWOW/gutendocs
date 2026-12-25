@@ -1,6 +1,10 @@
 ---
+# docs-goal: State free use, commercial terms, and conversion to Apache-2.0
+# docs-audience: Evaluators and organisations
+# docs-proficiency: beginner
 title: Licensing and commercial terms
 order: 70
+parent: help/index
 seo:
   description: Who can use Gutendocs for free, who needs a commercial license, and when each release converts to Apache-2.0.
 feed: false

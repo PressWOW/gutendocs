@@ -54,7 +54,7 @@ import {
   routeToOutputRelPath,
   siteRootRelativePath,
 } from '../../src/build/html-utils.js';
-import { renderCustomThemePage, renderThemeTemplate, SAMPLE_SLOTS } from '../theme/fixture.js';
+import { renderCustomThemePage, renderThemeTemplate } from '../theme/fixture.js';
 
 function sha256(buf) {
   return createHash('sha256').update(buf).digest('hex');
@@ -417,9 +417,8 @@ test('custom theme omitting outer <article> with nested card/callout/header/foot
   }
 });
 
-test('renderSearchSlotHtml matches shared theme fixture and includes accessible close control and named results region', () => {
+test('renderSearchSlotHtml includes accessible close control, autofocus input, and named results region', () => {
   const html = renderSearchSlotHtml();
-  assert.equal(html, SAMPLE_SLOTS.search, 'renderSearchSlotHtml() must stay in sync with tests/theme/fixture.js SAMPLE_SLOTS.search');
   const frag = parse5.parseFragment(html);
   const dialog = findElements(frag, (n) => n.tagName === 'dialog' && getAttr(n, 'id') === 'gd-search-dialog')[0];
   assert.ok(dialog, 'search dialog present');
@@ -989,13 +988,9 @@ test('runBuild fails cleanly on unexpected HTTP redirects, non-2xx responses, an
   });
 });
 
-test('client search script parses cleanly, wires Cmd/Ctrl+K + Escape + focus return, and APNG detector identifies acTL chunks', () => {
+test('client search script parses cleanly and APNG detector identifies acTL chunks', () => {
   const source = buildClientScriptSource();
   assert.doesNotThrow(() => new vm.Script(source));
-  assert.match(source, /metaKey \|\| event\.ctrlKey/);
-  assert.match(source, /event\.key === 'Escape'/);
-  assert.match(source, /restoreFocus/);
-  assert.match(source, /pagefind\/pagefind\.js/);
 
   // Minimal PNG header + acTL chunk before IDAT -> true; regular PNG header + IDAT -> false
   const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

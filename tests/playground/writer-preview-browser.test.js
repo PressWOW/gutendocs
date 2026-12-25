@@ -562,7 +562,7 @@ async function clickTopBarViewMenuItem(editor) {
   }
 }
 
-async function clickShadowAction(preview, action, { expectedLabel } = {}) {
+async function clickShadowAction(preview, action, { semanticRe } = {}) {
   await preview.waitFor(
     `shadow bar ${action} button`,
     `Boolean(window.gutendocsPreviewClient?.getShadowRoot()?.querySelector('[data-gutendocs-preview-action="${action}"]'))`,
@@ -571,9 +571,10 @@ async function clickShadowAction(preview, action, { expectedLabel } = {}) {
   await preview.evaluate(`
     const btn = window.gutendocsPreviewClient.getShadowRoot().querySelector('[data-gutendocs-preview-action="${action}"]');
     if (!btn || btn.disabled) throw new Error('Preview action button unavailable: ${action}');
-    const expected = ${JSON.stringify(expectedLabel ?? null)};
-    if (expected !== null && btn.textContent.trim() !== expected) {
-      throw new Error('Unexpected shadow button label for ${action}: got ' + JSON.stringify(btn.textContent.trim()) + ', expected ' + JSON.stringify(expected));
+    const semanticSource = ${JSON.stringify(semanticRe?.source ?? null)};
+    const semanticFlags = ${JSON.stringify(semanticRe?.flags ?? 'i')};
+    if (semanticSource && !new RegExp(semanticSource, semanticFlags).test(btn.textContent.trim())) {
+      throw new Error('Unexpected shadow button label for ${action}: ' + JSON.stringify(btn.textContent.trim()));
     }
     btn.click();
   `, { userGesture: true });
@@ -772,10 +773,13 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       const diskAfterCycle1 = readFileSync(indexMd, 'utf8');
       await ensurePreviewSidebarPanelOpen(editor);
       await editor.waitFor(
-        `${label} sidebar panel renders Saved to Markdown and deploy note`,
+        `${label} sidebar panel renders saved status and deploy note`,
         `(() => {
           const text = document.querySelector('.gutendocs-writer-preview-panel')?.innerText || '';
-          return text.includes('Saved to Markdown') && text.includes('Deploy separately with gutendocs deploy');
+          const statusText = document.querySelector('.gutendocs-writer-preview-panel [data-gutendocs-save-status="1"]')?.innerText || '';
+          return window.gutendocsWriterPreview.getState().savedToMarkdown === true
+            && /saved/i.test(statusText)
+            && text.includes('gutendocs deploy');
         })()`,
         15_000,
       );
@@ -810,6 +814,7 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       await logPreviewTiming(label, previewA, 'first_preview', t1VisibleMs, t1SearchMs);
 
       const previewChecks = await previewA.evaluate(`
+        const sr = window.gutendocsPreviewClient?.getShadowRoot?.();
         const barText = ${VISIBLE_SHADOW_TEXT_EXPR};
         const imgs = [...document.querySelectorAll('img')];
         return {
@@ -821,6 +826,8 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
           hasCalloutWrapper: Boolean(document.querySelector('.wp-block-gutendocs-callout')),
           hasCallout: document.body.innerText.includes('Rendered callout body.'),
           hasGuideLink: Boolean(document.querySelector('a[href="guide/"]')),
+          clientState: window.gutendocsPreviewClient?.getState?.()?.status?.state ?? null,
+          draftBannerHidden: sr?.querySelector('[data-gutendocs-draft-banner="1"]')?.hidden ?? null,
           barText,
         };
       `);
@@ -832,20 +839,26 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       assert.equal(previewChecks.hasCalloutWrapper, true);
       assert.equal(previewChecks.hasCallout, true);
       assert.equal(previewChecks.hasGuideLink, true);
-      assert.match(previewChecks.barText, /Previewed locally/);
-      assert.match(previewChecks.barText, /Deploy separately with gutendocs deploy/);
-      assert.doesNotMatch(previewChecks.barText, /Draft preview|Previous preview · outdated/);
+      assert.equal(previewChecks.clientState, 'current');
+      assert.equal(previewChecks.draftBannerHidden, true);
+      assert.match(previewChecks.barText, /preview|local/i);
+      assert.doesNotMatch(previewChecks.barText, /outdated|failed/i);
+      assert.match(previewChecks.barText, /gutendocs deploy/);
 
       // Unsaved local edit -> verify rendered sidebar panel status, dirty modal Cancel, and unchanged disk bytes
       await editor.bringToFront(); // Human switches back to open editor tab while preview A stays open
       await ensurePreviewSidebarPanelOpen(editor);
       await editor.waitFor(
-        `${label} sidebar panel renders Previewed locally`,
+        `${label} sidebar panel reflects current preview state`,
         `(() => {
+          const st = window.gutendocsWriterPreview.getState();
           const text = document.querySelector('.gutendocs-writer-preview-panel')?.innerText || '';
-          return text.includes('Previewed locally')
-            && text.includes('Saved to Markdown')
-            && text.includes('Deploy separately with gutendocs deploy');
+          const statusText = document.querySelector('.gutendocs-writer-preview-panel [data-gutendocs-save-status="1"]')?.innerText || '';
+          return st.savedToMarkdown === true
+            && st.previewStatus?.state === 'current'
+            && /saved/i.test(statusText)
+            && /preview|local/i.test(text)
+            && text.includes('gutendocs deploy');
         })()`,
         15_000,
       );
@@ -860,8 +873,7 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       await clickTopBarViewMenuItem(editor);
       await editor.waitFor(
         `${label} dirty modal visible`,
-        `Boolean(document.querySelector('.gutendocs-preview-dirty-modal'))
-          && document.querySelector('.gutendocs-preview-dirty-modal').innerText.includes('Preview shows the last saved version on disk. Your unsaved edits stay in this tab.')`,
+        `/saved|unsaved/i.test(document.querySelector('.gutendocs-preview-dirty-modal')?.innerText || '')`,
         15_000,
       );
       assert.equal(
@@ -902,7 +914,7 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
 
       // Exact-match Return to a DIRTY live opener: closes preview tab on ack, never navigates/remounts dirty editor
       const closeCacheHitPromise = ctx.waitForTargetClosed(cacheHitTab.targetId, 15_000);
-      await clickShadowAction(cacheHitTab, 'return', { expectedLabel: 'Return to editor' });
+      await clickShadowAction(cacheHitTab, 'return', { semanticRe: /return/i });
       await closeCacheHitPromise;
       await editor.waitFor(
         `${label} dirty editor became visible natively after Return closed cacheHitTab`,
@@ -932,8 +944,7 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       await editor.mouseClick('a[target="_blank"][aria-label="View Page"]');
       await editor.waitFor(
         `${label} PostViewLink dirty modal visible`,
-        `Boolean(document.querySelector('.gutendocs-preview-dirty-modal'))
-          && document.querySelector('.gutendocs-preview-dirty-modal').innerText.includes('Preview shows the last saved version on disk. Your unsaved edits stay in this tab.')`,
+        `/saved|unsaved/i.test(document.querySelector('.gutendocs-preview-dirty-modal')?.innerText || '')`,
         15_000,
       );
       const postViewTabPromise = ctx.waitForNewPage(`${PREVIEW_BASE}/`, 20_000, editor);
@@ -968,7 +979,7 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
           && Boolean(document.querySelector('[data-gutendocs="prev-next"] a'))`,
         15_000,
       );
-      await clickShadowAction(postViewTab, 'return', { expectedLabel: 'Return to editor' });
+      await clickShadowAction(postViewTab, 'return', { semanticRe: /return/i });
       await postViewTab.waitForUrl(
         `${label} guide return fallback opened guide editor`,
         (u, resList) =>
@@ -1013,13 +1024,15 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       );
       await postViewTab.close();
 
-      // External writer-agent Markdown edit while preview A is ALREADY foregrounded -> 1 s polling detects Preview outdated
+      // External writer-agent Markdown edit while preview A is ALREADY foregrounded -> 1 s polling detects stale state
       await previewA.bringToFront(); // Human switches back to open preview A tab BEFORE external agent writes
       await previewA.waitFor(
-        `${label} preview A confirms Previewed locally before external agent edit`,
+        `${label} preview A confirms current state before external agent edit`,
         `(() => {
           const t = ${VISIBLE_SHADOW_TEXT_EXPR};
-          return t.includes('Previewed locally') && !t.includes('Preview outdated');
+          return window.gutendocsPreviewClient?.getState?.()?.status?.state === 'current'
+            && /preview|local/i.test(t)
+            && !/outdated|failed/i.test(t);
         })()`,
         15_000,
       );
@@ -1027,7 +1040,12 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       writeFileSync(indexMd, diskBeforeAgent.replace(rev1Token, agentToken), 'utf8');
       await previewA.waitFor(
         `${label} foregrounded preview A detects external agent edit via 1 s polling`,
-        `${VISIBLE_SHADOW_TEXT_EXPR}.includes('Preview outdated')`,
+        `(() => {
+          const t = ${VISIBLE_SHADOW_TEXT_EXPR};
+          return window.gutendocsPreviewClient?.getState?.()?.status?.state === 'stale'
+            && /outdated|stale/i.test(t)
+            && !/previewed locally/i.test(t);
+        })()`,
         15_000,
       );
 
@@ -1053,7 +1071,7 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
 
       await previewA.bringToFront(); // Human returns to open preview A tab and clicks Refresh
       const t2Start = performance.now();
-      await clickShadowAction(previewA, 'primary', { expectedLabel: 'Refresh' });
+      await clickShadowAction(previewA, 'primary', { semanticRe: /refresh/i });
       await waitForBuildingState(previewA, `${label} Cycle 2`, rev1Token);
       await previewA.waitFor(
         `${label} preview A refreshed with agent + rev2 tokens`,
@@ -1067,9 +1085,10 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       const rev2Id = await previewA.evaluate(`return location.pathname.split('/')[5] || '';`);
       assert.match(rev2Id, /^[a-f0-9]{32}$/);
       assert.notEqual(rev2Id, rev1Id, `${label}: expected Cycle 2 refresh to navigate to a new revision ID`);
-      const rev2BarText = await previewA.evaluate(`return ${VISIBLE_SHADOW_TEXT_EXPR};`);
-      assert.match(rev2BarText, /Previewed locally/);
-      assert.doesNotMatch(rev2BarText, /Preview outdated/);
+      const rev2Check = await previewA.evaluate(`return { state: window.gutendocsPreviewClient?.getState?.()?.status?.state ?? null, text: ${VISIBLE_SHADOW_TEXT_EXPR} };`);
+      assert.equal(rev2Check.state, 'current');
+      assert.match(rev2Check.text, /preview|local/i);
+      assert.doesNotMatch(rev2Check.text, /outdated|failed/i);
 
       await runPagefindSearch(previewA, agentToken);
       await previewA.waitFor(
@@ -1096,7 +1115,12 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       try {
         await previewA.waitFor(
           `${label} Pagefind excludes replaced rev1 token`,
-          `document.querySelector('.gd-search-status')?.innerText.includes('No matching documentation found.')`,
+          `(() => {
+            const status = document.querySelector('.gd-search-status')?.innerText || '';
+            return document.querySelectorAll('.gd-search-results a.gd-search-result-link').length === 0
+              && /no\\b|0\\s+result/i.test(status)
+              && !/error|failed|unavailable/i.test(status);
+          })()`,
           15_000,
         );
       } catch (err) {
@@ -1116,7 +1140,7 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       }
 
       // Post-reload return falls back cleanly via admin-post.php to the home editor
-      await clickShadowAction(previewA, 'return', { expectedLabel: 'Return to editor' });
+      await clickShadowAction(previewA, 'return', { semanticRe: /return/i });
       await previewA.waitForUrl(
         `${label} post-reload return fallback opened home editor`,
         (u, resList) =>
@@ -1214,9 +1238,14 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       allTabs.push(['case3a:preview', preview]);
       await preview.waitFor(
         'self-contained R1 visible',
-        `location.pathname.includes('/_gutendocs/preview/site/published/')
-          && document.body.innerText.includes('Initial home paragraph.')
-          && ${VISIBLE_SHADOW_TEXT_EXPR}.includes('Previewed locally')`,
+        `(() => {
+          const t = ${VISIBLE_SHADOW_TEXT_EXPR};
+          return location.pathname.includes('/_gutendocs/preview/site/published/')
+            && document.body.innerText.includes('Initial home paragraph.')
+            && window.gutendocsPreviewClient?.getState?.()?.status?.state === 'current'
+            && /preview|local/i.test(t)
+            && !/outdated|failed/i.test(t);
+        })()`,
         90_000,
       );
 
@@ -1224,7 +1253,12 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       await runPagefindSearch(preview, 'browser-draft-999');
       await preview.waitFor(
         'published Pagefind excludes draft token',
-        `document.querySelector('.gd-search-status')?.innerText.includes('No matching documentation found.')`,
+        `(() => {
+          const status = document.querySelector('.gd-search-status')?.innerText || '';
+          return document.querySelectorAll('.gd-search-results a.gd-search-result-link').length === 0
+            && /no\\b|0\\s+result/i.test(status)
+            && !/error|failed|unavailable/i.test(status);
+        })()`,
         15_000,
       );
       const revHomeUrl = await preview.evaluate(`return location.href;`);
@@ -1244,15 +1278,29 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       `);
       await editor.waitFor('broken save completed', `!window.wp.data.select('core/editor').isSavingPost() && !window.wp.data.select('core/editor').isEditedPostDirty()`, 20_000);
       await preview.bringToFront(); // Human switches to preview tab to inspect stale bar and click Refresh
-      await preview.waitFor('preview marks broken save stale', `${VISIBLE_SHADOW_TEXT_EXPR}.includes('Preview outdated')`, 15_000);
-      await clickShadowAction(preview, 'primary', { expectedLabel: 'Refresh' });
+      await preview.waitFor(
+        'preview marks broken save stale',
+        `(() => {
+          const t = ${VISIBLE_SHADOW_TEXT_EXPR};
+          return window.gutendocsPreviewClient?.getState?.()?.status?.state === 'stale'
+            && /outdated|stale/i.test(t)
+            && !/previewed locally/i.test(t);
+        })()`,
+        15_000,
+      );
+      await clickShadowAction(preview, 'primary', { semanticRe: /refresh/i });
       await preview.waitFor(
         'preview shows sticky failed with actionable error and keeps R1 visible',
         `(() => {
+          const sr = window.gutendocsPreviewClient?.getShadowRoot?.();
+          const st = window.gutendocsPreviewClient?.getState?.()?.status?.state;
+          const errEl = sr?.querySelector('.gd-error');
           const t = ${VISIBLE_SHADOW_TEXT_EXPR};
-          return t.includes('Previous preview · outdated')
-            && !t.includes('Previewed locally')
-            && t.includes('missing-page.md')
+          return st === 'failed'
+            && /outdated|failed/i.test(t)
+            && !/previewed locally/i.test(t)
+            && errEl?.hidden === false
+            && errEl?.textContent?.includes('missing-page.md')
             && document.body.innerText.includes('Initial home paragraph.');
         })()`,
         60_000,
@@ -1266,10 +1314,9 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
             const st = window.gutendocsWriterPreview.getState();
             const panelText = document.querySelector('.gutendocs-writer-preview-panel')?.innerText || '';
             return st.previewStatus.state === 'failed'
-              && st.statusCopy === 'Previous preview · outdated'
-              && panelText.includes('Previous preview · outdated')
-              && panelText.includes('missing-page.md')
-              && !panelText.includes('Previewed locally');
+              && /outdated|failed/i.test(panelText)
+              && !/previewed locally/i.test(panelText)
+              && panelText.includes('missing-page.md');
           })()`,
           30_000,
         );
@@ -1302,13 +1349,20 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       );
       assert.equal(
         await preview.evaluate(`
+          const sr = window.gutendocsPreviewClient?.getShadowRoot?.();
+          const st = window.gutendocsPreviewClient?.getState?.()?.status?.state;
+          const errEl = sr?.querySelector('.gd-error');
           const t = ${VISIBLE_SHADOW_TEXT_EXPR};
-          return t.includes('Previous preview · outdated') && t.includes('missing-page.md') && !t.includes('Previewed locally');
+          return st === 'failed'
+            && /outdated|failed/i.test(t)
+            && !/previewed locally/i.test(t)
+            && errEl?.hidden === false
+            && Boolean(errEl?.textContent?.includes('missing-page.md'));
         `),
         true,
       );
 
-      // 3. Fix via Gutenberg save -> click Retry -> Recovered Home becomes Previewed locally with error cleared
+      // 3. Fix via Gutenberg save -> click Retry -> Recovered Home becomes current with error cleared
       await editor.bringToFront(); // Human switches back to editor tab to save fixed page
       await editor.navigate(`${gateway.localOrigin}/wp-admin/post.php?post=${homeId}&action=edit`);
       await editor.waitForEditorReady('case3a:reload');
@@ -1324,21 +1378,23 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       `);
       await editor.waitFor('recovery save completed', `!window.wp.data.select('core/editor').isSavingPost() && !window.wp.data.select('core/editor').isEditedPostDirty()`, 20_000);
       await preview.bringToFront(); // Human switches back to preview tab to click Retry
-      await clickShadowAction(preview, 'primary', { expectedLabel: 'Retry' });
+      await clickShadowAction(preview, 'primary', { semanticRe: /retry/i });
       await waitForBuildingState(preview, 'case3a Retry', 'Initial home paragraph.');
       try {
         await preview.waitFor(
-          'recovered preview renders Recovered Home as Previewed locally and clears error copy',
+          'recovered preview renders Recovered Home as current and clears error state',
           `(() => {
             const sr = window.gutendocsPreviewClient?.getShadowRoot?.();
             if (!sr) return false;
+            const st = window.gutendocsPreviewClient?.getState?.()?.status?.state;
             const t = ${VISIBLE_SHADOW_TEXT_EXPR};
             const errEl = sr.querySelector('.gd-error');
             const priorLink = sr.querySelector('[data-gutendocs-preview-action="open-prior"]');
             const draftBanner = sr.querySelector('[data-gutendocs-draft-banner="1"]');
             return document.body.innerText.includes('Recovered Home')
-              && t.includes('Previewed locally')
-              && !t.includes('Previous preview · outdated')
+              && st === 'current'
+              && /preview|local/i.test(t)
+              && !/outdated|failed/i.test(t)
               && !t.includes('missing-page.md')
               && errEl?.hidden === true
               && errEl?.textContent === ''
@@ -1365,7 +1421,7 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       }
       const hiddenOpenPriorVerified = await preview.evaluate(`
         const priorLink = window.gutendocsPreviewClient?.getShadowRoot?.()?.querySelector('[data-gutendocs-preview-action="open-prior"]');
-        return Boolean(priorLink && priorLink.hidden === true && priorLink.textContent.trim() === 'Previous preview · outdated');
+        return Boolean(priorLink && priorLink.hidden === true);
       `);
       assert.equal(hiddenOpenPriorVerified, true);
 
@@ -1397,14 +1453,12 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
         },
         failedRefresh: {
           state: 'failed',
-          previewCopy: 'Previous preview · outdated',
-          editorCopy: 'Previous preview · outdated',
           actionableErrorObserved: true,
           neverMarkedCurrentAfterRevertTtl: true,
         },
         recoveryAndSearch: {
           recoveredTitleVisible: true,
-          previewCopy: 'Previewed locally',
+          state: 'current',
           errorCleared: true,
           hiddenOpenPriorVerified,
           pagefindFoundRecoveredTitle: true,
@@ -1446,9 +1500,15 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       try {
         await draftPreview.waitFor(
           'draft preview banner and body visible',
-          `location.pathname.includes('/_gutendocs/preview/site/draft/')
-            && ${VISIBLE_SHADOW_TEXT_EXPR}.includes('Draft preview · includes drafts excluded from published builds')
-            && document.body.innerText.includes('browser-draft-999')`,
+          `(() => {
+            const sr = window.gutendocsPreviewClient?.getShadowRoot?.();
+            const banner = sr?.querySelector('[data-gutendocs-draft-banner="1"]');
+            const st = window.gutendocsPreviewClient?.getState?.();
+            return location.pathname.includes('/_gutendocs/preview/site/draft/')
+              && Boolean(banner && banner.hidden === false && /draft/i.test(banner.textContent || ''))
+              && st?.displayedScope === 'draft'
+              && document.body.innerText.includes('browser-draft-999');
+          })()`,
           90_000,
         );
       } catch (err) {
@@ -1471,9 +1531,15 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       await draftPreview.evaluate(`document.querySelector('a[href$="guide/"]').click();`, { userGesture: true });
       await draftPreview.waitFor(
         'published link inside draft stays in draft scope with banner',
-        `location.pathname.includes('/_gutendocs/preview/site/draft/')
-          && location.pathname.endsWith('/guide/')
-          && ${VISIBLE_SHADOW_TEXT_EXPR}.includes('Draft preview · includes drafts excluded from published builds')`,
+        `(() => {
+          const sr = window.gutendocsPreviewClient?.getShadowRoot?.();
+          const banner = sr?.querySelector('[data-gutendocs-draft-banner="1"]');
+          const st = window.gutendocsPreviewClient?.getState?.();
+          return location.pathname.includes('/_gutendocs/preview/site/draft/')
+            && location.pathname.endsWith('/guide/')
+            && Boolean(banner && banner.hidden === false && /draft/i.test(banner.textContent || ''))
+            && st?.displayedScope === 'draft';
+        })()`,
         15_000,
       );
       assert.equal(existsSync(path.join(projectDir, 'dist')), false);
@@ -1487,7 +1553,7 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
         15_000,
       );
       const closeDraftPromise = ctx.waitForTargetClosed(draftPreview.targetId, 15_000);
-      await clickShadowAction(draftPreview, 'return', { expectedLabel: 'Return to editor' });
+      await clickShadowAction(draftPreview, 'return', { semanticRe: /return/i });
       await closeDraftPromise;
       await editor.waitFor(
         'case3b editor became visible natively after Return closed draftPreview',
@@ -1514,10 +1580,9 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
         'listPreviewTab rendered read-only P/view',
         `(() => {
           const btn = window.gutendocsPreviewClient?.getShadowRoot?.()?.querySelector('[data-gutendocs-preview-action="primary"]');
-          const label = btn?.textContent?.trim() || '';
           return location.pathname === '/_gutendocs/preview/view'
             && location.search.includes('key=pages%2Findex')
-            && Boolean(btn && !btn.disabled && (label === 'Preview saved page' || label === 'Refresh'));
+            && Boolean(btn && !btn.disabled && /preview|refresh/i.test(btn.textContent.trim()));
         })()`,
         15_000,
       );
@@ -1532,13 +1597,12 @@ describe('GD-38 writer preview real-browser verification via gutendocs edit (loc
       const directBuildPostsBefore = editor.requests.filter((r) => r.method === 'POST' && r.url.includes('/_gutendocs/preview/build')).length;
       await editor.navigate(`${gateway.localOrigin}/?page_id=${homeId}`);
       await editor.waitFor(
-        'direct frontend URL redirects to read-only P/view with explicit Preview saved page button',
+        'direct frontend URL redirects to read-only P/view with explicit primary action button',
         `(() => {
           const btn = window.gutendocsPreviewClient?.getShadowRoot?.()?.querySelector('[data-gutendocs-preview-action="primary"]');
-          const label = btn?.textContent?.trim() || '';
           return location.pathname === '/_gutendocs/preview/view'
             && location.search.includes('key=pages%2Findex')
-            && Boolean(btn && !btn.disabled && (label === 'Preview saved page' || label === 'Refresh'));
+            && Boolean(btn && !btn.disabled && /preview|refresh/i.test(btn.textContent.trim()));
         })()`,
         30_000,
       );

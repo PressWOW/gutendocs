@@ -1,8 +1,12 @@
 ---
-title: Authoring
-order: 30
+# docs-goal: Edit Markdown files directly, manage folders, links, moves, and disk-change refreshes alongside Gutenberg.
+# docs-audience: Developers and technical writers
+# docs-proficiency: intermediate
+title: Authoring in Markdown
+order: 20
+parent: write-pages/index
 seo:
-  description: Write pages as Markdown files with frontmatter, edit them in Gutenberg, and set SEO, Featured Image, and feed fields.
+  description: Write pages as Markdown files with frontmatter, mix Markdown with Gutenberg blocks, handle moves and disk refreshes, and set SEO, Featured Image, and feed fields.
 ---
 
 Pages are Markdown files with YAML frontmatter. A writer can edit a page visually with `gutendocs edit` in Gutenberg. A developer or coding agent can edit the same file in a text editor. Gutendocs does not merge simultaneous edits, so save in Gutenberg before editing the same file in another tool. Saving in Gutenberg updates the Markdown file, and sections that were not changed keep their exact text.
@@ -36,13 +40,11 @@ my-docs/
       launch.md         -> /posts/launch/
 ```
 
-Don’t create both `guide.md` and `guide/index.md`. Both files use the URL `/guide/`. Use `guide.md` for a single page, or `guide/index.md` when the section needs child pages such as `guide/install.md`.
+Do not create both `guide.md` and `guide/index.md`. Both files use the URL `/guide/`. Use `guide.md` for a single page, or `guide/index.md` when the section needs child pages such as `guide/install.md`. See [Structure the site](../run-your-site/structure-the-site.md) for planning sections and content types.
 
-## Frontmatter
+## Frontmatter essentials
 
-Every file starts with YAML frontmatter. `title` is the only required field. The rest set position, status, and redirect aliases, or override the SEO and feed values the entry inherits from `gutendocs.json`.
-
-For a top-level page under `docs/pages/`, use `parent: null`:
+Every file starts with YAML frontmatter. `title` is the only required field. For a top-level page beside `docs/pages/index.md`, set `parent: null` so it stays at the top level instead of nesting under the home page:
 
 ```md title="docs/pages/getting-started.md"
 ---
@@ -51,63 +53,15 @@ parent: null
 ---
 ```
 
-| Field | Required | Meaning |
-| --- | --- | --- |
-| `title` | yes | Page title; can’t be blank. |
-| `order` | no | Sort position among siblings, a signed integer (defaults to `0`). Lower numbers come first. |
-| `parent` | no | Path to the parent page without `.md` (for example, `parent: getting-started/index`). Omit it to place the page under the nearest enclosing `index` page, or set `parent: null` for a top-level page. `parent` controls navigation only; it doesn’t change the page URL. |
-| `status` | no | `publish` (default) or `draft`. Drafts are skipped by `gutendocs build` unless you pass `--include-drafts`. |
-| `aliases` | no | Old published routes for this entry, as an array of distinct site-root-relative literal routes with a leading and trailing `/`, for example `/getting-started/install/`. Empty by default and independent of the `siteUrl` subpath. Aliases are validated on drafts too and are published only when the entry is published. External URLs, query strings, fragments, dot segments, wildcards, redirect cycles or chains, and collisions with live routes or generated files are rejected. |
-| `seo.title` | no | Title for search results and social cards. Falls back to `title` when no layer sets it. |
-| `seo.description` | no | Plain-text description for search results and social cards. Omitted from the page when no layer sets it. |
-| `seo.noindex` | no | Boolean. Set `true` to keep the entry out of search indexes, `sitemap.xml`, and RSS feeds. Default `false`. |
-| `seo.image` | no | Social card image, as a path relative to this file. Takes priority over `featuredImage` for social cards. |
-| `featuredImage` | no | Featured Image for the entry, as a path relative to this file. Used for social cards when `seo.image` is not set. |
-| `feed` | no | Boolean. Include this entry in RSS feeds, or keep it out. Inherits from config when omitted. |
+The theme renders frontmatter `title` as the page's `<h1>`, so start section headings in the Markdown body at `##`.
 
-```md title="docs/pages/guide/install.md"
----
-title: Install
-order: 10
-parent: guide/index
-status: publish
-seo:
-  title: Install the client
-  description: Set up your first project.
-featuredImage: ./assets/install.jpg
-feed: false
----
+Optional fields control navigation (`order`, `parent`), visibility (`status: draft`), redirects (`aliases`), Featured Image (`featuredImage`), and per-entry overrides for `seo.*` and `feed`. Leave SEO and feed fields out to inherit from `gutendocs.json`. Gutendocs saves only explicit overrides and preserves untouched YAML comments, unknown keys, quoting, and line endings on save.
 
-## Requirements
-
-Write the requirements for this page here.
-```
-
-All SEO and feed fields are optional. Leave a field out to inherit the value from `contentTypes` for the folder, from `defaults`, or from the built-in fallback, in that order. Set a field to override only that field. `false` counts as a value, so `feed: false` on an entry in a feed-enabled section keeps that entry out, and `seo.noindex: false` indexes an entry in a section that defaults to `noindex`. [Configuration](../configuration/index.md) lists each fallback.
-
-Gutendocs saves only the values you set on the entry. Inherited values never appear in the file. If you hand-edit YAML, Gutendocs keeps the parts you did not touch as they are: comments, unknown keys, quoting, and LF or CRLF line endings stay in place, and a change touches only the field range it needs to.
-
-Site-wide settings have no frontmatter form. `siteUrl`, `defaults`, `contentTypes`, `sitemap`, and `robots` are in `gutendocs.json` only.
-
-The theme renders frontmatter `title` as the page’s `<h1>`, so start section headings in the Markdown body at `##`.
-
-Navigation comes from this tree, not from a separate menu file. The sidebar follows `parent` and `order`. Previous and next links use the same order, and each page gets an on-page table of contents from its own headings.
+For the complete field table, types, defaults, and inheritance rules, see [Page settings](../look-it-up/page-settings.md).
 
 ## SEO, feeds, aliases, and Featured Images in Gutenberg
 
-Run `gutendocs edit` and open a page, post, or custom type entry. The document sidebar has one panel named Gutendocs. It holds the SEO fields for the entry, the Aliases route list, and the feed control, and nothing else. There is no score, no extra metabox, and no separate save control. The regular editor save applies content, sidebar fields, and Featured Image together.
-
-Inside the panel:
-
-- SEO title, description, `noindex`, and social image show the value the entry will use. A field you have not set on this entry is marked as inherited and shows where it comes from.
-- Aliases lists the old routes saved under `aliases` for this entry. Add, edit, or remove a route there and save to update the frontmatter. Choosing **Keep old URL as alias** during a move adds the old route to this list, so the sidebar and the file stay in sync.
-- The feed control has three states: Inherit, On, and Off. Inherit follows `contentTypes` and `defaults`. On and Off set `feed` on this entry.
-- Each field you override has a Reset action. Reset removes that override from the frontmatter, so the inherited value applies again. It writes no replacement value into the file.
-- Set a field, save, and the file gains only that field. Clear it with Reset, save, and the field is removed from the file.
-
-Use the Featured Image control that WordPress itself provides. It is enabled for `page`, `post`, and every custom post type you register. Pick an image and Gutendocs stores a portable path relative to the entry file in `featuredImage`, for example `./assets/install.jpg`. It never stores a database attachment ID or a temporary editor address, so the file stays valid when the repository moves to another machine.
-
-Clear the Featured Image in the editor to remove `featuredImage` from the frontmatter. The image file stays on disk, so other entries can still use it and you can set it again later.
+In Gutenberg, the Gutendocs panel in the document sidebar holds the SEO fields, the Aliases list, and the feed control for the open entry. Fields show the value in use and mark values that come from `gutendocs.json`. The standard Featured Image control sets `featuredImage` as a path relative to the entry file. Saving writes only the fields you set on that entry. [Page settings](../look-it-up/page-settings.md) describes each field, the Inherit, On, and Off feed states, and the Reset action.
 
 ## When the Markdown file changes on disk
 
@@ -131,7 +85,7 @@ In wp-admin, the Pages, Posts, and configured custom post type lists pick up dis
 
 ## Markdown and Gutenberg blocks together
 
-Markdown covers paragraphs, headings, lists, quotes, tables, separators, and code fences. When a page needs a Gutenberg block, write the block delimiters directly in the Markdown file and put Markdown inside the block:
+Markdown covers paragraphs, headings, lists, quotes, tables, separators, images, and code fences. When a page needs another Gutenberg block, write balanced block delimiters directly in the Markdown file and put Markdown inside the block:
 
 ```md title="mixed-content.md"
 <!-- wp:group {"layout":{"type":"constrained"}} -->
@@ -145,9 +99,9 @@ This paragraph is Markdown, edited as Markdown, stored as Markdown.
 <!-- /wp:group -->
 ```
 
-Gutendocs keeps untouched source byte for byte when it saves, so handwritten files stay clean in Git diffs. Documentation patterns such as callouts and tabs use a shorter directive syntax instead of block comments. [Built-in blocks](../blocks/index.md) covers each one.
+Gutendocs keeps untouched source byte for byte when it saves, so handwritten files stay clean in Git diffs. Documentation patterns such as callouts and tabs use a shorter directive syntax instead of block comments. [Content blocks](../blocks/index.md) covers the main blocks used in documentation, plus every Gutendocs block.
 
-A synced pattern (`core/block`) with a `ref` and a navigation block (`core/navigation`) with a `ref` aren’t supported when Gutendocs saves a page from Gutenberg, because both point to content stored outside the Markdown file. Remove the `ref` or replace the block before you save.
+A synced pattern (`core/block`) with a `ref` and a navigation block (`core/navigation`) with a `ref` are not supported when Gutendocs saves a page from Gutenberg, because both point to content stored outside the Markdown file. Remove the `ref` or replace the block before you save.
 
 ## Links and images
 
@@ -161,8 +115,8 @@ Put images beside the page that uses them and reference them by relative path. [
 
 ![Diagram with three boxes: page.md and photo.jpg stored side by side, gutendocs build generating 480, 960, and 1440 pixel widths, and an img tag with srcset including the original.](assets-flow.svg)
 
-:::tip[Alt text isn’t optional]
-Write alt text that says what the image shows, as in the diagram above. The editor and the build keep the alt text in the page for screen readers.
+:::tip[Alt text for informative images]
+For an image that carries information, write alt text that states what the image shows, as in the diagram above. Leave the alt text empty only for a purely decorative image. See [Accessible pages](accessible-pages.md) for alt text, heading levels, and link text guidance.
 :::
 
 ## Moving or renaming a page

@@ -421,10 +421,11 @@ test(
       });
       const draftPort = draftSession.preview.port;
       try {
-        assert.match(
-          draftPrevErr.toString(),
-          /^Warning: Previewing a draft build \(--include-drafts\)\. Draft pages are included and must not be deployed\.\n$/,
-        );
+        const draftWarnLines = draftPrevErr.toString().trim().split('\n').filter(Boolean);
+        assert.equal(draftWarnLines.length, 1, `expected single draft warning line, got: ${draftPrevErr.toString()}`);
+        assert.match(draftWarnLines[0], /^Warning:/);
+        assert.match(draftWarnLines[0], /draft/i);
+        assert.match(draftWarnLines[0], /deploy|--include-drafts/i);
         assert.match(draftPrevOut.toString(), /includes drafts/);
         assert.match(draftPrevOut.toString(), new RegExp(`Local:\\s+http://127\\.0\\.0\\.1:${draftPort}/`));
         assert.doesNotMatch(draftPrevOut.toString(), /^Network:/m, 'loopback --host 127.0.0.1 must omit Network URL');

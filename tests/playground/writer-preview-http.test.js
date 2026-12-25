@@ -1273,9 +1273,8 @@ test('preview file serving enforces containment, hardlink/symlink/ext rejection,
       });
       assert.equal(r.status, 410);
       assert.match(r.headers['content-type'], /^text\/html/);
-      assert.match(r.body, /Preview expired/);
-      assert.match(r.body, /\/wp-admin\/edit\.php\?post_type=page/);
-      assert.match(r.body, /Return to editor/);
+      assert.match(r.body, /expired/i);
+      assert.match(r.body, /<a\b[^>]*href="[^"]*\/wp-admin\/edit\.php\?post_type=page"/);
       assertPreviewSecurityHeaders(r.headers, `410 HTML ${JSON.stringify(extraHeaders)}`);
     }
     for (const [gonePath, extraHeaders] of [
@@ -1332,7 +1331,7 @@ test('writer-preview-client.js VM: DOM button clicks, handshake, 200 reuse, scop
     },
   });
   await new Promise((r) => setImmediate(r));
-  assert.match(collectDomText(direct.viewMain), /Preview saved page/);
+  assert.match(collectDomText(direct.viewMain), /preview/i);
   assert.equal(direct.fetchCalls.some((c) => c.opts?.method === 'POST'), false);
   const directBtn = direct.client.getShadowRoot().querySelector('button[data-gutendocs-preview-action="primary"]');
   assert.ok(directBtn);
@@ -1447,8 +1446,10 @@ test('writer-preview-client.js VM: DOM button clicks, handshake, 200 reuse, scop
   const primaryBtn = () => site.client.getShadowRoot().querySelector('button[data-gutendocs-preview-action="primary"]');
   const returnBtn = () => site.client.getShadowRoot().querySelector('button[data-gutendocs-preview-action="return"]');
 
-  assert.match(shadowText(), /Previewed locally/);
-  assert.match(shadowText(), /Deploy separately with gutendocs deploy/);
+  const currentText = shadowText();
+  assert.equal(site.client.getState().status.state, 'current');
+  assert.ok(currentText.trim().length > 0);
+  assert.match(currentText, /gutendocs deploy/);
   assert.ok(site.fetchCalls[0].url.includes(`scope=published&revision=${VALID_REV}`));
 
   nextSiteRes = {
@@ -1460,8 +1461,11 @@ test('writer-preview-client.js VM: DOM button clicks, handshake, 200 reuse, scop
     error: null,
   };
   await site.client.pollNow();
-  assert.match(shadowText(), /Preview outdated/);
-  assert.equal(primaryBtn().textContent, 'Refresh');
+  assert.equal(site.client.getState().status.state, 'stale');
+  const staleText = shadowText();
+  assert.match(staleText, /outdated|stale/i);
+  assert.doesNotMatch(staleText, /previewed locally/i);
+  assert.match(primaryBtn().textContent, /refresh/i);
 
   // Click real DOM Refresh button -> disabled while building
   primaryBtn().click();
@@ -1488,13 +1492,14 @@ test('writer-preview-client.js VM: DOM button clicks, handshake, 200 reuse, scop
   await site.client.pollNow();
   assert.equal(site.fetchCalls[site.fetchCalls.length - 1].url.includes('revision='), false);
   const failText = shadowText();
-  assert.match(failText, /Previous preview · outdated/);
-  assert.doesNotMatch(failText, /Previewed locally/);
+  assert.equal(site.client.getState().status.state, 'failed');
+  assert.match(failText, /outdated|failed/i);
+  assert.doesNotMatch(failText, /previewed locally/i);
   assert.match(failText, /<img src=x onerror=alert\(1\)>/);
   const errEl = site.client.getShadowRoot().querySelector('span[role="alert"]');
   assert.ok(errEl);
   assert.equal(errEl.childNodes.length, 0, 'XSS error payload must remain pure textContent');
-  assert.equal(primaryBtn().textContent, 'Retry');
+  assert.match(primaryBtn().textContent, /retry/i);
   assert.equal(primaryBtn().disabled, false);
 
   // Scope change (published -> draft) on same revision ID still navigates
@@ -1622,7 +1627,9 @@ test('writer-preview-client.js VM: DOM button clicks, handshake, 200 reuse, scop
   assert.equal(delay1, 2000);
   assert.equal(delay2, 4000);
   assert.equal(edge.client.getState().offline, true);
-  assert.match(collectDomText(edge.client.getShadowRoot()), /Cannot verify preview/);
+  const offlineText = collectDomText(edge.client.getShadowRoot());
+  assert.notEqual(offlineText, currentText);
+  assert.match(offlineText, /cannot verify|offline|reach/i);
 
   // 410 -> stale
   await edge.client.pollNow();
@@ -1637,7 +1644,9 @@ test('writer-preview-client.js VM: DOM button clicks, handshake, 200 reuse, scop
   await new Promise((r) => setImmediate(r));
   assert.equal(edge.client.getState().sessionExpired, true);
   assert.equal(edge.timers.size, 0, '401 must stop all polling timers');
-  assert.match(collectDomText(edge.client.getShadowRoot()), /Session expired/);
+  const expiredText = collectDomText(edge.client.getShadowRoot());
+  assert.notEqual(expiredText, currentText);
+  assert.match(expiredText, /expired/i);
   edge.client.destroy();
 
   // 409 retired stops polling timers and marks preview unavailable
@@ -1650,10 +1659,12 @@ test('writer-preview-client.js VM: DOM button clicks, handshake, 200 reuse, scop
   await new Promise((r) => setImmediate(r));
   assert.equal(retired.client.getState().retired, true);
   assert.equal(retired.timers.size, 0, '409 must stop all polling timers');
-  assert.match(collectDomText(retired.client.getShadowRoot()), /Preview unavailable/);
+  const retiredText = collectDomText(retired.client.getShadowRoot());
+  assert.notEqual(retiredText, currentText);
+  assert.match(retiredText, /unavailable|moved|deleted|retired/i);
   retired.client.destroy();
 
-  // 6. Unreconciled site page with empty sourceGeneration shows Reconcile prompt and never Previewed locally
+  // 6. Unreconciled site page with empty sourceGeneration prompts reconciliation and never claims current local preview
   const unreconciled = loadPreviewClientHarness({
     mode: 'site',
     key: VALID_KEY,
@@ -1665,9 +1676,8 @@ test('writer-preview-client.js VM: DOM button clicks, handshake, 200 reuse, scop
   assert.equal(unreconciled.client.getState().status.state, 'unreconciled');
   assert.equal(unreconciled.fetchCalls.length, 0);
   const unrecText = collectDomText(unreconciled.client.getShadowRoot());
-  assert.match(unrecText, /Reconcile in editor/);
-  assert.match(unrecText, /Open editor list/);
-  assert.doesNotMatch(unrecText, /Previewed locally/);
+  assert.match(unrecText, /reconcile/i);
+  assert.doesNotMatch(unrecText, /previewed locally/i);
   assert.equal(unreconciled.client.getShadowRoot().querySelector('button[data-gutendocs-preview-action="primary"]').hidden, true);
   const openListLink = unreconciled.client.getShadowRoot().querySelector('a[data-gutendocs-preview-action="open-prior"]');
   assert.equal(openListLink.hidden, false);

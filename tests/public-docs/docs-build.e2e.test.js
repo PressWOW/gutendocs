@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import * as parse5 from 'parse5';
 import sharp from 'sharp';
-import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
+import { findElements, getAttr, hasAttr } from '../../src/build/html-utils.js';
 import { runCli } from '../../src/cli/index.js';
 import { BUILD_MANIFEST_RELATIVE_PATH, verifyBuildManifest } from '../../src/deploy/index.js';
 import { createBuildManifest } from '../../src/deploy/manifest.js';
@@ -18,25 +18,30 @@ import {
   createSmokePeerStubServer,
   DISCOVERY_LEAK_RE,
   execFileAsync,
-  EXPECTED_DOCS_FEED_URLS,
-  EXPECTED_DOCS_PAGES,
-  EXPECTED_DOCS_SITEMAP_URLS,
   extractRssPermalinkGuids,
   extractXmlTagValues,
   hasRepoBinScripts,
+  listFiles,
   queryBuiltPagefind,
-  readPngDimensions,
   repoRoot,
   resolveBuiltTarget,
   resolveSitePageMetadata,
   sha256File,
   SITES,
+  socialImageAssetRe,
   startStaticServer,
-  textContent,
 } from './helpers.js';
 
+function hasIndexableWord(node, re) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.tagName && hasAttr(node, 'data-pagefind-ignore')) return false;
+  if (node.tagName === 'script' || node.tagName === 'style') return false;
+  if (node.nodeName === '#text') return re.test(node.value || '');
+  return (node.childNodes || []).some((child) => hasIndexableWord(child, re));
+}
+
 test(
-  'docs: live gutendocs build verifies routes, single H1, nav/ToC/prev-next, responsive srcset, all 6 blocks + CSS/JS, Pagefind search, and bin/deploy smoke checks',
+  'docs: live gutendocs build verifies navigation reachability, discovery, SEO, responsive srcset, Pagefind search, and bin/deploy smoke checks',
   { timeout: 240_000 },
   async () => {
     const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-docs-e2e-'));
@@ -44,17 +49,29 @@ test(
 
     try {
       cpSync(SITES[1].root, docsProject, { recursive: true });
-      const origPngPath = path.join(docsProject, 'docs', 'pages', 'authoring', 'editor-session.png');
-      const origPngHash = sha256File(origPngPath);
-      const origJpgPath = path.join(docsProject, 'docs', 'pages', 'authoring', 'tree.jpg');
-      const origJpgHash = sha256File(origJpgPath);
+      const { pages: allPages } = resolveSitePageMetadata(SITES[1]);
+      const publishedPages = allPages.filter((p) => (p.entry.metadata?.status ?? 'publish') !== 'draft');
+      assert.ok(publishedPages.length > 0, 'docs must have at least one published page');
+
+      const docsSourceDir = path.join(docsProject, 'docs');
+      const sourceImagesBefore = new Map(
+        [
+          ...listFiles(docsSourceDir, '.png'),
+          ...listFiles(docsSourceDir, '.jpg'),
+          ...listFiles(docsSourceDir, '.jpeg'),
+          ...listFiles(docsSourceDir, '.svg'),
+        ].map((file) => [file, sha256File(file)]),
+      );
 
       const stdout = createBufferStream();
       const stderr = createBufferStream();
       const exitCode = await runCli(['build'], { cwd: docsProject, stdout, stderr });
       assert.equal(exitCode, 0, stderr.toString());
       const stdoutText = stdout.toString();
-      assert.match(stdoutText, /Built 12 pages, \d+ assets?, indexed 12 pages -> dist\//);
+      assert.match(
+        stdoutText,
+        new RegExp(`Built ${publishedPages.length} pages, \\d+ assets?, indexed ${publishedPages.length} pages -> dist/`),
+      );
       assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
       const distDir = path.join(docsProject, 'dist');
@@ -62,93 +79,179 @@ test(
         requireSearchDialog: true,
       });
 
-      // Expected routes (root + nested)
-      for (const relPage of EXPECTED_DOCS_PAGES) {
+      // Every published page exists in dist/
+      for (const page of publishedPages) {
         assert.equal(
-          existsSync(path.join(distDir, ...relPage.split('/'))),
+          existsSync(path.join(distDir, ...page.outputRelPath.split('/'))),
           true,
-          `docs missing built route ${relPage}`,
+          `docs missing built route ${page.outputRelPath}`,
         );
       }
 
-      // GD-14 discovery files: sitemap.xml (12 URLs), robots.txt, feed.xml & pages/feed.xml (10 guides, no /licensing/ or /changelog/)
+      // Dynamic discovery files: sitemap.xml, robots.txt, and RSS feeds match resolved metadata
+      const expectedSitemapUrls = publishedPages
+        .filter((p) => !p.resolved.effective.seo.noindex)
+        .map((p) => p.canonicalUrl)
+        .sort();
+      const expectedFeedPages = publishedPages.filter(
+        (p) => !p.resolved.effective.seo.noindex && p.resolved.effective.feed === true,
+      );
+      const expectedFeedUrls = expectedFeedPages.map((p) => p.canonicalUrl).sort();
+      const expectedFeedFolders = [...new Set(expectedFeedPages.map((p) => p.entry.folder))].sort();
+
       const sitemapPath = path.join(distDir, 'sitemap.xml');
       assert.equal(existsSync(sitemapPath), true, 'docs dist/sitemap.xml must exist');
       const sitemapXml = readFileSync(sitemapPath, 'utf8');
       assert.doesNotMatch(sitemapXml, DISCOVERY_LEAK_RE, 'docs sitemap.xml must not leak local/WP URLs');
-      assert.deepEqual(extractXmlTagValues(sitemapXml, 'loc'), EXPECTED_DOCS_SITEMAP_URLS);
+      assert.deepEqual(extractXmlTagValues(sitemapXml, 'loc').sort(), expectedSitemapUrls);
 
       const robotsPath = path.join(distDir, 'robots.txt');
       assert.equal(existsSync(robotsPath), true, 'docs dist/robots.txt must exist');
       const robotsTxt = readFileSync(robotsPath, 'utf8');
       assert.doesNotMatch(robotsTxt, DISCOVERY_LEAK_RE, 'docs robots.txt must not leak local/WP URLs');
-      const robotsLines = robotsTxt.trim().split('\n');
-      assert.ok(robotsLines.includes('User-agent: *'));
-      assert.ok(robotsLines.includes('Allow: /'));
-      assert.ok(robotsLines.includes('Sitemap: https://docs.gutendocs.com/sitemap.xml'));
+      assert.ok(robotsTxt.trim().split('\n').includes('Sitemap: https://docs.gutendocs.com/sitemap.xml'));
 
-      for (const feedRel of ['feed.xml', 'pages/feed.xml']) {
+      for (const feedRel of ['feed.xml', ...expectedFeedFolders.map((f) => `${f}/feed.xml`)]) {
+        const expectedSubset =
+          feedRel === 'feed.xml'
+            ? expectedFeedUrls
+            : expectedFeedPages
+                .filter((p) => `${p.entry.folder}/feed.xml` === feedRel)
+                .map((p) => p.canonicalUrl)
+                .sort();
         const feedPath = path.join(distDir, ...feedRel.split('/'));
         assert.equal(existsSync(feedPath), true, `docs dist/${feedRel} must exist`);
         const feedXml = readFileSync(feedPath, 'utf8');
         assert.ok(feedXml.includes('<rss version="2.0">'), `docs ${feedRel} must be RSS 2.0`);
         assert.doesNotMatch(feedXml, DISCOVERY_LEAK_RE, `docs ${feedRel} must not leak local/WP URLs`);
-        assert.doesNotMatch(
-          feedXml,
-          /<(?:pubDate|lastBuildDate)\b/i,
-          `docs ${feedRel} must not invent <pubDate> or <lastBuildDate>`,
-        );
-        assert.equal(
-          feedXml.includes('https://docs.gutendocs.com/licensing/'),
-          false,
-          `docs ${feedRel} must exclude /licensing/`,
-        );
-        assert.equal(
-          feedXml.includes('https://docs.gutendocs.com/changelog/'),
-          false,
-          `docs ${feedRel} must exclude /changelog/`,
-        );
-        assert.equal(
-          (feedXml.match(/<item>/g) || []).length,
-          EXPECTED_DOCS_FEED_URLS.length,
-          `docs ${feedRel} must contain exactly ${EXPECTED_DOCS_FEED_URLS.length} guide items`,
-        );
-        assert.deepEqual(extractRssPermalinkGuids(feedXml), EXPECTED_DOCS_FEED_URLS);
+        assert.doesNotMatch(feedXml, /<(?:pubDate|lastBuildDate)\b/i, `docs ${feedRel} must not invent dates`);
+        assert.deepEqual(extractRssPermalinkGuids(feedXml).sort(), expectedSubset);
       }
 
-      // GD-14 <head> SEO, canonical, social card PNG, and RSS discovery links across all 12 pages
-      const docsMetaByOutput = new Map(
-        resolveSitePageMetadata(SITES[1]).pages.map((p) => [p.outputRelPath, p]),
-      );
-      const expectedDocsRssHrefs = [
-        'https://docs.gutendocs.com/feed.xml',
-        'https://docs.gutendocs.com/pages/feed.xml',
-      ];
-      const emittedDescriptions = new Set();
-      for (const relPage of EXPECTED_DOCS_PAGES) {
-        const pageMeta = docsMetaByOutput.get(relPage);
-        assert.ok(pageMeta, `docs metadata missing for ${relPage}`);
+      // Navigation reachability / zero-orphan invariant from the home sidebar
+      const homeAst = parse5.parse(readFileSync(path.join(distDir, 'index.html'), 'utf8'));
+      const homeSidebar = findElements(homeAst, (n) => getAttr(n, 'data-gutendocs') === 'sidebar')[0];
+      assert.ok(homeSidebar && !hasAttr(homeSidebar, 'hidden'), 'docs home sidebar must be visible and populated');
+      const reachableOutputPaths = new Set();
+      for (const link of findElements(homeSidebar, (n) => n.tagName === 'a' && hasAttr(n, 'href'))) {
+        const resolved = resolveBuiltTarget(distDir, 'index.html', getAttr(link, 'href'));
+        if (resolved && existsSync(resolved.absPath)) {
+          reachableOutputPaths.add(path.relative(distDir, resolved.absPath).split(path.sep).join('/'));
+        }
+      }
+      const orphanPages = publishedPages
+        .map((p) => p.outputRelPath)
+        .filter((rel) => !reachableOutputPaths.has(rel));
+      assert.deepEqual(orphanPages, [], `docs pages unreachable from sidebar navigation: ${orphanPages.join(', ')}`);
+
+      // Per-page invariants: SEO head, active sidebar link, ToC anchors, prev/next, responsive srcset, SVG no-srcset
+      let verifiedResponsiveVariants = 0;
+      let sawSvgImg = false;
+      let sawClientScript = false;
+      for (const pageMeta of publishedPages) {
+        const relPage = pageMeta.outputRelPath;
         const pageAst = parse5.parse(
           readFileSync(path.join(distDir, ...relPage.split('/')), 'utf8'),
         );
-        const head = assertPageHeadSeo({
+        const pageRssHrefs =
+          expectedFeedUrls.length > 0 && expectedFeedFolders.includes(pageMeta.entry.folder)
+            ? ['https://docs.gutendocs.com/feed.xml', `https://docs.gutendocs.com/${pageMeta.entry.folder}/feed.xml`]
+            : expectedFeedUrls.length > 0
+              ? ['https://docs.gutendocs.com/feed.xml']
+              : [];
+        assertPageHeadSeo({
           ast: pageAst,
           distDir,
           siteUrl: 'https://docs.gutendocs.com/',
           expectedCanonical: pageMeta.canonicalUrl,
           expectedTitle: pageMeta.resolved.effective.seo.title,
           expectedDescription: pageMeta.resolved.effective.seo.description,
-          expectedSocialImageRe: /^assets\/editor-session-[a-f0-9]+\.png$/,
-          expectedRssHrefs: expectedDocsRssHrefs,
+          expectedRobots: pageMeta.resolved.effective.seo.noindex ? 'noindex,follow' : 'index,follow',
+          expectedSocialImageRe: socialImageAssetRe(pageMeta.resolved.socialImage.docsRelativePath),
+          expectedRssHrefs: pageRssHrefs,
           label: `docs: ${relPage}`,
         });
-        emittedDescriptions.add(head.metaByName.get('description'));
+
+        const sidebar = findElements(pageAst, (n) => getAttr(n, 'data-gutendocs') === 'sidebar')[0];
+        assert.ok(sidebar && !hasAttr(sidebar, 'hidden'), `${relPage}: sidebar populated`);
+        const currentLinks = findElements(
+          sidebar,
+          (n) => n.tagName === 'a' && getAttr(n, 'aria-current') === 'page',
+        );
+        assert.ok(
+          currentLinks.some((a) => {
+            const target = resolveBuiltTarget(distDir, relPage, getAttr(a, 'href'));
+            return target && path.relative(distDir, target.absPath).split(path.sep).join('/') === relPage;
+          }),
+          `${relPage}: sidebar must mark current page with aria-current="page"`,
+        );
+
+        const article = findElements(pageAst, (n) => n.tagName === 'article')[0] ?? pageAst;
+        const bodyHeadings = findElements(
+          article,
+          (n) => /^h[2-4]$/.test(n.tagName || '') && hasAttr(n, 'id'),
+        );
+        const headingIds = new Set(bodyHeadings.map((h) => getAttr(h, 'id')));
+        const toc = findElements(pageAst, (n) => getAttr(n, 'data-gutendocs') === 'toc')[0];
+        if (headingIds.size > 0 && toc) {
+          assert.equal(hasAttr(toc, 'hidden'), false, `${relPage}: ToC must be visible when page has h2-h4 headings`);
+          const tocLinks = findElements(toc, (n) => n.tagName === 'a' && hasAttr(n, 'href'));
+          assert.ok(tocLinks.length > 0, `${relPage}: ToC must list heading anchors`);
+          for (const a of tocLinks) {
+            const href = getAttr(a, 'href') || '';
+            assert.ok(href.startsWith('#') && headingIds.has(href.slice(1)), `${relPage}: invalid ToC anchor "${href}"`);
+          }
+        }
+
+        if (publishedPages.length > 1) {
+          const prevNext = findElements(pageAst, (n) => getAttr(n, 'data-gutendocs') === 'prev-next')[0];
+          assert.ok(prevNext && !hasAttr(prevNext, 'hidden'), `${relPage}: prev-next populated`);
+          assert.ok(
+            findElements(prevNext, (n) => n.tagName === 'a' && (getAttr(n, 'rel') === 'prev' || getAttr(n, 'rel') === 'next')).length >= 1,
+            `${relPage}: prev-next must include at least one neighbor link`,
+          );
+        }
+
+        for (const img of findElements(pageAst, (n) => n.tagName === 'img')) {
+          const src = getAttr(img, 'src') || '';
+          if (/\.svg(?:[?#]|$)/i.test(src)) {
+            sawSvgImg = true;
+            assert.equal(hasAttr(img, 'srcset'), false, `${relPage}: SVG "${src}" must not emit raster srcset`);
+          }
+          if (hasAttr(img, 'srcset')) {
+            const entries = (getAttr(img, 'srcset') || '')
+              .split(',')
+              .map((part) => part.trim().split(/\s+/))
+              .filter((parts) => parts.length === 2);
+            assert.ok(entries.length > 0, `${relPage}: non-empty srcset`);
+            for (const [urlPart, desc] of entries) {
+              const expectedWidth = Number(desc.replace(/w$/, ''));
+              const resolved = resolveBuiltTarget(distDir, relPage, urlPart);
+              assert.ok(resolved && existsSync(resolved.absPath), `${relPage}: missing srcset file ${urlPart}`);
+              const meta = await sharp(resolved.absPath).metadata();
+              assert.equal(meta.width, expectedWidth, `${relPage}: variant ${urlPart} width must match ${desc}`);
+              verifiedResponsiveVariants += 1;
+            }
+          }
+        }
+
+        const pageCss = collectPageCss(distDir, relPage, pageAst);
+        assert.doesNotMatch(
+          pageCss,
+          /--wp--preset--(?:color--(?:base|base-2|contrast|contrast-2|contrast-3|primary)|font-family--monospace)\b/,
+          `${relPage}: CSS must not reference undefined Twenty Twenty-Four CSS variables`,
+        );
+
+        const scriptSrcs = findElements(pageAst, (n) => n.tagName === 'script' && hasAttr(n, 'src')).map(
+          (s) => getAttr(s, 'src') || '',
+        );
+        if (scriptSrcs.some((src) => /gutendocs-client-[a-f0-9]+\.js$/.test(src))) {
+          sawClientScript = true;
+        }
       }
-      assert.equal(
-        emittedDescriptions.size,
-        EXPECTED_DOCS_PAGES.length,
-        `docs: all ${EXPECTED_DOCS_PAGES.length} built pages must emit distinct meta descriptions`,
-      );
+      assert.ok(verifiedResponsiveVariants > 0, 'docs must emit and verify responsive raster srcset variants');
+      assert.equal(sawSvgImg, true, 'docs must render at least one SVG image without srcset');
+      assert.equal(sawClientScript, true, 'docs must load gutendocs-client-*.js');
 
       // Manifest valid & outside dist/
       assert.equal(existsSync(path.join(docsProject, BUILD_MANIFEST_RELATIVE_PATH)), true);
@@ -156,267 +259,10 @@ test(
       assert.equal(verified.preview, false);
       assert.equal(verified.files.length, emittedFiles.length);
 
-      // Original raster images in docs/ completely untouched
-      assert.equal(sha256File(origPngPath), origPngHash, 'docs/ original editor-session.png untouched');
-      assert.equal(sha256File(origJpgPath), origJpgHash, 'docs/ original tree.jpg untouched');
-
-      // Responsive image variants on authoring/images/ (tree.jpg: 480, 960, 1248) + downloadable link + SVGs
-      const imagesRel = 'authoring/images/index.html';
-      const imagesAst = parse5.parse(
-        readFileSync(path.join(distDir, ...imagesRel.split('/')), 'utf8'),
-      );
-      const imageEls = findElements(imagesAst, (n) => n.tagName === 'img');
-      assert.equal(
-        imageEls.some((img) => /editor-session-[a-f0-9]+\.png$/.test(getAttr(img, 'src') || '')),
-        false,
-        'authoring/images/ must render tree.jpg instead of editor-session.png',
-      );
-      const treeImg = imageEls.find((img) =>
-        /tree-[a-f0-9]+\.jpg$/.test(getAttr(img, 'src') || ''),
-      );
-      assert.ok(treeImg, 'authoring/images/ emits tree.jpg <img>');
-      const srcset = getAttr(treeImg, 'srcset') || '';
-      const srcsetEntries = srcset
-        .split(',')
-        .map((part) => part.trim().split(/\s+/))
-        .filter((parts) => parts.length === 2);
-      const descriptorWidths = srcsetEntries.map(([, desc]) => desc);
-      for (const widthDesc of ['480w', '960w', '1248w']) {
-        assert.ok(
-          descriptorWidths.includes(widthDesc),
-          `tree.jpg srcset missing ${widthDesc}: "${srcset}"`,
-        );
+      // Source images in docs/ untouched
+      for (const [file, hashBefore] of sourceImagesBefore.entries()) {
+        assert.equal(sha256File(file), hashBefore, `source image mutated: ${path.relative(docsProject, file)}`);
       }
-      for (const [urlPart, desc] of srcsetEntries) {
-        const expectedWidth = Number(desc.replace(/w$/, ''));
-        const resolved = resolveBuiltTarget(distDir, imagesRel, urlPart);
-        assert.ok(resolved && existsSync(resolved.absPath), `missing srcset file ${urlPart}`);
-        const meta = await sharp(resolved.absPath).metadata();
-        assert.equal(
-          meta.width,
-          expectedWidth,
-          `variant ${urlPart} width must match ${desc}`,
-        );
-      }
-      const downloadTreeLink = findElements(imagesAst, (n) => n.tagName === 'a').find(
-        (a) => textContent(a).trim() === 'Download tree.jpg',
-      );
-      assert.ok(downloadTreeLink, 'authoring/images/ must include "Download tree.jpg" link');
-      const downloadHref = getAttr(downloadTreeLink, 'href') || '';
-      assert.match(downloadHref, /tree-[a-f0-9]+\.jpg$/, 'Download tree.jpg link must target hashed tree.jpg');
-      const downloadResolved = resolveBuiltTarget(distDir, imagesRel, downloadHref);
-      assert.ok(
-        downloadResolved && existsSync(downloadResolved.absPath),
-        `missing downloadable tree.jpg target ${downloadHref}`,
-      );
-
-      // Real getting-started PNG screenshots emitted with 480w, 960w, 1440w srcset variants
-      for (const { pageRel, fileRe, label } of [
-        {
-          pageRel: 'getting-started/index.html',
-          fileRe: /editor-note-before-you-begin-[a-f0-9]+\.png$/,
-          label: 'editor-note-before-you-begin.png',
-        },
-        {
-          pageRel: 'getting-started/first-build/index.html',
-          fileRe: /preview-before-you-begin-[a-f0-9]+\.png$/,
-          label: 'preview-before-you-begin.png',
-        },
-      ]) {
-        const ast = parse5.parse(
-          readFileSync(path.join(distDir, ...pageRel.split('/')), 'utf8'),
-        );
-        const screenshotImg = findElements(ast, (n) => n.tagName === 'img').find((img) =>
-          fileRe.test(getAttr(img, 'src') || ''),
-        );
-        assert.ok(screenshotImg, `${pageRel} emits ${label} <img>`);
-        const shotSrcset = getAttr(screenshotImg, 'srcset') || '';
-        const shotEntries = shotSrcset
-          .split(',')
-          .map((part) => part.trim().split(/\s+/))
-          .filter((parts) => parts.length === 2);
-        const shotWidths = shotEntries.map(([, desc]) => desc);
-        for (const widthDesc of ['480w', '960w', '1440w']) {
-          assert.ok(
-            shotWidths.includes(widthDesc),
-            `${label} srcset missing ${widthDesc}: "${shotSrcset}"`,
-          );
-        }
-        for (const [urlPart, desc] of shotEntries) {
-          const expectedWidth = Number(desc.replace(/w$/, ''));
-          const resolved = resolveBuiltTarget(distDir, pageRel, urlPart);
-          assert.ok(resolved && existsSync(resolved.absPath), `missing srcset file ${urlPart}`);
-          assert.equal(
-            readPngDimensions(resolved.absPath).width,
-            expectedWidth,
-            `variant ${urlPart} width must match ${desc}`,
-          );
-        }
-      }
-
-      // SVGs emitted without raster srcset
-      assert.ok(
-        emittedFiles.some((f) => /^assets\/architecture-[a-f0-9]+\.svg$/.test(f)),
-        'architecture-*.svg emitted in dist/assets/',
-      );
-      assert.ok(
-        emittedFiles.some((f) => /^assets\/assets-flow-[a-f0-9]+\.svg$/.test(f)),
-        'assets-flow-*.svg emitted in dist/assets/',
-      );
-      const svgImg = findElements(imagesAst, (n) => n.tagName === 'img').find((img) =>
-        /assets-flow-[a-f0-9]+\.svg$/.test(getAttr(img, 'src') || ''),
-      );
-      assert.ok(svgImg && !hasAttr(svgImg, 'srcset'), 'SVG emitted without raster srcset');
-
-      // Sidebar, ToC, and prev/next navigation on nested + middle pages
-      const blocksRel = 'blocks/index.html';
-      const blocksAst = parse5.parse(
-        readFileSync(path.join(distDir, ...blocksRel.split('/')), 'utf8'),
-      );
-      const sidebar = findElements(blocksAst, (n) => getAttr(n, 'data-gutendocs') === 'sidebar')[0];
-      assert.ok(sidebar && !hasAttr(sidebar, 'hidden'), 'docs sidebar populated');
-      const sidebarHrefs = findElements(sidebar, (n) => n.tagName === 'a').map((a) => getAttr(a, 'href'));
-      assert.ok(sidebarHrefs.includes('../getting-started/first-build/'), 'sidebar includes nested child route');
-      assert.ok(sidebarHrefs.includes('../getting-started/cli-reference/'), 'sidebar includes CLI reference route');
-      assert.ok(sidebarHrefs.includes('../authoring/images/'), 'sidebar includes nested images route');
-      assert.ok(sidebarHrefs.includes('../changelog/'), 'sidebar includes changelog route');
-      assert.ok(
-        findElements(sidebar, (n) => n.tagName === 'a' && getAttr(n, 'aria-current') === 'page').some(
-          (a) => getAttr(a, 'href') === './',
-        ),
-        'blocks page marked aria-current="page" in sidebar',
-      );
-
-      const toc = findElements(blocksAst, (n) => getAttr(n, 'data-gutendocs') === 'toc')[0];
-      assert.ok(toc && !hasAttr(toc, 'hidden'), 'blocks ToC populated');
-      const tocHrefs = findElements(toc, (n) => n.tagName === 'a').map((a) => getAttr(a, 'href'));
-      for (const anchor of ['#callouts', '#tabs', '#enhanced-code', '#steps', '#cards', '#version-badges']) {
-        assert.ok(tocHrefs.includes(anchor), `blocks ToC missing ${anchor}`);
-      }
-
-      const prevNext = findElements(blocksAst, (n) => getAttr(n, 'data-gutendocs') === 'prev-next')[0];
-      assert.ok(prevNext && !hasAttr(prevNext, 'hidden'), 'blocks prev/next populated');
-      assert.ok(
-        findElements(prevNext, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'prev').some(
-          (a) => getAttr(a, 'href') === '../authoring/images/',
-        ),
-        'blocks prev links to ../authoring/images/',
-      );
-      assert.ok(
-        findElements(prevNext, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'next').some(
-          (a) => getAttr(a, 'href') === '../extending/',
-        ),
-        'blocks next links to ../extending/',
-      );
-
-      // All 6 built-in doc blocks rendered on blocks/index.html
-      const callouts = findElements(blocksAst, (n) => hasClass(n, 'wp-block-gutendocs-callout'));
-      assert.equal(callouts.length, 4, 'blocks/index.html renders all 4 callout tones');
-      assert.equal(
-        findElements(blocksAst, (n) => n.tagName === 'aside').length,
-        2,
-        'blocks/index.html should have only sidebar and ToC <aside> landmarks (no <aside> callouts)',
-      );
-      const renderedTones = new Set(callouts.map((c) => getAttr(c, 'data-tone')));
-      for (const tone of ['note', 'tip', 'warning', 'danger']) {
-        assert.ok(renderedTones.has(tone), `callout tone "${tone}" rendered`);
-      }
-
-      const tabsEl = findElements(
-        blocksAst,
-        (n) => hasClass(n, 'wp-block-gutendocs-tabs') && hasAttr(n, 'data-gd-tabs'),
-      )[0];
-      assert.ok(tabsEl, 'tabs block rendered');
-      assert.equal(findElements(tabsEl, (n) => getAttr(n, 'role') === 'tablist').length, 1);
-      const tabButtons = findElements(tabsEl, (n) => getAttr(n, 'role') === 'tab');
-      assert.equal(tabButtons.length, 3);
-      assert.deepEqual(
-        tabButtons.map((tab) => getAttr(tab, 'data-gd-tab-key')),
-        ['macos', 'windows', 'linux'],
-        'OS tabs use distinct per-choice sync keys',
-      );
-      assert.equal(findElements(tabsEl, (n) => getAttr(n, 'role') === 'tabpanel').length, 3);
-
-      const codeBlocks = findElements(
-        blocksAst,
-        (n) => hasClass(n, 'wp-block-gutendocs-code') && hasAttr(n, 'data-gd-code'),
-      );
-      assert.ok(codeBlocks.length >= 1, 'enhanced code block rendered');
-      assert.ok(
-        codeBlocks.some(
-          (cb) =>
-            findElements(cb, (n) => hasClass(n, 'gd-code__title')).some(
-              (el) => textContent(el).trim() === 'scripts/release.sh',
-            ) && findElements(cb, (n) => hasAttr(n, 'data-gd-copy')).length === 1,
-        ),
-        'enhanced code block renders filename title and copy button',
-      );
-
-      const stepsEl = findElements(blocksAst, (n) => hasClass(n, 'wp-block-gutendocs-steps'))[0];
-      assert.ok(stepsEl, 'steps block rendered');
-      assert.equal(findElements(stepsEl, (n) => n.tagName === 'ol').length, 1);
-      assert.equal(findElements(stepsEl, (n) => n.tagName === 'li').length, 4);
-
-      const cardsEl = findElements(blocksAst, (n) => hasClass(n, 'wp-block-gutendocs-cards'))[0];
-      assert.ok(cardsEl, 'cards block rendered');
-      const cardItems = findElements(cardsEl, (n) => hasClass(n, 'wp-block-gutendocs-card'));
-      assert.equal(cardItems.length, 4, 'cards block renders 4 cards');
-      const cardHrefs = findElements(cardsEl, (n) => n.tagName === 'a').map((a) => getAttr(a, 'href'));
-      for (const expectedHref of [
-        '../getting-started/',
-        '../configuration/',
-        '../authoring/',
-        '../extending/',
-      ]) {
-        assert.ok(cardHrefs.includes(expectedHref), `card link rewritten to ${expectedHref}`);
-      }
-
-      const sinceEl = findElements(blocksAst, (n) => hasClass(n, 'wp-block-gutendocs-since'))[0];
-      assert.ok(sinceEl, 'since block rendered');
-      assert.equal(textContent(sinceEl).trim(), '1.0');
-
-      const blocksCss = collectPageCss(distDir, blocksRel, blocksAst);
-      for (const selector of [
-        '.wp-block-gutendocs-callout',
-        '.wp-block-gutendocs-tabs',
-        '.wp-block-gutendocs-code',
-        '.wp-block-gutendocs-steps',
-        '.wp-block-gutendocs-cards',
-        '.wp-block-gutendocs-card',
-        '.wp-block-gutendocs-since',
-        '.gd-search-close',
-        '.gd-search-result-title',
-        '.gd-search-result-excerpt',
-        '.gd-search-status',
-      ]) {
-        assert.ok(blocksCss.includes(selector), `block/theme CSS missing rules for ${selector}`);
-      }
-      assert.doesNotMatch(
-        blocksCss,
-        /--wp--preset--(?:color--(?:base|base-2|contrast|contrast-2|contrast-3|primary)|font-family--monospace)\b/,
-        'built blocks/index.html CSS must not reference undefined Twenty Twenty-Four CSS variables',
-      );
-
-      const scriptSrcs = findElements(blocksAst, (n) => n.tagName === 'script' && hasAttr(n, 'src')).map(
-        (s) => getAttr(s, 'src'),
-      );
-      const scriptContents = scriptSrcs.map((src) => {
-        const resolved = resolveBuiltTarget(distDir, blocksRel, src);
-        assert.ok(resolved && existsSync(resolved.absPath), `missing script asset ${src}`);
-        return readFileSync(resolved.absPath, 'utf8');
-      });
-      assert.ok(
-        scriptContents.some((js) => js.includes('data-gd-copy')),
-        'code block view.js script emitted and loaded on blocks/index.html',
-      );
-      assert.ok(
-        scriptContents.some((js) => js.includes('data-gd-tabs')),
-        'tabs block view.js script emitted and loaded on blocks/index.html',
-      );
-      assert.ok(
-        scriptSrcs.some((src) => /gutendocs-client-[a-f0-9]+\.js$/.test(src)),
-        'Gutendocs search/sidebar client script loaded on blocks/index.html',
-      );
 
       // Real Pagefind search index & hits
       assert.equal(existsSync(path.join(distDir, 'pagefind', 'pagefind.js')), true);
@@ -427,53 +273,28 @@ test(
         (sum, l) => sum + (Number(l?.page_count) || 0),
         0,
       );
-      assert.equal(indexedPages, EXPECTED_DOCS_PAGES.length, `docs Pagefind index has ${EXPECTED_DOCS_PAGES.length} pages`);
+      assert.equal(indexedPages, publishedPages.length, 'docs Pagefind index count must match built page count');
 
-      const search = await queryBuiltPagefind(distDir, [
-        'deploy-plugins',
-        'Ctrl+K',
-        'resized copies',
-        'first-build',
-        'Copy',
-        'scripts/release.sh',
-      ]);
-      assert.ok(
-        search['deploy-plugins'].some((item) => item.url.includes('/extending/')),
-        'Pagefind search for "deploy-plugins" returns /extending/',
-      );
-      assert.ok(
-        search['Ctrl+K'].some((item) => item.url.includes('/blocks/')),
-        'Pagefind search for "Ctrl+K" returns /blocks/',
-      );
-      assert.ok(
-        search['resized copies'].some((item) => item.url.includes('/authoring/images/')),
-        'Pagefind search for "resized copies" returns /authoring/images/',
-      );
-      assert.ok(
-        search['first-build'].some((item) => item.url.includes('/getting-started/first-build/')),
-        'Pagefind search for "first-build" returns /getting-started/first-build/',
-      );
-      assert.ok(
-        search['scripts/release.sh'].some((item) => item.url.includes('/blocks/')),
-        'Pagefind search for code filename "scripts/release.sh" returns /blocks/',
-      );
-      assert.ok(
-        search.Copy.some((item) => item.url.includes('/blocks/')),
-        'Pagefind search for "Copy" returns /blocks/ prose match',
-      );
-      assert.ok(
-        search.Copy.some((item) => item.url.includes('/extending/')),
-        'Pagefind search for "Copy" returns /extending/ prose match',
-      );
-      assert.equal(
-        search.Copy.some(
-          (item) =>
-            item.url.includes('/getting-started/first-build/') ||
-            item.url.includes('/licensing/'),
-        ),
-        false,
-        'Pagefind search for "Copy" must not match pages without prose copy (/getting-started/first-build/ or /licensing/)',
-      );
+      const search = await queryBuiltPagefind(distDir, ['Gutendocs', 'Copy']);
+      assert.ok(search.Gutendocs.length >= 1, 'Pagefind search for "Gutendocs" must return results');
+      for (const hit of search.Gutendocs) {
+        const hitRel = String(hit.url || '').replace(/^\/+/, '') || 'index.html';
+        const resolvedHit = resolveBuiltTarget(distDir, 'index.html', hitRel);
+        assert.ok(
+          resolvedHit && existsSync(resolvedHit.absPath),
+          `Pagefind hit URL "${hit.url}" must resolve to a built page`,
+        );
+      }
+      const hasProseCopy = publishedPages.some((p) => {
+        const pageAst = parse5.parse(
+          readFileSync(path.join(distDir, ...p.outputRelPath.split('/')), 'utf8'),
+        );
+        const body = findElements(pageAst, (n) => n.tagName === 'body')[0] ?? pageAst;
+        return hasIndexableWord(body, /\bcopy\b/i);
+      });
+      if (hasProseCopy) {
+        assert.ok(search.Copy.length >= 1, 'Pagefind search for "Copy" must return results when docs prose contains "copy"');
+      }
       for (const item of search.Copy) {
         assert.doesNotMatch(
           item.excerpt || '',

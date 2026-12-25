@@ -55,61 +55,6 @@ export const SITES = [
   },
 ];
 
-export const EXPECTED_DOCS_ROUTES = Object.freeze([
-  '/',
-  '/getting-started/',
-  '/getting-started/first-build/',
-  '/getting-started/cli-reference/',
-  '/configuration/',
-  '/authoring/',
-  '/authoring/images/',
-  '/blocks/',
-  '/extending/',
-  '/agent-skill/',
-  '/changelog/',
-  '/licensing/',
-]);
-
-export const EXPECTED_DOCS_PAGES = Object.freeze([
-  'index.html',
-  'getting-started/index.html',
-  'getting-started/first-build/index.html',
-  'getting-started/cli-reference/index.html',
-  'configuration/index.html',
-  'authoring/index.html',
-  'authoring/images/index.html',
-  'blocks/index.html',
-  'extending/index.html',
-  'agent-skill/index.html',
-  'changelog/index.html',
-  'licensing/index.html',
-]);
-
-export const DOCS_NON_FEED_ROUTES = Object.freeze(new Set(['/licensing/', '/changelog/']));
-
-export const EXPECTED_DOCS_SITEMAP_URLS = Object.freeze([
-  'https://docs.gutendocs.com/',
-  'https://docs.gutendocs.com/agent-skill/',
-  'https://docs.gutendocs.com/authoring/',
-  'https://docs.gutendocs.com/authoring/images/',
-  'https://docs.gutendocs.com/blocks/',
-  'https://docs.gutendocs.com/changelog/',
-  'https://docs.gutendocs.com/configuration/',
-  'https://docs.gutendocs.com/extending/',
-  'https://docs.gutendocs.com/getting-started/',
-  'https://docs.gutendocs.com/getting-started/cli-reference/',
-  'https://docs.gutendocs.com/getting-started/first-build/',
-  'https://docs.gutendocs.com/licensing/',
-]);
-
-export const EXPECTED_DOCS_FEED_URLS = Object.freeze(
-  EXPECTED_DOCS_SITEMAP_URLS.filter(
-    (url) =>
-      url !== 'https://docs.gutendocs.com/licensing/' &&
-      url !== 'https://docs.gutendocs.com/changelog/',
-  ),
-);
-
 export const hasRepoBinScripts =
   existsSync(path.join(repoRoot, 'bin', 'deploy')) &&
   existsSync(path.join(repoRoot, 'bin', 'dev'));
@@ -171,45 +116,6 @@ export function loadSite(site) {
     postTypes: config.postTypes,
   });
   return { config, registry, mdFiles, buffers, documents, tree };
-}
-
-export function stripFencedCodeBlocks(source) {
-  const lines = source.split(/\r?\n/);
-  const out = [];
-  let fenceChar = null;
-  let fenceLen = 0;
-  for (const line of lines) {
-    if (!fenceChar) {
-      const open = line.match(/^\s{0,3}(`{3,}|~{3,})/);
-      if (open) {
-        fenceChar = open[1][0];
-        fenceLen = open[1].length;
-        continue;
-      }
-      out.push(line);
-    } else {
-      const close = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
-      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
-        fenceChar = null;
-        fenceLen = 0;
-      }
-    }
-  }
-  return out.join('\n');
-}
-
-export function relativeTargets(source) {
-  const body = stripFencedCodeBlocks(source);
-  const targets = [];
-  for (const match of body.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
-    targets.push(match[1]);
-  }
-  for (const match of body.matchAll(/"href"\s*:\s*"([^"]+)"/g)) {
-    targets.push(match[1]);
-  }
-  return targets.filter(
-    (target) => !/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/|#)/i.test(target),
-  );
 }
 
 export function readPngDimensions(file) {
@@ -791,6 +697,15 @@ export async function startStaticServer(rootDir, { mutateHtml = null, dropPaths 
   };
 }
 
+const MIN_DOCS_SMOKE_PAGES = 10; // matches bin/deploy min_indexed_pages smoke contract
+
+export function socialImageAssetRe(docsRelativePath) {
+  const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const stem = escapeRegExp(path.posix.basename(docsRelativePath, path.posix.extname(docsRelativePath)));
+  const ext = escapeRegExp(path.posix.extname(docsRelativePath).replace(/^\./, ''));
+  return new RegExp(`^assets/${stem}-[a-f0-9]+\\.${ext}$`);
+}
+
 /**
  * Start a minimal HTTP stub server matching the peer site's `bin/deploy` live smoke-check contract
  * so marketing-build.e2e.test.js and docs-build.e2e.test.js can run independently.
@@ -812,7 +727,7 @@ export async function createSmokePeerStubServer(siteKind) {
           '/getting-started/first-build/': '<!doctype html><html><body>Your first build</body></html>',
           '/assets/a.css': 'body{}',
           '/pagefind/pagefind.js': 'export {};',
-          '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: EXPECTED_DOCS_PAGES.length } } }),
+          '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: MIN_DOCS_SMOKE_PAGES } } }),
         };
 
   const staticInstallers =

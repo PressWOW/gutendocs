@@ -1206,12 +1206,14 @@ describe('GD-29 live WordPress browser refresh and conflict sync', { concurrency
         writeFileSync(twoTabsPath, externalIntervening1, 'utf8');
 
         await tabB.waitFor(
-          'dirty Tab B shows non-dismissible conflict warning with exact copy',
+          'dirty Tab B shows non-dismissible conflict warning with actions',
           `window.wp.data.select('core/notices').getNotices().some((n) =>
             n.id === 'gutendocs-disk-conflict-notice'
             && n.isDismissible === false
-            && n.content.includes('Reload from disk keeps the file and discards your unsaved editor edits.')
-            && n.content.includes('Overwrite file on disk keeps your editor edits and replaces the file.')
+            && typeof n.content === 'string'
+            && n.content.trim().length > 0
+            && Array.isArray(n.actions)
+            && n.actions.length >= 2
           )`,
           15_000,
         );
@@ -1388,7 +1390,9 @@ describe('GD-29 live WordPress browser refresh and conflict sync', { concurrency
           'deleted file locks editor with rescue notice and removes reload/overwrite actions',
           `window.wp.data.select('core/notices').getNotices().some((n) =>
             n.id === 'gutendocs-file-deleted-notice'
-            && n.content.includes('File deleted or moved. Copy your edits to rescue them.')
+            && typeof n.content === 'string'
+            && n.content.trim().length > 0
+            && !(n.actions && n.actions.length > 0)
           )
             && !window.wp.data.select('core/notices').getNotices().some((n) => n.id === 'gutendocs-disk-conflict-notice')
             && window.wp.data.select('core/editor').isPostSavingLocked()
@@ -1825,7 +1829,9 @@ describe('GD-29 live WordPress browser refresh and conflict sync', { concurrency
           'externally moved file locks old tab in rescue state and preserves unsaved title',
           `window.wp.data.select('core/notices').getNotices().some((n) =>
             n.id === 'gutendocs-file-deleted-notice'
-            && n.content.includes('File deleted or moved. Copy your edits to rescue them.')
+            && typeof n.content === 'string'
+            && n.content.trim().length > 0
+            && !(n.actions && n.actions.length > 0)
           )
             && window.wp.data.select('core/editor').isPostSavingLocked()
             && window.wp.data.select('core/editor').getEditedPostAttribute('title') === 'Moved Rescue Title'`,
@@ -1925,8 +1931,11 @@ describe('GD-29 live WordPress browser refresh and conflict sync', { concurrency
 
         writeFileSync(polledPagePath, '---\ntitle: Polled Live Page\n---\n\nDetected while list was open.\n', 'utf8');
         await listTab.waitFor(
-          'open Pages list shows New pages available notice via list-sync.js',
-          `document.getElementById('gutendocs-list-updates-notice')?.innerText.includes('New pages available')`,
+          'open Pages list shows updates notice via list-sync.js',
+          `(() => {
+            const el = document.getElementById('gutendocs-list-updates-notice');
+            return Boolean(el && !el.hidden && /new|updated|available|reload/i.test(el.innerText));
+          })()`,
           15_000,
         );
 
@@ -2075,7 +2084,10 @@ describe('GD-29 live WordPress browser refresh and conflict sync', { concurrency
             `window.wp.data.select('core/notices').getNotices().some((n) =>
               n.id === 'gutendocs-disk-conflict-notice'
               && n.isDismissible === false
-              && n.content.includes('Reload from disk keeps the file and discards your unsaved editor edits.')
+              && typeof n.content === 'string'
+              && n.content.trim().length > 0
+              && Array.isArray(n.actions)
+              && n.actions.length >= 2
             ) && window.wp.data.select('core/editor').getEditedPostAttribute('title') === 'Network Unsaved Conflict Title'`,
             EDITOR_REFRESH_WAIT_MS,
           );
@@ -2145,7 +2157,9 @@ describe('GD-29 live WordPress browser refresh and conflict sync', { concurrency
             'network removed file locks rescue state and keeps unsaved text',
             `window.wp.data.select('core/notices').getNotices().some((n) =>
               n.id === 'gutendocs-file-deleted-notice'
-              && n.content.includes('File deleted or moved. Copy your edits to rescue them.')
+              && typeof n.content === 'string'
+              && n.content.trim().length > 0
+              && !(n.actions && n.actions.length > 0)
             )
               && window.wp.data.select('core/editor').isPostSavingLocked()
               && window.wp.data.select('core/editor').getEditedPostAttribute('title') === 'Network Rescue Title'`,

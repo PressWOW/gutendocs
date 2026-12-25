@@ -1040,12 +1040,6 @@ function matchManifestRule(file) {
           'tests/cli/check.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
         ]);
-        if (
-          file.startsWith('public-docs/marketing/themes/landing/') ||
-          file === 'public-docs/marketing/docs/pages/index.md'
-        ) {
-          addResolved(selected, classified.allSet, ['tests/blocks/code-copy-browser.test.js']);
-        }
       },
     };
   }

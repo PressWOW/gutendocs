@@ -804,21 +804,22 @@ test('gutendocs check CLI rejects unexpected flags/args and passes offline on bo
     }
   });
 
-  for (const [siteRel, expectedDocs] of [
-    ['public-docs/docs', 12],
-    ['public-docs/marketing', 2],
-  ]) {
+  for (const siteRel of ['public-docs/docs', 'public-docs/marketing']) {
     const siteDir = path.join(REPO_ROOT, ...siteRel.split('/'));
     const before = snapshotTree(siteDir);
+    const docsSnap = snapshotTree(loadConfig(siteDir).paths.docs);
+    const expectedDocs = Object.entries(docsSnap).filter(
+      ([rel, val]) => val.startsWith('file:') && rel.endsWith('.md'),
+    ).length;
+    assert.ok(expectedDocs > 0, `${siteRel} must contain .md documents`);
     const out = createBufferStream();
     const err = createBufferStream();
     const code = await runCli(['check'], { cwd: siteDir, stdout: out, stderr: err });
     assert.equal(code, 0, `${siteRel} stderr: ${err.toString()}`);
     assert.equal(err.toString(), '', siteRel);
-    const docLabel = expectedDocs === 1 ? 'document' : 'documents';
     assert.equal(
       out.toString(),
-      `Checked ${expectedDocs} ${docLabel}. 0 errors, 0 warnings.\n`,
+      `Checked ${expectedDocs} ${expectedDocs === 1 ? 'document' : 'documents'}. 0 errors, 0 warnings.\n`,
       siteRel,
     );
     assert.deepEqual(snapshotTree(siteDir), before, `${siteRel} must not be mutated`);
