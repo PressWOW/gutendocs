@@ -1,80 +1,42 @@
 import { joinSiteUrl, resolveMetadataAsset } from '../config/index.js';
 import { getResolvedMetadata } from './discovery.js';
-import { findElements, getAttr, removeNode, walkElements } from './html-utils.js';
+import { findElements, getAttr, removeNode, walkElementsReadOnly } from './html-utils.js';
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
+const MANAGED_OG_KEYS = new Set(['og:title', 'og:description', 'og:type', 'og:url', 'og:image']);
+const MANAGED_TWITTER_KEYS = new Set(['twitter:card', 'twitter:title', 'twitter:description', 'twitter:image']);
 
-function isManagedOgKey(key) {
-  return (
-    key === 'og:title' ||
-    key === 'og:description' ||
-    key === 'og:type' ||
-    key === 'og:url' ||
-    key === 'og:image' ||
-    key.startsWith('og:image:')
-  );
-}
-
-function isManagedTwitterKey(key) {
-  return (
-    key === 'twitter:card' ||
-    key === 'twitter:title' ||
-    key === 'twitter:description' ||
-    key === 'twitter:image' ||
-    key.startsWith('twitter:image:')
-  );
-}
+const isManagedOgKey = (key) => MANAGED_OG_KEYS.has(key) || key.startsWith('og:image:');
+const isManagedTwitterKey = (key) => MANAGED_TWITTER_KEYS.has(key) || key.startsWith('twitter:image:');
 
 function isManagedHeadNode(node) {
   const tag = node.tagName?.toLowerCase();
   if (!tag) return false;
-
-  if (tag === 'title') {
-    return true;
-  }
+  if (tag === 'title') return true;
 
   if (tag === 'meta') {
     const name = (getAttr(node, 'name') ?? '').toLowerCase().trim();
     const property = (getAttr(node, 'property') ?? '').toLowerCase().trim();
-
-    if (name === 'description' || name === 'robots') {
-      return true;
-    }
-    if (isManagedOgKey(property)) {
-      return true;
-    }
-    if (isManagedTwitterKey(name) || isManagedTwitterKey(property)) {
-      return true;
-    }
-    return false;
+    return (
+      name === 'description' ||
+      name === 'robots' ||
+      isManagedOgKey(property) ||
+      isManagedTwitterKey(name) ||
+      isManagedTwitterKey(property)
+    );
   }
 
   if (tag === 'link') {
-    const relTokens = (getAttr(node, 'rel') ?? '')
-      .toLowerCase()
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
+    const relTokens = (getAttr(node, 'rel') ?? '').toLowerCase().trim().split(/\s+/).filter(Boolean);
     const type = (getAttr(node, 'type') ?? '').toLowerCase().trim();
-
-    if (relTokens.includes('canonical')) {
-      return true;
-    }
-    if (relTokens.includes('alternate') && type === 'application/rss+xml') {
-      return true;
-    }
-    return false;
+    return relTokens.includes('canonical') || (relTokens.includes('alternate') && type === 'application/rss+xml');
   }
 
   return false;
 }
 
 function createTextNode(value) {
-  return {
-    nodeName: '#text',
-    value: String(value),
-    parentNode: null,
-  };
+  return { nodeName: '#text', value: String(value), parentNode: null };
 }
 
 function createElement(tagName, attrs = [], childNodes = []) {
@@ -93,10 +55,17 @@ function createElement(tagName, attrs = [], childNodes = []) {
   return el;
 }
 
-function appendHeadElements(headEl, elements) {
-  if (!Array.isArray(headEl.childNodes)) {
-    headEl.childNodes = [];
+function findHeadElements(ast) {
+  const htmlEl = ast.childNodes?.find((n) => n.tagName === 'html');
+  if (htmlEl?.childNodes) {
+    const direct = htmlEl.childNodes.filter((n) => n.tagName === 'head');
+    if (direct.length > 0) return direct;
   }
+  return findElements(ast, (n) => n.tagName?.toLowerCase() === 'head');
+}
+
+function appendHeadElements(headEl, elements) {
+  if (!Array.isArray(headEl.childNodes)) headEl.childNodes = [];
   for (const el of elements) {
     const newline = createTextNode('\n');
     newline.parentNode = headEl;
@@ -107,59 +76,34 @@ function appendHeadElements(headEl, elements) {
 }
 
 /**
- * Remove only Gutendocs-managed SEO, social card, canonical, and RSS discovery tags
- * inside `<head>`, preserving all unrelated `<head>` tags.
- *
- * Run BEFORE `assetPipeline.rewriteDocument()` so obsolete WordPress/theme head tags
- * and URLs are never fetched or retained.
- *
- * @param {any} ast parse5 Document
+ * Remove only Gutendocs-managed SEO, social card, canonical, and RSS discovery tags inside `<head>`.
+ * Run before `assetPipeline.rewriteDocument()` so obsolete head tags are never fetched or retained.
  */
 export function stripManagedHead(ast) {
-  const headElements = findElements(ast, (n) => n.tagName?.toLowerCase() === 'head');
+  const headElements = findHeadElements(ast);
   if (headElements.length === 0) return;
 
   const toRemove = [];
   for (const headEl of headElements) {
-    walkElements(headEl, (node) => {
-      if (node === headEl) return;
-      if (isManagedHeadNode(node)) {
-        toRemove.push(node);
-      }
+    walkElementsReadOnly(headEl, (node) => {
+      if (node !== headEl && isManagedHeadNode(node)) toRemove.push(node);
     });
   }
-
-  for (const node of toRemove) {
-    removeNode(node);
-  }
+  for (const node of toRemove) removeNode(node);
 }
 
 /**
- * Emit Gutendocs-managed `<head>` metadata (title, description, robots, canonical,
- * OpenGraph, Twitter card, and RSS discovery links) as clean parse5 AST element nodes
- * so parse5 escapes text and attributes exactly once.
- *
- * Run AFTER `assetPipeline.rewriteDocument()` and BEFORE `parse5.serialize(ast)` / `validateFinalPage()`.
- *
- * @param {any} ast parse5 Document
- * @param {{
- *   config: object,
- *   doc: object,
- *   resolved?: object,
- *   assetPipeline?: import('./assets.js').AssetPipeline,
- *   plan?: { feeds?: Map<string, { title: string, href: string, folder: string | null }> },
- *   outputRelPath: string,
- * }} options
+ * Emit Gutendocs-managed `<head>` metadata (title, description, robots, canonical, OpenGraph,
+ * Twitter card, and RSS discovery links) as parse5 AST nodes so text and attributes escape once.
  */
 export async function applyDocumentHead(
   ast,
-  { config, doc, resolved, assetPipeline, plan, outputRelPath },
+  { config, doc, resolved, assetPipeline, plan, outputRelPath, strip = true },
 ) {
-  const headEl = findElements(ast, (n) => n.tagName?.toLowerCase() === 'head')[0];
+  const headEl = findHeadElements(ast)[0];
   if (!headEl) return;
 
-  // Idempotent guard in case applyDocumentHead is called directly without prior stripManagedHead
-  stripManagedHead(ast);
+  if (strip) stripManagedHead(ast);
 
   const resolvedMeta = resolved ?? getResolvedMetadata(config, doc);
   const effective = resolvedMeta?.effective ?? {};
@@ -176,7 +120,6 @@ export async function applyDocumentHead(
   const robotsPolicy = seo.noindex ? 'noindex,follow' : 'index,follow';
   const ogType = doc?.folder === 'posts' ? 'article' : 'website';
   const siteUrl = config?.siteUrl ?? null;
-
   const canonicalUrl = siteUrl ? joinSiteUrl(siteUrl, doc.route) : null;
 
   let socialImageUrl = null;
@@ -202,122 +145,34 @@ export async function applyDocumentHead(
     }
   }
 
-  const headNodes = [];
+  const meta = (key, content, attr = 'name') => createElement('meta', [[attr, key], ['content', content]]);
+  const headNodes = [createElement('title', [], [createTextNode(seoTitle)])];
+  if (seoDescription) headNodes.push(meta('description', seoDescription));
+  headNodes.push(meta('robots', robotsPolicy));
+  if (canonicalUrl) headNodes.push(createElement('link', [['rel', 'canonical'], ['href', canonicalUrl]]));
 
-  headNodes.push(createElement('title', [], [createTextNode(seoTitle)]));
-  if (seoDescription) {
-    headNodes.push(
-      createElement('meta', [
-        ['name', 'description'],
-        ['content', seoDescription],
-      ]),
-    );
-  }
-  headNodes.push(
-    createElement('meta', [
-      ['name', 'robots'],
-      ['content', robotsPolicy],
-    ]),
-  );
+  headNodes.push(meta('og:title', seoTitle, 'property'));
+  if (seoDescription) headNodes.push(meta('og:description', seoDescription, 'property'));
+  headNodes.push(meta('og:type', ogType, 'property'));
+  if (canonicalUrl) headNodes.push(meta('og:url', canonicalUrl, 'property'));
+  if (socialImageUrl) headNodes.push(meta('og:image', socialImageUrl, 'property'));
 
-  if (canonicalUrl) {
-    headNodes.push(
-      createElement('link', [
-        ['rel', 'canonical'],
-        ['href', canonicalUrl],
-      ]),
-    );
-  }
-
-  headNodes.push(
-    createElement('meta', [
-      ['property', 'og:title'],
-      ['content', seoTitle],
-    ]),
-  );
-  if (seoDescription) {
-    headNodes.push(
-      createElement('meta', [
-        ['property', 'og:description'],
-        ['content', seoDescription],
-      ]),
-    );
-  }
-  headNodes.push(
-    createElement('meta', [
-      ['property', 'og:type'],
-      ['content', ogType],
-    ]),
-  );
-  if (canonicalUrl) {
-    headNodes.push(
-      createElement('meta', [
-        ['property', 'og:url'],
-        ['content', canonicalUrl],
-      ]),
-    );
-  }
-  if (socialImageUrl) {
-    headNodes.push(
-      createElement('meta', [
-        ['property', 'og:image'],
-        ['content', socialImageUrl],
-      ]),
-    );
-  }
-
-  headNodes.push(
-    createElement('meta', [
-      ['name', 'twitter:card'],
-      ['content', socialImageUrl ? 'summary_large_image' : 'summary'],
-    ]),
-  );
-  headNodes.push(
-    createElement('meta', [
-      ['name', 'twitter:title'],
-      ['content', seoTitle],
-    ]),
-  );
-  if (seoDescription) {
-    headNodes.push(
-      createElement('meta', [
-        ['name', 'twitter:description'],
-        ['content', seoDescription],
-      ]),
-    );
-  }
-  if (socialImageUrl) {
-    headNodes.push(
-      createElement('meta', [
-        ['name', 'twitter:image'],
-        ['content', socialImageUrl],
-      ]),
-    );
-  }
+  headNodes.push(meta('twitter:card', socialImageUrl ? 'summary_large_image' : 'summary'));
+  headNodes.push(meta('twitter:title', seoTitle));
+  if (seoDescription) headNodes.push(meta('twitter:description', seoDescription));
+  if (socialImageUrl) headNodes.push(meta('twitter:image', socialImageUrl));
 
   if (siteUrl && plan?.feeds instanceof Map) {
-    const globalFeed = plan.feeds.get('feed.xml');
-    if (globalFeed) {
-      headNodes.push(
-        createElement('link', [
+    for (const key of ['feed.xml', doc?.folder ? `${doc.folder}/feed.xml` : null]) {
+      const feed = key ? plan.feeds.get(key) : null;
+      if (feed) {
+        headNodes.push(createElement('link', [
           ['rel', 'alternate'],
           ['type', 'application/rss+xml'],
-          ['title', globalFeed.title],
-          ['href', globalFeed.href],
-        ]),
-      );
-    }
-    const folderFeedKey = doc?.folder ? `${doc.folder}/feed.xml` : null;
-    const folderFeed = folderFeedKey ? plan.feeds.get(folderFeedKey) : null;
-    if (folderFeed) {
-      headNodes.push(
-        createElement('link', [
-          ['rel', 'alternate'],
-          ['type', 'application/rss+xml'],
-          ['title', folderFeed.title],
-          ['href', folderFeed.href],
-        ]),
-      );
+          ['title', feed.title],
+          ['href', feed.href],
+        ]));
+      }
     }
   }
 

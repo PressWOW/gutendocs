@@ -107,6 +107,7 @@ require_once GUTENDOCS_BRIDGE_DIR . '/includes/document-metadata.php';
 
 add_action( 'init', 'gutendocs_register_content_types', 99 );
 add_action( 'init', 'gutendocs_register_blocks', 20 );
+add_filter( 'wp_revisions_to_keep', '__return_zero', 999 );
 add_filter( 'do_redirect_guess_404_permalink', '__return_false' );
 add_filter( 'page_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
 add_filter( 'post_link', 'gutendocs_filter_canonical_permalink', 20, 2 );

@@ -186,12 +186,16 @@ export function parseDocument(buffer, options = {}) {
   const editableChildren = titleOrigin === 'h1' ? tree.children.slice(1) : tree.children;
   const postContent = editableChildren.map((child) => markup(child)).join('\n\n');
 
-  return {
-    ...ctx, buffer, header, metadata, authored: header.authored, titleOrigin, titleRange,
-    lines: header.lines, locations: header.locations, tree, urls, postContent,
-    diagnostics: header.diagnostics, spans: spans(source, header, tree),
-    eol: source.includes('\r\n') ? '\r\n' : '\n',
-  };
+  let cachedSpans;
+  return Object.defineProperty(
+    {
+      ...ctx, buffer, header, metadata, authored: header.authored, titleOrigin, titleRange,
+      lines: header.lines, locations: header.locations, tree, urls, postContent,
+      diagnostics: header.diagnostics, eol: source.includes('\r\n') ? '\r\n' : '\n',
+    },
+    'spans',
+    { configurable: true, get: () => (cachedSpans ??= spans(source, header, tree)) },
+  );
 }
 
 function urlsIn(html) {
@@ -311,9 +315,8 @@ export function serializeDocument(document, options = {}) {
     }
   }
 
-  const mergedAuthored = mergeAuthoredPatch(document, incomingMeta, registry);
-  const metadata = validateMetadata(mergedAuthored, path, document.locations ?? document.lines, registry);
-  const nextAuthored = structuredClone(mergedAuthored);
+  const nextAuthored = mergeAuthoredPatch(document, incomingMeta, registry);
+  const metadata = validateMetadata(nextAuthored, path, document.locations ?? document.lines, registry);
   for (const field of registry.values()) {
     const a = getNestedLeaf(nextAuthored, field.path);
     const v = getNestedLeaf(metadata, field.path);
@@ -335,7 +338,10 @@ export function serializeDocument(document, options = {}) {
   const bodyBaseTree = isH1Origin ? { ...document.tree, children: document.tree.children.slice(1) } : document.tree;
   const sameBody = equivalent(bodyBaseTree.children, submitted.children);
   const front = patchMetadata(document, nextAuthored);
-  if (sameBody && h1TitleNext === null && front === source.slice(0, header.end)) return document.buffer;
+  if (sameBody && h1TitleNext === null && front === source.slice(0, header.end)) {
+    options.onChecked?.(document);
+    return document.buffer;
+  }
 
   let body;
   if (isH1Origin) {
@@ -414,5 +420,6 @@ export function serializeDocument(document, options = {}) {
       'Save would change content on reparse. Check adjacent blocks or Markdown delimiters',
     );
   }
+  options.onChecked?.(checked);
   return result.equals(document.buffer) ? document.buffer : result;
 }

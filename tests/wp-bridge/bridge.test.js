@@ -2263,3 +2263,176 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
     "WHERE p.post_date > '2026-12-26 00:00:00' AND p.post_type = 'post' AND p.post_status IN ('publish', 'draft', 'private', 'pending', 'future')",
   );
 });
+
+test('bootstrap import skips unchanged posts via _gutendocs_bootstrap_digest and bridge disables revisions', () => {
+  const ipcDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-boot-digest-'));
+  try {
+    const phpScript = `
+      define('ABSPATH', '/tmp/');
+      class WP_Post {
+        public $ID, $post_type, $post_status, $post_name, $post_title, $menu_order, $post_parent, $post_content, $post_date, $post_date_gmt, $guid;
+        public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+      }
+      class WP_Rewrite {
+        public $flushes = 0;
+        public function set_permalink_structure($s) { $GLOBALS['__options']['permalink_structure'] = $s; }
+        public function flush_rules($h = false) { $this->flushes++; $GLOBALS['__options']['rewrite_rules'] = array('a' => 'b'); }
+      }
+      $GLOBALS['wp_rewrite'] = new WP_Rewrite();
+      $GLOBALS['__options'] = array();
+      $GLOBALS['__posts'] = array();
+      $GLOBALS['__meta'] = array();
+      $GLOBALS['__writes'] = 0;
+      $GLOBALS['__cfg'] = array(
+        'mode' => 'edit',
+        'ipcDir' => ${JSON.stringify(ipcDir)},
+        'theme' => 'gutendocs',
+        'title' => 'Docs',
+        'documents' => array(
+          array(
+            'key' => 'pages/index',
+            'wpType' => 'page',
+            'postId' => 101,
+            'slug' => 'index',
+            'route' => '/',
+            'baseHash' => 'hash-v1',
+            'metadata' => array('title' => 'Home', 'status' => 'publish', 'order' => 0),
+            'overrides' => array(),
+            'inherited' => array(),
+            'effective' => array(),
+            'provenance' => array(),
+            'featuredImage' => null,
+            'postContent' => '<p>Hello v1</p>',
+          ),
+        ),
+      );
+
+      function gutendocs_bridge_config() { return $GLOBALS['__cfg']; }
+      function gutendocs_bridge_mode() { return 'edit'; }
+      function gutendocs_find_local_admin_id() { return 1; }
+      function get_current_user_id() { return 1; }
+      function wp_set_current_user($id) {}
+      function kses_remove_filters() {}
+      function kses_init_filters() {}
+      function get_stylesheet() { return 'gutendocs'; }
+      function get_template() { return 'gutendocs'; }
+      function get_bloginfo($k) { return '7.2'; }
+      function get_option($k, $d = false) { return array_key_exists($k, $GLOBALS['__options']) ? $GLOBALS['__options'][$k] : $d; }
+      function update_option($k, $v, $a = null) { $GLOBALS['__options'][$k] = $v; return true; }
+      function delete_option($k) { unset($GLOBALS['__options'][$k]); return true; }
+      function get_posts($args) {
+        if (!empty($args['fields']) && $args['fields'] === 'ids') return array();
+        return array_values($GLOBALS['__posts']);
+      }
+      function get_post($id) { return $GLOBALS['__posts'][$id] ?? null; }
+      function get_post_meta($id, $k, $single = false) { return $GLOBALS['__meta'][$id][$k] ?? ($single ? '' : array()); }
+      function update_post_meta($id, $k, $v) { $GLOBALS['__meta'][$id][$k] = $v; return true; }
+      function delete_post_meta($id, $k) { unset($GLOBALS['__meta'][$id][$k]); return true; }
+      function get_post_thumbnail_id($id) { return 0; }
+      function wp_slash($v) { return $v; }
+      function is_wp_error($v) { return false; }
+      function wp_json_encode($v) { return json_encode($v); }
+      function gutendocs_normalize_post_status($s) { return is_string($s) ? $s : 'publish'; }
+      function gutendocs_apply_status_date_fields(&$a, $s, $e = null, $f = null) {}
+      function gutendocs_write_atomic_json($path, $data) { file_put_contents($path, json_encode($data)); }
+      function wp_insert_post($arr, $err = false) {
+        $GLOBALS['__writes']++;
+        $id = (int) ($arr['import_id'] ?? $arr['ID']);
+        $arr['ID'] = $id;
+        $GLOBALS['__posts'][$id] = new WP_Post($arr);
+        return $id;
+      }
+      function wp_update_post($arr, $err = false) {
+        $GLOBALS['__writes']++;
+        $id = (int) $arr['ID'];
+        $GLOBALS['__posts'][$id] = new WP_Post($arr);
+        return $id;
+      }
+
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
+
+      // 1. Cold import writes post once and flushes rewrite rules once
+      gutendocs_bootstrap_import();
+      $w1 = $GLOBALS['__writes'];
+      $f1 = $GLOBALS['wp_rewrite']->flushes;
+
+      // 2. Warm restart with identical doc performs ZERO post writes and ZERO rewrite flushes
+      @unlink(${JSON.stringify(ipcDir)} . '/bootstrap-status.json');
+      gutendocs_bootstrap_import();
+      $w2 = $GLOBALS['__writes'];
+      $f2 = $GLOBALS['wp_rewrite']->flushes;
+
+      // 3. Changing doc content via bootstrap-documents.json triggers exactly 1 post write (takes precedence over config)
+      @unlink(${JSON.stringify(ipcDir)} . '/bootstrap-status.json');
+      $fileDocs = $GLOBALS['__cfg']['documents'];
+      $fileDocs[0]['postContent'] = '<p>Hello v2</p>';
+      $fileDocs[0]['baseHash'] = 'hash-v2';
+      file_put_contents(${JSON.stringify(ipcDir)} . '/bootstrap-documents.json', json_encode($fileDocs));
+      gutendocs_bootstrap_import();
+      $w3 = $GLOBALS['__writes'];
+      $contentAfterFileDocs = $GLOBALS['__posts'][101]->post_content ?? '';
+
+      $bridgeSrc = file_get_contents(${JSON.stringify(path.join(BRIDGE_DIR, 'gutendocs-bridge.php'))});
+      $disablesRevisions = false !== strpos($bridgeSrc, "add_filter( 'wp_revisions_to_keep', '__return_zero'");
+
+      echo json_encode(array('w1' => $w1, 'w2' => $w2, 'w3' => $w3, 'f1' => $f1, 'f2' => $f2, 'contentAfterFileDocs' => $contentAfterFileDocs, 'disablesRevisions' => $disablesRevisions));
+    `;
+    const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+    assert.equal(out.w1, 1);
+    assert.equal(out.w2, 1, 'unchanged post must be skipped on warm restart');
+    assert.equal(out.w3, 2, 'changed post from bootstrap-documents.json must be updated');
+    assert.equal(out.contentAfterFileDocs, '<p>Hello v2</p>');
+    assert.equal(out.f1, 1);
+    assert.equal(out.f2, 1, 'rewrite rules must not be reflushed when unchanged');
+    assert.equal(out.disablesRevisions, true);
+  } finally {
+    rmSync(ipcDir, { recursive: true, force: true });
+  }
+});
+
+test('bootstrap activate skips activate_plugin() for already-active plugins', () => {
+  const ipcDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-boot-plugins-'));
+  const fakeWp = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-fake-wp-'));
+  mkdirSync(path.join(fakeWp, 'wp-admin', 'includes'), { recursive: true });
+  writeFileSync(path.join(fakeWp, 'wp-admin', 'includes', 'plugin.php'), '<?php\n');
+  try {
+    const phpScript = `
+      define('ABSPATH', ${JSON.stringify(fakeWp + '/')});
+      $GLOBALS['__options'] = array('active_plugins' => array('plug-a/a.php'));
+      $GLOBALS['__activated_calls'] = array();
+      $GLOBALS['__deactivated_calls'] = array();
+      function gutendocs_bridge_config() {
+        return array(
+          'ipcDir' => ${JSON.stringify(ipcDir)},
+          'theme' => 'gutendocs',
+          'plugins' => array(
+            array('slug' => 'plug-a', 'pluginFile' => 'plug-a/a.php'),
+            array('slug' => 'plug-b', 'pluginFile' => 'plug-b/b.php'),
+          ),
+        );
+      }
+      function get_option($k, $d = false) { return array_key_exists($k, $GLOBALS['__options']) ? $GLOBALS['__options'][$k] : $d; }
+      function update_option($k, $v, $a = null) { $GLOBALS['__options'][$k] = $v; return true; }
+      function deactivate_plugins($p, $s = false) { $GLOBALS['__deactivated_calls'][] = $p; }
+      function activate_plugin($p) { $GLOBALS['__activated_calls'][] = $p; return null; }
+      function is_wp_error($v) { return false; }
+      function get_stylesheet() { return 'gutendocs'; }
+      function wp_get_theme($t) { return new class { public function errors() { return false; } public function exists() { return true; } }; }
+      function gutendocs_write_atomic_json($path, $data) { file_put_contents($path, json_encode($data)); }
+
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+      gutendocs_bootstrap_activate();
+      echo json_encode(array(
+        'activatedCalls' => $GLOBALS['__activated_calls'],
+        'storedActivated' => $GLOBALS['__options']['gutendocs_activated_plugins'] ?? array(),
+      ));
+    `;
+    const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+    assert.deepEqual(out.activatedCalls, ['plug-b/b.php']);
+    assert.deepEqual(out.storedActivated, ['plug-a', 'plug-b']);
+  } finally {
+    rmSync(ipcDir, { recursive: true, force: true });
+    rmSync(fakeWp, { recursive: true, force: true });
+  }
+});

@@ -10,7 +10,7 @@
  * 4. Contained read-only serving of project media at `/wp-content/gutendocs-media/*`
  *    directly from `GUTENDOCS_MEDIA_DOCS_DIR` (rejecting `.md`, `.php`, dotfiles, and symlinks).
  */
-import { createReadStream, lstatSync, realpathSync } from 'node:fs';
+import { createReadStream, lstatSync, realpathSync, watch } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
@@ -34,6 +34,8 @@ const MEDIA_DOCS_DIR = process.env.GUTENDOCS_MEDIA_DOCS_DIR
   ? safeRealpath(process.env.GUTENDOCS_MEDIA_DOCS_DIR)
   : null;
 const MEDIA_PREFIX = '/wp-content/gutendocs-media/';
+const FS_SEQ_PATH = '/_gutendocs/fs-seq';
+let docsChangeSeq = null;
 const FORBIDDEN_MEDIA_EXTS = new Set(['.md', '.markdown', '.php', '.phtml', '.phar', '.htaccess']);
 const MIME_TYPES = {
   '.avif': 'image/avif',
@@ -185,16 +187,27 @@ export function resolveContainedMediaFile(docsRoot, rawUrlPath) {
   };
 }
 
-function serveDirectMedia(req, res) {
-  if (!MEDIA_DOCS_DIR) return false;
+function serveDirectRequest(req, res) {
   const rawUrl = typeof req.url === 'string' ? req.url : '';
   const qIdx = rawUrl.indexOf('?');
   const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
-  if (!pathname.startsWith(MEDIA_PREFIX)) return false;
+  const isSeq = pathname === FS_SEQ_PATH;
+  if (!isSeq && (!MEDIA_DOCS_DIR || !pathname.startsWith(MEDIA_PREFIX))) return false;
 
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', Allow: 'GET, HEAD' });
     res.end('Method Not Allowed');
+    return true;
+  }
+
+  if (isSeq) {
+    const body = JSON.stringify({ seq: docsChangeSeq });
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': String(body.length),
+      'Cache-Control': 'no-store',
+    });
+    res.end(req.method === 'HEAD' ? undefined : body);
     return true;
   }
 
@@ -232,6 +245,21 @@ function serveDirectMedia(req, res) {
 }
 
 if (process.env.GUTENDOCS_GUARD_ACTIVE === '1') {
+  if (process.env.GUTENDOCS_WATCH_DOCS === '1' && MEDIA_DOCS_DIR) {
+    try {
+      docsChangeSeq = 1;
+      const watcher = watch(MEDIA_DOCS_DIR, { recursive: true }, () => {
+        if (docsChangeSeq !== null) docsChangeSeq += 1;
+      });
+      watcher.on('error', () => {
+        docsChangeSeq = null;
+        try { watcher.close(); } catch { /* ignore */ }
+      });
+      watcher.unref?.();
+    } catch {
+      docsChangeSeq = null;
+    }
+  }
   const originalListen = net.Server.prototype.listen;
   const originalNetEmit = net.Server.prototype.emit;
   const originalHttpEmit = http.Server.prototype.emit;
@@ -289,7 +317,7 @@ if (process.env.GUTENDOCS_GUARD_ACTIVE === '1') {
         res.end('Forbidden');
         return true;
       }
-      if (serveDirectMedia(req, res)) {
+      if (serveDirectRequest(req, res)) {
         return true;
       }
     }

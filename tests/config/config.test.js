@@ -533,3 +533,63 @@ test('resolveContainedRegularFile validates containment, rejects symlinks/escape
     );
   });
 });
+
+test('wordpressStorage defaults to shared, allows project override, rejects invalid values, and omits default on save', () => {
+  withTempDir((dir) => {
+    const def = loadConfig(dir);
+    assert.equal(def.wordpressStorage, 'shared');
+
+    const proj = validateConfig({ version: 1, title: 'Docs', wordpressStorage: 'project' }, { projectRoot: dir });
+    assert.equal(proj.wordpressStorage, 'project');
+
+    const shared = validateConfig({ version: 1, title: 'Docs', wordpressStorage: 'shared' }, { projectRoot: dir });
+    assert.equal(shared.wordpressStorage, 'shared');
+
+    for (const bad of ['local', '/tmp/wp', '', null, 123, true]) {
+      assert.throws(
+        () => validateConfig({ version: 1, title: 'Docs', wordpressStorage: bad }, { projectRoot: dir }),
+        (e) => e instanceof ConfigError && e.key === 'wordpressStorage',
+      );
+    }
+
+    // saveConfigOverrides omits default "shared" and writes non-default "project"
+    const configPath = path.join(dir, 'gutendocs.json');
+    const noop = saveConfigOverrides(dir, { wordpressStorage: 'shared' });
+    assert.equal(noop.configExists, false);
+    assert.equal(existsSync(configPath), false);
+
+    const saved = saveConfigOverrides(dir, { wordpressStorage: 'project' });
+    assert.equal(saved.configExists, true);
+    assert.equal(saved.wordpressStorage, 'project');
+    assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).wordpressStorage, 'project');
+  });
+});
+
+test('buildWorkers defaults to 4, accepts 1..16, rejects invalid values, and omits default on save', () => {
+  withTempDir((dir) => {
+    const def = loadConfig(dir);
+    assert.equal(def.buildWorkers, 4);
+
+    for (const valid of [1, 2, 4, 8, 16]) {
+      const cfg = validateConfig({ version: 1, title: 'Docs', buildWorkers: valid }, { projectRoot: dir });
+      assert.equal(cfg.buildWorkers, valid);
+    }
+
+    for (const bad of [0, -1, 17, 1.5, '4', null, true, NaN, Infinity]) {
+      assert.throws(
+        () => validateConfig({ version: 1, title: 'Docs', buildWorkers: bad }, { projectRoot: dir }),
+        (e) => e instanceof ConfigError && e.key === 'buildWorkers' && /1 to 16|1 and 16/i.test(`${e.message} ${e.hint}`),
+      );
+    }
+
+    const configPath = path.join(dir, 'gutendocs.json');
+    const noop = saveConfigOverrides(dir, { buildWorkers: 4 });
+    assert.equal(noop.configExists, false);
+    assert.equal(existsSync(configPath), false);
+
+    const saved = saveConfigOverrides(dir, { buildWorkers: 8 });
+    assert.equal(saved.configExists, true);
+    assert.equal(saved.buildWorkers, 8);
+    assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).buildWorkers, 8);
+  });
+});

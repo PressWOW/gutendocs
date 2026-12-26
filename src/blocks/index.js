@@ -35,18 +35,16 @@ const CLASS_TOKEN_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const DATA_SUFFIX_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const RESERVED_DATA_RE = /^(?:gd|gutendocs|wp|pagefind)(?:-|$)/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
 const compiledSidecars = new WeakMap();
+let bundledRegistryCache = null;
 
 const isObj = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const nonempty = (value) => typeof value === 'string' && value.trim().length > 0;
 const toAutoSuffix = (name) =>
   name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/[A-Z]/g, (c) => c.toLowerCase());
-
-function fmtVal(value) {
-  if (value === undefined) return 'undefined';
-  if (typeof value === 'number' && !Number.isFinite(value)) return String(value);
-  return JSON.stringify(value);
-}
+const fmtVal = (value) =>
+  value === undefined ? 'undefined' : typeof value === 'number' && !Number.isFinite(value) ? String(value) : JSON.stringify(value);
 
 function blockErr(message, { file = null, target = null, field = null, fix = null, cause } = {}) {
   const err = cause !== undefined ? new Error(message, { cause }) : new Error(message);
@@ -58,14 +56,8 @@ function blockErr(message, { file = null, target = null, field = null, fix = nul
   return err;
 }
 
-function invalidFieldErr(file, target, field, detail, fix) {
-  return blockErr(`${file} (${target}): invalid "${field}" - ${detail}. ${fix}`, {
-    file,
-    target,
-    field,
-    fix,
-  });
-}
+const invalidFieldErr = (file, target, field, detail, fix) =>
+  blockErr(`${file} (${target}): invalid "${field}" - ${detail}. ${fix}`, { file, target, field, fix });
 
 function relativizeRoot(text, rootDir) {
   const str = String(text ?? '');
@@ -126,20 +118,11 @@ export function parseBlockRegistryError(err, { rootDir = null, fallbackFile = 'b
       fix: null,
     };
   }
-  if (prefix && isAbsolute(prefix)) {
-    return {
-      file: toRelPosix(prefix, rootDir, fallbackFile),
-      target: null,
-      field: null,
-      message: relativizeRoot(body, rootDir),
-      fix: null,
-    };
-  }
   return {
-    file: fallbackFile,
+    file: prefix && isAbsolute(prefix) ? toRelPosix(prefix, rootDir, fallbackFile) : fallbackFile,
     target: null,
     field: null,
-    message: relativizeRoot(rawMsg, rootDir),
+    message: relativizeRoot(prefix && isAbsolute(prefix) ? body : rawMsg, rootDir),
     fix: null,
   };
 }
@@ -150,8 +133,7 @@ function assertAllowedKeys(obj, allowed, fail, { prefix = '', label, allowedHint
     if (!allowed.has(key)) throw fail(sub, `unknown ${label} key "${key}"`, allowedHint);
     if (obj[key] === null) {
       const display = qualify ? qualify(sub) : sub;
-      const fix = nullHint ? nullHint(display) : `Omit "${display}" or provide a valid value.`;
-      throw fail(sub, 'explicit null is not allowed in configuration', fix);
+      throw fail(sub, 'explicit null is not allowed in configuration', nullHint ? nullHint(display) : `Omit "${display}" or provide a valid value.`);
     }
   }
 }
@@ -201,12 +183,14 @@ function inspectTree(targetPath, cache = null) {
 
 function accepts(schema, value) {
   if (schema.enum && !schema.enum.some((opt) => isDeepStrictEqual(opt, value))) return false;
-  if (schema.type === 'array') return Array.isArray(value);
-  if (schema.type === 'object') return isObj(value);
-  if (schema.type === 'integer') return Number.isInteger(value);
-  if (schema.type === 'number') return typeof value === 'number' && Number.isFinite(value);
-  if (schema.type === 'null') return value === null;
-  return !schema.type || typeof value === schema.type;
+  switch (schema.type) {
+    case 'array': return Array.isArray(value);
+    case 'object': return isObj(value);
+    case 'integer': return Number.isInteger(value);
+    case 'number': return typeof value === 'number' && Number.isFinite(value);
+    case 'null': return value === null;
+    default: return !schema.type || typeof value === schema.type;
+  }
 }
 
 function getDirEntries(dir, cache) {
@@ -218,17 +202,7 @@ function getDirEntries(dir, cache) {
   return set;
 }
 
-function resolveDeclaredAsset({
-  rawSpec,
-  field,
-  index,
-  ext,
-  directory,
-  resolvedDir,
-  file,
-  name,
-  cache,
-}) {
+function resolveDeclaredAsset({ rawSpec, field, index, ext, directory, resolvedDir, file, name, cache }) {
   const label = index !== null ? `${field}[${index}]` : field;
   const defaultFix = `Use a relative "file:./...${ext}" path inside the block folder without dot-prefixed segments.`;
   const fail = (detail, fix = defaultFix) => invalidFieldErr(file, name, label, detail, fix);
@@ -256,10 +230,8 @@ function resolveDeclaredAsset({
   for (const seg of segments) {
     if (!seg) throw fail(`asset path "${rawSpec}" contains an empty path segment`);
     if (seg.startsWith('.')) {
-      const detail = seg === '.' || seg === '..'
-        ? `asset path "${rawSpec}" uses disallowed traversal or noncanonical segment "${seg}"`
-        : `asset path "${rawSpec}" uses hidden dot-prefixed segment "${seg}"`;
-      throw fail(detail);
+      const kind = seg === '.' || seg === '..' ? 'disallowed traversal or noncanonical' : 'hidden dot-prefixed';
+      throw fail(`asset path "${rawSpec}" uses ${kind} segment "${seg}"`);
     }
   }
 
@@ -310,10 +282,7 @@ function resolveDeclaredAsset({
     if (i < segments.length - 1) {
       if (!stat.isDirectory()) throw missingErr();
     } else if (!stat.isFile()) {
-      throw fail(
-        `asset "${rawSpec}" (${cursor}) is not a regular file`,
-        `Point "${label}" to a regular "${ext}" file inside the block folder.`,
-      );
+      throw fail(`asset "${rawSpec}" (${cursor}) is not a regular file`, `Point "${label}" to a regular "${ext}" file inside the block folder.`);
     }
   }
 
@@ -361,12 +330,7 @@ function resolveBlockAssets({ directory, file, name, metadata, cache = new Map()
         resolvedAssetMetadata[field] = spec;
       } else if (required) {
         const fix = `Create "${filename}" in the block folder or declare "editorScript": "file:./...js" in block.json.`;
-        throw blockErr(`${candidate}: missing asset for "${field}" in ${file} (${name}). ${fix}`, {
-          file,
-          target: name,
-          field,
-          fix,
-        });
+        throw blockErr(`${candidate}: missing asset for "${field}" in ${file} (${name}). ${fix}`, { file, target: name, field, fix });
       }
       continue;
     }
@@ -381,13 +345,12 @@ function resolveBlockAssets({ directory, file, name, metadata, cache = new Map()
 
     if (Array.isArray(raw) && raw.length === 0) {
       if (required) {
-        const fix = `Provide at least one "file:./...js" entry in "editorScript" or omit it to auto-discover "${filename}".`;
         throw invalidFieldErr(
           file,
           name,
           field,
           'empty array is not allowed because lightweight blocks require an editor script',
-          fix,
+          `Provide at least one "file:./...js" entry in "editorScript" or omit it to auto-discover "${filename}".`,
         );
       }
       resolvedAssetMetadata[field] = [];
@@ -396,17 +359,7 @@ function resolveBlockAssets({ directory, file, name, metadata, cache = new Map()
 
     const entries = Array.isArray(raw) ? raw.map((item, index) => [item, index]) : [[raw, null]];
     const resolved = entries.map(([spec, index]) => {
-      const abs = resolveDeclaredAsset({
-        rawSpec: spec,
-        field,
-        index,
-        ext,
-        directory,
-        resolvedDir,
-        file,
-        name,
-        cache,
-      });
+      const abs = resolveDeclaredAsset({ rawSpec: spec, field, index, ext, directory, resolvedDir, file, name, cache });
       claim(abs, { field, index, spec, discovered: false });
       return abs;
     });
@@ -439,11 +392,7 @@ function validateRenderConfig({ name, schemas, mapping, fail, failAttr, qualify,
   let tag = 'div';
   if (Object.hasOwn(rawRender, 'tag')) {
     if (typeof rawRender.tag !== 'string' || !RENDER_TAGS.has(rawRender.tag)) {
-      throw fail(
-        'render.tag',
-        `unsupported tag ${JSON.stringify(rawRender.tag)}`,
-        'Allowed tags (case-sensitive): div, aside, section, article, blockquote.',
-      );
+      throw fail('render.tag', `unsupported tag ${JSON.stringify(rawRender.tag)}`, 'Allowed tags (case-sensitive): div, aside, section, article, blockquote.');
     }
     tag = rawRender.tag;
   }
@@ -452,28 +401,16 @@ function validateRenderConfig({ name, schemas, mapping, fail, failAttr, qualify,
   const classes = [generatedClass];
   if (Object.hasOwn(rawRender, 'className')) {
     if (typeof rawRender.className !== 'string') {
-      throw fail(
-        'render.className',
-        'expected a static string of CSS class names',
-        'Provide a non-empty string of whitespace-separated class tokens matching ^[A-Za-z_][A-Za-z0-9_-]*$.',
-      );
+      throw fail('render.className', 'expected a static string of CSS class names', 'Provide a non-empty string of whitespace-separated class tokens matching ^[A-Za-z_][A-Za-z0-9_-]*$.');
     }
     const tokens = rawRender.className.split(/[ \t\n\f\r]+/).filter(Boolean);
     if (tokens.length === 0) {
-      throw fail(
-        'render.className',
-        'expected at least one CSS class token when supplied',
-        `Omit "${qualify('render.className')}" or provide at least one token matching ^[A-Za-z_][A-Za-z0-9_-]*$.`,
-      );
+      throw fail('render.className', 'expected at least one CSS class token when supplied', `Omit "${qualify('render.className')}" or provide at least one token matching ^[A-Za-z_][A-Za-z0-9_-]*$.`);
     }
     const seen = new Set(classes);
     for (const token of tokens) {
       if (!CLASS_TOKEN_RE.test(token)) {
-        throw fail(
-          'render.className',
-          `invalid CSS class token ${JSON.stringify(token)}`,
-          'Each token must match ^[A-Za-z_][A-Za-z0-9_-]*$ with no quotes, spaces, or HTML.',
-        );
+        throw fail('render.className', `invalid CSS class token ${JSON.stringify(token)}`, 'Each token must match ^[A-Za-z_][A-Za-z0-9_-]*$ with no quotes, spaces, or HTML.');
       }
       if (seen.has(token)) {
         const detail = token === generatedClass
@@ -490,11 +427,7 @@ function validateRenderConfig({ name, schemas, mapping, fail, failAttr, qualify,
   if (Object.hasOwn(rawRender, 'text')) {
     const rt = rawRender.text;
     if (!isObj(rt)) {
-      throw fail(
-        'render.text',
-        'expected a JSON object with "tag" and "attribute"',
-        `Set "${qualify('render.text')}" to { "tag": "...", "attribute": "..." }.`,
-      );
+      throw fail('render.text', 'expected a JSON object with "tag" and "attribute"', `Set "${qualify('render.text')}" to { "tag": "...", "attribute": "..." }.`);
     }
     assertAllowedKeys(rt, RENDER_TEXT_KEYS, fail, {
       prefix: 'render.text',
@@ -504,39 +437,19 @@ function validateRenderConfig({ name, schemas, mapping, fail, failAttr, qualify,
       qualify,
     });
     if (!Object.hasOwn(rt, 'tag')) {
-      throw fail(
-        'render.text.tag',
-        'missing required key "tag"',
-        `Set "${qualify('render.text.tag')}" to one of: strong, span, em, small, p, h2, h3, h4, h5, h6.`,
-      );
+      throw fail('render.text.tag', 'missing required key "tag"', `Set "${qualify('render.text.tag')}" to one of: strong, span, em, small, p, h2, h3, h4, h5, h6.`);
     }
     if (typeof rt.tag !== 'string' || !RENDER_TEXT_TAGS.has(rt.tag)) {
-      throw fail(
-        'render.text.tag',
-        `unsupported tag ${JSON.stringify(rt.tag)}`,
-        'Allowed tags (case-sensitive): strong, span, em, small, p, h2, h3, h4, h5, h6.',
-      );
+      throw fail('render.text.tag', `unsupported tag ${JSON.stringify(rt.tag)}`, 'Allowed tags (case-sensitive): strong, span, em, small, p, h2, h3, h4, h5, h6.');
     }
     if (!Object.hasOwn(rt, 'attribute')) {
-      throw fail(
-        'render.text.attribute',
-        'missing required key "attribute"',
-        `Set "${qualify('render.text.attribute')}" to the exact name of a declared string attribute in block.json.`,
-      );
+      throw fail('render.text.attribute', 'missing required key "attribute"', `Set "${qualify('render.text.attribute')}" to the exact name of a declared string attribute in block.json.`);
     }
     if (typeof rt.attribute !== 'string' || !Object.hasOwn(schemas, rt.attribute)) {
-      throw fail(
-        'render.text.attribute',
-        `attribute ${JSON.stringify(rt.attribute)} is not declared in block.json`,
-        'Declare the attribute in block.json with "type": "string" and reference its exact name.',
-      );
+      throw fail('render.text.attribute', `attribute ${JSON.stringify(rt.attribute)} is not declared in block.json`, 'Declare the attribute in block.json with "type": "string" and reference its exact name.');
     }
     if (schemas[rt.attribute].type !== 'string') {
-      throw fail(
-        'render.text.attribute',
-        `attribute "${rt.attribute}" must declare "type": "string" in block.json`,
-        `Set "type": "string" on that attribute in block.json or map it via "${renderDataField}" instead.`,
-      );
+      throw fail('render.text.attribute', `attribute "${rt.attribute}" must declare "type": "string" in block.json`, `Set "type": "string" on that attribute in block.json or map it via "${renderDataField}" instead.`);
     }
     text = { tag: rt.tag, attribute: rt.attribute };
   }
@@ -547,11 +460,7 @@ function validateRenderConfig({ name, schemas, mapping, fail, failAttr, qualify,
 
   if (Object.hasOwn(rawRender, 'data')) {
     if (!isObj(rawRender.data)) {
-      throw fail(
-        'render.data',
-        'expected a JSON object mapping data-* suffixes to declared attribute names',
-        `Set "${renderDataField}" to an object like { "level": "tone" } or omit it.`,
-      );
+      throw fail('render.data', 'expected a JSON object mapping data-* suffixes to declared attribute names', `Set "${renderDataField}" to an object like { "level": "tone" } or omit it.`);
     }
     for (const [suffix, attrName] of Object.entries(rawRender.data)) {
       const f = `render.data.${suffix}`;
@@ -559,25 +468,13 @@ function validateRenderConfig({ name, schemas, mapping, fail, failAttr, qualify,
         throw fail(f, 'explicit null is not allowed in configuration', 'Map each suffix to the exact name of a declared attribute in block.json.');
       }
       if (!DATA_SUFFIX_RE.test(suffix)) {
-        throw fail(
-          f,
-          `invalid data-* suffix ${JSON.stringify(suffix)}`,
-          'Use a lowercase kebab-case suffix matching ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$ without the "data-" prefix.',
-        );
+        throw fail(f, `invalid data-* suffix ${JSON.stringify(suffix)}`, 'Use a lowercase kebab-case suffix matching ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$ without the "data-" prefix.');
       }
       if (RESERVED_DATA_RE.test(suffix)) {
-        throw fail(
-          f,
-          `reserved data-* suffix prefix "${suffix}"`,
-          'Avoid reserved prefixes gd, gutendocs, wp, and pagefind (alone or followed by "-").',
-        );
+        throw fail(f, `reserved data-* suffix prefix "${suffix}"`, 'Avoid reserved prefixes gd, gutendocs, wp, and pagefind (alone or followed by "-").');
       }
       if (typeof attrName !== 'string' || !Object.hasOwn(schemas, attrName)) {
-        throw fail(
-          f,
-          `attribute ${JSON.stringify(attrName)} is not declared in block.json`,
-          'Reference the exact name of an attribute declared in block.json.',
-        );
+        throw fail(f, `attribute ${JSON.stringify(attrName)} is not declared in block.json`, 'Reference the exact name of an attribute declared in block.json.');
       }
       if (consumed.has(attrName)) {
         const detail = text?.attribute === attrName
@@ -623,15 +520,7 @@ function validateRenderConfig({ name, schemas, mapping, fail, failAttr, qualify,
   return { explicitRender, tag, classAttr: classes.join(' '), text, data };
 }
 
-function compileSidecar({
-  directory,
-  name,
-  builtin = false,
-  metadata,
-  mapping,
-  mappingSource = 'sidecar',
-  mappingFile = null,
-}) {
+function compileSidecar({ directory, name, builtin = false, metadata, mapping, mappingSource = 'sidecar', mappingFile = null }) {
   const dir = nonempty(directory) ? directory : '<block>';
   const blockFile = join(dir, 'block.json');
   const isInline = mappingSource === 'inline';
@@ -662,11 +551,7 @@ function compileSidecar({
     throw fail('directive', 'missing required key "directive"', `Set "${qualify('directive')}" to a lowercase slug matching ^[a-z0-9]+(?:-[a-z0-9]+)*$.`);
   }
   if (typeof mapping.directive !== 'string' || !SLUG_RE.test(mapping.directive)) {
-    throw fail(
-      'directive',
-      `invalid directive slug ${JSON.stringify(mapping.directive)}`,
-      `Set "${qualify('directive')}" to a lowercase slug matching ^[a-z0-9]+(?:-[a-z0-9]+)*$.`,
-    );
+    throw fail('directive', `invalid directive slug ${JSON.stringify(mapping.directive)}`, `Set "${qualify('directive')}" to a lowercase slug matching ^[a-z0-9]+(?:-[a-z0-9]+)*$.`);
   }
 
   const aliases = Object.hasOwn(mapping, 'aliases') ? mapping.aliases : [];
@@ -681,10 +566,8 @@ function compileSidecar({
 
   for (const [key, schema] of Object.entries(schemas)) {
     if (Object.hasOwn(schema, 'source')) {
-      const fix = isInline
-        ? 'Remove "source" from block.json attributes or remove "gutendocs" from block.json for a markup-only block.'
-        : 'Remove "source" from block.json attributes or remove gutendocs.json for a markup-only block.';
-      throw failAttr(key, `attribute "${key}" declares "source", but mapped directives require comment attributes`, fix);
+      const target = isInline ? '"gutendocs" from block.json' : 'gutendocs.json';
+      throw failAttr(key, `attribute "${key}" declares "source", but mapped directives require comment attributes`, `Remove "source" from block.json attributes or remove ${target} for a markup-only block.`);
     }
   }
 
@@ -703,19 +586,11 @@ function compileSidecar({
   if (Object.hasOwn(mapping, 'aliasAttribute')) {
     aliasAttribute = mapping.aliasAttribute;
     if (typeof aliasAttribute !== 'string' || !Object.hasOwn(schemas, aliasAttribute)) {
-      throw fail(
-        'aliasAttribute',
-        `attribute ${JSON.stringify(aliasAttribute)} is not declared in block.json`,
-        `Set "${qualify('aliasAttribute')}" to a declared attribute in block.json that accepts every directive slug.`,
-      );
+      throw fail('aliasAttribute', `attribute ${JSON.stringify(aliasAttribute)} is not declared in block.json`, `Set "${qualify('aliasAttribute')}" to a declared attribute in block.json that accepts every directive slug.`);
     }
     for (const slug of slugs) {
       if (!accepts(schemas[aliasAttribute], slug)) {
-        throw fail(
-          'aliasAttribute',
-          `attribute "${aliasAttribute}" does not accept directive slug "${slug}"`,
-          `Update the block.json schema for "${aliasAttribute}" so it accepts "${slug}".`,
-        );
+        throw fail('aliasAttribute', `attribute "${aliasAttribute}" does not accept directive slug "${slug}"`, `Update the block.json schema for "${aliasAttribute}" so it accepts "${slug}".`);
       }
     }
   }
@@ -791,7 +666,7 @@ function compileSidecar({
 function buildStagedMetadata(rawMetadata, resolvedAssetMetadata = null) {
   const staged = {};
   for (const [key, value] of Object.entries(rawMetadata)) {
-    if (!STRIPPED_STAGING_KEYS.has(key)) staged[key] = structuredClone(value);
+    if (!STRIPPED_STAGING_KEYS.has(key)) staged[key] = value;
   }
   if (resolvedAssetMetadata) {
     for (const [field, value] of Object.entries(resolvedAssetMetadata)) {
@@ -816,12 +691,7 @@ function readBlock(directory, slug, builtin, cache) {
     });
   }
   if (apiVersion !== 3) {
-    throw blockErr(`${file}: expected apiVersion 3`, {
-      file,
-      target: validTarget,
-      field: 'apiVersion',
-      fix: 'Set "apiVersion": 3 in block.json.',
-    });
+    throw blockErr(`${file}: expected apiVersion 3`, { file, target: validTarget, field: 'apiVersion', fix: 'Set "apiVersion": 3 in block.json.' });
   }
   if (!nonempty(name) || !validTarget || !nonempty(title) || !nonempty(category) || !isObj(attributes)) {
     throw blockErr(`${file}: expected namespace/name, title, category and attribute schemas`, {
@@ -855,12 +725,7 @@ function readBlock(directory, slug, builtin, cache) {
 
   if (Object.hasOwn(metadata, 'variations') && !Array.isArray(metadata.variations)) {
     const fix = 'Use an inline JSON array for "variations" in block.json or omit it.';
-    throw blockErr(`${file} (${name}): unsupported resource variations. ${fix}`, {
-      file,
-      target: name,
-      field: 'variations',
-      fix,
-    });
+    throw blockErr(`${file} (${name}): unsupported resource variations. ${fix}`, { file, target: name, field: 'variations', fix });
   }
 
   const hasInline = Object.hasOwn(metadata, 'gutendocs');
@@ -930,9 +795,7 @@ export function buildDirectives(blocks) {
 
     for (const slug of compiled.slugs) {
       if (slugOwners.has(slug)) {
-        const rawField = slug === compiled.directive && slugOwners.get(slug) !== plugin.name
-          ? 'directive'
-          : 'aliases';
+        const rawField = slug === compiled.directive && slugOwners.get(slug) !== plugin.name ? 'directive' : 'aliases';
         const field = compiled.fieldPrefix ? `${compiled.fieldPrefix}.${rawField}` : rawField;
         throw invalidFieldErr(
           compiled.file,
@@ -1010,10 +873,7 @@ export function stageLightweightBlocks(blocks, targetDir) {
 
     const rawMetadata = entry.metadata ?? entry.blockJson;
     if (!isObj(rawMetadata) || !nonempty(dirPath)) {
-      throw blockErr(`Block "${label}" is missing metadata or dirPath for staging.`, {
-        file: dirPath ?? null,
-        target: label,
-      });
+      throw blockErr(`Block "${label}" is missing metadata or dirPath for staging.`, { file: dirPath ?? null, target: label });
     }
 
     const stat = lstatSync(dirPath, { throwIfNoEntry: false });
@@ -1024,12 +884,7 @@ export function stageLightweightBlocks(blocks, targetDir) {
     if (!stat.isDirectory()) throw blockErr(`${dirPath}: expected a block directory`, { file: dirPath, target: label });
 
     const normalizedMetadata = buildStagedMetadata(rawMetadata);
-    const item = {
-      slug,
-      name: entry.name ?? normalizedMetadata.name ?? slug,
-      dirPath,
-      normalizedMetadata,
-    };
+    const item = { slug, name: entry.name ?? normalizedMetadata.name ?? slug, dirPath, normalizedMetadata };
     seenSlugs.set(slugKey, item);
     prepared.push(item);
   }
@@ -1051,46 +906,72 @@ export function stageLightweightBlocks(blocks, targetDir) {
   });
 }
 
-export function discoverBlocks(paths = {}) {
-  const blocks = new Map();
-  const handleOwners = new Map();
-  const usedSlugs = new Set();
+function loadBlocksFromRoot(root, builtin, blocks, handleOwners, usedSlugs) {
+  if (!builtin && !lstatSync(root, { throwIfNoEntry: false })) return false;
+  const cache = new Map();
+  const names = inspectTree(root, cache);
+  if (!names) throw blockErr(`${root}: expected a blocks directory`, { file: root });
+  let added = false;
+  for (const dirSlug of names) {
+    const directory = join(root, dirSlug);
+    if (!cache.has(resolve(directory))) continue;
+    if (!SLUG_RE.test(dirSlug)) throw blockErr(`${directory}: invalid block slug`, { file: directory });
 
-  function load(root, builtin) {
-    if (!builtin && !lstatSync(root, { throwIfNoEntry: false })) return;
-    const cache = new Map();
-    const names = inspectTree(root, cache);
-    if (!names) throw blockErr(`${root}: expected a blocks directory`, { file: root });
-    for (const dirSlug of names) {
-      const directory = join(root, dirSlug);
-      if (!cache.has(resolve(directory))) continue;
-      if (!SLUG_RE.test(dirSlug)) throw blockErr(`${directory}: invalid block slug`, { file: directory });
-
-      const plugin = readBlock(directory, dirSlug, builtin, cache);
-      const manifestFile = join(directory, 'block.json');
-      if (blocks.has(plugin.name)) {
-        const existing = blocks.get(plugin.name);
-        throw blockErr(
-          `${directory}: duplicate block name ${plugin.name} (already registered in ${existing.directory}).`,
-          { file: manifestFile, target: plugin.name, field: 'name' },
-        );
-      }
-      const handleBase = plugin.name.replace('/', '-');
-      if (handleOwners.has(handleBase)) {
-        const owner = handleOwners.get(handleBase);
-        throw blockErr(
-          `${manifestFile} (${plugin.name}): WordPress asset handle collision "${handleBase}" with "${owner.name}" (${owner.directory}) and "${plugin.name}" (${plugin.directory}).`,
-          { file: manifestFile, target: plugin.name, field: 'name' },
-        );
-      }
-      plugin.slug = usedSlugs.has(dirSlug) ? plugin.name.replace('/', '--') : dirSlug;
-      usedSlugs.add(plugin.slug);
-      blocks.set(plugin.name, plugin);
-      handleOwners.set(handleBase, plugin);
+    const plugin = readBlock(directory, dirSlug, builtin, cache);
+    const manifestFile = join(directory, 'block.json');
+    if (blocks.has(plugin.name)) {
+      const existing = blocks.get(plugin.name);
+      throw blockErr(
+        `${directory}: duplicate block name ${plugin.name} (already registered in ${existing.directory}).`,
+        { file: manifestFile, target: plugin.name, field: 'name' },
+      );
     }
+    const handleBase = plugin.name.replace('/', '-');
+    if (handleOwners.has(handleBase)) {
+      const owner = handleOwners.get(handleBase);
+      throw blockErr(
+        `${manifestFile} (${plugin.name}): WordPress asset handle collision "${handleBase}" with "${owner.name}" (${owner.directory}) and "${plugin.name}" (${plugin.directory}).`,
+        { file: manifestFile, target: plugin.name, field: 'name' },
+      );
+    }
+    plugin.slug = usedSlugs.has(dirSlug) ? plugin.name.replace('/', '--') : dirSlug;
+    usedSlugs.add(plugin.slug);
+    blocks.set(plugin.name, plugin);
+    handleOwners.set(handleBase, plugin);
+    added = true;
+  }
+  return added;
+}
+
+function getBundledRegistry() {
+  if (!bundledRegistryCache) {
+    const blocks = new Map();
+    const handleOwners = new Map();
+    const usedSlugs = new Set();
+    loadBlocksFromRoot(import.meta.dirname, true, blocks, handleOwners, usedSlugs);
+    bundledRegistryCache = {
+      blocks,
+      handleOwners,
+      usedSlugs,
+      directives: buildDirectives(blocks),
+    };
+  }
+  return bundledRegistryCache;
+}
+
+export function discoverBlocks(paths = {}) {
+  const bundled = getBundledRegistry();
+  const blocks = new Map(bundled.blocks);
+  if (!paths.blocks) {
+    return { blocks, directives: bundled.directives, fencedCode: 'gutendocs/code' };
   }
 
-  load(import.meta.dirname, true);
-  if (paths.blocks) load(resolve(paths.blocks), false);
-  return { blocks, directives: buildDirectives(blocks), fencedCode: 'gutendocs/code' };
+  const handleOwners = new Map(bundled.handleOwners);
+  const usedSlugs = new Set(bundled.usedSlugs);
+  const hasLocal = loadBlocksFromRoot(resolve(paths.blocks), false, blocks, handleOwners, usedSlugs);
+  return {
+    blocks,
+    directives: hasLocal ? buildDirectives(blocks) : bundled.directives,
+    fencedCode: 'gutendocs/code',
+  };
 }

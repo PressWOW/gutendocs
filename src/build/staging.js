@@ -15,22 +15,28 @@ import { BuildError } from './errors.js';
 
 export { findForbiddenArtifactReason };
 
+function siblingTempDir(parentDir, kind) {
+  return path.join(parentDir, `.gutendocs-${kind}-${process.pid}-${randomBytes(6).toString('hex')}`);
+}
+
+function tryBestEffort(fn) {
+  try {
+    fn();
+  } catch {
+    // Best-effort cleanup / rollback helper.
+  }
+}
+
 /**
  * Strictly validate the fresh staging tree before touching the live output directory.
  * Rejects `.md` files, `llms.txt`, `llms-full.txt`, `.gutendocs/` state, dotfiles, PHP files, secrets, and symlinks.
- *
- * @param {string} stagingDir
- * @returns {{ fileCount: number, files: string[] }}
  */
 export function validateStagingTree(stagingDir) {
   const rootStat = lstatSync(stagingDir, { throwIfNoEntry: false });
   if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw new BuildError(
       `Staging directory "${stagingDir}" must be a real directory (not a symbolic link or missing path).`,
-      {
-        stage: 'validate',
-        path: stagingDir,
-      },
+      { stage: 'validate', path: stagingDir },
     );
   }
   const files = [];
@@ -44,26 +50,20 @@ export function validateStagingTree(stagingDir) {
       const fullPath = path.join(currentDir, entry.name);
 
       if (entry.isSymbolicLink()) {
-        throw new BuildError(
-          `Staging output contains a symbolic link at "${relPosix}".`,
-          {
-            stage: 'validate',
-            path: relPosix,
-            hint: 'Static output must contain only regular files.',
-          },
-        );
+        throw new BuildError(`Staging output contains a symbolic link at "${relPosix}".`, {
+          stage: 'validate',
+          path: relPosix,
+          hint: 'Static output must contain only regular files.',
+        });
       }
 
       const forbiddenReason = findForbiddenArtifactReason(relPosix, entry.name);
       if (forbiddenReason) {
-        throw new BuildError(
-          `Forbidden artifact "${relPosix}" in staging output: ${forbiddenReason}.`,
-          {
-            stage: 'validate',
-            path: relPosix,
-            hint: 'Remove forbidden files from static output before swapping.',
-          },
-        );
+        throw new BuildError(`Forbidden artifact "${relPosix}" in staging output: ${forbiddenReason}.`, {
+          stage: 'validate',
+          path: relPosix,
+          hint: 'Remove forbidden files from static output before swapping.',
+        });
       }
 
       if (entry.isDirectory()) {
@@ -71,13 +71,10 @@ export function validateStagingTree(stagingDir) {
       } else if (entry.isFile()) {
         files.push(relPosix);
       } else {
-        throw new BuildError(
-          `Unsupported non-file entry "${relPosix}" in staging output.`,
-          {
-            stage: 'validate',
-            path: relPosix,
-          },
-        );
+        throw new BuildError(`Unsupported non-file entry "${relPosix}" in staging output.`, {
+          stage: 'validate',
+          path: relPosix,
+        });
       }
     }
   }
@@ -86,39 +83,17 @@ export function validateStagingTree(stagingDir) {
   return { fileCount: files.length, files };
 }
 
-/**
- * Create a fresh sibling staging directory next to `outputDir` (same filesystem for atomic rename).
- *
- * @param {string} outputDir
- * @returns {string}
- */
 export function createStagingDirectory(outputDir) {
   const parentDir = path.dirname(outputDir);
   mkdirSync(parentDir, { recursive: true });
-  const stagingDir = path.join(
-    parentDir,
-    `.gutendocs-staging-${process.pid}-${randomBytes(6).toString('hex')}`,
-  );
+  const stagingDir = siblingTempDir(parentDir, 'staging');
   mkdirSync(stagingDir, { recursive: false, mode: 0o755 });
   return stagingDir;
 }
 
 /**
- * Atomically swap a validated staging tree into `outputDir` and write `.gutendocs/build-manifest.json`
- * matching the GD-10 manifest contract. Rolls back completely on any failure so a failed rebuild
- * leaves any previous `outputDir` intact and usable.
- *
- * @param {{
- *   projectRoot: string,
- *   outputDir: string,
- *   stagingDir: string,
- *   wordpressVersion: string,
- *   preview: boolean,
- *   redirects?: Array<{ from: string, to: string, status: number }>,
- *   redirectSiteUrl?: string|null,
- *   beforeSwapHook?: () => void|Promise<void>,
- *   afterSwapHook?: () => void|Promise<void>,
- * }} options
+ * Atomically swap a validated staging tree into `outputDir` and write `.gutendocs/build-manifest.json`.
+ * Rolls back completely on failure so any previous `outputDir` remains intact.
  */
 export async function atomicSwapWithManifest({
   projectRoot,
@@ -149,51 +124,33 @@ export async function atomicSwapWithManifest({
     );
   }
   if (path.resolve(realParentDir, path.basename(outputDir)) === realProjectRoot) {
-    throw new BuildError(
-      `Configured output path "${outputDir}" must not equal the project root.`,
-      {
-        stage: 'output',
-        path: outputDir,
-      },
-    );
+    throw new BuildError(`Configured output path "${outputDir}" must not equal the project root.`, {
+      stage: 'output',
+      path: outputDir,
+    });
   }
 
-  const backupDir = path.join(
-    parentDir,
-    `.gutendocs-backup-${process.pid}-${randomBytes(6).toString('hex')}`,
-  );
-  const failedDir = path.join(
-    parentDir,
-    `.gutendocs-failed-${process.pid}-${randomBytes(6).toString('hex')}`,
-  );
-
-  let hadExistingOutput = false;
+  const backupDir = siblingTempDir(parentDir, 'backup');
+  const failedDir = siblingTempDir(parentDir, 'failed');
   let movedExistingToBackup = false;
   let movedStagingToOutput = false;
   let manifest = null;
 
   try {
-    validateStagingTree(stagingDir);
+    const validated = validateStagingTree(stagingDir);
 
-    // Inspect with lstatSync({ throwIfNoEntry: false }) so dangling symlinks are caught too
     const existingStat = lstatSync(outputDir, { throwIfNoEntry: false });
-    hadExistingOutput = Boolean(existingStat);
     if (existingStat && (existingStat.isSymbolicLink() || !existingStat.isDirectory())) {
-      throw new BuildError(
-        `Configured output path "${outputDir}" exists and is not a regular directory.`,
-        {
-          stage: 'output',
-          path: outputDir,
-          hint: 'Remove the conflicting file/symlink or change paths.output in gutendocs.json.',
-        },
-      );
+      throw new BuildError(`Configured output path "${outputDir}" exists and is not a regular directory.`, {
+        stage: 'output',
+        path: outputDir,
+        hint: 'Remove the conflicting file/symlink or change paths.output in gutendocs.json.',
+      });
     }
 
-    if (beforeSwapHook) {
-      await beforeSwapHook();
-    }
+    if (beforeSwapHook) await beforeSwapHook();
 
-    if (hadExistingOutput) {
+    if (existingStat) {
       renameSync(outputDir, backupDir);
       movedExistingToBackup = true;
     }
@@ -201,9 +158,7 @@ export async function atomicSwapWithManifest({
     renameSync(stagingDir, outputDir);
     movedStagingToOutput = true;
 
-    if (afterSwapHook) {
-      await afterSwapHook();
-    }
+    if (afterSwapHook) await afterSwapHook();
 
     manifest = await createBuildManifest({
       projectRoot,
@@ -213,52 +168,29 @@ export async function atomicSwapWithManifest({
       redirects,
       redirectSiteUrl,
       inputInventory,
+      prevalidatedFiles: afterSwapHook ? undefined : validated.files,
     });
   } catch (err) {
-    // Roll back safely: move failed new output aside BEFORE restoring backup, then remove failed copy
     let movedFailedAside = false;
-    try {
+    tryBestEffort(() => {
       if (movedStagingToOutput && lstatSync(outputDir, { throwIfNoEntry: false })) {
         renameSync(outputDir, failedDir);
         movedFailedAside = true;
       }
-    } catch {
-      // ignore
-    }
-    try {
+    });
+    tryBestEffort(() => {
       if (movedExistingToBackup && lstatSync(backupDir, { throwIfNoEntry: false })) {
         renameSync(backupDir, outputDir);
       }
-    } catch {
-      // ignore rollback failure; surface original error
-    }
-    if (movedFailedAside) {
-      try {
-        rmSync(failedDir, { recursive: true, force: true });
-      } catch {
-        // ignore cleanup failure
-      }
-    }
+    });
+    if (movedFailedAside) tryBestEffort(() => rmSync(failedDir, { recursive: true, force: true }));
     throw err;
   } finally {
-    // Clean up staging directory if it was not swapped into place
-    try {
-      if (existsSync(stagingDir)) {
-        rmSync(stagingDir, { recursive: true, force: true });
-      }
-    } catch {
-      // ignore
-    }
+    tryBestEffort(() => {
+      if (existsSync(stagingDir)) rmSync(stagingDir, { recursive: true, force: true });
+    });
   }
 
-  // Post-commit best-effort backup cleanup (never rolls back a committed output + manifest)
-  if (movedExistingToBackup) {
-    try {
-      rmSync(backupDir, { recursive: true, force: true });
-    } catch {
-      // best-effort cleanup
-    }
-  }
-
+  if (movedExistingToBackup) tryBestEffort(() => rmSync(backupDir, { recursive: true, force: true }));
   return manifest;
 }

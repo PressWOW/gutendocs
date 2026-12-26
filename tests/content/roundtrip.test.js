@@ -658,3 +658,16 @@ test('explicit wp:freeform (multiline HTML wrapper & multiple tags) and footnote
     .replace('\n<!-- /wp:freeform -->', '');
   assert.strictEqual(serializeDocument(doc, { postContent: barePostContent }), doc.buffer);
 });
+
+test('parseDocument exposes doc.spans as a lazy, cached, non-enumerable getter', () => {
+  const doc = parseWithBlocks('---\ntitle: Lazy Spans\n---\n\nHello world.\n', 'docs/pages/lazy.md');
+  const desc = Object.getOwnPropertyDescriptor(doc, 'spans');
+  assert.equal(typeof desc?.get, 'function');
+  assert.equal(desc.enumerable, false);
+  assert.equal(Object.keys(doc).includes('spans'), false);
+  const first = doc.spans;
+  const second = doc.spans;
+  assert.strictEqual(first, second);
+  assert.equal(doc.buffer.subarray(first.metadata.title.start, first.metadata.title.end).toString(), 'Lazy Spans');
+  assert.equal(doc.buffer.subarray(first.body.children[0].start, first.body.children[0].end).toString(), 'Hello world.');
+});

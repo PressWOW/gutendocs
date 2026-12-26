@@ -21,19 +21,30 @@ function gutendocs_register_local_frontend_hooks(): void {
 	add_filter( 'get_next_post_where', 'gutendocs_local_frontend_adjacent_post_where', 10, 5 );
 }
 
+function gutendocs_local_frontend_is_frontend_request(): bool {
+	return ! is_admin() && ! ( defined( 'REST_REQUEST' ) && REST_REQUEST );
+}
+
+function gutendocs_local_frontend_append_managed_meta_query( $meta_query ): array {
+	$clauses   = is_array( $meta_query ) ? $meta_query : array();
+	$clauses[] = array(
+		'key'     => '_gutendocs_key',
+		'value'   => '',
+		'compare' => '!=',
+	);
+	return $clauses;
+}
+
 function gutendocs_local_frontend_handle_parse_request( WP $wp ): bool {
-	if ( ! gutendocs_is_reconcilable_frontend_request( $wp ) ) {
+	if ( ! gutendocs_is_reconcilable_frontend_request( $wp ) || ! isset( $wp->query_vars['s'] ) ) {
 		return false;
 	}
-	if ( isset( $wp->query_vars['s'] ) ) {
-		if ( function_exists( 'gutendocs_reconcile_post_type_from_disk' ) ) {
-			foreach ( gutendocs_managed_post_types() as $post_type ) {
-				gutendocs_reconcile_post_type_from_disk( $post_type );
-			}
+	if ( function_exists( 'gutendocs_reconcile_post_type_from_disk' ) ) {
+		foreach ( gutendocs_managed_post_types() as $post_type ) {
+			gutendocs_reconcile_post_type_from_disk( $post_type );
 		}
-		return true;
 	}
-	return false;
+	return true;
 }
 
 function gutendocs_local_frontend_pre_get_posts( WP_Query $query ): void {
@@ -43,19 +54,12 @@ function gutendocs_local_frontend_pre_get_posts( WP_Query $query ): void {
 	$query->set( 'post_status', gutendocs_valid_document_statuses() );
 	if ( $query->is_search() ) {
 		$query->set( 'post_type', gutendocs_managed_post_types() );
-		$meta_query   = $query->get( 'meta_query' );
-		$meta_query   = is_array( $meta_query ) ? $meta_query : array();
-		$meta_query[] = array(
-			'key'     => '_gutendocs_key',
-			'value'   => '',
-			'compare' => '!=',
-		);
-		$query->set( 'meta_query', $meta_query );
+		$query->set( 'meta_query', gutendocs_local_frontend_append_managed_meta_query( $query->get( 'meta_query' ) ) );
 	}
 }
 
 function gutendocs_local_frontend_enqueue_client(): void {
-	if ( is_admin() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || gutendocs_is_importing() ) {
+	if ( ! gutendocs_local_frontend_is_frontend_request() || gutendocs_is_importing() ) {
 		return;
 	}
 	$config = gutendocs_bridge_config();
@@ -108,42 +112,31 @@ function gutendocs_local_frontend_order_pages_hierarchically( array $pages ): ar
 		if ( ! $page instanceof WP_Post ) {
 			continue;
 		}
-		if ( get_post_meta( (int) $page->ID, '_gutendocs_deleted', true ) ) {
+		$id = (int) $page->ID;
+		if ( get_post_meta( $id, '_gutendocs_deleted', true ) || '' === (string) get_post_meta( $id, '_gutendocs_key', true ) ) {
 			continue;
 		}
-		$key = (string) get_post_meta( (int) $page->ID, '_gutendocs_key', true );
-		if ( '' === $key ) {
-			continue;
-		}
-		$by_id[ (int) $page->ID ] = $page;
+		$by_id[ $id ] = $page;
 	}
 
 	$children = array();
-	foreach ( $by_id as $id => $page ) {
-		$parent_id                = (int) $page->post_parent;
-		$bucket                   = ( $parent_id > 0 && isset( $by_id[ $parent_id ] ) ) ? $parent_id : 0;
-		$children[ $bucket ][]    = $page;
+	foreach ( $by_id as $page ) {
+		$parent_id              = (int) $page->post_parent;
+		$bucket                 = ( $parent_id > 0 && isset( $by_id[ $parent_id ] ) ) ? $parent_id : 0;
+		$children[ $bucket ][]  = $page;
 	}
 
-	$lower = static function ( string $text ): string {
-		return function_exists( 'mb_strtolower' ) ? mb_strtolower( $text, 'UTF-8' ) : strtolower( $text );
-	};
+	$lower = static fn( string $text ): string => function_exists( 'mb_strtolower' ) ? mb_strtolower( $text, 'UTF-8' ) : strtolower( $text );
 
 	foreach ( $children as &$siblings ) {
 		usort(
 			$siblings,
 			static function ( WP_Post $a, WP_Post $b ) use ( $lower ): int {
-				$order_cmp = (int) $a->menu_order <=> (int) $b->menu_order;
-				if ( 0 !== $order_cmp ) {
-					return $order_cmp;
-				}
-				$title_a   = '' !== (string) $a->post_title ? (string) $a->post_title : (string) ( $a->post_name ?? '' );
-				$title_b   = '' !== (string) $b->post_title ? (string) $b->post_title : (string) ( $b->post_name ?? '' );
-				$title_cmp = strcmp( $lower( $title_a ), $lower( $title_b ) );
-				if ( 0 !== $title_cmp ) {
-					return $title_cmp;
-				}
-				return (int) $a->ID <=> (int) $b->ID;
+				$title_a = '' !== (string) $a->post_title ? (string) $a->post_title : (string) ( $a->post_name ?? '' );
+				$title_b = '' !== (string) $b->post_title ? (string) $b->post_title : (string) ( $b->post_name ?? '' );
+				return ( (int) $a->menu_order <=> (int) $b->menu_order )
+					?: strcmp( $lower( $title_a ), $lower( $title_b ) )
+					?: ( (int) $a->ID <=> (int) $b->ID );
 			}
 		);
 	}
@@ -160,10 +153,8 @@ function gutendocs_local_frontend_order_pages_hierarchically( array $pages ): ar
 		}
 		$visited[ $cid ] = true;
 		$ordered[]       = $current;
-		if ( ! empty( $children[ $cid ] ) ) {
-			foreach ( array_reverse( $children[ $cid ] ) as $child ) {
-				$stack[] = $child;
-			}
+		foreach ( array_reverse( $children[ $cid ] ?? array() ) as $child ) {
+			$stack[] = $child;
 		}
 	}
 
@@ -201,24 +192,17 @@ function gutendocs_local_frontend_render_page_prev_next( int $current_post_id ):
 	}
 
 	$neighbors = array();
-	if ( $index > 0 ) {
-		$prev  = $ordered[ $index - 1 ];
-		$href  = get_permalink( $prev );
-		$label = '' !== trim( (string) $prev->post_title )
-			? (string) $prev->post_title
-			: (string) get_post_meta( (int) $prev->ID, '_gutendocs_route', true );
-		if ( is_string( $href ) && '' !== $href ) {
-			$neighbors[] = '<a rel="prev" href="' . esc_url( $href ) . '">' . esc_html( $label ) . '</a>';
+	foreach ( array( array( $index - 1, 'prev' ), array( $index + 1, 'next' ) ) as $pair ) {
+		$neighbor = $ordered[ $pair[0] ] ?? null;
+		if ( ! $neighbor ) {
+			continue;
 		}
-	}
-	if ( $index < count( $ordered ) - 1 ) {
-		$next  = $ordered[ $index + 1 ];
-		$href  = get_permalink( $next );
-		$label = '' !== trim( (string) $next->post_title )
-			? (string) $next->post_title
-			: (string) get_post_meta( (int) $next->ID, '_gutendocs_route', true );
+		$href  = get_permalink( $neighbor );
+		$label = '' !== trim( (string) $neighbor->post_title )
+			? (string) $neighbor->post_title
+			: (string) get_post_meta( (int) $neighbor->ID, '_gutendocs_route', true );
 		if ( is_string( $href ) && '' !== $href ) {
-			$neighbors[] = '<a rel="next" href="' . esc_url( $href ) . '">' . esc_html( $label ) . '</a>';
+			$neighbors[] = '<a rel="' . $pair[1] . '" href="' . esc_url( $href ) . '">' . esc_html( $label ) . '</a>';
 		}
 	}
 
@@ -227,8 +211,7 @@ function gutendocs_local_frontend_render_page_prev_next( int $current_post_id ):
 
 function gutendocs_local_frontend_filter_html_block( string $block_content ): string {
 	if (
-		is_admin() ||
-		( defined( 'REST_REQUEST' ) && REST_REQUEST ) ||
+		! gutendocs_local_frontend_is_frontend_request() ||
 		'' === $block_content ||
 		false === strpos( $block_content, 'data-gutendocs' )
 	) {
@@ -271,16 +254,13 @@ function gutendocs_local_frontend_filter_search_heading( string $block_content, 
 		return $block_content;
 	}
 	$attrs      = is_array( $parsed_block['attrs'] ?? null ) ? $parsed_block['attrs'] : array();
-	$level      = (int) ( $attrs['level'] ?? 0 );
-	$class_name = isset( $attrs['className'] ) && is_string( $attrs['className'] ) ? $attrs['className'] : '';
-	$classes    = '' !== trim( $class_name ) ? preg_split( '/\s+/', trim( $class_name ) ) : array();
-	if ( 1 !== $level || ! is_array( $classes ) || ! in_array( 'gd-archive-title', $classes, true ) ) {
+	$class_name = isset( $attrs['className'] ) && is_string( $attrs['className'] ) ? trim( $attrs['className'] ) : '';
+	$classes    = '' !== $class_name ? preg_split( '/\s+/', $class_name ) : array();
+	if ( 1 !== (int) ( $attrs['level'] ?? 0 ) || ! is_array( $classes ) || ! in_array( 'gd-archive-title', $classes, true ) ) {
 		return $block_content;
 	}
 	$query   = function_exists( 'get_search_query' ) ? trim( (string) get_search_query( false ) ) : '';
-	$heading = '' !== $query
-		? 'Search results for “' . esc_html( $query ) . '”'
-		: 'Search';
+	$heading = '' !== $query ? 'Search results for “' . esc_html( $query ) . '”' : 'Search';
 	$updated = preg_replace_callback(
 		'/(<h1\b[^>]*>)([\s\S]*?)(<\/h1>)/i',
 		static fn( array $m ): string => $m[1] . $heading . $m[3],
@@ -300,19 +280,9 @@ function gutendocs_local_frontend_filter_search_no_results( string $block_conten
 function gutendocs_local_frontend_filter_page_list_query_args( array $query_args, array $parsed_args ): array {
 	unset( $parsed_args );
 	$query_args['post_status'] = gutendocs_valid_document_statuses();
-	$meta_query                = isset( $query_args['meta_query'] ) && is_array( $query_args['meta_query'] )
-		? $query_args['meta_query']
-		: array();
-	$meta_query[]              = array(
-		'key'     => '_gutendocs_key',
-		'value'   => '',
-		'compare' => '!=',
-	);
-	$query_args['meta_query']  = $meta_query;
+	$query_args['meta_query']  = gutendocs_local_frontend_append_managed_meta_query( $query_args['meta_query'] ?? null );
 	if ( is_array( $query_args['orderby'] ?? null ) && ! empty( $query_args['orderby'] ) ) {
-		if ( ! isset( $query_args['orderby']['ID'] ) ) {
-			$query_args['orderby']['ID'] = 'ASC';
-		}
+		$query_args['orderby']['ID'] ??= 'ASC';
 	} elseif ( empty( $query_args['orderby'] ) ) {
 		$query_args['orderby'] = array(
 			'menu_order' => 'ASC',
@@ -324,16 +294,12 @@ function gutendocs_local_frontend_filter_page_list_query_args( array $query_args
 }
 
 function gutendocs_local_frontend_wrap_page_list_block_args( array $args, string $block_type ): array {
-	if (
-		'core/page-list' !== $block_type ||
-		empty( $args['render_callback'] ) ||
-		! is_callable( $args['render_callback'] )
-	) {
+	if ( 'core/page-list' !== $block_type || empty( $args['render_callback'] ) || ! is_callable( $args['render_callback'] ) ) {
 		return $args;
 	}
 	$original_callback       = $args['render_callback'];
 	$args['render_callback'] = static function ( $attributes, string $content = '', $block = null ) use ( $original_callback ) {
-		if ( is_admin() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+		if ( ! gutendocs_local_frontend_is_frontend_request() ) {
 			return $original_callback( $attributes, $content, $block );
 		}
 		$depth                                      = (int) ( $GLOBALS['gutendocs_page_list_scope_depth'] ?? 0 );
@@ -381,32 +347,27 @@ function gutendocs_local_frontend_resolve_md_href( string $raw_href, string $sou
 	}
 
 	$stripped_ctrl = preg_replace( '/[\x00-\x20]+/', '', $before_hash );
-	if ( ! is_string( $stripped_ctrl ) || '' === $stripped_ctrl || '/' === $stripped_ctrl[0] ) {
-		return null;
-	}
-	if ( 1 === preg_match( '/^[a-z][a-z0-9+.-]*:/i', $stripped_ctrl ) ) {
+	if ( ! is_string( $stripped_ctrl ) || '' === $stripped_ctrl || '/' === $stripped_ctrl[0] || 1 === preg_match( '/^[a-z][a-z0-9+.-]*:/i', $stripped_ctrl ) ) {
 		return null;
 	}
 
 	$query_pos = strpos( $before_hash, '?' );
 	$path_part = false === $query_pos ? $before_hash : substr( $before_hash, 0, $query_pos );
-	if ( '' === $path_part ) {
-		return null;
-	}
-
-	$decoded = rawurldecode( $path_part );
-	if ( '' === $decoded || '/' === $decoded[0] || false !== strpos( $decoded, "\0" ) || false !== strpos( $decoded, '\\' ) ) {
-		return null;
-	}
-	if ( strlen( $decoded ) <= 3 || '.md' !== strtolower( substr( $decoded, -3 ) ) ) {
+	$decoded   = '' !== $path_part ? rawurldecode( $path_part ) : '';
+	if (
+		'' === $decoded ||
+		'/' === $decoded[0] ||
+		false !== strpos( $decoded, "\0" ) ||
+		false !== strpos( $decoded, '\\' ) ||
+		strlen( $decoded ) <= 3 ||
+		'.md' !== strtolower( substr( $decoded, -3 ) )
+	) {
 		return null;
 	}
 
 	$source_norm = trim( str_replace( '\\', '/', $source_key ), '/' );
 	$slash_pos   = strrpos( $source_norm, '/' );
-	$base_dir    = false === $slash_pos ? '' : substr( $source_norm, 0, $slash_pos );
-
-	$stack = '' !== $base_dir ? explode( '/', $base_dir ) : array();
+	$stack       = false === $slash_pos ? array() : explode( '/', substr( $source_norm, 0, $slash_pos ) );
 	foreach ( explode( '/', $decoded ) as $segment ) {
 		if ( '' === $segment || '.' === $segment ) {
 			continue;
@@ -424,28 +385,19 @@ function gutendocs_local_frontend_resolve_md_href( string $raw_href, string $sou
 		return null;
 	}
 
-	$normalized = implode( '/', $stack );
-	if ( strlen( $normalized ) <= 3 || '.md' !== strtolower( substr( $normalized, -3 ) ) ) {
-		return null;
-	}
-	$target_key = substr( $normalized, 0, -3 );
-
-	$map = $key_to_id ?? gutendocs_local_frontend_key_to_id_map();
+	$target_key = substr( implode( '/', $stack ), 0, -3 );
+	$map        = $key_to_id ?? gutendocs_local_frontend_key_to_id_map();
 	if ( ! isset( $map[ $target_key ] ) ) {
 		return null;
 	}
 	$permalink = get_permalink( (int) $map[ $target_key ] );
-	if ( ! is_string( $permalink ) || '' === $permalink ) {
-		return null;
-	}
-	return $permalink . $fragment;
+	return is_string( $permalink ) && '' !== $permalink ? $permalink . $fragment : null;
 }
 
 function gutendocs_local_frontend_rewrite_post_content_md_links( string $block_content, array $parsed_block = array(), $block = null ): string {
 	unset( $parsed_block );
 	if (
-		is_admin() ||
-		( defined( 'REST_REQUEST' ) && REST_REQUEST ) ||
+		! gutendocs_local_frontend_is_frontend_request() ||
 		! function_exists( 'is_singular' ) ||
 		! is_singular() ||
 		'' === $block_content ||
@@ -495,13 +447,11 @@ function gutendocs_local_frontend_adjacent_post_where(
 		return $where;
 	}
 	$target_post = $post instanceof WP_Post ? $post : ( function_exists( 'get_post' ) ? get_post() : null );
-	if ( ! $target_post instanceof WP_Post ) {
-		return $where;
-	}
-	if ( ! in_array( $target_post->post_type, gutendocs_managed_post_types(), true ) ) {
-		return $where;
-	}
-	if ( '' === (string) get_post_meta( (int) $target_post->ID, '_gutendocs_key', true ) ) {
+	if (
+		! $target_post instanceof WP_Post ||
+		! in_array( $target_post->post_type, gutendocs_managed_post_types(), true ) ||
+		'' === (string) get_post_meta( (int) $target_post->ID, '_gutendocs_key', true )
+	) {
 		return $where;
 	}
 	$statuses = gutendocs_valid_document_statuses();

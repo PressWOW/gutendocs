@@ -7,6 +7,7 @@ Commands:
   build [--include-drafts] [-q|--quiet]                                       Build the static site in dist/ by default
   preview [--host HOST] [--port N] [--no-open] [--include-drafts] [-q|--quiet] Preview the static site locally (builds if needed)
   deploy [target|path] [--dry-run] [--skip-build] [--no-delete] [-q|--quiet]  Deploy the built site to a target or folder path
+  update-wordpress [-q|--quiet]                                               Check for and install the latest WordPress version
 
 Options:
   -h, --help      Show help
@@ -68,6 +69,14 @@ Options:
   --dry-run       Show planned changes without modifying the destination
   --skip-build    Deploy existing built output without running a build
   --no-delete     Overwrite matching files and retain destination-only files (folder/rsync only)
+  -q, --quiet     Suppress progress output on stderr
+  -h, --help      Show help
+`,
+  'update-wordpress': `Usage: gutendocs update-wordpress [-q|--quiet]
+
+Check wordpress.org for the latest stable WordPress release and install it into your local WordPress cache (or project-local storage when configured).
+
+Options:
   -q, --quiet     Suppress progress output on stderr
   -h, --help      Show help
 `,

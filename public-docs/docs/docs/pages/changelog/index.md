@@ -16,6 +16,9 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Added
 
+- Run `gutendocs update-wordpress` to check wordpress.org for the latest stable WordPress release and install it into your local WordPress cache (or project-local storage when configured).
+- Set `"wordpressStorage": "project"` in `gutendocs.json` to keep a separate WordPress installation inside `.gutendocs/wordpress/` instead of reusing the default shared user cache (`~/.cache/gutendocs/wordpress/`).
+- Set `"buildWorkers"` in `gutendocs.json` (`1`–`16`, default `4`) to configure how many WordPress Playground workers render pages concurrently during `gutendocs build`.
 - The documentation is reorganized by reader situation: Try Gutendocs, Write pages, Run your site, Customize, Look it up, and Help. New pages cover how Gutendocs works, moving existing Markdown into a project, editing in Gutenberg, accessible pages, site structure, publishing, hosting, search visibility, team workflows, troubleshooting, and page settings. Content blocks now have one page per block.
 - Install Gutendocs from the website on macOS and Linux with one command that downloads a first-party install script for the current public source, with a script link, an inspect-before-run flow, and a direct npm fallback. Windows uses manual prerequisite steps and the direct npm install. Check the installed revision with `gutendocs --version`, then start with `gutendocs init my-docs`.
 - Readers can link directly to a section and copy complete commands from plain code blocks.
@@ -38,12 +41,17 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Changed
 
+- WordPress core files now install once per version in your user cache (`~/.cache/gutendocs/wordpress/`) and are shared read-only across projects by default, while each project keeps only its small SQLite databases in `.gutendocs/`. `"wordpress": "latest"` caches the resolved release for 24 hours and falls back to the cached version when offline.
+- `gutendocs edit` and `gutendocs build` now disable WordPress post revisions, import changed Markdown documents inside a single SQLite transaction, and skip unchanged documents on restart, significantly reducing startup time.
 - All Gutendocs-owned code, WordPress bridge files, bundled theme and blocks, agent skill, documentation, and assets are now dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`), replacing Business Source License 1.1 and the separate GPL-2.0-or-later designation on the WordPress bridge. WordPress, WordPress Playground, and other third-party packages remain under their respective licenses (including `GPL-2.0-or-later`).
 - Undeclared `style.css` and `view.js` files inside `blocks/<slug>/` now load automatically. Add `"style": []` or `"viewScript": []` to that block’s `block.json` to keep a present file disabled.
+- Static builds now render up to 4 pages in parallel by default (`buildWorkers`), pipeline HTML/asset processing with rendering, index pages in Pagefind directly from memory, decode each responsive image once, skip redundant Markdown re-parses, and ship a ~42% smaller client script by omitting edit-only code.
+- `gutendocs edit` now watches Markdown files directly for near-zero idle CPU and faster live refresh, updates single saved documents incrementally instead of rescanning the entire project, and splits bootstrap documents out of `bridge-config.json`.
 - Static builds run faster by encoding responsive image sizes in parallel, lowering lossless PNG compression to level 6, and rendering pages concurrently on sites with 12 or more pages.
 
 ### Fixed
 
+- Terminal startup progress no longer prints a duplicate `Starting WordPress` line.
 - On phones, wide tables scroll within the page and the navigation drawer has a Close button. Keyboard focus stays visible below the header.
 - Opening a page in Gutenberg loads the latest Markdown file without restarting `gutendocs edit`. Clean open pages refresh automatically after external file edits, unsaved edits trigger a reload-or-overwrite warning, and admin lists show a refresh notice for new files.
 - The editor recognizes the built-in documentation blocks and warns about conflicting edits during network sessions.

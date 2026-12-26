@@ -42,24 +42,13 @@ function gutendocs_ipc_reply_to_wp_error(
 	string $fallback_code,
 	string $fallback_msg
 ): WP_Error {
-	$status     = (string) ( $reply['status'] ?? 'error' );
-	$code_str   = (string) ( $reply['code'] ?? '' );
-	$reason     = is_string( $reply['reason'] ?? null ) ? trim( (string) $reply['reason'] ) : '';
-	$raw_msg    = is_string( $reply['message'] ?? null ) ? trim( (string) $reply['message'] ) : '';
-	$pick_msg   = static function ( string $default ) use ( $raw_msg, $reason, $status ): string {
-		if ( '' !== $raw_msg ) {
-			return $raw_msg;
-		}
-		if ( '' !== $reason && $reason !== $status ) {
-			return $reason;
-		}
-		return $default;
-	};
-	$is_retired = 'missing' === $status ||
-		! empty( $reply['retired'] ) ||
-		in_array( $code_str, array( 'DOCUMENT_RETIRED', 'DOCUMENT_MISSING' ), true );
+	$status   = (string) ( $reply['status'] ?? 'error' );
+	$code_str = (string) ( $reply['code'] ?? '' );
+	$reason   = is_string( $reply['reason'] ?? null ) ? trim( (string) $reply['reason'] ) : '';
+	$raw_msg  = is_string( $reply['message'] ?? null ) ? trim( (string) $reply['message'] ) : '';
+	$pick_msg = static fn( string $default ): string => '' !== $raw_msg ? $raw_msg : ( '' !== $reason && $reason !== $status ? $reason : $default );
 
-	if ( $is_retired ) {
+	if ( 'missing' === $status || ! empty( $reply['retired'] ) || in_array( $code_str, array( 'DOCUMENT_RETIRED', 'DOCUMENT_MISSING' ), true ) ) {
 		return gutendocs_sync_error(
 			'gutendocs_document_retired',
 			$pick_msg( 'File deleted or moved.' ),
@@ -67,9 +56,7 @@ function gutendocs_ipc_reply_to_wp_error(
 			array( 'key' => $key, 'code' => $code_str, 'reason' => $reason, 'retired' => true, 'exists' => false )
 		);
 	}
-	$is_invalid = 'invalid' === $status ||
-		in_array( $code_str, array( 'CYCLE', 'INVALID_MOVE', 'INVALID_DOCUMENT' ), true );
-	if ( $is_invalid ) {
+	if ( 'invalid' === $status || in_array( $code_str, array( 'CYCLE', 'INVALID_MOVE', 'INVALID_DOCUMENT' ), true ) ) {
 		return gutendocs_sync_error(
 			'gutendocs_document_invalid',
 			$pick_msg( 'Markdown file on disk is invalid.' ),
@@ -239,6 +226,7 @@ function gutendocs_enqueue_editor_sync_assets(): void {
 			'initialStatus'      => is_array( $pinned ) && isset( $pinned['status'] ) ? (string) $pinned['status'] : 'ok',
 			'initialDiagnostics' => is_array( $pinned['diagnostics'] ?? null ) ? array_values( $pinned['diagnostics'] ) : array(),
 			'initialMessage'     => is_array( $pinned ) && isset( $pinned['message'] ) ? (string) $pinned['message'] : '',
+			'fsSeqUrl'           => '/_gutendocs/fs-seq',
 			'pollInterval'       => 1000,
 		)
 	);
@@ -379,20 +367,7 @@ function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Reque
 		);
 	}
 
-	$check = gutendocs_ipc_request( 'check', $key, $tab_hash, array( 'includeDocument' => false ), 10000 );
-	if ( 'ok' !== ( $check['status'] ?? 'error' ) ) {
-		if ( 'missing' === ( $check['status'] ?? '' ) || ! empty( $check['retired'] ) ) {
-			gutendocs_quarantine_post( $post_id, 'deleted' );
-		}
-		return gutendocs_ipc_reply_to_wp_error(
-			$check,
-			$key,
-			$tab_hash,
-			'gutendocs_check_failed',
-			'This document changed on disk.'
-		);
-	}
-
+	// Forward tab baseHash to gutendocs_persist_post_save() so Node enforces conflict/retire atomically in one save IPC round-trip.
 	$GLOBALS['gutendocs_active_rest_base_hash'] = $tab_hash;
 	gutendocs_begin_pending_rest_write(
 		array(

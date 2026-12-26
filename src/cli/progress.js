@@ -37,7 +37,7 @@ const GENERIC_PATH_RULES = [
   [/(?:\/(?:private\/)?(?:var\/)?tmp|\/var\/folders|[A-Za-z]:\\Users\\[^\\\s'",;:()\[\]{}<>]+\\AppData\\Local\\Temp)(?:[/\\][^\s'",;:()\[\]{}<>]+)+/g, '<temp>'],
 ];
 
-const HEADING_COMMANDS = new Set(['build', 'edit', 'deploy', 'preview']);
+const HEADING_COMMANDS = new Set(['build', 'edit', 'deploy', 'preview', 'update-wordpress']);
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -197,6 +197,7 @@ function formatHeadingBody({ cmd, title, target, dryRun, includeDrafts }) {
   if (cmd === 'build') return `Building ${title}${draftsSuffix}`;
   if (cmd === 'edit') return `Starting editor for ${title}`;
   if (cmd === 'preview') return `Previewing ${title}${draftsSuffix}`;
+  if (cmd === 'update-wordpress') return `Updating WordPress for ${title}`;
   return `${dryRun ? 'Dry-run deploy' : 'Deploying'} ${title} to ${target}`;
 }
 
@@ -280,8 +281,11 @@ export function createProgress({
 
     phase(id, label, metric) {
       if (closed || !active || typeof id !== 'string' || !id.trim()) return;
-      active.liveLabel = pickLabel(label, active.stageLabel);
-      active.lastMetric = formatMetric(metric);
+      const nextLabel = pickLabel(label, active.stageLabel);
+      const nextMetric = formatMetric(metric);
+      if (nextLabel === active.liveLabel && nextMetric === active.lastMetric) return;
+      active.liveLabel = nextLabel;
+      active.lastMetric = nextMetric;
       emitStage(active.liveLabel, active.lastMetric);
     },
 

@@ -325,14 +325,14 @@ test('src/ preserves strict PHP, CC0-1.0 bridge, and zero in-process @wp-playgro
   assert.deepEqual(violations, [], 'In-process @wp-playground/ imports are forbidden under src/');
 });
 
-test('GD-50 keeps playground watch-free (outside IPC inbox), IPC at v1, and retired subsystems removed', () => {
+test('GD-50 keeps playground watch usage scoped to IPC inbox and docs fs-seq, IPC at v1, and retired subsystems removed', () => {
   const watchTargets = [
     ...listFilesRecursive(path.join(REPO_ROOT, 'src', 'playground')),
     ...listFilesRecursive(path.join(REPO_ROOT, 'tests', 'playground')),
   ]
     .filter((f) => /\.(?:js|mjs|cjs)$/.test(f))
     .map((f) => path.relative(REPO_ROOT, f).replace(/\\/g, '/'))
-    .filter((rel) => rel !== 'src/playground/ipc.js');
+    .filter((rel) => rel !== 'src/playground/ipc.js' && rel !== 'src/playground/loopback-guard.js');
 
   for (const rel of watchTargets) {
     const codeOnly = stripJsCommentsPreserveStrings(readRepoFile(rel));

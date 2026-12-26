@@ -9,12 +9,19 @@ export function walkElements(node, visitor) {
   }
 }
 
+export function walkElementsReadOnly(node, visitor) {
+  if (!node) return;
+  if (node.tagName) visitor(node);
+  const children = node.childNodes;
+  if (Array.isArray(children)) {
+    for (let i = 0; i < children.length; i += 1) walkElementsReadOnly(children[i], visitor);
+  }
+}
+
 export function findElements(root, predicate) {
   const matches = [];
-  walkElements(root, (node) => {
-    if (predicate(node)) {
-      matches.push(node);
-    }
+  walkElementsReadOnly(root, (node) => {
+    if (predicate(node)) matches.push(node);
   });
   return matches;
 }
@@ -53,7 +60,11 @@ export function hasClass(node, className) {
 export function getTextContent(node) {
   if (!node) return '';
   if (node.nodeName === '#text') return node.value ?? '';
-  return Array.isArray(node.childNodes) ? node.childNodes.map(getTextContent).join('') : '';
+  const children = node.childNodes;
+  if (!Array.isArray(children)) return '';
+  let out = '';
+  for (let i = 0; i < children.length; i += 1) out += getTextContent(children[i]);
+  return out;
 }
 
 export function replaceElementChildren(element, html) {
@@ -123,11 +134,7 @@ export function relativeFileHref(fromOutputRelPath, toAssetRelPath) {
 }
 
 function renderSearchTriggerHtml() {
-  return [
-    '<button type="button" class="gd-search-trigger" aria-haspopup="dialog" aria-controls="gd-search-dialog" data-gutendocs-search-trigger>',
-    '<span>Search docs</span><kbd>⌘K</kbd>',
-    '</button>',
-  ].join('');
+  return '<button type="button" class="gd-search-trigger" aria-haspopup="dialog" aria-controls="gd-search-dialog" data-gutendocs-search-trigger><span>Search docs</span><kbd>⌘K</kbd></button>';
 }
 
 export function renderSearchDialogHtml({ native = false } = {}) {
@@ -146,11 +153,7 @@ export function renderSearchDialogHtml({ native = false } = {}) {
         '</div>',
         '<div class="gd-search-results" role="region" aria-label="Search results" aria-live="polite"></div>',
       ];
-  return [
-    '<dialog id="gd-search-dialog" class="gd-search-dialog" aria-label="Search documentation" data-gutendocs-search-modal data-pagefind-ignore>',
-    ...body,
-    '</dialog>',
-  ].join('');
+  return `<dialog id="gd-search-dialog" class="gd-search-dialog" aria-label="Search documentation" data-gutendocs-search-modal data-pagefind-ignore>${body.join('')}</dialog>`;
 }
 
 export function renderSearchSlotHtml({ native = false } = {}) {
@@ -179,68 +182,108 @@ export function isNestedContentArticle(node) {
   return false;
 }
 
+const OUTER_LANDMARK_TAGS = new Set(['header', 'footer', 'nav', 'aside']);
+
+function createPagefindTracker(indexable) {
+  let explicitBody = null;
+  let gdArticle = null;
+  let topArticle = null;
+  let mainEl = null;
+  const landmarks = [];
+
+  return {
+    visit(node) {
+      if (indexable && !explicitBody) {
+        if (hasAttr(node, 'data-pagefind-body')) explicitBody = node;
+        else if (!gdArticle && node.tagName === 'article' && hasClass(node, 'gd-article')) gdArticle = node;
+        else if (!topArticle && node.tagName === 'article' && !isNestedContentArticle(node)) topArticle = node;
+        else if (!mainEl && node.tagName === 'main') mainEl = node;
+      }
+      const isChrome =
+        getAttr(node, 'id') === 'wp-skip-link' ||
+        hasAttr(node, 'data-gutendocs') ||
+        hasClass(node, 'gd-code__actions') ||
+        hasClass(node, 'gd-code__copy') ||
+        hasAttr(node, 'data-gd-copy') ||
+        hasClass(node, 'gd-code__status');
+      if (isChrome) setAttr(node, 'data-pagefind-ignore', '');
+      if (OUTER_LANDMARK_TAGS.has(node.tagName)) landmarks.push(node);
+    },
+    apply() {
+      const bodyTarget = indexable ? (explicitBody ?? gdArticle ?? topArticle ?? mainEl) : null;
+      if (indexable && !explicitBody && bodyTarget) setAttr(bodyTarget, 'data-pagefind-body', '');
+      for (const node of landmarks) {
+        if (!isDescendantOf(node, bodyTarget)) setAttr(node, 'data-pagefind-ignore', '');
+      }
+    },
+  };
+}
+
 export function applyPagefindMarkers(document, { indexable = true } = {}) {
-  let bodyTarget = null;
-  if (indexable) {
-    bodyTarget = findElements(document, (n) => hasAttr(n, 'data-pagefind-body'))[0] ?? null;
-    if (!bodyTarget) {
-      bodyTarget =
-        findElements(document, (n) => n.tagName === 'article' && hasClass(n, 'gd-article'))[0] ??
-        findElements(document, (n) => n.tagName === 'article' && !isNestedContentArticle(n))[0] ??
-        findElements(document, (n) => n.tagName === 'main')[0] ??
-        null;
-      if (bodyTarget) setAttr(bodyTarget, 'data-pagefind-body', '');
-    }
-  }
-  walkElements(document, (node) => {
-    const id = getAttr(node, 'id');
-    const isChrome =
-      id === 'wp-skip-link' ||
-      hasAttr(node, 'data-gutendocs') ||
-      hasClass(node, 'gd-code__actions') ||
-      hasClass(node, 'gd-code__copy') ||
-      hasAttr(node, 'data-gd-copy') ||
-      hasClass(node, 'gd-code__status');
-    const isOuterLandmark =
-      (node.tagName === 'header' ||
-        node.tagName === 'footer' ||
-        node.tagName === 'nav' ||
-        node.tagName === 'aside') &&
-      !isDescendantOf(node, bodyTarget);
-    if (isChrome || isOuterLandmark) {
-      setAttr(node, 'data-pagefind-ignore', '');
-    }
-  });
+  const tracker = createPagefindTracker(indexable);
+  walkElementsReadOnly(document, (node) => tracker.visit(node));
+  tracker.apply();
 }
 
 export function applySlotsAndPagefind(document, { slots = {}, indexable = true } = {}) {
+  const tracker = createPagefindTracker(indexable);
+  const slotEntries = [];
+  let hasSearchDialog = false;
+  let hasSidebarEl = false;
+  let hasSidebarToggleAttr = false;
+
+  const inspectElement = (node) => {
+    const id = getAttr(node, 'id');
+    if (id === 'gd-search-dialog') hasSearchDialog = true;
+    else if (id === 'gd-sidebar') hasSidebarEl = true;
+    if (getAttr(node, 'data-gutendocs-toggle') === 'sidebar') hasSidebarToggleAttr = true;
+    tracker.visit(node);
+  };
+
+  function scan(node) {
+    if (!node) return;
+    if (node.tagName) {
+      inspectElement(node);
+      const slotName = getAttr(node, 'data-gutendocs');
+      if (slotName) {
+        slotEntries.push({ node, slotName });
+        return;
+      }
+    }
+    const children = node.childNodes;
+    if (Array.isArray(children)) {
+      for (let i = 0; i < children.length; i += 1) scan(children[i]);
+    }
+  }
+
+  scan(document);
+
   const populated = [];
   const omitted = [];
-  let emittedSearchDialog = findElements(document, (n) => getAttr(n, 'id') === 'gd-search-dialog').length > 0;
-  walkElements(document, (node) => {
-    const slotName = getAttr(node, 'data-gutendocs');
-    if (!slotName) return;
+  for (const { node, slotName } of slotEntries) {
     let value = slots[slotName];
     if (typeof value === 'string' && value.trim().length > 0) {
       if (slotName === 'search') {
-        if (emittedSearchDialog) {
-          value = renderSearchTriggerHtml();
-        } else if (value.includes('id="gd-search-dialog"')) {
-          emittedSearchDialog = true;
-        }
+        if (hasSearchDialog) value = renderSearchTriggerHtml();
+        else if (value.includes('id="gd-search-dialog"')) hasSearchDialog = true;
       }
       replaceElementChildren(node, value);
       removeAttr(node, 'hidden');
       populated.push(slotName);
+      for (const child of node.childNodes) walkElementsReadOnly(child, inspectElement);
     } else {
       node.childNodes = [];
       setAttr(node, 'hidden', '');
       omitted.push(slotName);
     }
-  });
-  applyPagefindMarkers(document, { indexable });
-  const hasSearchSlot = populated.includes('search');
-  const hasSidebarEl = findElements(document, (n) => getAttr(n, 'id') === 'gd-sidebar').length > 0;
-  const hasSidebarToggle = hasSidebarEl && findElements(document, (n) => getAttr(n, 'data-gutendocs-toggle') === 'sidebar').length > 0;
-  return { populated, omitted, hasSearchSlot, hasSidebarToggle };
+  }
+
+  tracker.apply();
+  return {
+    populated,
+    omitted,
+    hasSearchSlot: populated.includes('search'),
+    hasSidebarToggle: hasSidebarEl && hasSidebarToggleAttr,
+    hasSearchDialog,
+  };
 }

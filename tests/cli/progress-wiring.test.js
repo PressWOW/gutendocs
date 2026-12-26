@@ -151,10 +151,11 @@ test('arg parsers and help text cover -q/--quiet, loopback edit default, preview
   assert.match(out.toString(), /edit \[--host HOST\] \[--port N\] \[--no-open\] \[-q\|--quiet\]/);
   assert.match(out.toString(), /preview \[--host HOST\] \[--port N\] \[--no-open\] \[--include-drafts\] \[-q\|--quiet\]/);
   assert.match(out.toString(), /deploy \[target\|path\] \[--dry-run\] \[--skip-build\] \[--no-delete\] \[-q\|--quiet\]/);
+  assert.match(out.toString(), /update-wordpress \[-q\|--quiet\]/);
 
   const emptyDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-help-tty-'));
   try {
-    for (const cmd of ['init', 'edit', 'check', 'build', 'preview', 'deploy']) {
+    for (const cmd of ['init', 'edit', 'check', 'build', 'preview', 'deploy', 'update-wordpress']) {
       for (const flag of ['--help', '-h']) {
         const cmdOut = createCapturingStream();
         const cmdErr = createCapturingStream({ isTTY: true });
@@ -163,7 +164,7 @@ test('arg parsers and help text cover -q/--quiet, loopback edit default, preview
           0,
         );
         assert.equal(cmdErr.toString(), '');
-        if (cmd === 'build' || cmd === 'edit' || cmd === 'preview' || cmd === 'deploy') {
+        if (cmd === 'build' || cmd === 'edit' || cmd === 'preview' || cmd === 'deploy' || cmd === 'update-wordpress') {
           assert.match(cmdOut.toString(), /-q, --quiet/);
         }
         if (cmd === 'edit') {

@@ -137,22 +137,13 @@ export function writeFileAtomic(targetPath, data, { mode = null, exclusive = fal
   let renamed = false;
   try {
     fd = openSync(tmpPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, fileMode);
-    let offset = 0;
-    while (offset < buf.length) {
+    for (let offset = 0; offset < buf.length; ) {
       offset += writeSync(fd, buf, offset, buf.length - offset);
     }
-    try {
-      fsyncSync(fd);
-    } catch {
-      // Some virtual filesystems reject fsync
-    }
+    try { fsyncSync(fd); } catch { /* virtual FS may reject fsync */ }
     closeSync(fd);
     fd = null;
-    try {
-      chmodSync(tmpPath, fileMode);
-    } catch {
-      // ignore chmod failures on non-POSIX mounts
-    }
+    try { chmodSync(tmpPath, fileMode); } catch { /* ignore non-POSIX chmod */ }
 
     if (exclusive) {
       linkSync(tmpPath, targetPath);
@@ -162,18 +153,10 @@ export function writeFileAtomic(targetPath, data, { mode = null, exclusive = fal
     }
   } finally {
     if (fd !== null) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore
-      }
+      try { closeSync(fd); } catch { /* ignore */ }
     }
     if (!renamed) {
-      try {
-        unlinkSync(tmpPath);
-      } catch {
-        // ignore
-      }
+      try { unlinkSync(tmpPath); } catch { /* ignore */ }
     }
   }
 }
@@ -207,6 +190,11 @@ function splitUrlSuffix(rawUrl) {
 
 function encodePosixPath(relPosix) {
   return relPosix.split('/').map((s) => encodeURIComponent(s)).join('/');
+}
+
+function toRelativePosixPath(fromDir, targetAbs) {
+  const rel = path.relative(fromDir, targetAbs).split(path.sep).join('/');
+  return rel.startsWith('.') || rel.startsWith('/') ? rel : `./${rel}`;
 }
 
 function isLocalRelativeUrl(url) {
@@ -295,19 +283,12 @@ function fromMediaEditorUrl(rawUrl, { docsDir, dstDir, existingSpellings = null 
   if (existingSpellings?.has(abs)) {
     return `${existingSpellings.get(abs)}${suffix}`;
   }
-  let relFromDst = path.relative(dstDir, abs).split(path.sep).join('/');
-  if (!relFromDst.startsWith('.') && !relFromDst.startsWith('/')) relFromDst = `./${relFromDst}`;
-  return `${relFromDst}${suffix}`;
+  return `${toRelativePosixPath(dstDir, abs)}${suffix}`;
 }
 
 function rebaseRelativeAssetUrl(rawUrl, { docsDir, srcDir, dstDir }) {
   const asset = resolveLocalDocAsset(rawUrl, docsDir, srcDir);
-  if (!asset) {
-    return rawUrl;
-  }
-  let rel = path.relative(dstDir, asset.abs).split(path.sep).join('/');
-  if (!rel.startsWith('.') && !rel.startsWith('/')) rel = `./${rel}`;
-  return `${rel}${asset.suffix}`;
+  return asset ? `${toRelativePosixPath(dstDir, asset.abs)}${asset.suffix}` : rawUrl;
 }
 
 const BLOCK_COMMENT_EXTRA_URL_KEYS = Object.freeze({
@@ -603,48 +584,46 @@ export class DocumentStore {
     }
   }
 
+  _fileStatSig(absPath) {
+    const st = lstatSync(absPath, { throwIfNoEntry: false });
+    return st && !st.isSymbolicLink() && st.isFile()
+      ? `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino}`
+      : null;
+  }
+
+  _updateFolderStatEntry(folder, absPath) {
+    const snap = this._folderStats.get(folder);
+    if (!snap) return;
+    const sig = this._fileStatSig(absPath);
+    if (sig) snap.set(absPath, sig);
+    else this._folderStats.delete(folder);
+  }
+
   _snapshotFolderStats(folder) {
     const rootDir = path.join(this.config.paths.docs, folder);
     const rootStat = lstatSync(rootDir, { throwIfNoEntry: false });
-    if (!rootStat) {
-      return new Map();
-    }
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-      return null;
-    }
+    if (!rootStat) return new Map();
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return null;
+
     const entries = new Map();
     const stack = [rootDir];
     while (stack.length > 0) {
-      const currentDir = stack.pop();
       let dirents;
       try {
-        dirents = readdirSync(currentDir, { withFileTypes: true });
+        dirents = readdirSync(stack.pop(), { withFileTypes: true });
       } catch {
         return null;
       }
       for (const entry of dirents) {
-        if (entry.name.startsWith('.')) {
-          continue;
-        }
-        const fullPath = path.join(currentDir, entry.name);
-        if (entry.isSymbolicLink()) {
-          return null;
-        }
+        if (entry.name.startsWith('.')) continue;
+        if (entry.isSymbolicLink()) return null;
+        const fullPath = path.join(entry.parentPath, entry.name);
         if (entry.isDirectory()) {
           stack.push(fullPath);
-          continue;
-        }
-        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) {
-          continue;
-        }
-        try {
-          const st = lstatSync(fullPath);
-          if (st.isSymbolicLink() || !st.isFile()) {
-            return null;
-          }
-          entries.set(fullPath, `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino}`);
-        } catch {
-          return null;
+        } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+          const sig = this._fileStatSig(fullPath);
+          if (!sig) return null;
+          entries.set(fullPath, sig);
         }
       }
     }
@@ -654,31 +633,20 @@ export class DocumentStore {
   _recordFolderStats(folders) {
     for (const folder of folders) {
       const snap = this._snapshotFolderStats(folder);
-      if (snap) {
-        this._folderStats.set(folder, snap);
-      } else {
-        this._folderStats.delete(folder);
-      }
+      if (snap) this._folderStats.set(folder, snap);
+      else this._folderStats.delete(folder);
     }
   }
 
   _folderStatsMatch(folders) {
-    if (this._lastDiagnostics.length > 0) {
-      return false;
-    }
+    if (this._lastDiagnostics.length > 0) return false;
     for (const folder of folders) {
       const prev = this._folderStats.get(folder);
-      if (!prev) {
-        return false;
-      }
+      if (!prev) return false;
       const next = this._snapshotFolderStats(folder);
-      if (!next || next.size !== prev.size) {
-        return false;
-      }
+      if (!next || next.size !== prev.size) return false;
       for (const [absPath, sig] of next) {
-        if (prev.get(absPath) !== sig) {
-          return false;
-        }
+        if (prev.get(absPath) !== sig) return false;
       }
     }
     return true;
@@ -860,7 +828,7 @@ export class DocumentStore {
     return { parentStem: null, parentKey: null };
   }
 
-  _parseSingleDocument(resolved, buffer, currentHash) {
+  _parseSingleDocument(resolved, buffer, currentHash, { keepFolderStats = false } = {}) {
     let parsed;
     try {
       parsed = content.parseDocument(buffer, {
@@ -923,7 +891,8 @@ export class DocumentStore {
     const idx = this.documents.findIndex((d) => d.key === resolved.key);
     if (idx >= 0) this.documents[idx] = doc;
     else this.documents.push(doc);
-    this._folderStats.delete(resolved.folder);
+    if (keepFolderStats) this._updateFolderStatEntry(resolved.folder, resolved.absPath);
+    else this._folderStats.delete(resolved.folder);
     return { doc };
   }
 
@@ -1161,9 +1130,7 @@ export class DocumentStore {
         patch.featuredImage = undefined;
       } else if (typeof featuredImage === 'string' && featuredImage.trim()) {
         const abs = path.resolve(this.config.paths.docs, featuredImage.replace(/^\/+/, ''));
-        let rel = path.relative(dstDir, abs).split(path.sep).join('/');
-        if (!rel.startsWith('.') && !rel.startsWith('/')) rel = `./${rel}`;
-        patch.featuredImage = rel;
+        patch.featuredImage = toRelativePosixPath(dstDir, abs);
       }
     }
     return patch;
@@ -1171,7 +1138,9 @@ export class DocumentStore {
 
   _validateParentChange(src, dst, parent, currentHash) {
     if (!dst.hierarchical || parent == null) return null;
-    const { byKey } = this.rescan({ collectErrors: true });
+    const byKey = this._folderStatsMatch([dst.folder])
+      ? this.byKey
+      : this.rescan({ collectErrors: true }).byKey;
     const parentKey = `${dst.folder}/${parent}`;
     let tree = byKey;
     if (!byKey.has(dst.key)) {
@@ -1201,7 +1170,9 @@ export class DocumentStore {
       }
 
       try {
-        const { documents, diagnostics } = this.rescan({ collectErrors: true });
+        const { documents, diagnostics } = this._folderStatsMatch([ct.folder])
+          ? { documents: this.documents, diagnostics: this._lastDiagnostics }
+          : this.rescan({ collectErrors: true });
         const diagnostic = diagnostics.find((d) =>
           (d.severity ?? 'error') === 'error' && (d.relativeFile || d.file || '').startsWith(ct.folder + '/'),
         );
@@ -1236,13 +1207,30 @@ export class DocumentStore {
           if (failure) return failure;
         }
         const failure = commitReorder(root, writes);
-        try {
-          this.rescan({ collectErrors: true });
-        } catch (err) {
-          this._folderStats.clear();
-          return failure ?? reorderFailure('error', 'WRITE_FAILED', `Could not verify the saved pages: ${err.message}`);
+        if (failure) {
+          try {
+            this.rescan({ collectErrors: true });
+          } catch {
+            this._folderStats.clear();
+          }
+          return failure;
         }
-        if (failure) return failure;
+        let needsRescan = false;
+        for (const { doc, buffer } of writes) {
+          const parsed = this._parseSingleDocument(doc, buffer, sha256Hex(buffer), { keepFolderStats: true });
+          if (parsed.error) {
+            needsRescan = true;
+            break;
+          }
+        }
+        if (needsRescan) {
+          try {
+            this.rescan({ collectErrors: true });
+          } catch (err) {
+            this._folderStats.clear();
+            return reorderFailure('error', 'WRITE_FAILED', `Could not verify the saved pages: ${err.message}`);
+          }
+        }
         const saved = this.byKey.get(key);
         if (!saved) return reorderFailure('missing', 'DOCUMENT_MISSING', 'The moved page disappeared from disk.');
         return {
@@ -1361,11 +1349,14 @@ export class DocumentStore {
         return { status: 'conflict', exists: true, currentHash: diskHash, message: 'This document changed on disk since you opened it.' };
       }
 
-      let diskParsed;
-      try {
-        diskParsed = content.parseDocument(diskBytes, { path: src.absPath, ...this.parseOptions });
-      } catch (err) {
-        return { status: 'invalid', currentHash: diskHash, message: err?.message || 'Markdown file on disk has syntax errors.' };
+      const cached = this.byKey.get(key);
+      let diskParsed = cached?.baseHash === diskHash ? cached.parsedDocument : null;
+      if (!diskParsed) {
+        try {
+          diskParsed = content.parseDocument(diskBytes, { path: src.absPath, ...this.parseOptions });
+        } catch (err) {
+          return { status: 'invalid', currentHash: diskHash, message: err?.message || 'Markdown file on disk has syntax errors.' };
+        }
       }
 
       const srcDir = path.dirname(src.absPath);
@@ -1478,7 +1469,9 @@ export class DocumentStore {
         return { status: 'error', currentHash: diskHash, message: err?.message || 'Failed to commit file to disk.' };
       }
 
-      this.rescan({ collectErrors: true });
+      if (isMove || this._parseSingleDocument(dst, nextBuffer, nextHash, { keepFolderStats: true }).error) {
+        this.rescan({ collectErrors: true });
+      }
       const updatedDoc = this.byKey.get(dst.key);
       const projected = updatedDoc ? this._projectDocForEdit(updatedDoc) : null;
       return {
@@ -1591,7 +1584,6 @@ export class DocumentStore {
         fromMediaEditorUrl(url, { docsDir: this.config.paths.docs, dstDir: srcDir }),
       );
 
-      let outBuf = null;
       const title = String(metadata.title || baseDoc?.metadata?.title || 'Recovered draft').trim();
       const recoveryMeta = { ...metadata, title, status: 'draft' };
       if (Object.prototype.hasOwnProperty.call(recoveryMeta, 'footnotes')) {
@@ -1599,36 +1591,27 @@ export class DocumentStore {
         applyNormalizedFootnotesPatch(recoveryMeta, recoveryMeta.footnotes, baseFn);
       }
       const minimalMeta = { title, status: 'draft' };
-      if (baseDoc?.parsedDocument) {
+      const trySerialize = (parsedDoc) => {
         for (const metaPatch of [recoveryMeta, minimalMeta]) {
           try {
-            outBuf = content.serializeDocument(baseDoc.parsedDocument, {
-              postContent: cleanContent,
-              metadata: metaPatch,
-            });
-            break;
+            return content.serializeDocument(parsedDoc, { postContent: cleanContent, metadata: metaPatch });
           } catch {
-            outBuf = null;
+            // Try fallback
           }
         }
-      }
-      if (!outBuf) {
-        const seed = content.parseDocument(Buffer.from(`---\ntitle: ${JSON.stringify(title)}\nstatus: draft\n---\n`, 'utf8'), {
-          path: path.join(recoveryDir, 'recovery.md'),
-          ...this.parseOptions,
-        });
-        for (const metaPatch of [recoveryMeta, minimalMeta]) {
-          try {
-            outBuf = content.serializeDocument(seed, { postContent: cleanContent, metadata: metaPatch });
-            break;
-          } catch {
-            outBuf = null;
-          }
-        }
-        if (!outBuf) {
-          outBuf = Buffer.from(`---\ntitle: ${JSON.stringify(title)}\nstatus: draft\n---\n\n${cleanContent}\n`, 'utf8');
-        }
-      }
+        return null;
+      };
+
+      const seedFrontmatter = `---\ntitle: ${JSON.stringify(title)}\nstatus: draft\n---\n`;
+      const outBuf =
+        (baseDoc?.parsedDocument && trySerialize(baseDoc.parsedDocument)) ||
+        trySerialize(
+          content.parseDocument(Buffer.from(`${seedFrontmatter}\nRecovery.\n`, 'utf8'), {
+            path: path.join(recoveryDir, 'recovery.md'),
+            ...this.parseOptions,
+          }),
+        ) ||
+        Buffer.from(`${seedFrontmatter}\n${cleanContent}\n`, 'utf8');
 
       const safeSlug = String(key || title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'draft';
       const fileName = `${safeSlug}-${formatIsoStamp()}-${randomBytes(4).toString('hex')}.md`;

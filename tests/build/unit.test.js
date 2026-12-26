@@ -714,6 +714,15 @@ test('Pagefind indexes data-pagefind-body article content and ignores data-pagef
     assert.equal(result.indexedPages, 1);
     assert.equal(existsSync(path.join(stagingDir, 'pagefind', 'pagefind.js')), true);
 
+    // Also verify in-memory pages mode produces the exact same indexed page count without disk reads
+    const memStage = path.join(dir, 'mem-staging');
+    mkdirSync(memStage, { recursive: true });
+    const memResult = await buildPagefindIndex(memStage, [
+      { url: '/guide/', html: parse5.serialize(ast) },
+    ]);
+    assert.equal(memResult.indexedPages, 1);
+    assert.equal(existsSync(path.join(memStage, 'pagefind', 'pagefind.js')), true);
+
     // Run real Pagefind WASM queries over local HTTP mounted under a nested subpath `/sub/docs/`
     const server = http.createServer((req, res) => {
       const cleanPath = (req.url || '/').split('?')[0].replace(/^\/sub\/docs\//, '');
@@ -2701,7 +2710,7 @@ test('ResponsiveImageProcessor encodes lossless PNG variants concurrently in asc
   });
 });
 
-test('runBuild enables workers: 2 for >= 12 pages, preserves deterministic page order, and aborts siblings while reporting lowest-index error', async () => {
+test('runBuild honors buildWorkers (default 4 for >= 4 pages, custom override, 1 for < 4 pages), pipelines post-processing, preserves deterministic page order, and aborts siblings while reporting lowest-index error', async () => {
   await withTempDir(async (dir) => {
     const pagesDir = path.join(dir, 'docs', 'pages');
     mkdirSync(pagesDir, { recursive: true });
@@ -2759,8 +2768,8 @@ test('runBuild enables workers: 2 for >= 12 pages, preserves deterministic page 
       },
     });
 
-    assert.equal(capturedWorkers, 2, 'builds with >= 12 documents must request workers: 2');
-    assert.equal(maxInFlight, 2, 'Phase 3 must fetch with bounded concurrency of 2');
+    assert.equal(capturedWorkers, 4, 'builds with >= 4 documents must default to workers: 4');
+    assert.equal(maxInFlight, 4, 'render phase must fetch with bounded concurrency of 4');
     assert.equal(summary.renderedPages, 12);
     assert.deepEqual(progressUpdates.slice(0, 12), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
@@ -2769,6 +2778,32 @@ test('runBuild enables workers: 2 for >= 12 pages, preserves deterministic page 
     assert.match(page01Html, /Content for \/page-01\//);
     const homeHtml = readFileSync(path.join(cfg.paths.output, 'index.html'), 'utf8');
     assert.match(homeHtml, /Content for \//);
+
+    // Verify custom buildWorkers override is honored
+    const customCfg = validateConfig({ version: 1, title: 'Custom Workers', buildWorkers: 2 }, { projectRoot: dir });
+    capturedWorkers = null;
+    maxInFlight = 0;
+    await runBuild({
+      config: customCfg,
+      startSession: mockSession,
+      stdout: null,
+      fetchImpl: async (url) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          const pathname = new URL(url).pathname;
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return new Response(
+            `<!doctype html><html><body><article class="gd-article"><main><h1>${pathname}</h1></main></article></body></html>`,
+            { status: 200, headers: { 'Content-Type': 'text/html' } },
+          );
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    });
+    assert.equal(capturedWorkers, 2, 'custom buildWorkers: 2 must be forwarded to startSession');
+    assert.equal(maxInFlight, 2, 'custom buildWorkers: 2 must bound concurrent fetches to 2');
 
     // Failure path: page-01 fails after root starts, sibling request receives abort, lowest-index error is thrown
     let siblingAborted = false;

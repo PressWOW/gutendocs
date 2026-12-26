@@ -137,15 +137,17 @@ Run `gutendocs init` with no folder name to create a project in the current fold
 
 ## Help and progress output
 
-All six commands (`init`, `edit`, `check`, `build`, `preview`, and `deploy`) accept `-h` or `--help`. The command prints usage to `stdout` and makes no changes.
+All seven commands (`init`, `edit`, `check`, `build`, `preview`, `deploy`, and `update-wordpress`) accept `-h` or `--help`. The command prints usage to `stdout` and makes no changes.
 
-`gutendocs edit`, `gutendocs build`, and `gutendocs deploy` show live progress on `stderr`. The progress includes download progress when WordPress is not cached yet. In CI or a non-TTY pipe, the progress is plain, bounded milestone lines. An interactive `gutendocs build` also prints `Next: gutendocs preview` at the end.
+`gutendocs edit`, `gutendocs build`, `gutendocs preview`, `gutendocs deploy`, and `gutendocs update-wordpress` show live progress on `stderr`. The progress includes download progress when WordPress is not cached yet. In CI or a non-TTY pipe, the progress is plain, bounded milestone lines. An interactive `gutendocs build` also prints `Next: gutendocs preview` at the end.
 
-`gutendocs edit`, `gutendocs build`, and `gutendocs deploy` accept `-q` or `--quiet` to suppress progress output on `stderr`. Warnings, errors, exit codes, and `stdout` output are unchanged. `gutendocs init`, `gutendocs check`, and `gutendocs preview` do not accept `-q` or `--quiet`.
+`gutendocs edit`, `gutendocs build`, `gutendocs preview`, `gutendocs deploy`, and `gutendocs update-wordpress` accept `-q` or `--quiet` to suppress progress output on `stderr`. Warnings, errors, exit codes, and `stdout` output are unchanged. `gutendocs init` and `gutendocs check` do not accept `-q` or `--quiet`.
 
-## WordPress download and page addresses
+## WordPress caching, updates, and page addresses
 
-Gutendocs downloads WordPress if it is not cached yet. `gutendocs edit` may already have downloaded and cached it, so `gutendocs build` after an edit session may not download it again. WordPress is not stored in your project.
+Gutendocs installs each WordPress release once into your shared user cache (`~/.cache/gutendocs/wordpress/`) and reuses it across projects by default. Each project stores only its small local SQLite databases in `.gutendocs/`. Set `"wordpressStorage": "project"` in `gutendocs.json` to keep a separate WordPress installation inside `.gutendocs/wordpress/` instead.
+
+When `wordpress` is `"latest"`, Gutendocs caches the resolved version for 24 hours and falls back to the cached version when offline. Run `gutendocs update-wordpress` to check wordpress.org right away and install any newer stable release.
 
 The build writes the static site to `dist/` by default. In the built site, `docs/pages/index.md` is at `/`, `docs/pages/<slug>.md` is at `/<slug>/`, and `docs/posts/<slug>.md` is at `/posts/<slug>/`.
 

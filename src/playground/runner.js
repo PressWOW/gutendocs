@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -32,7 +33,10 @@ import {
   acquireFileLock,
   ensureModeDatabase,
   ensureProjectWordPressInstall,
+  getSharedWordPressCacheRoot,
+  inspectProjectWordPressInstall,
   makeAbortError,
+  resolveWordPressStorageLayout,
   stopChildGracefully,
   waitInterruptible,
   WP_PHP_VERSION,
@@ -93,13 +97,7 @@ export function findFreeLoopbackPort(host = '127.0.0.1') {
     server.on('error', reject);
     server.listen(0, host, () => {
       const port = server.address()?.port || 0;
-      server.close((err) => {
-        if (err) {
-          reject(err);
-        } else {
-          resolve(port);
-        }
-      });
+      server.close((err) => (err ? reject(err) : resolve(port)));
     });
   });
 }
@@ -109,9 +107,7 @@ export function checkPortAvailable(port, host = '127.0.0.1') {
     const server = net.createServer();
     server.unref();
     server.once('error', () => resolve(false));
-    server.listen(port, host, () => {
-      server.close(() => resolve(true));
-    });
+    server.listen(port, host, () => server.close(() => resolve(true)));
   });
 }
 
@@ -254,23 +250,59 @@ export function resolveListenerPolicy({
   };
 }
 
-export function buildExtensionMounts({ bridgeDir, themeDiscovery, plugins, blocks, stageDir }) {
+export function buildExtensionMounts({
+  bridgeDir,
+  themeDiscovery,
+  plugins,
+  blocks,
+  stageDir,
+  coreDir = null,
+}) {
   rmSync(stageDir, { recursive: true, force: true });
   mkdirSync(stageDir, { recursive: true, mode: 0o700 });
 
   const stagedBlocksDir = path.join(stageDir, 'blocks');
-  mkdirSync(stagedBlocksDir, { recursive: true, mode: 0o700 });
+  const stagedThemesDir = path.join(stageDir, 'themes');
+  const stagedPluginsDir = path.join(stageDir, 'plugins');
+  for (const dir of [stagedBlocksDir, stagedThemesDir, stagedPluginsDir]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  writeFileSync(path.join(stagedThemesDir, 'index.php'), "<?php\n// Silence is golden.\n", 'utf8');
+  writeFileSync(path.join(stagedPluginsDir, 'index.php'), "<?php\n// Silence is golden.\n", 'utf8');
   if (blocks.length > 0) {
     stageLightweightBlocks(blocks, stagedBlocksDir);
+  }
+
+  // Isolate themes/ and plugins/ per session so mounting project extensions never
+  // creates empty mountpoint directories inside a shared read-only WordPress coreDir.
+  const overrideThemeSlugs = new Set(themeDiscovery.themes.map((t) => t.slug.toLowerCase()));
+  const stockThemeMounts = [];
+  if (coreDir) {
+    const coreThemesDir = path.join(coreDir, 'wp-content', 'themes');
+    if (existsSync(coreThemesDir)) {
+      for (const entry of readdirSync(coreThemesDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        if (overrideThemeSlugs.has(entry.name.toLowerCase())) continue;
+        const themeDir = path.join(coreThemesDir, entry.name);
+        if (!existsSync(path.join(themeDir, 'style.css'))) continue;
+        stockThemeMounts.push({
+          hostDir: themeDir,
+          vfsDir: `/wordpress/wp-content/themes/${entry.name}`,
+        });
+      }
+    }
   }
 
   return [
     { hostDir: bridgeDir, vfsDir: '/wordpress/wp-content/mu-plugins/gutendocs-bridge' },
     { hostDir: stagedBlocksDir, vfsDir: '/wordpress/wp-content/mu-plugins/gutendocs-blocks' },
+    { hostDir: stagedThemesDir, vfsDir: '/wordpress/wp-content/themes' },
+    ...stockThemeMounts,
     ...themeDiscovery.themes.map((t) => ({
       hostDir: t.dirPath,
       vfsDir: `/wordpress/wp-content/themes/${t.slug}`,
     })),
+    { hostDir: stagedPluginsDir, vfsDir: '/wordpress/wp-content/plugins' },
     ...plugins.map((p) => ({
       hostDir: p.dirPath,
       vfsDir: `/wordpress/wp-content/plugins/${p.slug}`,
@@ -279,43 +311,37 @@ export function buildExtensionMounts({ bridgeDir, themeDiscovery, plugins, block
 }
 
 export function readBootstrapFailureFromIpc(ipcDir, { kind, detail }) {
-  const statusPath = path.join(ipcDir, 'bootstrap-status.json');
-  if (existsSync(statusPath)) {
+  const readJson = (name) => {
+    const filePath = path.join(ipcDir, name);
+    if (!existsSync(filePath)) return null;
     try {
-      const status = JSON.parse(readFileSync(statusPath, 'utf8'));
-      if (status?.ok === false) {
-        return new PlaygroundRuntimeError(status.error || 'WordPress bridge bootstrap failed.', {
-          stage: status.stage || 'bootstrap',
-          hint: status.hint || 'Review plugin headers, custom post types, and document frontmatter.',
-        });
-      }
+      return JSON.parse(readFileSync(filePath, 'utf8'));
     } catch {
-      // Ignore malformed status file
+      return null;
     }
+  };
+
+  const status = readJson('bootstrap-status.json');
+  if (status?.ok === false) {
+    return new PlaygroundRuntimeError(status.error || 'WordPress bridge bootstrap failed.', {
+      stage: status.stage || 'bootstrap',
+      hint: status.hint || 'Review plugin headers, custom post types, and document frontmatter.',
+    });
   }
 
-  const activatingPath = path.join(ipcDir, 'bootstrap-activating.json');
-  if (existsSync(activatingPath)) {
-    try {
-      const marker = JSON.parse(readFileSync(activatingPath, 'utf8'));
-      const stage =
-        marker?.stage === 'themes' ? 'themes' : marker?.stage === 'plugins' ? 'plugins' : null;
-      const target =
-        typeof marker?.target === 'string' && marker.target.trim() ? marker.target.trim() : null;
-      if (stage && target) {
-        const label = stage === 'themes' ? 'theme' : 'plugin';
-        const message =
-          kind === 'timeout'
-            ? `Timed out while activating ${label} "${target}" (${detail}).`
-            : `Failed to activate ${label} "${target}": WordPress exited unexpectedly (${detail}).`;
-        return new PlaygroundRuntimeError(message, {
-          stage,
-          hint: `Inspect ${label} "${target}" for fatal errors or abrupt exit calls.`,
-        });
-      }
-    } catch {
-      // Ignore malformed activating marker
-    }
+  const marker = readJson('bootstrap-activating.json');
+  const stage = marker?.stage === 'themes' || marker?.stage === 'plugins' ? marker.stage : null;
+  const target = typeof marker?.target === 'string' && marker.target.trim() ? marker.target.trim() : null;
+  if (stage && target) {
+    const label = stage === 'themes' ? 'theme' : 'plugin';
+    const message =
+      kind === 'timeout'
+        ? `Timed out while activating ${label} "${target}" (${detail}).`
+        : `Failed to activate ${label} "${target}": WordPress exited unexpectedly (${detail}).`;
+    return new PlaygroundRuntimeError(message, {
+      stage,
+      hint: `Inspect ${label} "${target}" for fatal errors or abrupt exit calls.`,
+    });
   }
   return null;
 }
@@ -429,11 +455,13 @@ export async function startPlaygroundSession({
   bridgeDir = path.join(REPO_SRC_DIR, 'wp-bridge'),
   bundledThemeDir = fileURLToPath(new URL('../theme/', import.meta.url)),
   cacheDir = getPlaygroundCacheDir(),
+  sharedCacheRoot = getSharedWordPressCacheRoot(),
   playgroundCliPath: injectedCliPath = null,
   spawnImpl = spawn,
   fetchImpl = globalThis.fetch,
   pollIntervalMs = 100,
   interfaces = os.networkInterfaces(),
+  listenerPolicy: preResolvedListenerPolicy = null,
 }) {
   if (mode !== 'edit' && mode !== 'build') {
     throw new PlaygroundRuntimeError(`Unsupported session mode "${mode}".`);
@@ -445,7 +473,7 @@ export async function startPlaygroundSession({
     throw makeAbortError('WordPress Playground startup aborted.', 'playground', signal.reason);
   }
 
-  const listenerPolicy = resolveListenerPolicy({ host, mode, interfaces });
+  const listenerPolicy = preResolvedListenerPolicy ?? resolveListenerPolicy({ host, mode, interfaces });
   const effectiveRetry = retryCommand || (mode === 'edit' ? 'gutendocs edit' : 'gutendocs build');
   const playgroundCliPath = injectedCliPath ?? resolvePlaygroundCliPath();
   if (!existsSync(path.join(bridgeDir, 'gutendocs-bridge.php'))) {
@@ -476,9 +504,11 @@ export async function startPlaygroundSession({
         collectErrors: false,
       }).documents;
 
+  const wordpressStorage = config.wordpressStorage ?? 'shared';
   const wpVersionInfo = await resolveWordPressVersion(config.wordpress, {
     fetchImpl: wpVersionFetcher,
     cacheDir,
+    installedVersionsDir: wordpressStorage === 'shared' ? sharedCacheRoot : null,
     progress,
     signal,
   });
@@ -486,12 +516,25 @@ export async function startPlaygroundSession({
     throw makeAbortError('WordPress Playground startup aborted.', 'playground', signal.reason);
   }
 
-  progress?.start?.('wordpress', `Starting WordPress ${wpVersionInfo.resolved}`);
+  const preLayout = resolveWordPressStorageLayout(config.projectRoot, {
+    storage: wordpressStorage,
+    wpVersion: wpVersionInfo.resolved,
+    sharedCacheRoot,
+  });
+  const preCheck = inspectProjectWordPressInstall(preLayout, wpVersionInfo.resolved);
+  progress?.start?.(
+    'wordpress',
+    preCheck.valid
+      ? `Starting WordPress ${wpVersionInfo.resolved}`
+      : `Installing WordPress ${wpVersionInfo.resolved}`,
+  );
 
   const baseChildEnv = buildMinimalChildEnv();
   const { layout, installed } = await ensureProjectWordPressInstall({
     projectRoot: config.projectRoot,
     wpVersion: wpVersionInfo.resolved,
+    storage: wordpressStorage,
+    sharedCacheRoot,
     playgroundCliPath,
     childEnv: baseChildEnv,
     cacheDir,
@@ -543,7 +586,7 @@ export async function startPlaygroundSession({
   }
 
   try {
-    const { dbDir } = ensureModeDatabase(layout, mode);
+    const { dbDir } = ensureModeDatabase(layout, mode, { wpVersion: wpVersionInfo.resolved });
     const playgroundPort =
       port > 0 ? port : await findFreeLoopbackPort(listenerPolicy.listenHost);
     const playgroundOrigin = `http://127.0.0.1:${playgroundPort}`;
@@ -581,13 +624,16 @@ export async function startPlaygroundSession({
     } else {
       const docsDir = config.paths?.docs ?? null;
       bridgeDocuments = resolvedDocs.map((doc) => {
-        const rawPostContent = doc.parsedDocument?.tree
-          ? buildPostContent(doc.parsedDocument, {
-              blocks: resolvedBlockRegistry.blocks,
-              documentPath: doc.relPath,
-              onWarning: recordWarning,
-            })
-          : doc.postContent;
+        const rawPostContent =
+          typeof doc._cachedPostContent === 'string'
+            ? doc._cachedPostContent
+            : doc.parsedDocument?.tree
+              ? buildPostContent(doc.parsedDocument, {
+                  blocks: resolvedBlockRegistry.blocks,
+                  documentPath: doc.relPath,
+                  onWarning: recordWarning,
+                })
+              : doc.postContent;
         const docAbsPath = doc.absPath ?? (docsDir && doc.relPath ? path.resolve(docsDir, doc.relPath) : null);
         return {
           key: doc.key,
@@ -614,7 +660,7 @@ export async function startPlaygroundSession({
     let localFrontend = null;
     let clientAssetsDir = null;
     if (mode === 'edit') {
-      const clientAsset = emitClientScript(sessionDir);
+      const clientAsset = emitClientScript(sessionDir, { localFrontend: true });
       clientAssetsDir = path.join(sessionDir, 'assets');
       localFrontend = {
         searchHtml: renderSearchSlotHtml({ native: true }),
@@ -657,37 +703,26 @@ export async function startPlaygroundSession({
         }
         return entry;
       }),
-      documents: bridgeDocuments,
     };
-    writeFileSync(
-      path.join(ipcDir, 'bridge-config.json'),
-      JSON.stringify(bridgeConfig, null, 2),
-      { encoding: 'utf8', mode: 0o600 },
-    );
+    writeFileSync(path.join(ipcDir, 'bridge-config.json'), JSON.stringify(bridgeConfig), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    writeFileSync(path.join(ipcDir, 'bootstrap-documents.json'), JSON.stringify(bridgeDocuments), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
 
-    const activeTheme = themeDiscovery.activeTheme;
+    const activeThemeDir = themeDiscovery.activeTheme?.dirPath;
     const singleBootstrap =
       plugins.length === 0 &&
-      activeTheme?.slug === 'gutendocs' &&
-      !activeTheme.isBundledFallback &&
-      Boolean(activeTheme.dirPath && bundledThemeDir && realpathSync(activeTheme.dirPath) === realpathSync(bundledThemeDir));
+      Boolean(activeThemeDir) &&
+      !existsSync(path.join(activeThemeDir, 'functions.php')) &&
+      !/^\s*Template\s*:/mi.test(readFileSync(path.join(activeThemeDir, 'style.css'), 'utf8'));
+    const runPhp = (code) => ({ step: 'runPHP', code: `<?php\nrequire_once '/wordpress/wp-load.php';\n${code}\n` });
     const blueprintSteps = singleBootstrap
-      ? [
-          {
-            step: 'runPHP',
-            code: "<?php\nrequire_once '/wordpress/wp-load.php';\ngutendocs_bootstrap_activate();\ngutendocs_bootstrap_import();\n",
-          },
-        ]
-      : [
-          {
-            step: 'runPHP',
-            code: "<?php\nrequire_once '/wordpress/wp-load.php';\ngutendocs_bootstrap_activate();\n",
-          },
-          {
-            step: 'runPHP',
-            code: "<?php\nrequire_once '/wordpress/wp-load.php';\ngutendocs_bootstrap_import();\n",
-          },
-        ];
+      ? [runPhp('gutendocs_bootstrap_activate();\ngutendocs_bootstrap_import();')]
+      : [runPhp('gutendocs_bootstrap_activate();'), runPhp('gutendocs_bootstrap_import();')];
     const blueprintPath = path.join(sessionDir, 'blueprint.json');
     writeFileSync(blueprintPath, JSON.stringify({ steps: blueprintSteps }), {
       encoding: 'utf8',
@@ -700,6 +735,7 @@ export async function startPlaygroundSession({
       plugins,
       blocks,
       stageDir,
+      coreDir: layout.coreDir,
     });
     if (clientAssetsDir) {
       extensionMounts.push({
@@ -728,6 +764,7 @@ export async function startPlaygroundSession({
       '--define', 'DISALLOW_FILE_MODS', 'true',
       '--define', 'DISALLOW_FILE_EDIT', 'true',
       '--define', 'DISABLE_WP_CRON', 'true',
+      '--define-bool', 'WP_POST_REVISIONS', 'false',
       '--mount-dir', ipcDir, '/gutendocs-ipc',
       '--mount-dir', uploadsDir, '/wordpress/wp-content/uploads',
       ...extensionMounts.flatMap((m) => ['--mount-dir', m.hostDir, m.vfsDir]),
@@ -747,6 +784,9 @@ export async function startPlaygroundSession({
     };
     if (config.paths?.docs && existsSync(config.paths.docs)) {
       childEnv.GUTENDOCS_MEDIA_DOCS_DIR = realpathSync(config.paths.docs);
+      if (mode === 'edit') {
+        childEnv.GUTENDOCS_WATCH_DOCS = '1';
+      }
     }
 
     progress?.phase?.('launch', `Starting WordPress ${wpVersionInfo.resolved}`);

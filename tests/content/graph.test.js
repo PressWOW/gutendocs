@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import * as parse5 from 'parse5';
 import { buildPostContent, discoverBlocks } from '../../src/blocks/index.js';
+import { checkProject } from '../../src/content/check.js';
 import { extractTocAndStampHeadings } from '../../src/build/toc.js';
 import { validateConfig } from '../../src/config/index.js';
 import {
@@ -1554,4 +1555,48 @@ test('unavailable WordPress archive/pagination queries are caught in authored an
       assert.ok(!renderedDiags.some((d) => d.target === '#top'));
     },
   );
+});
+
+test('extractHeadingsFromMarkdown caches buildPostContent per block registry and checkProject honors skipRoundTrip', async () => {
+  const { blocks } = discoverBlocks();
+  const doc = parseDocument(Buffer.from('---\ntitle: Cache\n---\n\n## Section\n\nBody.\n', 'utf8'), {
+    path: 'docs/pages/cache.md',
+  });
+  const first = extractHeadingsFromMarkdown(doc, { blocks, documentPath: 'pages/cache.md' });
+  assert.equal(first.entries.length, 1);
+  assert.equal(doc._cachedPostContent?.blocks, blocks);
+  assert.equal(typeof doc._cachedPostContent?.content, 'string');
+
+  // Reuses cached content when called with the same block registry
+  doc._cachedPostContent = { blocks, content: '<h2>Cached Heading</h2>' };
+  const cached = extractHeadingsFromMarkdown(doc, { blocks, documentPath: 'pages/cache.md' });
+  assert.deepEqual(cached.entries.map((e) => e.text), ['Cached Heading']);
+
+  // Recomputes when called with a different block registry
+  const otherBlocks = new Map(blocks);
+  const recomputed = extractHeadingsFromMarkdown(doc, { blocks: otherBlocks, documentPath: 'pages/cache.md' });
+  assert.deepEqual(recomputed.entries.map((e) => e.text), ['Section']);
+  assert.equal(doc._cachedPostContent?.blocks, otherBlocks);
+
+  // checkProject skips roundTripVerifier when skipRoundTrip: true
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-skip-rt-'));
+  try {
+    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+    writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHello.\n');
+    const config = validateConfig({ version: 1, title: 'Docs' }, { projectRoot: dir });
+    let calls = 0;
+    const roundTripVerifier = () => {
+      calls += 1;
+      return [];
+    };
+    const skipped = await checkProject(config, { roundTripVerifier, skipRoundTrip: true });
+    assert.equal(skipped.ok, true);
+    assert.equal(calls, 0);
+    assert.equal(typeof skipped.graph.documents[0]._cachedPostContent, 'string');
+    const full = await checkProject(config, { roundTripVerifier });
+    assert.equal(full.ok, true);
+    assert.equal(calls, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

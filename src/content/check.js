@@ -54,34 +54,21 @@ const DEFAULT_FIX_BY_CODE = Object.freeze({
 
 const LOCAL_BLOCK_ATTR_RENDER_ERROR_RE = /(?:missing required|unknown|invalid) attribute "[^"]+" on block "[^"]+":/;
 
-function cmpUtf8(a, b) {
-  const left = String(a ?? '');
-  const right = String(b ?? '');
-  if (left === right) {
-    return 0;
-  }
-  return Buffer.compare(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8'));
-}
+const cmpUtf8 = (a, b) => content.compareUtf8Bytes(String(a ?? ''), String(b ?? ''));
 
 function toPosixRelative(filePath, rootDir) {
-  if (!filePath || typeof filePath !== 'string') {
-    return configApi.CONFIG_FILENAME;
-  }
+  if (!filePath || typeof filePath !== 'string') return configApi.CONFIG_FILENAME;
   let rel = filePath;
   if (rootDir && path.isAbsolute(filePath)) {
     const candidate = path.relative(rootDir, filePath);
-    if (candidate && !candidate.startsWith('..') && !path.isAbsolute(candidate)) {
-      rel = candidate;
-    }
+    if (candidate && !candidate.startsWith('..') && !path.isAbsolute(candidate)) rel = candidate;
   }
   return rel.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
 function relativizeRoot(text, rootDir) {
   const str = String(text ?? '');
-  if (!rootDir) {
-    return str;
-  }
+  if (!rootDir) return str;
   const resolved = path.resolve(rootDir);
   const posixPrefix = `${resolved.replace(/\\/g, '/').replace(/\/+$/, '')}/`;
   const nativePrefix = `${resolved.replace(/[\\/]+$/, '')}${path.sep}`;
@@ -90,23 +77,32 @@ function relativizeRoot(text, rootDir) {
 }
 
 function offsetToLine(source, offset) {
-  if (typeof source !== 'string' || !Number.isInteger(offset) || offset < 0) {
-    return 1;
-  }
+  if (typeof source !== 'string' || !Number.isInteger(offset) || offset < 0) return 1;
   const limit = Math.min(offset, source.length);
   let line = 1;
-  for (let idx = -1; (idx = source.indexOf('\n', idx + 1)) !== -1 && idx < limit; ) {
-    line += 1;
-  }
+  for (let idx = -1; (idx = source.indexOf('\n', idx + 1)) !== -1 && idx < limit; ) line += 1;
   return line;
 }
 
-function validateLocalMappedBlocks(
-  parsedDoc,
-  { file, blocks, rootDir, seenBlockWarnings, diagnostics },
-) {
-  if (!blocks || typeof blocks.get !== 'function' || !parsedDoc?.tree?.children) {
-    return;
+function validateLocalMappedBlocks(parsedDoc, { file, blocks, rootDir, seenBlockWarnings, diagnostics }) {
+  if (!blocks || typeof blocks.get !== 'function' || !parsedDoc?.tree?.children) return;
+
+  function pushWarning(kind, code, plugin, node) {
+    const warnKey = `${node.name}\0${kind}`;
+    if (seenBlockWarnings.has(warnKey)) return;
+    seenBlockWarnings.add(warnKey);
+    const warning = formatBlockRenderWarning(kind, plugin, node.name);
+    diagnostics.push({
+      severity: 'warning',
+      code,
+      file,
+      line: offsetToLine(parsedDoc.source, node.start),
+      column: 1,
+      key: null,
+      target: node.name,
+      message: warning.message,
+      fix: warning.fix,
+    });
   }
 
   function walk(nodes) {
@@ -115,22 +111,7 @@ function validateLocalMappedBlocks(
       const isMappedLocal = Boolean(plugin && !plugin.builtin && plugin.mapping && plugin.renderPlan);
 
       if (node.kind === 'block' && Array.isArray(node.parts) && node.parts.some((p) => p.trim())) {
-        const warnKey = `${node.name}\0saved-wrapper`;
-        if (isMappedLocal && !seenBlockWarnings.has(warnKey)) {
-          seenBlockWarnings.add(warnKey);
-          const warning = formatBlockRenderWarning('saved-wrapper', plugin, node.name);
-          diagnostics.push({
-            severity: 'warning',
-            code: DIAGNOSTIC_CODES.BLOCK_SAVED_WRAPPER,
-            file,
-            line: offsetToLine(parsedDoc.source, node.start),
-            column: 1,
-            key: null,
-            target: node.name,
-            message: warning.message,
-            fix: warning.fix,
-          });
-        }
+        if (isMappedLocal) pushWarning('saved-wrapper', DIAGNOSTIC_CODES.BLOCK_SAVED_WRAPPER, plugin, node);
         walk(node.children);
         continue;
       }
@@ -138,12 +119,12 @@ function validateLocalMappedBlocks(
       if (isMappedLocal && typeof plugin.resolveAttributes === 'function') {
         const validation = plugin.resolveAttributes(node.attrs);
         if (!validation.ok) {
-          let prefix = `invalid attribute "${validation.key}"`;
-          if (validation.kind === 'missing-required') {
-            prefix = `missing required attribute "${validation.key}"`;
-          } else if (validation.kind === 'unknown') {
-            prefix = `unknown attribute "${validation.key}"`;
-          }
+          const prefix =
+            validation.kind === 'missing-required'
+              ? `missing required attribute "${validation.key}"`
+              : validation.kind === 'unknown'
+                ? `unknown attribute "${validation.key}"`
+                : `invalid attribute "${validation.key}"`;
           diagnostics.push({
             severity: 'error',
             code: DIAGNOSTIC_CODES.BLOCK_ATTRS_INVALID,
@@ -156,22 +137,7 @@ function validateLocalMappedBlocks(
             fix: validation.hint ? relativizeRoot(validation.hint, rootDir) : null,
           });
         } else if (!plugin.renderPlan.explicitRender) {
-          const warnKey = `${node.name}\0default-render`;
-          if (!seenBlockWarnings.has(warnKey)) {
-            seenBlockWarnings.add(warnKey);
-            const warning = formatBlockRenderWarning('default-render', plugin, node.name);
-            diagnostics.push({
-              severity: 'warning',
-              code: DIAGNOSTIC_CODES.BLOCK_DEFAULT_RENDER,
-              file,
-              line: offsetToLine(parsedDoc.source, node.start),
-              column: 1,
-              key: null,
-              target: node.name,
-              message: warning.message,
-              fix: warning.fix,
-            });
-          }
+          pushWarning('default-render', DIAGNOSTIC_CODES.BLOCK_DEFAULT_RENDER, plugin, node);
         }
       }
 
@@ -359,7 +325,7 @@ function buildResult(diagnostics, documentCount, rootDir, { graph = null, blockR
 
 export async function checkProject(
   config,
-  { discoverBlocksFn = discoverBlocks, roundTripVerifier = verifyDocumentRoundTrip } = {},
+  { discoverBlocksFn = discoverBlocks, roundTripVerifier = verifyDocumentRoundTrip, skipRoundTrip = false } = {},
 ) {
   const rootDir = config?.projectRoot ?? process.cwd();
   const diagnostics = [];
@@ -432,16 +398,16 @@ export async function checkProject(
     .sort((a, b) => cmpUtf8(a.docFile, b.docFile));
 
   for (const { doc, docFile } of orderedDocs) {
-    if (!doc?.parsedDocument || blockedFiles.has(docFile)) {
-      continue;
+    if (!doc?.parsedDocument || blockedFiles.has(docFile)) continue;
+    if (!skipRoundTrip) {
+      diagnostics.push(
+        ...roundTripVerifier(doc.parsedDocument, {
+          file: docFile,
+          parseDocument: content.parseDocument,
+          serializeDocument: content.serializeDocument,
+        }),
+      );
     }
-    diagnostics.push(
-      ...roundTripVerifier(doc.parsedDocument, {
-        file: docFile,
-        parseDocument: content.parseDocument,
-        serializeDocument: content.serializeDocument,
-      }),
-    );
 
     const blockDiags = [];
     validateLocalMappedBlocks(doc.parsedDocument, {

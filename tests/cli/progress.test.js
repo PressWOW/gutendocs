@@ -108,6 +108,9 @@ test('emits immediate heading, stage transitions, changed real counts, and ASCII
 
   h.progress.phase('boot');
   assert.equal(h.chunks[h.chunks.length - 1], '    - Rendering pages\n');
+  const lenBeforeDupPhase = h.chunks.length;
+  h.progress.phase('boot2', 'Rendering pages');
+  assert.equal(h.chunks.length, lenBeforeDupPhase, 'Identical phase label+metric must not emit a duplicate line');
 
   h.progress.done();
   assert.equal(h.chunks[h.chunks.length - 1], '    ✓ Rendering pages\n');
@@ -147,6 +150,7 @@ test('heading formats for edit, preview, and deploy (dry-run vs live) and Next h
     [{ command: 'deploy', title: 'Docs', target: 'staging', dryRun: true }, '==> Dry-run deploy Docs to staging\n', false],
     [{ command: 'deploy', title: 'Docs', target: 'prod', dryRun: false }, '==> Deploying Docs to prod\n', false],
     [{ command: 'build', title: 'Docs' }, '==> Building Docs\n', true],
+    [{ command: 'update-wordpress', title: 'Docs' }, '==> Updating WordPress for Docs\n', false],
   ];
   for (const [opts, expectedHeading, expectHint] of cases) {
     const h = createHarness({ isTTY: true });

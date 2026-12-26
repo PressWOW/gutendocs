@@ -1272,6 +1272,17 @@ function matchManifestRule(file) {
       },
     };
   }
+  if (file === 'src/cli/commands/update-wordpress.js') {
+    return {
+      kind: 'ruled',
+      reason: 'CLI update-wordpress command (src/cli/commands/update-wordpress.js)',
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        for (const f of getTier1ByPrefix(classified, 'tests/cli/')) selected.add(f);
+        for (const f of getTier1ByPrefix(classified, 'tests/playground/')) selected.add(f);
+      },
+    };
+  }
   if (file === 'src/cli/index.js' || file === 'src/cli/progress.js') {
     return {
       kind: 'ruled',

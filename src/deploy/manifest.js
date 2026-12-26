@@ -26,9 +26,9 @@ function isNormalizedLiteralRoute(route) {
   return segs.length > 0 && segs.every((seg) => ROUTE_SEGMENT_RE.test(seg));
 }
 
-function routeToOutputRelPath(route) {
-  return route === '/' ? 'index.html' : `${route.slice(1)}index.html`;
-}
+const routeToOutputRelPath = (route) => (route === '/' ? 'index.html' : `${route.slice(1)}index.html`);
+
+export const comparePosixPaths = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function normalizeManifestSiteUrl(rawSiteUrl, { target, stage = 'manifest' } = {}) {
   if (rawSiteUrl === undefined || rawSiteUrl === null) return null;
@@ -41,53 +41,55 @@ function normalizeManifestSiteUrl(rawSiteUrl, { target, stage = 'manifest' } = {
   }
 }
 
-async function hashFileWithStubCheck(filePath, checkRedirectStub = false) {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
-    const stream = createReadStream(filePath);
-    let maybeStub = checkRedirectStub;
-    let totalBytes = 0;
-    const stubChunks = [];
+async function runConcurrent(items, limit, worker) {
+  const count = Math.min(limit, items.length);
+  let cursor = 0;
+  await Promise.all(Array.from({ length: count }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      await worker(items[idx], idx);
+    }
+  }));
+}
 
-    stream.on('data', (chunk) => {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      hash.update(buf);
-      if (!maybeStub) return;
-      totalBytes += buf.length;
-      if (totalBytes > MAX_REDIRECT_STUB_BYTES) {
+async function hashFileWithStubCheck(filePath, checkRedirectStub = false) {
+  const hash = crypto.createHash('sha256');
+  let size = 0;
+  let maybeStub = checkRedirectStub;
+  const stubChunks = [];
+
+  for await (const rawChunk of createReadStream(filePath)) {
+    const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+    hash.update(buf);
+    size += buf.length;
+    if (!maybeStub) continue;
+    if (size > MAX_REDIRECT_STUB_BYTES) {
+      maybeStub = false;
+      stubChunks.length = 0;
+      continue;
+    }
+    stubChunks.push(buf);
+    if (size >= REDIRECT_STUB_PREFIX_BUF.length) {
+      const head = stubChunks.length === 1 ? stubChunks[0] : Buffer.concat(stubChunks);
+      if (head.subarray(0, REDIRECT_STUB_PREFIX_BUF.length).compare(REDIRECT_STUB_PREFIX_BUF) !== 0) {
         maybeStub = false;
         stubChunks.length = 0;
-        return;
       }
-      stubChunks.push(buf);
-      if (totalBytes >= REDIRECT_STUB_PREFIX_BUF.length) {
-        const head = stubChunks.length === 1 ? stubChunks[0] : Buffer.concat(stubChunks);
-        if (head.subarray(0, REDIRECT_STUB_PREFIX_BUF.length).compare(REDIRECT_STUB_PREFIX_BUF) !== 0) {
-          maybeStub = false;
-          stubChunks.length = 0;
-        }
-      }
-    });
+    }
+  }
 
-    stream.on('error', reject);
-    stream.on('end', () => {
-      const fullBuf = maybeStub && stubChunks.length > 0
-        ? (stubChunks.length === 1 ? stubChunks[0] : Buffer.concat(stubChunks))
-        : null;
-      resolve({
-        sha256: hash.digest('hex'),
-        isRedirectStub: fullBuf ? isGeneratedRedirectStub(fullBuf) : false,
-      });
-    });
-  });
+  const fullBuf = maybeStub && stubChunks.length > 0
+    ? (stubChunks.length === 1 ? stubChunks[0] : Buffer.concat(stubChunks))
+    : null;
+  return {
+    size,
+    sha256: hash.digest('hex'),
+    isRedirectStub: fullBuf ? isGeneratedRedirectStub(fullBuf) : false,
+  };
 }
 
 export async function hashFileSha256(filePath) {
   return (await hashFileWithStubCheck(filePath, false)).sha256;
-}
-
-export function comparePosixPaths(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 async function collectOutputFiles(rootDir, prefix = '', out = new Map()) {
@@ -97,8 +99,18 @@ async function collectOutputFiles(rootDir, prefix = '', out = new Map()) {
   for (const entry of entries) {
     const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
     const fullPath = path.join(dirPath, entry.name);
-    const stat = entry.isSymbolicLink() ? null : await fs.lstat(fullPath);
-    if (!stat || stat.isSymbolicLink()) {
+    if (entry.isSymbolicLink()) {
+      throw new DeployError(`Build output contains a symbolic link at "${relPath}", which is not allowed in static output.`, {
+        code: 'OUTPUT_SYMLINK', stage: 'manifest', path: relPath,
+        hint: 'Rebuild with `gutendocs build` so output contains only regular static files.',
+      });
+    }
+    if (entry.isDirectory()) {
+      await collectOutputFiles(rootDir, relPath, out);
+      continue;
+    }
+    const stat = await fs.lstat(fullPath);
+    if (stat.isSymbolicLink()) {
       throw new DeployError(`Build output contains a symbolic link at "${relPath}", which is not allowed in static output.`, {
         code: 'OUTPUT_SYMLINK', stage: 'manifest', path: relPath,
         hint: 'Rebuild with `gutendocs build` so output contains only regular static files.',
@@ -166,31 +178,27 @@ function validateRedirectsList(redirects, { strict, target, manifestPath }) {
 
 export async function createBuildManifest({
   projectRoot, outputDir, manifestPath, wordpressVersion = 'unknown',
-  preview = false, redirects, redirectSiteUrl, inputInventory,
+  preview = false, redirects, redirectSiteUrl, inputInventory, prevalidatedFiles,
 }) {
   const resolvedManifest = manifestPath ?? path.join(projectRoot, BUILD_MANIFEST_RELATIVE_PATH);
   const { canonicalPath: canonicalRoot } = await resolveCanonicalPath(projectRoot);
   const { canonicalPath: canonicalOut } = await resolveCanonicalPath(outputDir);
   const relOutput = path.relative(canonicalRoot, canonicalOut).split(path.sep).join('/');
 
-  const fileMap = await collectOutputFiles(canonicalOut);
-  const sortedPaths = [...fileMap.keys()].sort(comparePosixPaths);
+  const fileMap = Array.isArray(prevalidatedFiles) ? null : await collectOutputFiles(canonicalOut);
+  const sortedPaths = fileMap
+    ? [...fileMap.keys()].sort(comparePosixPaths)
+    : [...prevalidatedFiles].sort(comparePosixPaths);
   for (const relPath of sortedPaths) assertSafeRelativePosixPath(relPath, { stage: 'manifest' });
 
   const files = new Array(sortedPaths.length);
   const previewFlag = Boolean(preview);
-  const concurrency = Math.min(HASH_CONCURRENCY, Math.max(1, sortedPaths.length));
-  let cursor = 0;
-
-  await Promise.all(Array.from({ length: concurrency }, async () => {
-    while (cursor < sortedPaths.length) {
-      const idx = cursor;
-      cursor += 1;
-      const relPath = sortedPaths[idx];
-      const info = fileMap.get(relPath);
-      files[idx] = { path: relPath, size: info.size, sha256: await hashFileSha256(info.fullPath), preview: previewFlag };
-    }
-  }));
+  await runConcurrent(sortedPaths, HASH_CONCURRENCY, async (relPath, idx) => {
+    const info = fileMap?.get(relPath);
+    const fullPath = info ? info.fullPath : path.join(canonicalOut, ...relPath.split('/'));
+    const { size, sha256 } = await hashFileWithStubCheck(fullPath, false);
+    files[idx] = { path: relPath, size: info ? info.size : size, sha256, preview: previewFlag };
+  });
 
   const manifest = {
     version: 1, output: relOutput, wordpressVersion, preview: previewFlag, builtAt: new Date().toISOString(), files,
@@ -237,32 +245,16 @@ export async function verifyBuildManifest({
   try {
     manifest = JSON.parse(rawText);
   } catch (err) {
-    invalid(
-      `Build manifest at "${resolvedManifest}" is not valid JSON.`,
-      'MANIFEST_INVALID',
-      resolvedManifest,
-      'Run `gutendocs build` to regenerate the build manifest.',
-      err,
-    );
+    invalid(`Build manifest at "${resolvedManifest}" is not valid JSON.`, 'MANIFEST_INVALID', resolvedManifest, 'Run `gutendocs build` to regenerate the build manifest.', err);
   }
 
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
-    invalid('Build manifest must be a JSON object.');
-  }
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) invalid('Build manifest must be a JSON object.');
   if (manifest.version !== 1) {
-    invalid(
-      `Unsupported build manifest version "${String(manifest.version)}" (expected 1).`,
-      'MANIFEST_INVALID',
-      resolvedManifest,
-      'Run `gutendocs build` to regenerate the build manifest.',
-    );
+    invalid(`Unsupported build manifest version "${String(manifest.version)}" (expected 1).`, 'MANIFEST_INVALID', resolvedManifest, 'Run `gutendocs build` to regenerate the build manifest.');
   }
   if (typeof manifest.preview !== 'boolean') invalid('Build manifest is missing boolean "preview" flag.');
   if (!allowPreview && manifest.preview === true) {
-    invalid(
-      'Refusing to deploy a preview build generated with `--include-drafts`.', 'PREVIEW_BUILD_REJECTED',
-      resolvedManifest, 'Run `gutendocs build` without `--include-drafts` to produce a publishable build.',
-    );
+    invalid('Refusing to deploy a preview build generated with `--include-drafts`.', 'PREVIEW_BUILD_REJECTED', resolvedManifest, 'Run `gutendocs build` without `--include-drafts` to produce a publishable build.');
   }
   if (!Array.isArray(manifest.files)) invalid('Build manifest must contain a "files" array.');
 
@@ -271,13 +263,7 @@ export async function verifyBuildManifest({
     outputStat = await fs.lstat(outputDir);
   } catch (err) {
     if (err?.code === 'ENOENT') {
-      invalid(
-        `Build output directory "${outputDir}" does not exist.`,
-        'OUTPUT_MISSING',
-        outputDir,
-        'Run `gutendocs build` before deploying with `--skip-build`.',
-        err,
-      );
+      invalid(`Build output directory "${outputDir}" does not exist.`, 'OUTPUT_MISSING', outputDir, 'Run `gutendocs build` before deploying with `--skip-build`.', err);
     }
     throw err;
   }
@@ -310,28 +296,17 @@ export async function verifyBuildManifest({
   const previewFiles = [];
   for (let i = 0; i < manifest.files.length; i += 1) {
     const entry = manifest.files[i];
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      invalid(`Build manifest entry at index ${i} must be an object.`);
-    }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) invalid(`Build manifest entry at index ${i} must be an object.`);
     const relPath = assertSafeRelativePosixPath(entry.path, { stage: 'manifest', target });
     if (expectedMap.has(relPath)) invalid(`Build manifest contains duplicate entry "${relPath}".`, 'MANIFEST_INVALID', relPath);
-    if (!Number.isSafeInteger(entry.size) || entry.size < 0) {
-      invalid(`Build manifest entry "${relPath}" has invalid size "${String(entry.size)}".`, 'MANIFEST_INVALID', relPath);
-    }
-    if (typeof entry.sha256 !== 'string' || !SHA256_HEX_RE.test(entry.sha256)) {
-      invalid(`Build manifest entry "${relPath}" has invalid sha256 digest.`, 'MANIFEST_INVALID', relPath);
-    }
-    if (entry.preview !== undefined && typeof entry.preview !== 'boolean') {
-      invalid(`Build manifest entry "${relPath}" has non-boolean preview flag.`, 'MANIFEST_INVALID', relPath);
-    }
+    if (!Number.isSafeInteger(entry.size) || entry.size < 0) invalid(`Build manifest entry "${relPath}" has invalid size "${String(entry.size)}".`, 'MANIFEST_INVALID', relPath);
+    if (typeof entry.sha256 !== 'string' || !SHA256_HEX_RE.test(entry.sha256)) invalid(`Build manifest entry "${relPath}" has invalid sha256 digest.`, 'MANIFEST_INVALID', relPath);
+    if (entry.preview !== undefined && typeof entry.preview !== 'boolean') invalid(`Build manifest entry "${relPath}" has non-boolean preview flag.`, 'MANIFEST_INVALID', relPath);
     if (entry.preview === true) previewFiles.push(relPath);
     expectedMap.set(relPath, { path: relPath, size: entry.size, sha256: entry.sha256 });
   }
   if (!allowPreview && previewFiles.length > 0) {
-    invalid(
-      `Refusing to deploy build containing preview (\`--include-drafts\`) files: ${formatPathList(previewFiles)}.`,
-      'PREVIEW_BUILD_REJECTED', resolvedManifest, 'Run `gutendocs build` without `--include-drafts` first.',
-    );
+    invalid(`Refusing to deploy build containing preview (\`--include-drafts\`) files: ${formatPathList(previewFiles)}.`, 'PREVIEW_BUILD_REJECTED', resolvedManifest, 'Run `gutendocs build` without `--include-drafts` first.');
   }
 
   const actualMap = await collectOutputFiles(realOutputDir);
@@ -347,21 +322,15 @@ export async function verifyBuildManifest({
     else toHash.push({ expectedPath, expected, actual });
   }
 
-  const verifyConcurrency = Math.min(HASH_CONCURRENCY, Math.max(1, toHash.length));
-  let verifyCursor = 0;
-  await Promise.all(Array.from({ length: verifyConcurrency }, async () => {
-    while (verifyCursor < toHash.length) {
-      if (signal?.aborted) {
-        throw new DeployError('Deployment aborted during manifest verification.', { code: 'DEPLOY_ABORTED', stage: 'manifest', target });
-      }
-      const item = toHash[verifyCursor];
-      verifyCursor += 1;
-      const isIndexHtml = item.expectedPath === 'index.html' || item.expectedPath.endsWith('/index.html');
-      const { sha256: actualHash, isRedirectStub } = await hashFileWithStubCheck(item.actual.fullPath, isIndexHtml);
-      if (actualHash !== item.expected.sha256) modified.push(item.expectedPath);
-      else if (isRedirectStub) detectedStubPaths.add(item.expectedPath);
+  await runConcurrent(toHash, HASH_CONCURRENCY, async ({ expectedPath, expected, actual }) => {
+    if (signal?.aborted) {
+      throw new DeployError('Deployment aborted during manifest verification.', { code: 'DEPLOY_ABORTED', stage: 'manifest', target });
     }
-  }));
+    const isIndexHtml = expectedPath === 'index.html' || expectedPath.endsWith('/index.html');
+    const { sha256: actualHash, isRedirectStub } = await hashFileWithStubCheck(actual.fullPath, isIndexHtml);
+    if (actualHash !== expected.sha256) modified.push(expectedPath);
+    else if (isRedirectStub) detectedStubPaths.add(expectedPath);
+  });
   modified.sort(comparePosixPaths);
 
   if (missing.length > 0 || extra.length > 0 || modified.length > 0) {
@@ -405,16 +374,10 @@ export async function verifyBuildManifest({
     const stubRel = routeToOutputRelPath(redirect.from);
     const destRel = routeToOutputRelPath(redirect.to);
     if (!expectedMap.has(stubRel)) {
-      invalid(
-        `Build manifest redirect "${redirect.from}" -> "${redirect.to}" is missing stub file "${stubRel}" in build output.`,
-        'MANIFEST_REDIRECT_INVALID', stubRel, 'Run `gutendocs build` to regenerate verified redirect stubs.',
-      );
+      invalid(`Build manifest redirect "${redirect.from}" -> "${redirect.to}" is missing stub file "${stubRel}" in build output.`, 'MANIFEST_REDIRECT_INVALID', stubRel, 'Run `gutendocs build` to regenerate verified redirect stubs.');
     }
     if (!expectedMap.has(destRel)) {
-      invalid(
-        `Build manifest redirect "${redirect.from}" -> "${redirect.to}" points to missing destination "${destRel}" in build output.`,
-        'MANIFEST_REDIRECT_INVALID', destRel, 'Run `gutendocs build` to regenerate a valid static build.',
-      );
+      invalid(`Build manifest redirect "${redirect.from}" -> "${redirect.to}" points to missing destination "${destRel}" in build output.`, 'MANIFEST_REDIRECT_INVALID', destRel, 'Run `gutendocs build` to regenerate a valid static build.');
     }
     redirectStubPaths.add(stubRel);
 
@@ -422,19 +385,13 @@ export async function verifyBuildManifest({
     const expectedSha = crypto.createHash('sha256').update(expectedBuf).digest('hex');
     const verifiedEntry = expectedMap.get(stubRel);
     if (verifiedEntry.size !== expectedBuf.length || verifiedEntry.sha256 !== expectedSha) {
-      invalid(
-        `Redirect stub "${stubRel}" for "${redirect.from}" -> "${redirect.to}" does not match the expected generated stub bytes.`,
-        'MANIFEST_REDIRECT_STUB_MISMATCH', stubRel, 'Run `gutendocs build` to regenerate verified redirect stubs.',
-      );
+      invalid(`Redirect stub "${stubRel}" for "${redirect.from}" -> "${redirect.to}" does not match the expected generated stub bytes.`, 'MANIFEST_REDIRECT_STUB_MISMATCH', stubRel, 'Run `gutendocs build` to regenerate verified redirect stubs.');
     }
   }
 
   for (const relPath of [...detectedStubPaths].sort(comparePosixPaths)) {
     if (!redirectStubPaths.has(relPath)) {
-      invalid(
-        `Build output contains an undeclared redirect stub at "${relPath}" that is missing from build manifest "redirects".`,
-        'MANIFEST_REDIRECT_MISSING', relPath, 'Run `gutendocs build` to regenerate a consistent build manifest.',
-      );
+      invalid(`Build output contains an undeclared redirect stub at "${relPath}" that is missing from build manifest "redirects".`, 'MANIFEST_REDIRECT_MISSING', relPath, 'Run `gutendocs build` to regenerate a consistent build manifest.');
     }
   }
 
@@ -464,31 +421,27 @@ function statRecord(stat) {
 }
 
 function statMatches(saved, stat) {
-  return Boolean(
-    saved
-    && saved.size === Number(stat.size)
-    && saved.mtimeNs === stat.mtimeNs.toString()
-    && saved.ctimeNs === stat.ctimeNs.toString()
-    && saved.ino === stat.ino.toString()
-    && saved.dev === stat.dev.toString(),
-  );
+  if (!saved) return false;
+  const current = statRecord(stat);
+  return saved.size === current.size
+    && saved.mtimeNs === current.mtimeNs
+    && saved.ctimeNs === current.ctimeNs
+    && saved.ino === current.ino
+    && saved.dev === current.dev;
 }
 
 function hashDirEntries(entries) {
-  const sorted = [...entries].sort((a, b) => comparePosixPaths(a.name, b.name));
-  const lines = sorted.map((entry) => {
-    const kind = entry.isDirectory() ? 'd' : entry.isFile() ? 'f' : entry.isSymbolicLink() ? 'l' : 'o';
-    return `${entry.name}\0${kind}`;
-  });
+  const lines = [...entries]
+    .sort((a, b) => comparePosixPaths(a.name, b.name))
+    .map((e) => `${e.name}\0${e.isDirectory() ? 'd' : e.isFile() ? 'f' : e.isSymbolicLink() ? 'l' : 'o'}`);
   return crypto.createHash('sha256').update(lines.join('\n')).digest('hex');
 }
 
 function toInvPath(absPath, root) {
   const normalized = path.resolve(absPath);
-  if (isSameOrInside(normalized, root)) {
-    return path.relative(root, normalized).split(path.sep).join('/') || '.';
-  }
-  return normalized.split(path.sep).join('/');
+  return isSameOrInside(normalized, root)
+    ? path.relative(root, normalized).split(path.sep).join('/') || '.'
+    : normalized.split(path.sep).join('/');
 }
 
 function fromInvPath(invPath, root) {

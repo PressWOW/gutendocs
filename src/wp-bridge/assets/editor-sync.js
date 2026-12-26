@@ -11,6 +11,7 @@
   const DELETED_ID = 'gutendocs-file-deleted-notice';
   const RECOVERY_ID = 'gutendocs-recovery-saved-notice';
   const baseIntervalMs = Math.max(400, Number(gutendocsEditorState.pollInterval) || 1000);
+  const fsSeqUrl = typeof gutendocsEditorState.fsSeqUrl === 'string' ? gutendocsEditorState.fsSeqUrl : '';
 
   const state = {
     postId: Number(gutendocsEditorState.postId) || 0,
@@ -39,8 +40,21 @@
     pollTimer: null,
     pollInFlight: false,
     unloading: false,
+    lastFsSeq: null,
     lastPollResult: null,
   };
+
+  async function fetchFsSeq() {
+    if (!fsSeqUrl || typeof window.fetch !== 'function') return null;
+    try {
+      const res = await window.fetch(fsSeqUrl, { credentials: 'same-origin', cache: 'no-store' });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return typeof data?.seq === 'number' ? data.seq : null;
+    } catch {
+      return null;
+    }
+  }
 
   const sel = (store) => wp.data.select(store);
   const disp = (store) => wp.data.dispatch(store);
@@ -62,41 +76,28 @@
   };
 
   function isEditorDirty() {
-    if (sel('core/editor')?.isEditedPostDirty?.()) {
-      return true;
-    }
+    if (sel('core/editor')?.isEditedPostDirty?.() || state.isComposing) return true;
     const core = sel('core');
     if (core && state.postId > 0) {
       if (core.getEntityRecordNonTransientEdits) {
         const edits = core.getEntityRecordNonTransientEdits('postType', state.postType, state.postId);
-        if (edits && Object.keys(edits).length > 0) {
-          return true;
-        }
+        if (edits && Object.keys(edits).length > 0) return true;
       } else if (core.hasEditsForEntityRecord?.('postType', state.postType, state.postId)) {
         return true;
       }
     }
-    if (state.isComposing) {
-      return true;
-    }
     if (state.baselineContent !== null && state.userTouchedDom) {
       const live = safeGetContent();
-      if (live !== null && live !== state.baselineContent) {
-        return true;
-      }
+      if (live !== null && live !== state.baselineContent) return true;
     }
     return false;
   }
 
   function isTargetPostMutation(options) {
     const method = (options?.method || 'GET').toUpperCase();
-    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-      return false;
-    }
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return false;
     const raw = typeof options?.path === 'string' ? options.path : typeof options?.url === 'string' ? options.url : '';
-    if (!raw) {
-      return false;
-    }
+    if (!raw) return false;
     let route = raw.split('?')[0];
     try {
       const parsed = new URL(raw, window.location.origin);
@@ -107,13 +108,7 @@
       // keep raw path
     }
     route = route.replace(/\/+$/, '');
-    if (
-      !route ||
-      route.startsWith('/gutendocs/v1/') ||
-      route.includes('/autosaves') ||
-      route.includes('/revisions') ||
-      route.startsWith('/wp/v2/media')
-    ) {
+    if (!route || route.startsWith('/gutendocs/v1/') || route.includes('/autosaves') || route.includes('/revisions') || route.startsWith('/wp/v2/media')) {
       return false;
     }
     const base = (
@@ -124,20 +119,14 @@
     return (state.postId > 0 && route === `${base}/${state.postId}`) || (method === 'POST' && !state.key && route === base);
   }
 
-  function setLock(name, locked) {
+  const setLock = (name, locked) => {
     const ed = disp('core/editor');
     const prefix = locked ? 'lockPost' : 'unlockPost';
     ed?.[`${prefix}Saving`]?.(name);
     ed?.[`${prefix}Autosaving`]?.(name);
-  }
-
-  function notify(kind, message, opts) {
-    disp('core/notices')?.[`create${kind}Notice`]?.(message, opts);
-  }
-
-  function removeNotice(id) {
-    disp('core/notices')?.removeNotice?.(id);
-  }
+  };
+  const notify = (kind, message, opts) => disp('core/notices')?.[`create${kind}Notice`]?.(message, opts);
+  const removeNotice = (id) => disp('core/notices')?.removeNotice?.(id);
 
   function clearNoticeState() {
     state.pendingConflictHash = null;
@@ -157,9 +146,7 @@
 
   function scheduleNextPoll(delayMs) {
     clearPollTimer();
-    if (state.unloading || state.retired || isHidden()) {
-      return;
-    }
+    if (state.unloading || state.retired || isHidden()) return;
     state.pollTimer = window.setTimeout(() => {
       state.pollTimer = null;
       pollStatus();
@@ -452,7 +439,7 @@
     }
   });
 
-  async function pollStatus() {
+  async function pollStatus({ force = false } = {}) {
     if (state.unloading || state.retired || state.recovering || isHidden()) {
       clearPollTimer();
       return;
@@ -467,6 +454,11 @@
     const cleanAtStart = !isEditorDirty() && !state.isComposing;
 
     try {
+      const seq = fsSeqUrl ? await fetchFsSeq() : null;
+      if (!force && seq !== null && state.lastFsSeq !== null && seq === state.lastFsSeq) {
+        return;
+      }
+
       const query = cleanAtStart ? '?includeRecord=1' : '';
       const res = await wp.apiFetch({
         path: `/gutendocs/v1/status/${state.postId}${query}`,
@@ -476,6 +468,9 @@
       state.lastPollResult = res;
       if (!res || state.unloading || state.saving || state.reloading || state.recovering) {
         return;
+      }
+      if (res.status !== 'settling' && seq !== null) {
+        state.lastFsSeq = seq;
       }
       if (typeof res.mediaStamp === 'string') {
         if (state.mediaStamp !== null && res.mediaStamp !== state.mediaStamp) {
@@ -496,9 +491,7 @@
         return;
       }
       if (res.status === 'ok') {
-        if (state.invalidActive || state.pendingConflictHash) {
-          clearNoticeState();
-        }
+        if (state.invalidActive || state.pendingConflictHash) clearNoticeState();
         return;
       }
       if (res.status === 'conflict') {
@@ -510,13 +503,11 @@
         const stillClean = !isEditorDirty() && !state.isComposing && state.localInputRev === revAtStart;
         if (stillClean && res.refreshed && res.record) {
           applyReceivedReloadData(res, { isManual: false, revAtStart });
-          return;
-        }
-        if (stillClean) {
+        } else if (stillClean) {
           await applyReloadFromDisk({ isManual: false });
-          return;
+        } else {
+          showConflictNotice(res.currentHash);
         }
-        showConflictNotice(res.currentHash);
       }
     } catch {
       // Transient local failure; next visible poll retries automatically
@@ -648,7 +639,7 @@
       pendingConflict: state.pendingConflictHash ? { currentHash: state.pendingConflictHash } : null,
       lastPollResult: state.lastPollResult,
     }),
-    pollNow: pollStatus,
+    pollNow: () => pollStatus({ force: true }),
     saveMyCopy: saveMyCopyAndReload,
   };
 })();

@@ -20,6 +20,10 @@ import {
   writeRememberedEditAddress,
 } from '../../src/cli/commands/edit.js';
 import {
+  parseUpdateWordPressArgs,
+  runUpdateWordPressCommand,
+} from '../../src/cli/commands/update-wordpress.js';
+import {
   acquireFileLock,
   allocateDeterministicPostIds,
   assertSafeProjectStateDir,
@@ -27,12 +31,16 @@ import {
   computeCanonicalRoute,
   discoverPlugins,
   discoverThemes,
+  ensureModeDatabase,
   FileIpcServer,
   inspectProjectWordPressInstall,
   IPC_PROTOCOL_VERSION,
+  LATEST_WP_CACHE_TTL_MS,
   matchesWordPressPin,
   parsePluginHeaders,
+  readCachedLatestWordPressVersion,
   resolveListenerPolicy,
+  resolveWordPressStorageLayout,
   resolveWordPressVersion,
   stemToSlug,
   validateStem,
@@ -367,6 +375,9 @@ test('FileIpcServer handles ping/recover/save-theme and caches mutation outcomes
       const themeReply = await sendIpc('req_test_theme_01', 'save-theme', { files: [{ path: 'theme.json', content: '{}' }] });
       assert.equal(themeReply.status, 'ok');
       assert.equal(themeReply.op, 'save-theme');
+      if (server.watcher) {
+        assert.equal(server.timer, null, 'FileIpcServer must not run idle polling timer when fs.watch is active');
+      }
     } finally {
       await server.stop();
     }
@@ -381,4 +392,191 @@ test('resolveWordPressVersion honors exact pins and queries latest API once', as
     fetchImpl: async () => ({ ok: true, json: async () => ({ offers: [{ response: 'upgrade', current: '7.2' }] }) }),
   });
   assert.equal(latest.resolved, '7.2');
+});
+
+test('resolveWordPressVersion caches latest for 24h, supports forceRefresh, and falls back offline', async () => {
+  await withTempDir(async (dir) => {
+    let calls = 0;
+    const baseTime = Date.parse('2026-12-26T10:00:00Z');
+    const mockFetch = (ver) => async () => {
+      calls += 1;
+      return { ok: true, status: 200, json: async () => ({ offers: [{ response: 'upgrade', current: ver }] }) };
+    };
+
+    // 1. Initial lookup fetches and writes cache
+    const r1 = await resolveWordPressVersion('latest', {
+      cacheDir: dir,
+      fetchImpl: mockFetch('7.2'),
+      useCache: true,
+      nowMs: baseTime,
+    });
+    assert.equal(r1.resolved, '7.2');
+    assert.equal(calls, 1);
+    assert.equal(readCachedLatestWordPressVersion(dir)?.version, '7.2');
+
+    // 2. Within 24h TTL: skips network completely
+    const r2 = await resolveWordPressVersion('latest', {
+      cacheDir: dir,
+      fetchImpl: () => { throw new Error('should not fetch within 24h TTL'); },
+      useCache: true,
+      nowMs: baseTime + LATEST_WP_CACHE_TTL_MS - 1000,
+    });
+    assert.equal(r2.resolved, '7.2');
+    assert.equal(calls, 1);
+
+    // 3. forceRefresh bypasses fresh 24h cache and updates cache file
+    const r3 = await resolveWordPressVersion('latest', {
+      cacheDir: dir,
+      fetchImpl: mockFetch('7.3'),
+      useCache: true,
+      forceRefresh: true,
+      nowMs: baseTime + 5000,
+    });
+    assert.equal(r3.resolved, '7.3');
+    assert.equal(calls, 2);
+    assert.equal(readCachedLatestWordPressVersion(dir)?.version, '7.3');
+
+    // 4. After 24h TTL when offline: falls back to cached version instead of failing
+    const r4 = await resolveWordPressVersion('latest', {
+      cacheDir: dir,
+      fetchImpl: async () => { throw new Error('network offline'); },
+      useCache: true,
+      nowMs: baseTime + LATEST_WP_CACHE_TTL_MS + 60_000,
+    });
+    assert.equal(r4.resolved, '7.3');
+
+    // 5. forceRefresh when offline still throws (explicit update must report network failure)
+    await assert.rejects(
+      () => resolveWordPressVersion('latest', {
+        cacheDir: dir,
+        fetchImpl: async () => { throw new Error('network offline'); },
+        useCache: true,
+        forceRefresh: true,
+        nowMs: baseTime + LATEST_WP_CACHE_TTL_MS + 60_000,
+      }),
+      /Could not resolve latest stable WordPress version/,
+    );
+  });
+});
+
+test('shared WordPress storage layout isolates core from projects, rejects symlinks, and refreshes DB on version change', async () => {
+  await withTempDir((dir) => {
+    const sharedRoot = path.join(dir, 'shared-wp');
+    const projA = path.join(dir, 'proj-a');
+    const projB = path.join(dir, 'proj-b');
+    mkdirSync(projA, { recursive: true });
+    mkdirSync(projB, { recursive: true });
+
+    const layoutA = resolveWordPressStorageLayout(projA, { storage: 'shared', wpVersion: '7.2', sharedCacheRoot: sharedRoot });
+    const layoutB = resolveWordPressStorageLayout(projB, { storage: 'shared', wpVersion: '7.2', sharedCacheRoot: sharedRoot });
+    assert.equal(layoutA.coreDir, layoutB.coreDir, 'shared storage must reuse the same coreDir across projects');
+    assert.notEqual(layoutA.editorDbPath, layoutB.editorDbPath, 'each project keeps its own SQLite DB');
+
+    const projLocal = resolveWordPressStorageLayout(projA, { storage: 'project', wpVersion: '7.2', sharedCacheRoot: sharedRoot });
+    assert.equal(projLocal.storage, 'project');
+    assert.equal(projLocal.coreDir, path.join(projA, '.gutendocs', 'wordpress', 'core'));
+
+    // Symlink shared root rejected
+    const outside = path.join(dir, 'outside');
+    const symRoot = path.join(dir, 'sym-shared');
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, symRoot);
+    assert.throws(
+      () => resolveWordPressStorageLayout(projA, { storage: 'shared', wpVersion: '7.2', sharedCacheRoot: symRoot }),
+      /Unsafe shared WordPress cache/,
+    );
+
+    // ensureModeDatabase seeds from shared seed.sqlite and re-seeds when WP version changes
+    const seed72 = Buffer.alloc(4096);
+    seed72.write('SQLite format 3\0v72', 0, 'utf8');
+    writeFileSync(layoutA.seedDbPath, seed72);
+    const db1 = ensureModeDatabase(layoutA, 'edit', { wpVersion: '7.2' });
+    assert.ok(readFileSync(db1.dbPath).subarray(0, 19).toString('utf8') === 'SQLite format 3\0v72');
+
+    const layoutA73 = resolveWordPressStorageLayout(projA, { storage: 'shared', wpVersion: '7.3', sharedCacheRoot: sharedRoot });
+    const seed73 = Buffer.alloc(4096);
+    seed73.write('SQLite format 3\0v73', 0, 'utf8');
+    writeFileSync(layoutA73.seedDbPath, seed73);
+    const db2 = ensureModeDatabase(layoutA73, 'edit', { wpVersion: '7.3' });
+    assert.ok(readFileSync(db2.dbPath).subarray(0, 19).toString('utf8') === 'SQLite format 3\0v73');
+
+    // buildExtensionMounts isolates themes/ and plugins/ and mounts stock themes from coreDir
+    const coreThemes = path.join(layoutA.coreDir, 'wp-content', 'themes');
+    mkdirSync(path.join(coreThemes, 'twentytwentyfive'), { recursive: true });
+    writeFileSync(path.join(coreThemes, 'twentytwentyfive', 'style.css'), '/* Theme Name: 2025 */');
+    mkdirSync(path.join(coreThemes, 'empty-stale-dir'), { recursive: true });
+    const bundled = path.join(dir, 'bundled-theme');
+    mkdirSync(bundled, { recursive: true });
+    writeFileSync(path.join(bundled, 'style.css'), '/* Theme Name: Gutendocs */');
+    const disc = discoverThemes({ projectThemesDir: path.join(projA, 'themes'), bundledThemeDir: bundled, selectedTheme: 'gutendocs' });
+    const mounts = buildExtensionMounts({
+      bridgeDir: path.join(dir, 'bridge'),
+      themeDiscovery: disc,
+      plugins: [],
+      blocks: [],
+      stageDir: path.join(dir, 'stage'),
+      coreDir: layoutA.coreDir,
+    });
+    assert.ok(mounts.some((m) => m.vfsDir === '/wordpress/wp-content/themes'));
+    assert.ok(mounts.some((m) => m.vfsDir === '/wordpress/wp-content/plugins'));
+    assert.ok(mounts.some((m) => m.vfsDir === '/wordpress/wp-content/themes/twentytwentyfive'));
+    assert.equal(mounts.some((m) => m.vfsDir === '/wordpress/wp-content/themes/empty-stale-dir'), false);
+  });
+});
+
+test('update-wordpress CLI forces fresh version check, respects wordpressStorage, and notes exact pins', async () => {
+  assert.deepEqual(parseUpdateWordPressArgs([]), { quiet: false });
+  assert.deepEqual(parseUpdateWordPressArgs(['-q']), { quiet: true });
+  assert.throws(() => parseUpdateWordPressArgs(['--unknown']), /Unknown option for "update-wordpress"/);
+
+  await withTempDir(async (dir) => {
+    const cacheDir = path.join(dir, 'pg-cache');
+    const sharedRoot = path.join(dir, 'shared-wp');
+    const proj = path.join(dir, 'proj');
+    mkdirSync(proj, { recursive: true });
+    writeFileSync(path.join(proj, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Docs' }));
+
+    let seenOpts = null;
+    const out1 = { text: '', write(s) { this.text += s; } };
+    const r1 = await runUpdateWordPressCommand({
+      args: [],
+      cwd: proj,
+      stdout: out1,
+      cacheDir,
+      sharedCacheRoot: sharedRoot,
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ offers: [{ response: 'upgrade', current: '7.3' }] }) }),
+      installHandler: async (opts) => {
+        seenOpts = opts;
+        return { installed: true, wordpressVersion: '7.3', layout: {} };
+      },
+    });
+    assert.equal(r1.wordpressVersion, '7.3');
+    assert.equal(r1.installed, true);
+    assert.equal(seenOpts.storage, 'shared');
+    assert.match(out1.text, /WordPress updated to 7\.3 \(shared cache\)/);
+    assert.equal(readCachedLatestWordPressVersion(cacheDir)?.version, '7.3');
+
+    // Pinned version + project storage + already up to date
+    writeFileSync(
+      path.join(proj, 'gutendocs.json'),
+      JSON.stringify({ version: 1, title: 'Docs', wordpress: '6.8.1', wordpressStorage: 'project' }),
+    );
+    const out2 = { text: '', write(s) { this.text += s; } };
+    const r2 = await runUpdateWordPressCommand({
+      args: ['-q'],
+      cwd: proj,
+      stdout: out2,
+      cacheDir,
+      sharedCacheRoot: sharedRoot,
+      fetchImpl: () => { throw new Error('must not fetch for exact pin'); },
+      installHandler: async (opts) => {
+        seenOpts = opts;
+        return { installed: false, wordpressVersion: '6.8.1', layout: {} };
+      },
+    });
+    assert.equal(r2.pinned, true);
+    assert.equal(seenOpts.storage, 'project');
+    assert.match(out2.text, /WordPress 6\.8\.1 is already up to date \(project-local\)/);
+    assert.match(out2.text, /pinned to "6\.8\.1"/);
+  });
 });

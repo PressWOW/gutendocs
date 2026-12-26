@@ -74,10 +74,10 @@ function writeClueBlock(projectDir, sidecar, extra = {}) {
   );
 }
 
-function writeProjectConfig(projectDir, title = 'Custom Block Docs') {
+function writeProjectConfig(projectDir, title = 'Custom Block Docs', extra = {}) {
   writeFileSync(
     path.join(projectDir, 'gutendocs.json'),
-    JSON.stringify({ version: 1, title }, null, 2),
+    JSON.stringify({ version: 1, title, ...extra }, null, 2),
   );
 }
 
@@ -637,7 +637,7 @@ test(
         '',
       ].join('\n');
 
-      writeProjectConfig(projectDir, 'Warm Reuse Parity Docs');
+      writeProjectConfig(projectDir, 'Warm Reuse Parity Docs', { wordpressStorage: 'project' });
       const blockDir = path.join(projectDir, 'blocks', 'clue');
       mkdirSync(blockDir, { recursive: true });
       writeFileSync(

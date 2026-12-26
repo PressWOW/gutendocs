@@ -49,7 +49,7 @@ function writeAtomicJson(targetPath, payload) {
 }
 
 export class FileIpcServer {
-  constructor({ ipcDir, sessionId, handler, pollIntervalMs = 20 }) {
+  constructor({ ipcDir, sessionId, handler, pollIntervalMs = 250 }) {
     this.ipcDir = ipcDir;
     this.inboxDir = path.join(ipcDir, 'inbox');
     this.outboxDir = path.join(ipcDir, 'outbox');
@@ -67,6 +67,14 @@ export class FileIpcServer {
     this.closed = false;
   }
 
+  _startFallbackTimer() {
+    if (this.timer || this.closed) return;
+    this.timer = setInterval(() => {
+      if (!this.closed) this.scanInbox();
+    }, this.pollIntervalMs);
+    this.timer.unref?.();
+  }
+
   start() {
     mkdirSync(this.inboxDir, { recursive: true, mode: 0o700 });
     mkdirSync(this.outboxDir, { recursive: true, mode: 0o700 });
@@ -75,15 +83,15 @@ export class FileIpcServer {
       this.watcher = watch(this.inboxDir, () => {
         if (!this.closed) this.scanInbox();
       });
-      this.watcher.on('error', () => {});
+      this.watcher.on('error', () => {
+        try { this.watcher?.close(); } catch { /* ignore */ }
+        this.watcher = null;
+        this._startFallbackTimer();
+      });
     } catch {
-      // Fall back to periodic rescan
+      this._startFallbackTimer();
     }
 
-    this.timer = setInterval(() => {
-      if (!this.closed) this.scanInbox();
-    }, this.pollIntervalMs);
-    this.timer.unref?.();
     this.scanInbox();
   }
 
@@ -137,13 +145,7 @@ export class FileIpcServer {
     if (!stat.isFile()) return;
     if (stat.size > MAX_MEDIA_BYTES) {
       this._safeUnlink(reqPath);
-      this._publishReply(fallbackRequestId, {
-        version: IPC_PROTOCOL_VERSION,
-        requestId: fallbackRequestId,
-        status: 'invalid',
-        currentHash: null,
-        message: 'IPC request exceeds maximum allowed size.',
-      });
+      this._publishStatus(fallbackRequestId, 'invalid', 'IPC request exceeds maximum allowed size.');
       return;
     }
 
@@ -159,13 +161,7 @@ export class FileIpcServer {
     try {
       envelope = JSON.parse(rawText);
     } catch {
-      this._publishReply(fallbackRequestId, {
-        version: IPC_PROTOCOL_VERSION,
-        requestId: fallbackRequestId,
-        status: 'invalid',
-        currentHash: null,
-        message: 'Malformed JSON in IPC request envelope.',
-      });
+      this._publishStatus(fallbackRequestId, 'invalid', 'Malformed JSON in IPC request envelope.');
       return;
     }
 
@@ -176,44 +172,26 @@ export class FileIpcServer {
         : fallbackRequestId;
 
     if (!validation.ok) {
-      this._publishReply(replyId, {
-        version: IPC_PROTOCOL_VERSION,
-        requestId: replyId,
-        status: 'invalid',
-        currentHash: null,
-        message: validation.message,
-      });
+      this._publishStatus(replyId, 'invalid', validation.message);
       return;
     }
 
     if (envelope.operation === 'result') {
       const targetId = envelope.payload?.targetRequestId;
       if (typeof targetId !== 'string' || !REQUEST_ID_RE.test(targetId)) {
-        this._publishReply(replyId, {
-          version: IPC_PROTOCOL_VERSION,
-          requestId: replyId,
-          status: 'invalid',
-          currentHash: null,
-          message: 'result operation requires payload.targetRequestId.',
-        });
+        this._publishStatus(replyId, 'invalid', 'result operation requires payload.targetRequestId.');
         return;
       }
       const pending = this.inFlightByRequestId.get(targetId);
       if (pending) await pending.catch(() => undefined);
       const cached = this.outcomes.get(targetId) ?? this.readOutcomes.get(targetId);
-      this._publishReply(
-        replyId,
-        cached
-          ? { ...cached, requestId: replyId, reconciledRequestId: targetId }
-          : {
-              version: IPC_PROTOCOL_VERSION,
-              requestId: replyId,
-              status: 'unknown',
-              currentHash: null,
-              reconciledRequestId: targetId,
-              message: `No completed outcome found for request "${targetId}".`,
-            },
-      );
+      if (cached) {
+        this._publishReply(replyId, { ...cached, requestId: replyId, reconciledRequestId: targetId });
+      } else {
+        this._publishStatus(replyId, 'unknown', `No completed outcome found for request "${targetId}".`, {
+          reconciledRequestId: targetId,
+        });
+      }
       return;
     }
 
@@ -293,6 +271,17 @@ export class FileIpcServer {
       return { ok: false, message: 'IPC request exceeds 4 MiB JSON limit.' };
     }
     return { ok: true };
+  }
+
+  _publishStatus(requestId, status, message, extra = {}) {
+    this._publishReply(requestId, {
+      version: IPC_PROTOCOL_VERSION,
+      requestId,
+      status,
+      currentHash: null,
+      message,
+      ...extra,
+    });
   }
 
   _publishReply(requestId, reply) {

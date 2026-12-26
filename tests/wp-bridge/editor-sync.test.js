@@ -35,6 +35,8 @@ function loadEditorSyncHarness({
   hasGetEntityRecordNonTransientEdits = true,
   apiFetchHandler = async () => ({ status: 'ok', reason: 'unchanged', currentHash: 'a'.repeat(64) }),
   initialSlug = 'index',
+  fsSeqUrl = '',
+  fetchHandler = null,
 } = {}) {
   const storeState = {
     isEditedPostDirty: false,
@@ -114,6 +116,7 @@ function loadEditorSyncHarness({
     ...createMockEventTarget(),
     location: { origin: 'http://127.0.0.1:4321' },
     document: doc,
+    ...(fetchHandler ? { fetch: fetchHandler } : {}),
     setTimeout(fn) { const id = nextTimerId++; scheduledTimers.set(id, fn); return id; },
     clearTimeout(id) { scheduledTimers.delete(id); },
     requestAnimationFrame(fn) { fn(); return 1; },
@@ -129,6 +132,7 @@ function loadEditorSyncHarness({
       postId: 101, postType: 'page', restBase: '/wp/v2/pages', hierarchical: true,
       key: 'pages/guide/install', folder: 'pages', stem: 'guide/install', slug: initialSlug,
       baseHash: 'a'.repeat(64), retired: false, initialStatus: 'ok', initialDiagnostics: [], pollInterval: 1000,
+      ...(fsSeqUrl ? { fsSeqUrl } : {}),
     },
     wp: {
       apiFetch,
@@ -468,6 +472,56 @@ test('recovery failure resumes polling cleanly and preserves stale-write protect
     const saveCall = calls.find((c) => String(c.path || '').includes('/wp/v2/pages/101'));
     assert.equal(saveCall.headers['X-Gutendocs-Base-Hash'], 'a'.repeat(64));
     assert.equal(h.getSync().getState().pendingConflict?.currentHash, 'f'.repeat(64));
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('editor-sync skips PHP /status polling when fsSeqUrl reports unchanged seq and wakes immediately on seq bump', async () => {
+  let seq = 1;
+  let statusCalls = 0;
+  let seqCalls = 0;
+  const h = loadEditorSyncHarness({
+    fsSeqUrl: '/_gutendocs/fs-seq',
+    fetchHandler: async (url) => {
+      assert.equal(url, '/_gutendocs/fs-seq');
+      seqCalls += 1;
+      return { ok: true, json: async () => ({ seq }) };
+    },
+    apiFetchHandler: async () => {
+      statusCalls += 1;
+      return { status: 'ok', currentHash: 'a'.repeat(64) };
+    },
+  });
+
+  const fireNextTimer = async () => {
+    const [cb] = [...h.scheduledTimers.values()];
+    h.scheduledTimers.clear();
+    cb();
+    await new Promise((r) => setTimeout(r, 10));
+  };
+
+  try {
+    // First scheduled poll runs 1 baseline PHP check and records seq = 1
+    await fireNextTimer();
+    assert.equal(seqCalls, 1);
+    assert.equal(statusCalls, 1);
+
+    // Subsequent idle timer polls see unchanged seq = 1 and skip PHP completely
+    await fireNextTimer();
+    await fireNextTimer();
+    assert.equal(seqCalls, 3);
+    assert.equal(statusCalls, 1, 'idle polls with unchanged fs-seq must not call PHP /status');
+
+    // Disk change bumps seq -> next timer poll immediately calls PHP /status
+    seq = 2;
+    await fireNextTimer();
+    assert.equal(seqCalls, 4);
+    assert.equal(statusCalls, 2);
+
+    // Explicit pollNow() always forces a PHP check even when seq is unchanged
+    await h.getSync().pollNow();
+    assert.equal(statusCalls, 3);
   } finally {
     h.cleanup();
   }

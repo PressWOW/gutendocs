@@ -23,12 +23,10 @@ const DEFAULT_CODE_VIEW_SCRIPT_PATH = path.resolve(
 );
 
 /**
- * Pure helper (mirrors the browser client logic) resolving a Pagefind result URL
- * cleanly under both root (`/`) and nested subpath (`/docs/`, `/v2/docs/`) hosting.
- * Enforces same-origin `http:`/`https:` navigation constrained under `siteRootUrl.pathname`
- * and rejects `javascript:`, `data:`, cross-origin, and path-traversal escapes.
+ * Resolve a Pagefind result URL under both root (`/`) and nested subpath (`/docs/`, `/v2/docs/`)
+ * hosting, enforcing same-origin `http:`/`https:` navigation under `siteRootUrl.pathname`.
  *
- * @param {string} resultUrl Raw URL returned by Pagefind (e.g. `/guide/install/`, `/index.html`, `guide/install/`)
+ * @param {string} resultUrl Raw URL returned by Pagefind
  * @param {string} currentPageHref Browser `window.location.href`
  * @param {string} rootRel Relative path from current page to site root (`./`, `../`, `../../`)
  * @returns {string}
@@ -44,24 +42,17 @@ export function resolveSearchResultUrl(resultUrl, currentPageHref, rootRel = './
     return siteRootUrl.href;
   }
 
-  // Reject explicit URL schemes (javascript:, data:, https://evil.example, etc.) and protocol-relative URLs
   const strippedControl = raw.replace(/[\x00-\x20]/g, '');
   if (/^[a-z][a-z0-9+.-]*:/i.test(strippedControl) || strippedControl.startsWith('//')) {
     return siteRootUrl.href;
   }
 
-  // If Pagefind already applied `baseUrl` matching `siteRootUrl.pathname` (e.g. `/sub/docs/guide/`),
-  // strip that prefix once so we never double-prefix `/sub/docs/sub/docs/...`.
-  let rel = raw;
-  if (rootPath !== '/' && rel.startsWith(rootPath)) {
-    rel = rel.slice(rootPath.length);
-  }
-  const withoutLeadingSlash = rel.replace(/^\/+/, '');
-  const cleanRel = withoutLeadingSlash.replace(/(^|\/)index\.html(?=($|[?#]))/, '$1');
+  let rel = rootPath !== '/' && raw.startsWith(rootPath) ? raw.slice(rootPath.length) : raw;
+  rel = rel.replace(/^\/+/, '').replace(/(^|\/)index\.html(?=($|[?#]))/, '$1');
 
   let resolved;
   try {
-    resolved = new URL(cleanRel || './', siteRootUrl);
+    resolved = new URL(rel || './', siteRootUrl);
   } catch {
     return siteRootUrl.href;
   }
@@ -77,61 +68,281 @@ export function resolveSearchResultUrl(resultUrl, currentPageHref, rootRel = './
   return resolved.href;
 }
 
+function buildLocalFrontendEnhancerSource() {
+  return `
+  if (isLocalFrontend) {
+    ${slugifyHeading.toString()}
+    ${createHeadingIdAllocator.toString()}
+    ${resolveHeadingIds.toString()}
+
+    function hasClassName(node, cls) {
+      if (!node) return false;
+      if (node.classList?.contains) return node.classList.contains(cls);
+      const raw = node.getAttribute?.('class') || node.className || '';
+      return String(raw).split(/\\s+/).includes(cls);
+    }
+
+    function isNestedArticle(node) {
+      if (hasClassName(node, 'wp-block-gutendocs-card')) return true;
+      for (let p = node.parentNode; p; p = p.parentNode) {
+        if (
+          hasClassName(p, 'wp-block-post-content') ||
+          hasClassName(p, 'entry-content') ||
+          hasClassName(p, 'gd-prose')
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function findLocalContentRoot() {
+      const direct = document.querySelector('.gd-prose, .wp-block-post-content, .entry-content')
+        || document.querySelector('article.gd-article');
+      if (direct) return direct;
+      for (const article of document.querySelectorAll?.('article') ?? []) {
+        if (!isNestedArticle(article)) return article;
+      }
+      return document.querySelector('main');
+    }
+
+    function getHeadingText(node) {
+      if (!node) return '';
+      if (node.nodeType === 3 || node.nodeName === '#text') {
+        return String(node.nodeValue ?? node.textContent ?? '');
+      }
+      if (hasClassName(node, 'gd-heading-anchor')) return '';
+      let out = '';
+      for (const child of node.childNodes || node.children || []) {
+        out += getHeadingText(child);
+      }
+      return out;
+    }
+
+    function isInsideAnchor(node) {
+      for (let p = node?.parentNode; p; p = p.parentNode) {
+        if (String(p.tagName || '').toUpperCase() === 'A') return true;
+      }
+      return false;
+    }
+
+    function buildTocListEl(nodes) {
+      const ol = makeEl('ol');
+      for (const item of nodes) {
+        const li = makeEl('li');
+        li.appendChild(makeEl('a', { href: '#' + item.id }, item.text));
+        if (item.children.length > 0) li.appendChild(buildTocListEl(item.children));
+        ol.appendChild(li);
+      }
+      return ol;
+    }
+
+    function isSlotFilled(slot) {
+      return Boolean(slot.children?.length || String(slot.textContent || '').trim());
+    }
+
+    function hideEmptyTocSlots(slots) {
+      for (const slot of slots) {
+        if (!isSlotFilled(slot)) slot.setAttribute('hidden', '');
+      }
+    }
+
+    function enhanceLocalHeadingsAndToc() {
+      const tocSlots = Array.from(document.querySelectorAll?.('[data-gutendocs="toc"]') ?? []);
+      if (
+        tocSlots.length === 0 &&
+        (hasClassName(document.body, 'search') ||
+          hasClassName(document.body, 'archive') ||
+          document.querySelector('.gd-layout--archive, .gd-archive-list'))
+      ) {
+        return;
+      }
+
+      const contentRoot = findLocalContentRoot();
+      if (!contentRoot?.querySelectorAll) {
+        hideEmptyTocSlots(tocSlots);
+        return;
+      }
+
+      const headingRecords = [];
+      for (const hNode of contentRoot.querySelectorAll('h2, h3, h4')) {
+        const text = getHeadingText(hNode).replace(/\\s+/g, ' ').trim();
+        if (!text) continue;
+        headingRecords.push({
+          node: hNode,
+          level: Number(String(hNode.tagName || '').slice(1)),
+          text,
+          explicitId: String(hNode.getAttribute('id') || '').trim(),
+        });
+      }
+
+      if (headingRecords.length === 0) {
+        hideEmptyTocSlots(tocSlots);
+        return;
+      }
+
+      const headingSet = new Set(headingRecords.map((r) => r.node));
+      const usedIds = new Set();
+      for (const node of document.querySelectorAll?.('[id], a[name]') ?? []) {
+        if (headingSet.has(node)) continue;
+        const existingId = String(node.getAttribute('id') || '').trim();
+        if (existingId) usedIds.add(existingId);
+        if (String(node.tagName || '').toUpperCase() === 'A') {
+          const existingName = String(node.getAttribute('name') || '').trim();
+          if (existingName) usedIds.add(existingName);
+        }
+      }
+
+      const resolvedIds = resolveHeadingIds(headingRecords, usedIds);
+      const shouldAppendAnchors = hasClassName(contentRoot, 'gd-heading-anchors');
+      const newlyAssignedById = Object.create(null);
+      const rootTree = { level: 1, children: [] };
+      const stack = [rootTree];
+
+      for (let i = 0; i < headingRecords.length; i += 1) {
+        const rec = headingRecords[i];
+        const nextId = resolvedIds[i];
+        if (rec.explicitId !== nextId) {
+          rec.node.setAttribute('id', nextId);
+          newlyAssignedById[nextId] = rec.node;
+        }
+        if (shouldAppendAnchors && !isInsideAnchor(rec.node) && !rec.node.querySelector?.('.gd-heading-anchor')) {
+          rec.node.appendChild(makeEl('a', {
+            class: 'gd-heading-anchor',
+            href: '#' + nextId,
+            'aria-label': 'Link to ' + rec.text,
+            'data-pagefind-ignore': '',
+          }));
+        }
+        const treeNode = { level: rec.level, id: nextId, text: rec.text, children: [] };
+        while (stack.length > 1 && stack[stack.length - 1].level >= treeNode.level) stack.pop();
+        stack[stack.length - 1].children.push(treeNode);
+        stack.push(treeNode);
+      }
+
+      for (const slot of tocSlots) {
+        if (isSlotFilled(slot)) continue;
+        slot.appendChild(makeEl('p', { class: 'gd-toc-title' }, 'On this page'));
+        slot.appendChild(buildTocListEl(rootTree.children));
+        slot.removeAttribute('hidden');
+      }
+
+      const rawHash = (typeof window !== 'undefined' && window.location?.hash) || '';
+      if (rawHash.length > 1 && rawHash[0] === '#') {
+        let targetId = rawHash.slice(1);
+        try {
+          targetId = decodeURIComponent(targetId);
+        } catch {
+          // Keep raw fragment if percent decoding fails
+        }
+        const targetHeading = newlyAssignedById[targetId];
+        if (targetHeading?.scrollIntoView) {
+          try {
+            targetHeading.scrollIntoView({ behavior: 'instant', block: 'start' });
+          } catch {
+            targetHeading.scrollIntoView();
+          }
+        }
+      }
+    }
+
+    enhanceLocalHeadingsAndToc();
+  }
+`;
+}
+
 /**
  * Build the self-contained, zero-dependency browser client script for:
  * - Lazy on-demand Pagefind search modal (`Cmd/Ctrl+K`, button trigger, `Escape` close, focus restoration,
  *   safe DOM-only `<mark>` excerpt rendering, and subpath-safe result navigation relative to site root)
  * - Mobile documentation sidebar drawer toggle (`button[data-gutendocs-toggle="sidebar"]`)
+ * - Optional edit-mode local-frontend heading IDs, anchors, and ToC hydration (omitted from static builds)
  *
+ * @param {{ includeLocalFrontend?: boolean }} [options]
  * @returns {string}
  */
-export function buildClientScriptSource() {
+export function buildClientScriptSource({ includeLocalFrontend = true } = {}) {
+  const localFlagDecl = includeLocalFrontend
+    ? `  const isLocalFrontend = currentScript?.getAttribute?.('data-gutendocs-local-frontend') != null;`
+    : '';
+  const localEnhancer = includeLocalFrontend ? buildLocalFrontendEnhancerSource() : '';
+  const dialogGuard = includeLocalFrontend
+    ? '  if (!dialog || (isLocalFrontend && !trigger)) return;'
+    : '  if (!dialog) return;';
+  const nativeDecl = includeLocalFrontend
+    ? `  const submitBtn = dialog.querySelector('.gd-search-submit, button[type="submit"], input[type="submit"]');
+  const isNativeSearch = Boolean(input?.form || dialog.querySelector?.('form.gd-search-controls'));`
+    : '  const isNativeSearch = false;';
+  const tabSubmitLine = includeLocalFrontend
+    ? '      if (isNativeSearch && submitBtn) tabbable.push(submitBtn);'
+    : '';
+  const pagefindGuard = includeLocalFrontend
+    ? '  if (!isLocalFrontend && !isNativeSearch && input && resultsContainer) {'
+    : '  if (input && resultsContainer) {';
+
   return `(function () {
   'use strict';
 
-  var currentScript = document.currentScript;
-  var rootRel = (currentScript && currentScript.getAttribute('data-gutendocs-root')) || './';
-  var isLocalFrontend = Boolean(
-    currentScript &&
-    typeof currentScript.getAttribute === 'function' &&
-    currentScript.getAttribute('data-gutendocs-local-frontend') !== null
-  );
+  const currentScript = document.currentScript;
+  const rootRel = currentScript?.getAttribute?.('data-gutendocs-root') || './';
+${localFlagDecl}
 
   function getSiteRootUrl() {
     return new URL(rootRel, window.location.href);
   }
 
   function resolveSearchResultUrl(resultUrl) {
-    var siteRootUrl = getSiteRootUrl();
-    var rootPath = siteRootUrl.pathname.endsWith('/') ? siteRootUrl.pathname : siteRootUrl.pathname + '/';
-    var raw = String(resultUrl || '').trim();
-    if (!raw || raw === '/' || raw === '/index.html' || raw === 'index.html') {
-      return siteRootUrl.href;
-    }
-    var strippedControl = raw.replace(/[\\x00-\\x20]/g, '');
-    if (/^[a-z][a-z0-9+.-]*:/i.test(strippedControl) || strippedControl.indexOf('//') === 0) {
-      return siteRootUrl.href;
-    }
-    var rel = raw;
-    if (rootPath !== '/' && rel.indexOf(rootPath) === 0) {
-      rel = rel.slice(rootPath.length);
-    }
-    var withoutLeadingSlash = rel.replace(/^\\/+/, '');
-    var cleanRel = withoutLeadingSlash.replace(/(^|\\/)index\\.html(?=($|[?#]))/, '$1');
-    var resolved;
+    const siteRootUrl = getSiteRootUrl();
+    const rootPath = siteRootUrl.pathname.endsWith('/') ? siteRootUrl.pathname : siteRootUrl.pathname + '/';
+    const raw = String(resultUrl || '').trim();
+    if (!raw || raw === '/' || raw === '/index.html' || raw === 'index.html') return siteRootUrl.href;
+    const stripped = raw.replace(/[\\x00-\\x20]/g, '');
+    if (/^[a-z][a-z0-9+.-]*:/i.test(stripped) || stripped.startsWith('//')) return siteRootUrl.href;
+    let rel = rootPath !== '/' && raw.startsWith(rootPath) ? raw.slice(rootPath.length) : raw;
+    rel = rel.replace(/^\\/+/, '').replace(/(^|\\/)index\\.html(?=($|[?#]))/, '$1');
+    let resolved;
     try {
-      resolved = new URL(cleanRel || './', siteRootUrl);
-    } catch (_e) {
+      resolved = new URL(rel || './', siteRootUrl);
+    } catch {
       return siteRootUrl.href;
     }
     if (
       (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') ||
       resolved.origin !== siteRootUrl.origin ||
-      resolved.pathname.indexOf(rootPath) !== 0
+      !resolved.pathname.startsWith(rootPath)
     ) {
       return siteRootUrl.href;
     }
     return resolved.href;
+  }
+
+  function makeEl(tag, attrs, text) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'class') node.className = v;
+        else if (k === 'id') node.id = v;
+        else if (k === 'type') node.type = v;
+        node.setAttribute?.(k, v);
+      }
+    }
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function isOpen(d) {
+    return Boolean(d && (d.open || d.hasAttribute?.('open')));
+  }
+
+  function isOutsideClick(d, event) {
+    if (event.target !== d || typeof d.getBoundingClientRect !== 'function') return false;
+    const rect = d.getBoundingClientRect();
+    return (
+      event.clientX < rect.left ||
+      event.clientX >= rect.right ||
+      event.clientY < rect.top ||
+      event.clientY >= rect.bottom
+    );
   }
 
   function decodeBasicEntities(text) {
@@ -144,138 +355,87 @@ export function buildClientScriptSource() {
   }
 
   function appendSafeExcerpt(container, rawExcerpt) {
-    var text = String(rawExcerpt || '');
-    var tokenRe = /<mark>([\\s\\S]*?)<\\/mark>/gi;
-    var lastIndex = 0;
-    var match;
+    const text = String(rawExcerpt || '');
+    const tokenRe = /<mark>([\\s\\S]*?)<\\/mark>/gi;
+    let lastIndex = 0;
+    let match;
     while ((match = tokenRe.exec(text)) !== null) {
       if (match.index > lastIndex) {
-        var plainBefore = decodeBasicEntities(text.slice(lastIndex, match.index).replace(/<[^>]*>/g, ''));
-        if (plainBefore) {
-          container.appendChild(document.createTextNode(plainBefore));
-        }
+        const plain = decodeBasicEntities(text.slice(lastIndex, match.index).replace(/<[^>]*>/g, ''));
+        if (plain) container.appendChild(document.createTextNode(plain));
       }
-      var markEl = document.createElement('mark');
-      markEl.textContent = decodeBasicEntities(match[1].replace(/<[^>]*>/g, ''));
-      container.appendChild(markEl);
+      container.appendChild(makeEl('mark', null, decodeBasicEntities(match[1].replace(/<[^>]*>/g, ''))));
       lastIndex = tokenRe.lastIndex;
     }
     if (lastIndex < text.length) {
-      var plainAfter = decodeBasicEntities(text.slice(lastIndex).replace(/<[^>]*>/g, ''));
-      if (plainAfter) {
-        container.appendChild(document.createTextNode(plainAfter));
-      }
+      const tail = decodeBasicEntities(text.slice(lastIndex).replace(/<[^>]*>/g, ''));
+      if (tail) container.appendChild(document.createTextNode(tail));
     }
   }
 
   function isNodeInside(container, node) {
     if (!container || !node) return false;
-    if (typeof container.contains === 'function') {
-      return container.contains(node);
-    }
-    var cursor = node;
-    while (cursor) {
+    if (typeof container.contains === 'function') return container.contains(node);
+    for (let cursor = node; cursor; cursor = cursor.parentNode) {
       if (cursor === container) return true;
-      cursor = cursor.parentNode;
     }
     return false;
   }
 
-  var triggers =
-    typeof document.querySelectorAll === 'function'
-      ? Array.prototype.slice.call(document.querySelectorAll('[data-gutendocs-search-trigger]'))
-      : [];
-  var trigger = triggers[0] || document.querySelector('[data-gutendocs-search-trigger]');
-  if (trigger && triggers.indexOf(trigger) === -1) {
-    triggers.unshift(trigger);
-  }
-  var dialog = document.querySelector('[data-gutendocs-search-modal]');
-
-  function isDialogOpen() {
-    return Boolean(dialog && (dialog.open || (typeof dialog.hasAttribute === 'function' && dialog.hasAttribute('open'))));
-  }
+  const triggers = Array.from(document.querySelectorAll?.('[data-gutendocs-search-trigger]') ?? []);
+  const trigger = triggers[0] || document.querySelector('[data-gutendocs-search-trigger]');
+  if (trigger && !triggers.includes(trigger)) triggers.unshift(trigger);
+  const dialog = document.querySelector('[data-gutendocs-search-modal]');
 
   // Mobile sidebar drawer progressive enhancement (< 60rem native <dialog>)
-  var sidebarToggle = document.querySelector('[data-gutendocs-toggle="sidebar"]');
-  var sidebarEl = document.getElementById('gd-sidebar');
-  var desktopMql =
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(min-width: 60rem)')
-      : null;
-  var sidebarDialog = null;
-  var sidebarCloseBtn = null;
-  var sidebarOriginalParent = null;
-  var sidebarWrapped = false;
-  var sidebarOpenedModally = false;
-  var sidebarRestoreOnClose = true;
+  const sidebarToggle = document.querySelector('[data-gutendocs-toggle="sidebar"]');
+  const sidebarEl = document.getElementById('gd-sidebar');
+  const desktopMql = typeof window !== 'undefined' ? window.matchMedia?.('(min-width: 60rem)') ?? null : null;
+  let sidebarDialog = null;
+  let sidebarCloseBtn = null;
+  let sidebarOriginalParent = null;
+  let sidebarWrapped = false;
+  let sidebarOpenedModally = false;
+  let sidebarRestoreOnClose = true;
 
-  function isDesktopViewport() {
-    return Boolean(desktopMql && desktopMql.matches);
-  }
+  const isDesktopViewport = () => Boolean(desktopMql?.matches);
+  const isSidebarDrawerOpen = () =>
+    Boolean((sidebarDialog && sidebarWrapped && isOpen(sidebarDialog)) || sidebarEl?.getAttribute('data-open') === 'true');
 
   function isSidebarEmpty() {
     if (!sidebarEl) return true;
-    var slotEl =
-      typeof sidebarEl.querySelector === 'function'
-        ? sidebarEl.querySelector('[data-gutendocs="sidebar"]')
-        : null;
+    const slotEl = sidebarEl.querySelector?.('[data-gutendocs="sidebar"]') ?? null;
     if (!slotEl) return false;
-    if (typeof slotEl.hasAttribute === 'function' && slotEl.hasAttribute('hidden')) {
-      return true;
-    }
-    if (slotEl.children && slotEl.children.length > 0) return false;
-    return !String(slotEl.textContent || '').trim();
-  }
-
-  function isSidebarDialogOpen() {
-    return Boolean(
-      sidebarDialog &&
-        (sidebarDialog.open ||
-          (typeof sidebarDialog.hasAttribute === 'function' && sidebarDialog.hasAttribute('open'))),
-    );
-  }
-
-  function isSidebarDrawerOpen() {
-    if (sidebarDialog && sidebarWrapped && isSidebarDialogOpen()) {
-      return true;
-    }
-    return Boolean(sidebarEl && sidebarEl.getAttribute('data-open') === 'true');
+    if (slotEl.hasAttribute?.('hidden')) return true;
+    return !(slotEl.children?.length > 0 || String(slotEl.textContent || '').trim());
   }
 
   function syncSidebarClosedState() {
-    if (sidebarEl) {
-      sidebarEl.setAttribute('data-open', 'false');
-    }
-    if (sidebarToggle) {
-      sidebarToggle.setAttribute('aria-expanded', 'false');
+    sidebarEl?.setAttribute('data-open', 'false');
+    sidebarToggle?.setAttribute('aria-expanded', 'false');
+  }
+
+  function focusSidebarToggleIfNeeded(shouldRestore) {
+    if (shouldRestore && !isDesktopViewport() && sidebarToggle?.isConnected !== false) {
+      sidebarToggle?.focus?.();
     }
   }
 
   function closeSidebarDrawer(options) {
-    var shouldRestore = !options || options.restoreFocus !== false;
+    const shouldRestore = !options || options.restoreFocus !== false;
     if (!isSidebarDrawerOpen()) {
       syncSidebarClosedState();
       return;
     }
-    var wasModal = sidebarOpenedModally;
+    const wasModal = sidebarOpenedModally;
     sidebarOpenedModally = false;
     syncSidebarClosedState();
     if (sidebarDialog && wasModal && typeof sidebarDialog.close === 'function') {
       sidebarRestoreOnClose = shouldRestore;
       sidebarDialog.close();
     } else {
-      if (sidebarDialog && typeof sidebarDialog.removeAttribute === 'function') {
-        sidebarDialog.removeAttribute('open');
-      }
-      if (
-        shouldRestore &&
-        !isDesktopViewport() &&
-        sidebarToggle &&
-        sidebarToggle.isConnected !== false &&
-        typeof sidebarToggle.focus === 'function'
-      ) {
-        sidebarToggle.focus();
-      }
+      sidebarDialog?.removeAttribute?.('open');
+      focusSidebarToggleIfNeeded(shouldRestore);
     }
   }
 
@@ -283,84 +443,44 @@ export function buildClientScriptSource() {
     function wrapSidebar() {
       if (sidebarWrapped || isSidebarEmpty()) return;
       if (!sidebarDialog) {
-        sidebarDialog = document.createElement('dialog');
-        sidebarDialog.id = 'gd-sidebar-dialog';
-        sidebarDialog.setAttribute('id', 'gd-sidebar-dialog');
-        sidebarDialog.className = 'gd-sidebar-dialog';
-        sidebarDialog.setAttribute('class', 'gd-sidebar-dialog');
-        sidebarDialog.setAttribute('aria-label', 'Documentation navigation');
-
-        var headerRow = document.createElement('div');
-        headerRow.className = 'gd-sidebar-dialog-header';
-        headerRow.setAttribute('class', 'gd-sidebar-dialog-header');
-
-        var titleEl = document.createElement('span');
-        titleEl.className = 'gd-sidebar-dialog-title';
-        titleEl.setAttribute('class', 'gd-sidebar-dialog-title');
-        titleEl.textContent = 'Navigation';
-        headerRow.appendChild(titleEl);
-
-        sidebarCloseBtn = document.createElement('button');
-        sidebarCloseBtn.type = 'button';
-        sidebarCloseBtn.setAttribute('type', 'button');
-        sidebarCloseBtn.className = 'gd-sidebar-close';
-        sidebarCloseBtn.setAttribute('class', 'gd-sidebar-close');
-        sidebarCloseBtn.setAttribute('aria-label', 'Close navigation');
-        sidebarCloseBtn.textContent = 'Close';
+        sidebarDialog = makeEl('dialog', {
+          id: 'gd-sidebar-dialog',
+          class: 'gd-sidebar-dialog',
+          'aria-label': 'Documentation navigation',
+        });
+        const headerRow = makeEl('div', { class: 'gd-sidebar-dialog-header' });
+        headerRow.appendChild(makeEl('span', { class: 'gd-sidebar-dialog-title' }, 'Navigation'));
+        sidebarCloseBtn = makeEl('button', {
+          type: 'button',
+          class: 'gd-sidebar-close',
+          'aria-label': 'Close navigation',
+        }, 'Close');
         headerRow.appendChild(sidebarCloseBtn);
-
         sidebarDialog.appendChild(headerRow);
 
-        sidebarCloseBtn.addEventListener('click', function () {
-          closeSidebarDrawer({ restoreFocus: true });
-        });
-
-        sidebarDialog.addEventListener('close', function () {
-          if (isSidebarDialogOpen()) return;
-          var shouldRestore = sidebarRestoreOnClose;
+        sidebarCloseBtn.addEventListener('click', () => closeSidebarDrawer({ restoreFocus: true }));
+        sidebarDialog.addEventListener('close', () => {
+          if (isOpen(sidebarDialog)) return;
+          const shouldRestore = sidebarRestoreOnClose;
           sidebarRestoreOnClose = true;
           sidebarOpenedModally = false;
           syncSidebarClosedState();
-          if (
-            shouldRestore &&
-            !isDesktopViewport() &&
-            sidebarToggle &&
-            sidebarToggle.isConnected !== false &&
-            typeof sidebarToggle.focus === 'function'
-          ) {
-            sidebarToggle.focus();
-          }
+          focusSidebarToggleIfNeeded(shouldRestore);
         });
-
-        sidebarDialog.addEventListener('cancel', function (event) {
+        sidebarDialog.addEventListener('cancel', (event) => {
           event.preventDefault();
           closeSidebarDrawer({ restoreFocus: true });
         });
-
-        sidebarDialog.addEventListener('click', function (event) {
-          if (event.target !== sidebarDialog || typeof sidebarDialog.getBoundingClientRect !== 'function') {
-            return;
-          }
-          var rect = sidebarDialog.getBoundingClientRect();
-          var isOutside =
-            event.clientX < rect.left ||
-            event.clientX >= rect.right ||
-            event.clientY < rect.top ||
-            event.clientY >= rect.bottom;
-          if (isOutside) {
-            closeSidebarDrawer({ restoreFocus: true });
-          }
+        sidebarDialog.addEventListener('click', (event) => {
+          if (isOutsideClick(sidebarDialog, event)) closeSidebarDrawer({ restoreFocus: true });
         });
       }
 
-      var parent = sidebarEl.parentNode;
+      const parent = sidebarEl.parentNode;
       if (parent && parent !== sidebarDialog) {
         sidebarOriginalParent = parent;
-        if (typeof parent.insertBefore === 'function') {
-          parent.insertBefore(sidebarDialog, sidebarEl);
-        } else if (typeof parent.appendChild === 'function') {
-          parent.appendChild(sidebarDialog);
-        }
+        if (typeof parent.insertBefore === 'function') parent.insertBefore(sidebarDialog, sidebarEl);
+        else parent.appendChild?.(sidebarDialog);
       }
       sidebarDialog.appendChild(sidebarEl);
       sidebarWrapped = true;
@@ -368,23 +488,19 @@ export function buildClientScriptSource() {
 
     function unwrapSidebar() {
       if (!sidebarWrapped || !sidebarDialog) return;
-      var parent = sidebarDialog.parentNode;
-      if (parent && typeof parent.insertBefore === 'function') {
+      const parent = sidebarDialog.parentNode;
+      if (typeof parent?.insertBefore === 'function') {
         parent.insertBefore(sidebarEl, sidebarDialog);
-        if (typeof parent.removeChild === 'function') {
-          parent.removeChild(sidebarDialog);
-        }
-      } else if (sidebarOriginalParent && typeof sidebarOriginalParent.appendChild === 'function') {
-        sidebarOriginalParent.appendChild(sidebarEl);
+        parent.removeChild?.(sidebarDialog);
+      } else {
+        sidebarOriginalParent?.appendChild?.(sidebarEl);
       }
       sidebarWrapped = false;
     }
 
     function openSidebarDrawer() {
       if (isDesktopViewport() || isSidebarEmpty() || isSidebarDrawerOpen()) return;
-      if (!sidebarWrapped) {
-        wrapSidebar();
-      }
+      if (!sidebarWrapped) wrapSidebar();
       sidebarEl.setAttribute('data-open', 'true');
       sidebarToggle.setAttribute('aria-expanded', 'true');
       sidebarRestoreOnClose = true;
@@ -397,62 +513,40 @@ export function buildClientScriptSource() {
           sidebarDialog.setAttribute('open', '');
         }
       }
-      if (sidebarCloseBtn && typeof sidebarCloseBtn.focus === 'function') {
-        sidebarCloseBtn.focus();
-      }
+      sidebarCloseBtn?.focus?.();
     }
 
     function syncSidebarViewport() {
       if (isDesktopViewport()) {
-        if (isSidebarDrawerOpen()) {
-          closeSidebarDrawer({ restoreFocus: false });
-        } else {
-          syncSidebarClosedState();
-        }
+        if (isSidebarDrawerOpen()) closeSidebarDrawer({ restoreFocus: false });
+        else syncSidebarClosedState();
         unwrapSidebar();
       } else {
         wrapSidebar();
       }
     }
 
-    sidebarToggle.addEventListener('click', function () {
-      if (isSidebarDrawerOpen()) {
-        closeSidebarDrawer({ restoreFocus: true });
-      } else {
-        openSidebarDrawer();
-      }
+    sidebarToggle.addEventListener('click', () => {
+      if (isSidebarDrawerOpen()) closeSidebarDrawer({ restoreFocus: true });
+      else openSidebarDrawer();
     });
 
-    sidebarEl.addEventListener('click', function (event) {
+    sidebarEl.addEventListener('click', (event) => {
       if (!isSidebarDrawerOpen()) return;
-      var target = event.target;
-      var link = null;
-      if (target && typeof target.closest === 'function') {
-        link = target.closest('a[href]');
-      } else {
-        var cursor = target;
-        while (cursor && cursor !== sidebarEl) {
-          if (
-            String(cursor.tagName || '').toUpperCase() === 'A' &&
-            (cursor.href || (typeof cursor.hasAttribute === 'function' && cursor.hasAttribute('href')))
-          ) {
+      let link = event.target?.closest?.('a[href]') ?? null;
+      if (!link) {
+        for (let cursor = event.target; cursor && cursor !== sidebarEl; cursor = cursor.parentNode) {
+          if (String(cursor.tagName || '').toUpperCase() === 'A' && (cursor.href || cursor.hasAttribute?.('href'))) {
             link = cursor;
             break;
           }
-          cursor = cursor.parentNode;
         }
       }
-      if (link && isNodeInside(sidebarEl, link)) {
-        closeSidebarDrawer({ restoreFocus: false });
-      }
+      if (link && isNodeInside(sidebarEl, link)) closeSidebarDrawer({ restoreFocus: false });
     });
 
-    document.addEventListener('keydown', function (event) {
-      if (
-        event.key === 'Escape' &&
-        isSidebarDrawerOpen() &&
-        !(dialog && isDialogOpen())
-      ) {
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && isSidebarDrawerOpen() && !isOpen(dialog)) {
         event.preventDefault();
         closeSidebarDrawer({ restoreFocus: true });
       }
@@ -460,304 +554,45 @@ export function buildClientScriptSource() {
 
     syncSidebarViewport();
     if (desktopMql) {
-      if (typeof desktopMql.addEventListener === 'function') {
-        desktopMql.addEventListener('change', syncSidebarViewport);
-      } else if (typeof desktopMql.addListener === 'function') {
-        desktopMql.addListener(syncSidebarViewport);
-      }
+      if (typeof desktopMql.addEventListener === 'function') desktopMql.addEventListener('change', syncSidebarViewport);
+      else desktopMql.addListener?.(syncSidebarViewport);
     }
   }
-
-  // Local edit-mode frontend enhancement (skipped in static builds)
-  if (isLocalFrontend) {
-    ${slugifyHeading.toString()}
-    ${createHeadingIdAllocator.toString()}
-    ${resolveHeadingIds.toString()}
-
-    function hasClassName(el, cls) {
-      if (!el) return false;
-      if (el.classList && typeof el.classList.contains === 'function') {
-        return el.classList.contains(cls);
-      }
-      var raw = (typeof el.getAttribute === 'function' && el.getAttribute('class')) || el.className || '';
-      return String(raw).split(/\\s+/).indexOf(cls) !== -1;
-    }
-
-    function isNestedCardOrProseArticle(el) {
-      if (hasClassName(el, 'wp-block-gutendocs-card')) return true;
-      var cursor = el.parentNode;
-      while (cursor) {
-        if (
-          hasClassName(cursor, 'wp-block-post-content') ||
-          hasClassName(cursor, 'entry-content') ||
-          hasClassName(cursor, 'gd-prose')
-        ) {
-          return true;
-        }
-        cursor = cursor.parentNode;
-      }
-      return false;
-    }
-
-    function findLocalContentRoot() {
-      var direct = document.querySelector('.gd-prose, .wp-block-post-content, .entry-content');
-      if (direct) return direct;
-      var gdArticle = document.querySelector('article.gd-article');
-      if (gdArticle) return gdArticle;
-      if (typeof document.querySelectorAll === 'function') {
-        var articles = document.querySelectorAll('article');
-        for (var i = 0; i < articles.length; i += 1) {
-          if (!isNestedCardOrProseArticle(articles[i])) return articles[i];
-        }
-      }
-      return document.querySelector('main');
-    }
-
-    function getHeadingText(node) {
-      if (!node) return '';
-      if (node.nodeType === 3 || node.nodeName === '#text') {
-        return node.nodeValue != null ? String(node.nodeValue) : String(node.textContent || '');
-      }
-      if (hasClassName(node, 'gd-heading-anchor')) return '';
-      var children = node.childNodes || node.children || [];
-      var out = '';
-      for (var i = 0; i < children.length; i += 1) {
-        out += getHeadingText(children[i]);
-      }
-      return out;
-    }
-
-    function isInsideAnchor(node) {
-      var cursor = node && node.parentNode;
-      while (cursor) {
-        if (String(cursor.tagName || '').toUpperCase() === 'A') return true;
-        cursor = cursor.parentNode;
-      }
-      return false;
-    }
-
-    function buildTocListEl(nodes) {
-      var ol = document.createElement('ol');
-      for (var i = 0; i < nodes.length; i += 1) {
-        var item = nodes[i];
-        var li = document.createElement('li');
-        var link = document.createElement('a');
-        link.setAttribute('href', '#' + item.id);
-        link.textContent = item.text;
-        li.appendChild(link);
-        if (item.children.length > 0) {
-          li.appendChild(buildTocListEl(item.children));
-        }
-        ol.appendChild(li);
-      }
-      return ol;
-    }
-
-    function hideEmptyTocSlots(slots) {
-      for (var e = 0; e < slots.length; e += 1) {
-        var emptySlot = slots[e];
-        var hasContent =
-          (emptySlot.children && emptySlot.children.length > 0) ||
-          Boolean(String(emptySlot.textContent || '').trim());
-        if (!hasContent) {
-          emptySlot.setAttribute('hidden', '');
-        }
-      }
-    }
-
-    function enhanceLocalHeadingsAndToc() {
-      var tocSlots =
-        typeof document.querySelectorAll === 'function'
-          ? Array.prototype.slice.call(document.querySelectorAll('[data-gutendocs="toc"]'))
-          : [];
-
-      if (
-        tocSlots.length === 0 &&
-        ((document.body && (hasClassName(document.body, 'search') || hasClassName(document.body, 'archive'))) ||
-          document.querySelector('.gd-layout--archive, .gd-archive-list'))
-      ) {
-        return;
-      }
-
-      var contentRoot = findLocalContentRoot();
-      if (!contentRoot || typeof contentRoot.querySelectorAll !== 'function') {
-        hideEmptyTocSlots(tocSlots);
-        return;
-      }
-
-      var rawHeadings = contentRoot.querySelectorAll('h2, h3, h4');
-      var headingRecords = [];
-      for (var i = 0; i < rawHeadings.length; i += 1) {
-        var hNode = rawHeadings[i];
-        var text = getHeadingText(hNode).replace(/\\s+/g, ' ').trim();
-        if (!text) continue;
-        var level = Number(String(hNode.tagName || '').slice(1));
-        headingRecords.push({
-          node: hNode,
-          level: level,
-          text: text,
-          explicitId: String(hNode.getAttribute('id') || '').trim(),
-        });
-      }
-
-      if (headingRecords.length === 0) {
-        hideEmptyTocSlots(tocSlots);
-        return;
-      }
-
-      var headingSet = new Set();
-      for (var hi = 0; hi < headingRecords.length; hi += 1) {
-        headingSet.add(headingRecords[hi].node);
-      }
-
-      var usedIds = new Set();
-      if (typeof document.querySelectorAll === 'function') {
-        var idNodes = document.querySelectorAll('[id], a[name]');
-        for (var ui = 0; ui < idNodes.length; ui += 1) {
-          var el = idNodes[ui];
-          if (headingSet.has(el)) continue;
-          var existingId = String(el.getAttribute('id') || '').trim();
-          if (existingId) usedIds.add(existingId);
-          if (String(el.tagName || '').toUpperCase() === 'A') {
-            var existingName = String(el.getAttribute('name') || '').trim();
-            if (existingName) usedIds.add(existingName);
-          }
-        }
-      }
-
-      var resolvedIds = resolveHeadingIds(headingRecords, usedIds);
-      var shouldAppendAnchors = hasClassName(contentRoot, 'gd-heading-anchors');
-      var newlyAssignedById = Object.create(null);
-      var entries = [];
-
-      for (var ri = 0; ri < headingRecords.length; ri += 1) {
-        var rec = headingRecords[ri];
-        var nextId = resolvedIds[ri];
-        if (rec.explicitId !== nextId) {
-          rec.node.setAttribute('id', nextId);
-          newlyAssignedById[nextId] = rec.node;
-        }
-        entries.push({ level: rec.level, id: nextId, text: rec.text });
-
-        if (shouldAppendAnchors && !isInsideAnchor(rec.node)) {
-          var hasAnchor =
-            typeof rec.node.querySelector === 'function' &&
-            Boolean(rec.node.querySelector('.gd-heading-anchor'));
-          if (!hasAnchor) {
-            var anchor = document.createElement('a');
-            anchor.className = 'gd-heading-anchor';
-            anchor.setAttribute('class', 'gd-heading-anchor');
-            anchor.setAttribute('href', '#' + nextId);
-            anchor.setAttribute('aria-label', 'Link to ' + rec.text);
-            anchor.setAttribute('data-pagefind-ignore', '');
-            rec.node.appendChild(anchor);
-          }
-        }
-      }
-
-      var rootTree = { level: 1, children: [] };
-      var stack = [rootTree];
-      for (var ti = 0; ti < entries.length; ti += 1) {
-        var treeNode = {
-          level: entries[ti].level,
-          id: entries[ti].id,
-          text: entries[ti].text,
-          children: [],
-        };
-        while (stack.length > 1 && stack[stack.length - 1].level >= treeNode.level) {
-          stack.pop();
-        }
-        stack[stack.length - 1].children.push(treeNode);
-        stack.push(treeNode);
-      }
-
-      for (var si = 0; si < tocSlots.length; si += 1) {
-        var slot = tocSlots[si];
-        var slotHasContent =
-          (slot.children && slot.children.length > 0) ||
-          Boolean(String(slot.textContent || '').trim());
-        if (slotHasContent) continue;
-        var titleP = document.createElement('p');
-        titleP.className = 'gd-toc-title';
-        titleP.setAttribute('class', 'gd-toc-title');
-        titleP.textContent = 'On this page';
-        slot.appendChild(titleP);
-        slot.appendChild(buildTocListEl(rootTree.children));
-        slot.removeAttribute('hidden');
-      }
-
-      var rawHash = (typeof window !== 'undefined' && window.location && window.location.hash) || '';
-      if (rawHash.length > 1 && rawHash.charAt(0) === '#') {
-        var targetId = rawHash.slice(1);
-        try {
-          targetId = decodeURIComponent(targetId);
-        } catch (_e) {
-          // Keep raw fragment if percent decoding fails
-        }
-        var targetHeading = newlyAssignedById[targetId];
-        if (targetHeading && typeof targetHeading.scrollIntoView === 'function') {
-          try {
-            targetHeading.scrollIntoView({ behavior: 'instant', block: 'start' });
-          } catch (_e) {
-            targetHeading.scrollIntoView();
-          }
-        }
-      }
-    }
-
-    enhanceLocalHeadingsAndToc();
-  }
-
+${localEnhancer}
   // On-demand Pagefind search modal
-  if (!dialog || (isLocalFrontend && !trigger)) {
-    return;
-  }
+${dialogGuard}
 
-  var input = dialog.querySelector('.gd-search-input');
-  var submitBtn = dialog.querySelector('.gd-search-submit, button[type="submit"], input[type="submit"]');
-  var closeBtn = dialog.querySelector('.gd-search-close');
-  var resultsContainer = dialog.querySelector('.gd-search-results');
-  var isNativeSearch = Boolean(
-    (input && input.form) ||
-    (typeof dialog.querySelector === 'function' && dialog.querySelector('form.gd-search-controls'))
-  );
-  var pagefindPromise = null;
-  var lastFocused = null;
-  var lastFallbackFocus = null;
-  var openedModally = false;
-  var openGeneration = 0;
-  var pendingRestoreGen = 0;
-  var activeQuerySeq = 0;
+  const input = dialog.querySelector('.gd-search-input');
+  const closeBtn = dialog.querySelector('.gd-search-close');
+  const resultsContainer = dialog.querySelector('.gd-search-results');
+${nativeDecl}
+  let pagefindPromise = null;
+  let lastFocused = null;
+  let lastFallbackFocus = null;
+  let openedModally = false;
+  let openGeneration = 0;
+  let pendingRestoreGen = 0;
+  let activeQuerySeq = 0;
 
-  // Adapt shortcut label for non-Apple platforms
   if (typeof navigator !== 'undefined' && !/Mac|iPhone|iPad|iPod/i.test(navigator.platform || '')) {
-    for (var ki = 0; ki < triggers.length; ki += 1) {
-      var kbd =
-        triggers[ki] && typeof triggers[ki].querySelector === 'function'
-          ? triggers[ki].querySelector('kbd')
-          : null;
-      if (kbd) {
-        kbd.textContent = 'Ctrl K';
-      }
+    for (const trig of triggers) {
+      const kbd = trig?.querySelector?.('kbd');
+      if (kbd) kbd.textContent = 'Ctrl K';
     }
   }
 
   function loadPagefind() {
     if (!pagefindPromise) {
-      var siteRoot = getSiteRootUrl();
-      var basePath = new URL('pagefind/', siteRoot).pathname;
-      var entryUrl = new URL('pagefind/pagefind.js', siteRoot).href;
+      const siteRoot = getSiteRootUrl();
+      const basePath = new URL('pagefind/', siteRoot).pathname;
+      const entryUrl = new URL('pagefind/pagefind.js', siteRoot).href;
       pagefindPromise = import(entryUrl)
-        .then(async function (pf) {
-          if (typeof pf.options === 'function') {
-            await pf.options({ basePath: basePath, baseUrl: siteRoot.pathname });
-          }
-          if (typeof pf.init === 'function') {
-            await pf.init();
-          }
+        .then(async (pf) => {
+          if (typeof pf.options === 'function') await pf.options({ basePath, baseUrl: siteRoot.pathname });
+          if (typeof pf.init === 'function') await pf.init();
           return pf;
         })
-        .catch(function (err) {
+        .catch((err) => {
           pagefindPromise = null;
           throw err;
         });
@@ -765,81 +600,54 @@ export function buildClientScriptSource() {
     return pagefindPromise;
   }
 
-  function isFocusableElement(el) {
-    if (!el || el.isConnected === false || typeof el.focus !== 'function') return false;
-    if (el.disabled) return false;
-    if (typeof el.hasAttribute === 'function' && (el.hasAttribute('hidden') || el.hasAttribute('disabled'))) {
-      return false;
-    }
-    if (typeof el.getAttribute === 'function') {
-      if (el.getAttribute('aria-hidden') === 'true') return false;
-      if (el.getAttribute('tabindex') === '-1') return false;
-    }
+  function isFocusableElement(node) {
+    if (!node || node.isConnected === false || typeof node.focus !== 'function' || node.disabled) return false;
+    if (node.hasAttribute?.('hidden') || node.hasAttribute?.('disabled')) return false;
+    if (node.getAttribute?.('aria-hidden') === 'true' || node.getAttribute?.('tabindex') === '-1') return false;
     return true;
   }
 
   function restoreFocus() {
-    var primary = lastFocused;
-    var fallback = lastFallbackFocus;
+    const candidates = [lastFocused, lastFallbackFocus, trigger];
     lastFocused = null;
     lastFallbackFocus = null;
-    var candidates = [primary, fallback, trigger];
-    for (var fi = 0; fi < candidates.length; fi += 1) {
-      var candidate = candidates[fi];
+    for (const candidate of candidates) {
       if (!isFocusableElement(candidate)) continue;
       candidate.focus();
-      if (document.activeElement === candidate) {
-        return;
-      }
+      if (document.activeElement === candidate) return;
     }
-    if (trigger && trigger.isConnected !== false && typeof trigger.focus === 'function') {
-      trigger.focus();
-    }
+    if (trigger?.isConnected !== false) trigger?.focus?.();
   }
 
   function clearResults() {
     if (!resultsContainer) return;
-    if (input && isNodeInside(resultsContainer, document.activeElement)) {
-      input.focus();
-    }
+    if (input && isNodeInside(resultsContainer, document.activeElement)) input.focus();
     resultsContainer.textContent = '';
   }
 
   function renderStatus(message) {
     if (!resultsContainer) return;
     clearResults();
-    if (!message) return;
-    var p = document.createElement('p');
-    p.className = 'gd-search-status';
-    p.textContent = message;
-    resultsContainer.appendChild(p);
+    if (message) resultsContainer.appendChild(makeEl('p', { class: 'gd-search-status' }, message));
   }
 
   function getResultLinks() {
-    if (!resultsContainer) return [];
-    return Array.prototype.slice.call(
-      resultsContainer.querySelectorAll('a.gd-search-result-link[href]')
-    );
+    return resultsContainer ? Array.from(resultsContainer.querySelectorAll('a.gd-search-result-link[href]')) : [];
   }
 
-  function focusDialogTarget(el, isLink) {
-    if (!el || typeof el.focus !== 'function') return;
-    el.focus();
-    if (isLink && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ block: 'nearest' });
-    }
+  function focusDialogTarget(target, isLink) {
+    if (typeof target?.focus !== 'function') return;
+    target.focus();
+    if (isLink) target.scrollIntoView?.({ block: 'nearest' });
   }
 
   function openSearch(returnTarget, fallbackTarget, skipPreload) {
-    if (isDialogOpen()) return;
-    if (isSidebarDrawerOpen()) {
-      closeSidebarDrawer({ restoreFocus: false });
-    }
-    var active = document.activeElement;
-    if (returnTarget && typeof returnTarget.focus === 'function') {
+    if (isOpen(dialog)) return;
+    if (isSidebarDrawerOpen()) closeSidebarDrawer({ restoreFocus: false });
+    const active = document.activeElement;
+    if (typeof returnTarget?.focus === 'function') {
       lastFocused = returnTarget;
-      lastFallbackFocus =
-        fallbackTarget && typeof fallbackTarget.focus === 'function' ? fallbackTarget : trigger;
+      lastFallbackFocus = typeof fallbackTarget?.focus === 'function' ? fallbackTarget : trigger;
     } else {
       lastFocused =
         active &&
@@ -862,18 +670,16 @@ export function buildClientScriptSource() {
     }
     if (input) {
       input.focus();
-      if (typeof input.select === 'function') input.select();
+      input.select?.();
     }
     if (!isNativeSearch && !skipPreload) {
-      loadPagefind().catch(function () {
-        renderStatus('Search index is unavailable.');
-      });
+      loadPagefind().catch(() => renderStatus('Search index is unavailable.'));
     }
   }
 
   function closeSearch() {
-    if (!isDialogOpen()) return;
-    var wasModal = openedModally;
+    if (!isOpen(dialog)) return;
+    const wasModal = openedModally;
     openedModally = false;
     if (wasModal && typeof dialog.close === 'function') {
       dialog.close();
@@ -884,56 +690,31 @@ export function buildClientScriptSource() {
     }
   }
 
-  for (var tri = 0; tri < triggers.length; tri += 1) {
-    if (triggers[tri] && typeof triggers[tri].addEventListener === 'function') {
-      triggers[tri].addEventListener('click', function () {
-        openSearch();
-      });
-    }
-  }
+  for (const trig of triggers) trig?.addEventListener?.('click', () => openSearch());
+  closeBtn?.addEventListener('click', closeSearch);
 
-  if (closeBtn) {
-    closeBtn.addEventListener('click', closeSearch);
-  }
-
-  dialog.addEventListener('close', function () {
-    if (isDialogOpen() || pendingRestoreGen === 0) return;
+  dialog.addEventListener('close', () => {
+    if (isOpen(dialog) || pendingRestoreGen === 0) return;
     pendingRestoreGen = 0;
     openedModally = false;
     restoreFocus();
   });
-
-  dialog.addEventListener('cancel', function (event) {
+  dialog.addEventListener('cancel', (event) => {
     event.preventDefault();
     closeSearch();
   });
-
-  dialog.addEventListener('click', function (event) {
-    if (event.target !== dialog || typeof dialog.getBoundingClientRect !== 'function') {
-      return;
-    }
-    var rect = dialog.getBoundingClientRect();
-    var isOutside =
-      event.clientX < rect.left ||
-      event.clientX >= rect.right ||
-      event.clientY < rect.top ||
-      event.clientY >= rect.bottom;
-    if (isOutside) {
-      closeSearch();
-    }
+  dialog.addEventListener('click', (event) => {
+    if (isOutsideClick(dialog, event)) closeSearch();
   });
 
-  document.addEventListener('keydown', function (event) {
+  document.addEventListener('keydown', (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
-      if (isDialogOpen()) {
-        closeSearch();
-      } else {
-        openSearch();
-      }
+      if (isOpen(dialog)) closeSearch();
+      else openSearch();
       return;
     }
-    if (!isDialogOpen()) return;
+    if (!isOpen(dialog)) return;
 
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -942,156 +723,107 @@ export function buildClientScriptSource() {
     }
 
     if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
-      var currentLinks = getResultLinks();
-      var tabbable = [];
+      const currentLinks = getResultLinks();
+      const tabbable = [];
       if (input) tabbable.push(input);
-      if (isNativeSearch && submitBtn) tabbable.push(submitBtn);
+${tabSubmitLine}
       if (closeBtn) tabbable.push(closeBtn);
-      for (var ti = 0; ti < currentLinks.length; ti += 1) {
-        if (currentLinks[ti]) tabbable.push(currentLinks[ti]);
-      }
+      for (const link of currentLinks) if (link) tabbable.push(link);
       if (tabbable.length === 0) return;
       event.preventDefault();
-      var currentIndex = tabbable.indexOf(document.activeElement);
-      var nextIndex;
-      if (currentIndex === -1) {
-        nextIndex = event.shiftKey ? tabbable.length - 1 : 0;
-      } else {
-        nextIndex = (currentIndex + (event.shiftKey ? -1 : 1) + tabbable.length) % tabbable.length;
-      }
-      var nextTarget = tabbable[nextIndex];
-      focusDialogTarget(nextTarget, currentLinks.indexOf(nextTarget) !== -1);
+      const idx = tabbable.indexOf(document.activeElement);
+      const nextIdx = idx === -1
+        ? (event.shiftKey ? tabbable.length - 1 : 0)
+        : (idx + (event.shiftKey ? -1 : 1) + tabbable.length) % tabbable.length;
+      const target = tabbable[nextIdx];
+      focusDialogTarget(target, currentLinks.includes(target));
       return;
     }
 
     if (
       (event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
-      !event.isComposing &&
-      !event.altKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.shiftKey
+      !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
     ) {
-      var arrowLinks = getResultLinks();
+      const arrowLinks = getResultLinks();
       if (arrowLinks.length === 0) return;
-      var cycle = [];
-      if (input) cycle.push(input);
-      for (var ai = 0; ai < arrowLinks.length; ai += 1) {
-        if (arrowLinks[ai]) cycle.push(arrowLinks[ai]);
-      }
-      var activeIdx = cycle.indexOf(document.activeElement);
+      const cycle = input ? [input, ...arrowLinks] : arrowLinks;
+      const activeIdx = cycle.indexOf(document.activeElement);
       if (activeIdx === -1) return;
       event.preventDefault();
-      var step = event.key === 'ArrowDown' ? 1 : -1;
-      var targetIdx = (activeIdx + step + cycle.length) % cycle.length;
-      var arrowTarget = cycle[targetIdx];
-      focusDialogTarget(arrowTarget, arrowLinks.indexOf(arrowTarget) !== -1);
+      const target = cycle[(activeIdx + (event.key === 'ArrowDown' ? 1 : -1) + cycle.length) % cycle.length];
+      focusDialogTarget(target, arrowLinks.includes(target));
     }
   });
 
-  if (!isLocalFrontend && !isNativeSearch && input && resultsContainer) {
+${pagefindGuard}
     function runQuery(immediate) {
-      var query = input.value.trim();
-      var seq = ++activeQuerySeq;
+      const query = input.value.trim();
+      const seq = ++activeQuerySeq;
       if (!query) {
         renderStatus('');
         return;
       }
-      if (immediate) {
-        clearResults();
-      }
+      if (immediate) clearResults();
 
       loadPagefind()
-        .then(async function (pf) {
-          var searchRes =
-            !immediate && typeof pf.debouncedSearch === 'function'
-              ? await pf.debouncedSearch(query, {}, 120)
-              : await pf.search(query);
+        .then(async (pf) => {
+          const searchRes = !immediate && typeof pf.debouncedSearch === 'function'
+            ? await pf.debouncedSearch(query, {}, 120)
+            : await pf.search(query);
           if (seq !== activeQuerySeq || !searchRes) return;
 
-          var topResults = searchRes.results.slice(0, 12);
+          const topResults = searchRes.results.slice(0, 12);
           if (topResults.length === 0) {
             renderStatus('No matching documentation found.');
             return;
           }
 
-          var items = await Promise.all(topResults.map(function (r) { return r.data(); }));
+          const items = await Promise.all(topResults.map((r) => r.data()));
           if (seq !== activeQuerySeq) return;
 
           clearResults();
-          for (var i = 0; i < items.length; i += 1) {
-            var item = items[i];
-            var link = document.createElement('a');
-            link.className = 'gd-search-result-link';
+          for (const item of items) {
+            const link = makeEl('a', { class: 'gd-search-result-link' });
             link.href = resolveSearchResultUrl(item.url);
-
-            var titleEl = document.createElement('div');
-            titleEl.className = 'gd-search-result-title';
-            titleEl.textContent = (item.meta && item.meta.title) || item.url;
-            link.appendChild(titleEl);
-
+            link.appendChild(makeEl('div', { class: 'gd-search-result-title' }, item.meta?.title || item.url));
             if (item.excerpt) {
-              var excerptEl = document.createElement('div');
-              excerptEl.className = 'gd-search-result-excerpt';
+              const excerptEl = makeEl('div', { class: 'gd-search-result-excerpt' });
               appendSafeExcerpt(excerptEl, item.excerpt);
               link.appendChild(excerptEl);
             }
-
             resultsContainer.appendChild(link);
           }
         })
-        .catch(function () {
-          if (seq === activeQuerySeq) {
-            renderStatus('Search failed to load.');
-          }
+        .catch(() => {
+          if (seq === activeQuerySeq) renderStatus('Search failed to load.');
         });
     }
 
-    input.addEventListener('input', function () {
-      runQuery(false);
-    });
+    input.addEventListener('input', () => runQuery(false));
 
-    var blockSearchForms =
-      typeof document.querySelectorAll === 'function'
-        ? Array.prototype.slice.call(document.querySelectorAll('form[data-gutendocs-search-form]'))
-        : [];
-    for (var bi = 0; bi < blockSearchForms.length; bi += 1) {
-      (function (form) {
-        if (!form || typeof form.addEventListener !== 'function') return;
-        form.addEventListener('submit', function (event) {
-          if (event && typeof event.preventDefault === 'function') {
-            event.preventDefault();
-          }
-          var formInput =
-            typeof form.querySelector === 'function'
-              ? form.querySelector('.wp-block-search__input') ||
-                form.querySelector('input[type="search"][name="s"]')
-              : null;
-          var formButton =
-            typeof form.querySelector === 'function'
-              ? form.querySelector('.wp-block-search__button') ||
-                form.querySelector('button[type="submit"], input[type="submit"]')
-              : null;
-          var typedQuery = formInput && typeof formInput.value === 'string' ? formInput.value : '';
-          var active = document.activeElement;
-          var submitter = event && event.submitter ? event.submitter : null;
-          var returnTarget =
-            active && isNodeInside(form, active) && isFocusableElement(active)
-              ? active
-              : submitter && isFocusableElement(submitter)
-                ? submitter
-                : formInput || formButton;
-          var fallbackTarget = formButton && formButton !== returnTarget ? formButton : trigger;
+    for (const form of document.querySelectorAll?.('form[data-gutendocs-search-form]') ?? []) {
+      form?.addEventListener?.('submit', (event) => {
+        event?.preventDefault?.();
+        const formInput = form.querySelector?.('.wp-block-search__input')
+          || form.querySelector?.('input[type="search"][name="s"]');
+        const formButton = form.querySelector?.('.wp-block-search__button')
+          || form.querySelector?.('button[type="submit"], input[type="submit"]');
+        const typedQuery = typeof formInput?.value === 'string' ? formInput.value : '';
+        const active = document.activeElement;
+        const submitter = event?.submitter ?? null;
+        const returnTarget =
+          active && isNodeInside(form, active) && isFocusableElement(active)
+            ? active
+            : submitter && isFocusableElement(submitter)
+              ? submitter
+              : formInput || formButton;
+        const fallbackTarget = formButton && formButton !== returnTarget ? formButton : trigger;
 
-          input.value = typedQuery;
-          if (!isDialogOpen()) {
-            openSearch(returnTarget, fallbackTarget, Boolean(typedQuery.trim()));
-          } else if (typeof input.focus === 'function') {
-            input.focus();
-          }
-          runQuery(true);
-        });
-      })(blockSearchForms[bi]);
+        input.value = typedQuery;
+        if (!isOpen(dialog)) openSearch(returnTarget, fallbackTarget, Boolean(typedQuery.trim()));
+        else input.focus?.();
+        runQuery(true);
+      });
     }
   }
 })();
@@ -1099,13 +831,16 @@ export function buildClientScriptSource() {
 }
 
 /**
- * Emit the content-addressed static client JS bundle into staging `assets/`.
+ * Emit the content-addressed client JS bundle into staging `assets/`.
+ * Static production builds omit edit-only local-frontend ToC/heading code by default;
+ * pass `{ localFrontend: true }` in edit mode.
  *
  * @param {string} stagingDir
+ * @param {{ localFrontend?: boolean }} [options]
  * @returns {{ relPath: string, size: number }}
  */
-export function emitClientScript(stagingDir) {
-  const source = buildClientScriptSource();
+export function emitClientScript(stagingDir, { localFrontend = false } = {}) {
+  const source = buildClientScriptSource({ includeLocalFrontend: Boolean(localFrontend) });
   const buffer = Buffer.from(source, 'utf8');
   const hash = createHash('sha256').update(buffer).digest('hex').slice(0, 12);
   const relPath = `assets/gutendocs-client-${hash}.js`;
@@ -1130,23 +865,17 @@ export function hasOptedInPlainCodeBlock(document) {
   for (const pre of candidates) {
     let inProse = false;
     let inEnhancedCode = false;
-    let cursor = pre.parentNode;
-    while (cursor) {
+    for (let cursor = pre.parentNode; cursor; cursor = cursor.parentNode) {
       if (hasAttr(cursor, 'data-gd-code')) {
         inEnhancedCode = true;
         break;
       }
-      if (hasClass(cursor, 'gd-prose')) {
-        inProse = true;
-      }
-      cursor = cursor.parentNode;
+      if (hasClass(cursor, 'gd-prose')) inProse = true;
     }
     if (!inProse || inEnhancedCode) continue;
 
     const directCode = (pre.childNodes ?? []).find((child) => child.tagName === 'code');
-    if (directCode && getTextContent(directCode).trim().length > 0) {
-      return true;
-    }
+    if (directCode && getTextContent(directCode).trim().length > 0) return true;
   }
   return false;
 }
@@ -1176,22 +905,15 @@ export function emitCodeViewScript(stagingDir, viewScriptPath = DEFAULT_CODE_VIE
  * block and do not already load the code block view script.
  *
  * @param {any} document parse5 Document
- * @param {{
- *   outputRelPath: string,
- *   ensureScript: () => string,
- * }} options
+ * @param {{ outputRelPath: string, ensureScript: () => string }} options
  * @returns {boolean} true if a `<script defer>` tag was appended
  */
 export function attachPlainCodeCopyScript(document, { outputRelPath, ensureScript }) {
-  if (!hasOptedInPlainCodeBlock(document)) {
-    return false;
-  }
+  if (!hasOptedInPlainCodeBlock(document)) return false;
 
   const existingScripts = findElements(document, (node) => node.tagName === 'script');
-  for (const scriptEl of existingScripts) {
-    if (getAttr(scriptEl, 'id') === 'gutendocs-code-view-script-js') {
-      return false;
-    }
+  if (existingScripts.some((el) => getAttr(el, 'id') === 'gutendocs-code-view-script-js')) {
+    return false;
   }
 
   const scriptRel = ensureScript();
@@ -1200,17 +922,15 @@ export function attachPlainCodeCopyScript(document, { outputRelPath, ensureScrip
 
   for (const scriptEl of existingScripts) {
     const rawSrc = (getAttr(scriptEl, 'src') ?? '').split(/[?#]/)[0].trim();
-    if (!rawSrc) continue;
-    if (rawSrc === scriptHref || rawSrc === scriptBase || rawSrc.endsWith(`/${scriptBase}`)) {
+    if (rawSrc && (rawSrc === scriptHref || rawSrc === scriptBase || rawSrc.endsWith(`/${scriptBase}`))) {
       return false;
     }
   }
 
   const htmlEl = document.childNodes?.find((n) => n.tagName === 'html') ?? null;
   const bodyEl = htmlEl?.childNodes?.find((n) => n.tagName === 'body') ?? null;
-  const targetContainer = bodyEl ?? htmlEl ?? document;
   appendHtmlFragment(
-    targetContainer,
+    bodyEl ?? htmlEl ?? document,
     `\n<script defer src="${escapeAttr(scriptHref)}"></script>\n`,
   );
   return true;

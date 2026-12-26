@@ -166,16 +166,16 @@ export async function runEditCommand({
   // Workflow 4: resolve remembered local address within the current access mode (never widening access)
   const accessMode = ['127.0.0.1', 'localhost', '::1'].includes(host.toLowerCase()) ? 'loopback' : 'private';
   let desiredPort = port;
+  let listenerPolicy = null;
   if (!hasExplicitPort) {
     const remembered = readRememberedEditAddress(config.projectRoot, accessMode);
     if (remembered) {
-      let listenHost = '127.0.0.1';
       try {
-        listenHost = resolveListenerPolicy({ host, mode: 'edit' }).listenHost;
+        listenerPolicy = resolveListenerPolicy({ host, mode: 'edit' });
       } catch {
         // Let startSession surface the security error cleanly
       }
-      if (await checkPortAvailable(remembered.port, listenHost)) {
+      if (await checkPortAvailable(remembered.port, listenerPolicy?.listenHost ?? '127.0.0.1')) {
         desiredPort = remembered.port;
       }
     }
@@ -197,33 +197,25 @@ export async function runEditCommand({
   if (signal?.aborted) throw createAbortError(signal.reason);
 
   const launchSession = startSession ?? defaultStartSession;
+  const sessionOptions = {
+    config,
+    documents: scanResult.documents,
+    blockRegistry,
+    mode: 'edit',
+    host,
+    port: desiredPort,
+    progress,
+    signal,
+    retryCommand: 'gutendocs edit',
+    ...(listenerPolicy ? { listenerPolicy } : {}),
+  };
   let session;
   try {
-    session = await launchSession({
-      config,
-      documents: scanResult.documents,
-      blockRegistry,
-      mode: 'edit',
-      host,
-      port: desiredPort,
-      progress,
-      signal,
-      retryCommand: 'gutendocs edit',
-    });
+    session = await launchSession(sessionOptions);
   } catch (err) {
     // If a remembered port raced and became busy, retry once on an ephemeral free port
     if (!hasExplicitPort && desiredPort > 0 && (err?.code === 'EADDRINUSE' || /EADDRINUSE|address already in use/i.test(err?.message || ''))) {
-      session = await launchSession({
-        config,
-        documents: scanResult.documents,
-        blockRegistry,
-        mode: 'edit',
-        host,
-        port: 0,
-        progress,
-        signal,
-        retryCommand: 'gutendocs edit',
-      });
+      session = await launchSession({ ...sessionOptions, port: 0 });
     } else {
       throw err;
     }

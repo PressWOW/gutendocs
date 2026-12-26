@@ -3,7 +3,7 @@ import path from 'node:path';
 import * as parse5 from 'parse5';
 import { discoverBlocks } from '../blocks/index.js';
 import { readPackageVersion } from '../cli/version.js';
-import { resolveStaticFiles } from '../config/index.js';
+import { DEFAULT_BUILD_WORKERS, resolveStaticFiles } from '../config/index.js';
 import { checkProject, formatDiagnosticLine } from '../content/check.js';
 import { diagnoseRenderedLinks } from '../content/graph.js';
 import { checkInputInventoryFreshness, collectInputInventory } from '../deploy/manifest.js';
@@ -30,7 +30,6 @@ import {
   applySlotsAndPagefind,
   escapeAttr,
   escapeHtml,
-  findElements,
   getAttr,
   relativeFileHref,
   relativePageHref,
@@ -38,7 +37,7 @@ import {
   renderSearchSlotHtml,
   routeToOutputRelPath,
   siteRootRelativePath,
-  walkElements,
+  walkElementsReadOnly,
 } from './html-utils.js';
 import { ResponsiveImageProcessor } from './images.js';
 import { isGeneratedRedirectStub, renderRedirectStub, writeRedirectStubs } from './redirects.js';
@@ -49,6 +48,7 @@ import { extractTocAndStampHeadings, slugifyHeading } from './toc.js';
 
 const DEFAULT_BUNDLED_THEME_DIR = path.resolve(import.meta.dirname, '../theme');
 const DEFAULT_BUNDLED_BLOCKS_DIR = path.resolve(import.meta.dirname, '../blocks');
+const BLOCK_RENDER_WARNING_CODES = new Set(['block-default-render', 'block-saved-wrapper']);
 
 function normalizeBuildErrorPath(file, config) {
   if (!file || typeof file !== 'string') return null;
@@ -84,7 +84,7 @@ function createValidationBuildError(errors, config, stage = 'validate') {
 
 function collectRenderedAnchors(document) {
   const anchors = new Set();
-  walkElements(document, (node) => {
+  walkElementsReadOnly(document, (node) => {
     const id = getAttr(node, 'id')?.trim();
     if (id) anchors.add(id);
     if (node.tagName === 'a') {
@@ -102,7 +102,6 @@ export function orderNavigationByType(documents) {
     const children = Map.groupBy(group, (doc) =>
       doc.hierarchical !== false && keys.has(doc.parentKey) ? doc.parentKey : null,
     );
-    // Push siblings in reverse order so each subtree finishes before the next sibling.
     for (const siblings of children.values()) siblings.sort(compareSiblings).reverse();
     const stack = children.get(null) ?? [];
     const ordered = [];
@@ -124,23 +123,17 @@ function renderCompatNavSlots(orderedDocs, currentDoc, fromOutputRelPath) {
     const current = entry.key === currentDoc.key ? ' aria-current="page"' : '';
     return `<li><a href="${escapeAttr(href)}"${current}>${escapeHtml(title)}</a></li>`;
   });
-  const sidebar = items.length > 0 ? `<ul>${items.join('')}</ul>` : '';
-
   const idx = orderedDocs.findIndex((entry) => entry.key === currentDoc.key);
   const neighbors = [];
   if (idx > 0) {
     const prev = orderedDocs[idx - 1];
-    neighbors.push(
-      `<a rel="prev" href="${escapeAttr(relativePageHref(fromOutputRelPath, prev.route))}">${escapeHtml(prev.metadata?.title || prev.route)}</a>`,
-    );
+    neighbors.push(`<a rel="prev" href="${escapeAttr(relativePageHref(fromOutputRelPath, prev.route))}">${escapeHtml(prev.metadata?.title || prev.route)}</a>`);
   }
   if (idx >= 0 && idx < orderedDocs.length - 1) {
     const next = orderedDocs[idx + 1];
-    neighbors.push(
-      `<a rel="next" href="${escapeAttr(relativePageHref(fromOutputRelPath, next.route))}">${escapeHtml(next.metadata?.title || next.route)}</a>`,
-    );
+    neighbors.push(`<a rel="next" href="${escapeAttr(relativePageHref(fromOutputRelPath, next.route))}">${escapeHtml(next.metadata?.title || next.route)}</a>`);
   }
-  return { sidebar, prevNext: neighbors.join('') };
+  return { sidebar: items.length > 0 ? `<ul>${items.join('')}</ul>` : '', prevNext: neighbors.join('') };
 }
 
 function throwIfAborted(signal) {
@@ -161,15 +154,6 @@ function findConfiguredRssBlock(node) {
     if (nested) return nested;
   }
   return null;
-}
-
-function validateNoRemoteRssBlocks(documents) {
-  for (const doc of documents) {
-    const feedUrl = findConfiguredRssBlock(doc?.parsedDocument?.tree);
-    if (feedUrl) {
-      throw createBlockedRssError(doc.relPath, feedUrl);
-    }
-  }
 }
 
 export async function runBuild({
@@ -198,7 +182,6 @@ export async function runBuild({
 
   const emittedWarnings = new Set();
   const collectedWarnings = [];
-  const BLOCK_RENDER_WARNING_CODES = new Set(['block-default-render', 'block-saved-wrapper']);
 
   const emitWarningLine = (line, dedupeKey = line) => {
     if (!line || emittedWarnings.has(dedupeKey)) return;
@@ -216,18 +199,17 @@ export async function runBuild({
     }
   };
 
-  // 1. Single validation pass via checkProject (graph + blocks + metadata + assets)
-  const checkDeps = { discoverBlocksFn: () => discoverBlocks({ blocks: config.paths.blocks }) };
-  if (injectedContentAdapter) checkDeps.contentAdapter = injectedContentAdapter;
+  // 1. Single validation pass via checkProject (skipping inverse round-trip check during build)
+  const checkDeps = {
+    discoverBlocksFn: () => discoverBlocks({ blocks: config.paths.blocks }),
+    skipRoundTrip: true,
+    ...(injectedContentAdapter ? { contentAdapter: injectedContentAdapter } : {}),
+  };
   const checkResult = await checkProject(config, checkDeps);
   const deferredBlockWarnings = [];
   const preBuildWarnings = [];
   for (const w of checkResult.warnings ?? []) {
-    if (BLOCK_RENDER_WARNING_CODES.has(w?.code)) {
-      deferredBlockWarnings.push(w);
-    } else {
-      preBuildWarnings.push(w);
-    }
+    (BLOCK_RENDER_WARNING_CODES.has(w?.code) ? deferredBlockWarnings : preBuildWarnings).push(w);
   }
   emitWarnings(preBuildWarnings);
   if (checkResult.exitCode !== 0 && checkResult.errors?.length > 0) {
@@ -254,19 +236,27 @@ export async function runBuild({
   const redirectSiteUrl = config.siteUrl ?? null;
 
   if (includedDocuments.length === 0) {
-    const message = includeDrafts
-      ? `No documents found under "${config.relativePaths.docs}/".`
-      : `No published documents found under "${config.relativePaths.docs}/".`;
-    const hint = includeDrafts
-      ? 'Create at least one Markdown file such as docs/pages/index.md.'
-      : 'Publish at least one document (status: publish) or run "gutendocs build --include-drafts".';
-    throw new BuildError(message, { stage: 'build', path: config.paths.docs, hint });
+    throw new BuildError(
+      includeDrafts
+        ? `No documents found under "${config.relativePaths.docs}/".`
+        : `No published documents found under "${config.relativePaths.docs}/".`,
+      {
+        stage: 'build',
+        path: config.paths.docs,
+        hint: includeDrafts
+          ? 'Create at least one Markdown file such as docs/pages/index.md.'
+          : 'Publish at least one document (status: publish) or run "gutendocs build --include-drafts".',
+      },
+    );
   }
 
   validateReservedOutputCollisions(config, allDocuments);
   validateStaticFileCollisions(config, allDocuments, activeRedirects);
   resolveStaticFiles(config);
-  validateNoRemoteRssBlocks(includedDocuments);
+  for (const doc of includedDocuments) {
+    const feedUrl = findConfiguredRssBlock(doc?.parsedDocument?.tree);
+    if (feedUrl) throw createBlockedRssError(doc.relPath, feedUrl);
+  }
 
   const resolvedByKey = new Map(includedDocuments.map((doc) => [doc.key, getResolvedMetadata(config, doc)]));
   const discoveryPlan = planDiscovery(config, includedDocuments);
@@ -284,9 +274,13 @@ export async function runBuild({
 
   const stagingDir = createStagingDirectory(config.paths.output);
   let session = null;
+  let stopSessionPromise = null;
 
   try {
-    const buildWorkers = includedDocuments.length >= 12 ? 2 : 1;
+    const configuredWorkers = config.buildWorkers ?? DEFAULT_BUILD_WORKERS;
+    const buildWorkers = includedDocuments.length >= 4
+      ? Math.min(configuredWorkers, includedDocuments.length)
+      : 1;
     const sessionOpts = {
       config,
       documents: includedDocuments,
@@ -298,9 +292,9 @@ export async function runBuild({
       progress,
       signal,
       retryCommand,
+      ...(bridgeDir ? { bridgeDir } : {}),
+      ...(bundledThemeDir ? { bundledThemeDir } : {}),
     };
-    if (bridgeDir) sessionOpts.bridgeDir = bridgeDir;
-    if (bundledThemeDir) sessionOpts.bundledThemeDir = bundledThemeDir;
 
     session = await startSession(sessionOpts);
     if (session.mode !== 'build') {
@@ -311,103 +305,7 @@ export async function runBuild({
     }
     throwIfAborted(signal);
 
-    // 2. Render every canonical route over anonymous loopback HTTP
-    progress?.start?.('render', 'Rendering pages', { current: 0, total: includedDocuments.length });
-    const renderConcurrency = buildWorkers > 1 ? Math.min(buildWorkers, includedDocuments.length) : 1;
-    const renderedPages = new Array(includedDocuments.length);
-    const renderAbort = new AbortController();
-    const onCallerAbort = () => renderAbort.abort(signal.reason);
-    if (signal) {
-      if (signal.aborted) renderAbort.abort(signal.reason);
-      else signal.addEventListener('abort', onCallerAbort, { once: true });
-    }
-    const renderErrors = new Map();
-    let nextIdx = 0;
-    let completed = 0;
-
-    async function renderWorker() {
-      while (!renderAbort.signal.aborted) {
-        const idx = nextIdx++;
-        if (idx >= includedDocuments.length) return;
-        const doc = includedDocuments[idx];
-        const renderCtx = { stage: 'render', path: doc.relPath, target: doc.route };
-        try {
-          let res;
-          try {
-            res = await fetchImpl(`${session.playgroundOrigin}${doc.route}`, {
-              method: 'GET',
-              redirect: 'manual',
-              signal: renderAbort.signal,
-            });
-          } catch (cause) {
-            if (signal?.aborted || renderAbort.signal.aborted) return;
-            throw new BuildError(
-              `HTTP request failed while rendering route "${doc.route}" for "${doc.relPath}": ${cause.message}`,
-              { ...renderCtx, cause },
-            );
-          }
-
-          if (renderAbort.signal.aborted) return;
-          if (res.status >= 300 && res.status < 400) {
-            const location = res.headers.get('location') || '(none)';
-            throw new BuildError(
-              `Unexpected redirect (HTTP ${res.status} -> "${location}") while rendering route "${doc.route}" for "${doc.relPath}".`,
-              renderCtx,
-            );
-          }
-          if (res.status < 200 || res.status >= 300) {
-            throw new BuildError(
-              `Failed to render route "${doc.route}" for "${doc.relPath}" (HTTP ${res.status}).`,
-              renderCtx,
-            );
-          }
-
-          let rawHtml;
-          try {
-            rawHtml = await res.text();
-          } catch (cause) {
-            if (signal?.aborted || renderAbort.signal.aborted) return;
-            throw new BuildError(
-              `HTTP request failed while rendering route "${doc.route}" for "${doc.relPath}": ${cause.message}`,
-              { ...renderCtx, cause },
-            );
-          }
-
-          if (renderAbort.signal.aborted) return;
-          if (!rawHtml.trim()) {
-            throw new BuildError(
-              `Empty HTML response while rendering route "${doc.route}" for "${doc.relPath}".`,
-              renderCtx,
-            );
-          }
-
-          renderedPages[idx] = { doc, rawHtml };
-          completed += 1;
-          progress?.update?.({ current: completed, total: includedDocuments.length });
-        } catch (err) {
-          if (signal?.aborted) {
-            renderAbort.abort(signal.reason);
-            return;
-          }
-          renderErrors.set(idx, err);
-          renderAbort.abort(err);
-          return;
-        }
-      }
-    }
-
-    try {
-      await Promise.all(Array.from({ length: renderConcurrency }, renderWorker));
-    } finally {
-      if (signal) signal.removeEventListener('abort', onCallerAbort);
-    }
-    throwIfAborted(signal);
-    if (renderErrors.size > 0) throw renderErrors.get(Math.min(...renderErrors.keys()));
-    progress?.done?.();
-    throwIfAborted(signal);
-
-    // 3. Process ToC, export-only search, Pagefind boundaries, responsive images, and HTML/CSS assets
-    progress?.start?.('assets', 'Processing assets and images', { current: 0, total: renderedPages.length });
+    // Prepare asset/image pipeline before rendering so pages can be post-processed as they finish rendering.
     let assetPipeline = null;
     const imageProcessor = new ResponsiveImageProcessor({
       stagingDir,
@@ -424,34 +322,27 @@ export async function runBuild({
       fetchImpl,
     });
 
-    let clientScriptRel = null;
-    const ensureClientScript = () => {
-      if (!clientScriptRel) {
-        clientScriptRel = emitClientScript(stagingDir).relPath;
-        assetPipeline.registerEmittedAsset(clientScriptRel);
-      }
-      return clientScriptRel;
+    const memoEmit = (emitFn) => {
+      let rel = null;
+      return () => {
+        if (!rel) {
+          rel = emitFn().relPath;
+          assetPipeline.registerEmittedAsset(rel);
+        }
+        return rel;
+      };
     };
-
+    const ensureClientScript = memoEmit(() => emitClientScript(stagingDir));
     const customCodeView = bundledBlocksDir ? path.join(bundledBlocksDir, 'code', 'view.js') : null;
     const codeViewPath = customCodeView && existsSync(customCodeView)
       ? customCodeView
       : blockRegistry.blocks.get('gutendocs/code')?.files?.viewScript;
-    let codeViewRel = null;
-    const ensureCodeView = () => {
-      if (!codeViewRel) {
-        codeViewRel = emitCodeViewScript(stagingDir, codeViewPath).relPath;
-        assetPipeline.registerEmittedAsset(codeViewRel);
-      }
-      return codeViewRel;
-    };
+    const ensureCodeView = memoEmit(() => emitCodeViewScript(stagingDir, codeViewPath));
 
     const searchMarkup = renderSearchSlotHtml();
     const orderedNavDocs = orderNavigationByType(includedDocuments);
-    const allRenderedAnchors = new Map();
-    const finalPages = [];
 
-    for (const { doc, rawHtml } of renderedPages) {
+    async function processPage({ doc, rawHtml }) {
       throwIfAborted(signal);
       const outputRelPath = routeToOutputRelPath(doc.route);
       const rootRel = siteRootRelativePath(outputRelPath);
@@ -463,12 +354,7 @@ export async function runBuild({
       const { tocHtml } = extractTocAndStampHeadings(ast);
       const compatNav = renderCompatNavSlots(orderedNavDocs.get(doc.wpType), doc, outputRelPath);
       const slotRes = applySlotsAndPagefind(ast, {
-        slots: {
-          toc: tocHtml,
-          search: searchMarkup,
-          sidebar: compatNav.sidebar,
-          'prev-next': compatNav.prevNext,
-        },
+        slots: { toc: tocHtml, search: searchMarkup, sidebar: compatNav.sidebar, 'prev-next': compatNav.prevNext },
         indexable: true,
       });
 
@@ -481,15 +367,12 @@ export async function runBuild({
         assetPipeline,
         plan: discoveryPlan,
         outputRelPath,
+        strip: false,
       });
 
       const htmlEl = ast.childNodes?.find((n) => n.tagName === 'html') ?? null;
       const bodyTarget = htmlEl?.childNodes?.find((n) => n.tagName === 'body') ?? htmlEl ?? ast;
-      if (
-        hasBlockSearch &&
-        !slotRes.hasSearchSlot &&
-        findElements(ast, (n) => getAttr(n, 'id') === 'gd-search-dialog').length === 0
-      ) {
+      if (hasBlockSearch && !slotRes.hasSearchSlot && !slotRes.hasSearchDialog) {
         appendHtmlFragment(bodyTarget, `\n${renderSearchDialogHtml()}\n`);
       }
 
@@ -502,34 +385,158 @@ export async function runBuild({
       }
       attachPlainCodeCopyScript(ast, { outputRelPath, ensureScript: ensureCodeView });
 
-      allRenderedAnchors.set(doc.key, collectRenderedAnchors(ast));
+      const anchors = collectRenderedAnchors(ast);
       const finalHtml = parse5.serialize(ast);
       assetPipeline.validateFinalPage(ast, finalHtml, { doc });
-      finalPages.push({ doc, outputRelPath, finalHtml, ast });
-      progress?.update?.({ current: finalPages.length, total: renderedPages.length });
+      return { doc, outputRelPath, finalHtml, ast, anchors };
     }
 
-    const renderedPageCount = renderedPages.length;
-    renderedPages.length = 0;
+    // 2 & 3. Pipeline canonical route rendering with bounded-concurrency page post-processing
+    const totalPages = includedDocuments.length;
+    progress?.start?.('render', 'Rendering pages', { current: 0, total: totalPages });
+
+    const finalPages = new Array(totalPages);
+    const renderErrors = new Map();
+    const processErrors = new Map();
+    const renderAbort = new AbortController();
+    const onCallerAbort = () => renderAbort.abort(signal.reason);
+    if (signal) {
+      if (signal.aborted) renderAbort.abort(signal.reason);
+      else signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+
+    const processConcurrency = Math.min(Math.max(2, buildWorkers), totalPages);
+    const pendingProcess = [];
+    const waitQueue = [];
+    let activeProcessors = 0;
+    let processedCount = 0;
+    let assetsStageActive = false;
+
+    function enqueueProcess(item) {
+      pendingProcess.push((async () => {
+        if (activeProcessors >= processConcurrency) {
+          await new Promise((resolve) => waitQueue.push(resolve));
+        }
+        activeProcessors += 1;
+        try {
+          if (signal?.aborted || renderErrors.size > 0 || processErrors.size > 0) return;
+          finalPages[item.idx] = await processPage(item);
+          processedCount += 1;
+          if (assetsStageActive) progress?.update?.({ current: processedCount, total: totalPages });
+        } catch (err) {
+          if (!signal?.aborted) {
+            processErrors.set(item.idx, err);
+            renderAbort.abort(err);
+          }
+        } finally {
+          activeProcessors -= 1;
+          waitQueue.shift()?.();
+        }
+      })());
+    }
+
+    let nextIdx = 0;
+    let renderedCount = 0;
+
+    async function renderWorker() {
+      while (!renderAbort.signal.aborted) {
+        const idx = nextIdx++;
+        if (idx >= totalPages) return;
+        const doc = includedDocuments[idx];
+        const renderCtx = { stage: 'render', path: doc.relPath, target: doc.route };
+        try {
+          const res = await fetchImpl(`${session.playgroundOrigin}${doc.route}`, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: renderAbort.signal,
+          });
+          if (renderAbort.signal.aborted) return;
+          if (res.status >= 300 && res.status < 400) {
+            throw new BuildError(
+              `Unexpected redirect (HTTP ${res.status} -> "${res.headers.get('location') || '(none)'}") while rendering route "${doc.route}" for "${doc.relPath}".`,
+              renderCtx,
+            );
+          }
+          if (res.status < 200 || res.status >= 300) {
+            throw new BuildError(
+              `Failed to render route "${doc.route}" for "${doc.relPath}" (HTTP ${res.status}).`,
+              renderCtx,
+            );
+          }
+          const rawHtml = await res.text();
+          if (renderAbort.signal.aborted) return;
+          if (!rawHtml.trim()) {
+            throw new BuildError(
+              `Empty HTML response while rendering route "${doc.route}" for "${doc.relPath}".`,
+              renderCtx,
+            );
+          }
+          renderedCount += 1;
+          progress?.update?.({ current: renderedCount, total: totalPages });
+          enqueueProcess({ idx, doc, rawHtml });
+        } catch (err) {
+          if (signal?.aborted || renderAbort.signal.aborted) {
+            if (signal?.aborted) renderAbort.abort(signal.reason);
+            return;
+          }
+          const buildErr = err instanceof BuildError
+            ? err
+            : new BuildError(
+                `HTTP request failed while rendering route "${doc.route}" for "${doc.relPath}": ${err.message}`,
+                { ...renderCtx, cause: err },
+              );
+          renderErrors.set(idx, buildErr);
+          renderAbort.abort(buildErr);
+          return;
+        }
+      }
+    }
+
+    try {
+      await Promise.all(Array.from({ length: buildWorkers }, renderWorker));
+    } finally {
+      if (signal) signal.removeEventListener('abort', onCallerAbort);
+    }
+
+    if (signal?.aborted || renderErrors.size > 0) {
+      await Promise.all(pendingProcess);
+      throwIfAborted(signal);
+      throw renderErrors.get(Math.min(...renderErrors.keys()));
+    }
+    progress?.done?.();
+    throwIfAborted(signal);
+
+    progress?.start?.('assets', 'Processing assets and images', { current: processedCount, total: totalPages });
+    assetsStageActive = true;
+    await Promise.all(pendingProcess);
+    throwIfAborted(signal);
+    if (processErrors.size > 0) throw processErrors.get(Math.min(...processErrors.keys()));
     assetPipeline.clearLoadedCache();
     progress?.done?.();
     throwIfAborted(signal);
 
+    // Begin shutting down WordPress in the background while staging HTML, discovery, and Pagefind run.
+    const wordpressVersion = session.wordpressVersion || config.wordpress;
+    const sessionWarnings = Array.isArray(session.warnings) ? session.warnings : null;
+    const activeSession = session;
+    session = null;
+    stopSessionPromise = Promise.resolve().then(() => activeSession.stop());
+    stopSessionPromise.catch(() => {});
+
     // 4. Verify rendered links & anchors, write HTML to staging
     progress?.start?.('stage', 'Checking links and staging HTML');
+    const allRenderedAnchors = new Map(finalPages.map((p) => [p.doc.key, p.anchors]));
     const renderedErrors = [];
     const renderedWarnings = [];
     for (const { doc, finalHtml, ast } of finalPages) {
-      const diags = diagnoseRenderedLinks(graph, {
+      for (const diag of diagnoseRenderedLinks(graph, {
         key: doc.key,
         html: finalHtml,
         ast,
         allRenderedAnchors,
         includeDrafts: Boolean(includeDrafts),
-      });
-      for (const diag of diags) {
-        if (diag.severity === 'error') renderedErrors.push(diag);
-        else renderedWarnings.push(diag);
+      })) {
+        (diag.severity === 'error' ? renderedErrors : renderedWarnings).push(diag);
       }
     }
     emitWarnings(renderedWarnings);
@@ -541,23 +548,26 @@ export async function runBuild({
       writeFileSync(dest, finalHtml, 'utf8');
     }
     progress?.done?.();
-
-    const wordpressVersion = session.wordpressVersion || config.wordpress;
-    const sessionWarnings = Array.isArray(session.warnings) ? session.warnings : null;
-    progress?.start?.('shutdown', 'Stopping WordPress');
-    await session.stop();
-    session = null;
-    progress?.done?.();
     throwIfAborted(signal);
 
-    // 5. Discovery, Pagefind index, redirect stubs, static files, freshness recheck, atomic swap
+    // 5. Discovery, in-memory Pagefind index, await WordPress shutdown, redirects, static files, atomic swap
     progress?.start?.('discovery', 'Writing discovery files');
     writeDiscovery(stagingDir, discoveryPlan);
     progress?.done?.();
     throwIfAborted(signal);
 
     progress?.start?.('index', 'Indexing search');
-    const searchResult = await buildPagefindIndex(stagingDir);
+    const searchResult = await buildPagefindIndex(
+      stagingDir,
+      finalPages.map(({ doc, finalHtml }) => ({ url: doc.route, html: finalHtml })),
+    );
+    finalPages.length = 0;
+    progress?.done?.();
+    throwIfAborted(signal);
+
+    progress?.start?.('shutdown', 'Stopping WordPress');
+    await stopSessionPromise;
+    stopSessionPromise = null;
     progress?.done?.();
     throwIfAborted(signal);
 
@@ -596,9 +606,7 @@ export async function runBuild({
     progress?.done?.();
 
     if (sessionWarnings !== null) {
-      for (const warning of sessionWarnings) {
-        emitWarningLine(warning);
-      }
+      for (const warning of sessionWarnings) emitWarningLine(warning);
     } else if (deferredBlockWarnings.length > 0) {
       emitWarnings(deferredBlockWarnings);
     }
@@ -608,7 +616,7 @@ export async function runBuild({
       relativeOutputDir: config.relativePaths.output,
       wordpressVersion,
       preview: Boolean(includeDrafts),
-      renderedPages: renderedPageCount,
+      renderedPages: totalPages,
       processedAssets: assetPipeline.processedAssetCount,
       indexedPages: searchResult.indexedPages,
       redirects: activeRedirects,
@@ -620,12 +628,10 @@ export async function runBuild({
       stdout.write('No siteUrl configured. Skipping canonical and social URLs, sitemap and RSS.\n');
     }
     if (stdout) {
-      const pageLabel = summary.renderedPages === 1 ? 'page' : 'pages';
-      const assetLabel = summary.processedAssets === 1 ? 'asset' : 'assets';
-      const indexedLabel = summary.indexedPages === 1 ? 'page' : 'pages';
+      const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
       const previewNote = summary.preview ? ' (preview: includes drafts)' : '';
       stdout.write(
-        `Built ${summary.renderedPages} ${pageLabel}, ${summary.processedAssets} ${assetLabel}, indexed ${summary.indexedPages} ${indexedLabel} -> ${summary.relativeOutputDir}/${previewNote}\n`,
+        `Built ${plural(summary.renderedPages, 'page')}, ${plural(summary.processedAssets, 'asset')}, indexed ${plural(summary.indexedPages, 'page')} -> ${summary.relativeOutputDir}/${previewNote}\n`,
       );
     }
     return summary;
@@ -637,9 +643,10 @@ export async function runBuild({
     }
     throw err;
   } finally {
-    if (session) {
+    const stopTask = session ? () => session.stop() : stopSessionPromise ? () => stopSessionPromise : null;
+    if (stopTask) {
       try {
-        await session.stop();
+        await stopTask();
       } catch {
         // Best-effort shutdown of Playground session.
       }

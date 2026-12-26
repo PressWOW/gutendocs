@@ -2,50 +2,32 @@ import * as parse5 from 'parse5';
 import { buildPostContent } from '../blocks/render.js';
 
 const TOC_HEADING_TAGS = new Set(['h2', 'h3', 'h4']);
+const CONTENT_ROOT_CLASSES = ['gd-prose', 'wp-block-post-content', 'entry-content'];
 const BUILTIN_RENDERED_BLOCKS = new Set([
-  'gutendocs/code',
-  'gutendocs/tabs',
-  'gutendocs/tab',
-  'gutendocs/callout',
-  'gutendocs/cards',
-  'gutendocs/steps',
-  'gutendocs/card',
-  'gutendocs/since',
+  'gutendocs/code', 'gutendocs/tabs', 'gutendocs/tab', 'gutendocs/callout',
+  'gutendocs/cards', 'gutendocs/steps', 'gutendocs/card', 'gutendocs/since',
 ]);
 const NON_RENDERING_MARKER_BLOCKS = new Set(['core/more', 'core/nextpage']);
 
-/**
- * Turn heading text into a clean ASCII anchor slug.
- * Matches `src/build/toc.js` exactly.
- *
- * @param {string} text
- * @returns {string}
- */
+/** Turn heading text into a clean ASCII anchor slug matching `src/build/toc.js`. */
 export function slugifyHeading(text) {
-  const normalized = String(text ?? '')
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return normalized || 'section';
+  return (
+    String(text ?? '')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'section'
+  );
 }
 
-/**
- * Create a heading ID allocator that reserves existing IDs and appends `-2`, `-3`, ... on collision.
- *
- * @param {Iterable<string>} [reservedIds=[]]
- * @returns {{ allocate(base: string): string }}
- */
+/** Create a heading ID allocator that reserves existing IDs and appends `-2`, `-3`, ... on collision. */
 export function createHeadingIdAllocator(reservedIds = []) {
   const usedIds = new Set();
   for (const id of reservedIds) {
     const clean = String(id ?? '').trim();
-    if (clean.length > 0) {
-      usedIds.add(clean);
-    }
+    if (clean) usedIds.add(clean);
   }
-
   return {
     allocate(base) {
       const cleanBase = String(base ?? '').trim() || 'section';
@@ -54,9 +36,7 @@ export function createHeadingIdAllocator(reservedIds = []) {
         return cleanBase;
       }
       let counter = 2;
-      while (usedIds.has(`${cleanBase}-${counter}`)) {
-        counter += 1;
-      }
+      while (usedIds.has(`${cleanBase}-${counter}`)) counter += 1;
       const unique = `${cleanBase}-${counter}`;
       usedIds.add(unique);
       return unique;
@@ -64,81 +44,45 @@ export function createHeadingIdAllocator(reservedIds = []) {
   };
 }
 
-/**
- * Resolve heading IDs in two passes matching `src/build/toc.js`:
- * - Pass 1: allocate explicit heading IDs first
- * - Pass 2: allocate generated slugs from heading text
- *
- * @param {Array<{ text: string, explicitId?: string, id?: string }>} headings
- * @param {Iterable<string>} [reservedIds=[]]
- * @returns {string[]}
- */
+/** Resolve heading IDs in two passes matching `src/build/toc.js` (explicit IDs first, then slugs). */
 export function resolveHeadingIds(headings, reservedIds = []) {
   const allocator = createHeadingIdAllocator(reservedIds);
-  const resolved = new Array(headings.length).fill(null);
-
-  for (let i = 0; i < headings.length; i += 1) {
-    const explicit = String(headings[i]?.explicitId ?? headings[i]?.id ?? '').trim();
-    if (explicit) {
-      resolved[i] = allocator.allocate(explicit);
-    }
-  }
-
-  for (let i = 0; i < headings.length; i += 1) {
-    if (!resolved[i]) {
-      resolved[i] = allocator.allocate(slugifyHeading(headings[i]?.text ?? ''));
-    }
-  }
-
-  return resolved;
+  const resolved = headings.map((h) => {
+    const explicit = String(h?.explicitId ?? h?.id ?? '').trim();
+    return explicit ? allocator.allocate(explicit) : null;
+  });
+  return resolved.map((id, i) => id ?? allocator.allocate(slugifyHeading(headings[i]?.text ?? '')));
 }
 
 function walkElements(node, visitor) {
   if (!node) return;
-  if (node.tagName) {
-    visitor(node);
-  }
+  if (node.tagName) visitor(node);
   if (Array.isArray(node.childNodes)) {
-    for (const child of node.childNodes) {
-      walkElements(child, visitor);
-    }
+    for (const child of node.childNodes) walkElements(child, visitor);
   }
 }
 
 function getAttr(node, name) {
-  if (!node?.attrs) return undefined;
-  const lower = name.toLowerCase();
-  const found = node.attrs.find((attr) => attr.name.toLowerCase() === lower);
-  return found ? found.value : undefined;
+  return node?.attrs?.find((attr) => attr.name.toLowerCase() === name)?.value;
 }
 
-function hasClass(node, className) {
+function hasAnyClass(node, classes) {
   const raw = getAttr(node, 'class');
   if (!raw) return false;
-  return raw.split(/\s+/).includes(className);
+  const tokens = raw.split(/\s+/);
+  return classes.some((cls) => tokens.includes(cls));
 }
 
 function getTextContent(node) {
   if (!node) return '';
   if (node.nodeName === '#text') return node.value ?? '';
-  if (!Array.isArray(node.childNodes)) return '';
-  return node.childNodes.map((child) => getTextContent(child)).join('');
+  return Array.isArray(node.childNodes) ? node.childNodes.map(getTextContent).join('') : '';
 }
 
 function isNestedContentArticle(node) {
-  if (hasClass(node, 'wp-block-gutendocs-card')) {
-    return true;
-  }
-  let cursor = node?.parentNode;
-  while (cursor) {
-    if (
-      hasClass(cursor, 'wp-block-post-content') ||
-      hasClass(cursor, 'entry-content') ||
-      hasClass(cursor, 'gd-prose')
-    ) {
-      return true;
-    }
-    cursor = cursor.parentNode;
+  if (hasAnyClass(node, ['wp-block-gutendocs-card'])) return true;
+  for (let cursor = node?.parentNode; cursor; cursor = cursor.parentNode) {
+    if (hasAnyClass(cursor, CONTENT_ROOT_CLASSES)) return true;
   }
   return false;
 }
@@ -151,11 +95,9 @@ function findFirstElement(root, predicate) {
       match = node;
       return;
     }
-    if (Array.isArray(node.childNodes)) {
-      for (const child of node.childNodes) {
-        visit(child);
-        if (match) return;
-      }
+    for (const child of node.childNodes ?? []) {
+      visit(child);
+      if (match) return;
     }
   }
   visit(root);
@@ -164,31 +106,21 @@ function findFirstElement(root, predicate) {
 
 function findArticleContentRoot(root) {
   return (
-    findFirstElement(
-      root,
-      (n) => hasClass(n, 'gd-prose') || hasClass(n, 'wp-block-post-content') || hasClass(n, 'entry-content'),
-    ) ??
-    findFirstElement(root, (n) => n.tagName === 'article' && hasClass(n, 'gd-article')) ??
+    findFirstElement(root, (n) => hasAnyClass(n, CONTENT_ROOT_CLASSES)) ??
+    findFirstElement(root, (n) => n.tagName === 'article' && hasAnyClass(n, ['gd-article'])) ??
     findFirstElement(root, (n) => n.tagName === 'article' && !isNestedContentArticle(n)) ??
     findFirstElement(root, (n) => n.tagName === 'main') ??
     root
   );
 }
 
-/**
- * Parse HTML with parse5, collect all non-heading explicit IDs across the document,
- * extract non-empty `h2`/`h3`/`h4` headings inside the article content root, resolve
- * heading IDs via `resolveHeadingIds`, and return both `entries` and the full `anchors` set.
- *
- * @param {string} html
- * @returns {{ entries: Array<{ level: number, id: string, text: string }>, anchors: Set<string> }}
- */
+/** Extract `h2`/`h3`/`h4` TOC entries and the full set of explicit + heading anchor IDs from HTML. */
 export function extractHeadingsFromHtml(html) {
   const raw = String(html ?? '');
-  const root = /<!doctype|<html\b|<body\b/i.test(raw)
-    ? parse5.parse(raw)
-    : parse5.parseFragment(raw);
-
+  if (!/<h[2-4]\b|\b(?:id|name)\s*=/i.test(raw)) {
+    return { entries: [], anchors: new Set() };
+  }
+  const root = /<!doctype|<html\b|<body\b/i.test(raw) ? parse5.parse(raw) : parse5.parseFragment(raw);
   const contentRoot = findArticleContentRoot(root);
   const headingRecords = [];
 
@@ -206,18 +138,13 @@ export function extractHeadingsFromHtml(html) {
 
   const headingSet = new Set(headingRecords.map((r) => r.node));
   const reservedIds = new Set();
-
   walkElements(root, (node) => {
     if (headingSet.has(node)) return;
-    const id = getAttr(node, 'id');
-    if (id && id.trim().length > 0) {
-      reservedIds.add(id.trim());
-    }
+    const id = getAttr(node, 'id')?.trim();
+    if (id) reservedIds.add(id);
     if (node.tagName === 'a') {
-      const name = getAttr(node, 'name');
-      if (name && name.trim().length > 0) {
-        reservedIds.add(name.trim());
-      }
+      const name = getAttr(node, 'name')?.trim();
+      if (name) reservedIds.add(name);
     }
   });
 
@@ -227,57 +154,35 @@ export function extractHeadingsFromHtml(html) {
     id: resolvedIds[i],
     text: record.text,
   }));
-
   const anchors = new Set(reservedIds);
-  for (const id of resolvedIds) {
-    anchors.add(id);
-  }
-
+  for (const id of resolvedIds) anchors.add(id);
   return { entries, anchors };
 }
 
 function collectDynamicBlocks(tree, blocks) {
   const found = new Set();
-  if (!tree) return found;
-
   function visit(node) {
     if (!node) return;
     if (node.kind === 'block') {
-      const hasStaticParts =
-        Array.isArray(node.parts) && node.parts.some((part) => typeof part === 'string' && part.trim().length > 0);
-      if (!hasStaticParts && typeof node.name === 'string' && node.name.length > 0) {
+      const hasStaticParts = Array.isArray(node.parts) && node.parts.some((p) => typeof p === 'string' && p.trim());
+      if (!hasStaticParts && typeof node.name === 'string' && node.name) {
         const plugin = blocks?.get(node.name) ?? null;
         const isBuiltin = BUILTIN_RENDERED_BLOCKS.has(node.name) || Boolean(plugin?.builtin);
         const isMappedLocal = Boolean(plugin && !plugin.builtin && plugin.mapping && plugin.renderPlan);
-        const isNonRenderingMarker = NON_RENDERING_MARKER_BLOCKS.has(node.name);
-        if (!isBuiltin && !isMappedLocal && !isNonRenderingMarker) {
+        if (!isBuiltin && !isMappedLocal && !NON_RENDERING_MARKER_BLOCKS.has(node.name)) {
           found.add(node.name);
         }
       }
     }
-    if (Array.isArray(node.children)) {
-      for (const child of node.children) {
-        visit(child);
-      }
-    }
+    for (const child of node.children ?? []) visit(child);
   }
-
   visit(tree);
   return found;
 }
 
 /**
- * Extract headings, anchor IDs, and unrendered dynamic block names from a parsed Markdown document
- * so `check` and `build` produce identical anchor sets (including built-in and local declarative blocks).
- *
- * @param {{ tree?: object, postContent?: string, path?: string }} parsedDocument
- * @param {{ blocks?: Map<string, object>|null, documentPath?: string|null }} [options]
- * @returns {{
- *   entries: Array<{ level: number, id: string, text: string }>,
- *   anchors: Set<string>,
- *   dynamicBlocks: string[],
- *   renderError: Error|null,
- * }}
+ * Extract headings, anchor IDs, and unrendered dynamic block names from a parsed Markdown document,
+ * caching `buildPostContent` output on `parsedDocument._cachedPostContent` for the active block registry.
  */
 export function extractHeadingsFromMarkdown(parsedDocument, options = {}) {
   const { blocks = null, documentPath = null } = options ?? {};
@@ -286,16 +191,25 @@ export function extractHeadingsFromMarkdown(parsedDocument, options = {}) {
   let renderError = null;
 
   if (parsedDocument?.tree) {
-    try {
-      rendered = buildPostContent(parsedDocument, {
-        blocks,
-        documentPath: documentPath ?? parsedDocument.path,
-      });
-    } catch (err) {
-      renderError = err;
-      const blockMatch = /on block "([^"]+)"/.exec(String(err?.message ?? ''));
-      dynamicBlockSet.add(blockMatch ? blockMatch[1] : '<render-error>');
-      rendered = String(parsedDocument?.postContent ?? '');
+    if (parsedDocument._cachedPostContent?.blocks === blocks) {
+      rendered = parsedDocument._cachedPostContent.content;
+    } else {
+      let hasWarning = false;
+      try {
+        rendered = buildPostContent(parsedDocument, {
+          blocks,
+          documentPath: documentPath ?? parsedDocument.path,
+          onWarning: () => {
+            hasWarning = true;
+          },
+        });
+        parsedDocument._cachedPostContent = { blocks, content: rendered, hasWarning };
+      } catch (err) {
+        renderError = err;
+        const blockMatch = /on block "([^"]+)"/.exec(String(err?.message ?? ''));
+        dynamicBlockSet.add(blockMatch ? blockMatch[1] : '<render-error>');
+        rendered = String(parsedDocument?.postContent ?? '');
+      }
     }
   } else {
     rendered = String(parsedDocument?.postContent ?? '');
@@ -303,11 +217,5 @@ export function extractHeadingsFromMarkdown(parsedDocument, options = {}) {
 
   const extracted = extractHeadingsFromHtml(`<main class="gd-prose">${rendered}</main>`);
   const dynamicBlocks = [...dynamicBlockSet].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-
-  return {
-    entries: extracted.entries,
-    anchors: extracted.anchors,
-    dynamicBlocks,
-    renderError,
-  };
+  return { entries: extracted.entries, anchors: extracted.anchors, dynamicBlocks, renderError };
 }

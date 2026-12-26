@@ -29,28 +29,14 @@ const EXTERNAL_SCHEMES = new Set(['http:', 'https:', 'mailto:', 'tel:', 'sms:'])
 const SKIP_HTML_TAGS = new Set(['pre', 'code', 'script', 'style', 'textarea']);
 const SKIP_CODE_BLOCKS = new Set(['core/code', 'core/preformatted', 'core/verse', 'gutendocs/code']);
 const MEDIA_BLOCK_NAMES = new Set([
-  'core/image',
-  'core/cover',
-  'core/video',
-  'core/audio',
-  'core/media-text',
-  'core/gallery',
-  'core/file',
-  'core/playlist',
-  'core/playlist-track',
+  'core/image', 'core/cover', 'core/video', 'core/audio', 'core/media-text',
+  'core/gallery', 'core/file', 'core/playlist', 'core/playlist-track',
 ]);
 const PLAYLIST_BLOCK_NAMES = new Set(['core/playlist', 'core/playlist-track']);
 const MEDIA_ATTR_KEYS = new Set(['src', 'poster', 'mediaUrl', 'imageUrl', 'backgroundImage', 'iconUrl']);
 const LINK_ATTR_KEYS = new Set(['href', 'url']);
 const WP_ARCHIVE_PAGINATION_QUERY_KEYS = new Set([
-  'query-page',
-  'paged',
-  'page',
-  'cpage',
-  'm',
-  'cat',
-  'tag',
-  'author',
+  'query-page', 'paged', 'page', 'cpage', 'm', 'cat', 'tag', 'author',
 ]);
 const WP_QUERY_BLOCK_PAGE_RE = /^query-\d+-page$/;
 const ARCHIVE_PAGINATION_FIX = 'Link to a published page or remove the archive/pagination control.';
@@ -271,42 +257,48 @@ function extractHtmlReferences(html, baseOffset, addRef, { treatAnchorAsMedia = 
   walk(fragment);
 }
 
-function extractMarkdownRegion(source, regionStart, regionEnd, addRef) {
+function extractMarkdownRegion(source, regionStart, regionEnd, addRef, mdNodes = null) {
   const region = source.slice(regionStart, regionEnd);
   if (!region.trim() || (!region.includes('[') && !region.includes('<'))) return;
 
-  const root = fromMarkdown(region, GFM_SYNTAX);
-  const defs = new Map();
-  const allDefs = [];
-  const imageRefIds = new Set();
-  const linkRefIds = new Set();
-
-  function preScan(node) {
-    if (!node || node.type === 'code' || node.type === 'inlineCode') return;
-    if (node.type === 'definition') {
-      allDefs.push(node);
-      if (!defs.has(node.identifier)) defs.set(node.identifier, node);
-    } else if (node.type === 'imageReference') {
-      imageRefIds.add(node.identifier);
-    } else if (node.type === 'linkReference') {
-      linkRefIds.add(node.identifier);
-    }
-    if (Array.isArray(node.children)) {
-      for (const child of node.children) preScan(child);
+  const hasDefs = region.includes(']:');
+  let base = regionStart;
+  let root = null;
+  if (!hasDefs && Array.isArray(mdNodes) && mdNodes.length > 0 && mdNodes[0].ast?.position) {
+    const candidateBase = mdNodes[0].start - mdNodes[0].ast.position.start.offset;
+    if (mdNodes.every((n) => n.ast?.position && n.start - n.ast.position.start.offset === candidateBase)) {
+      base = candidateBase;
+      root = { type: 'root', children: mdNodes.map((n) => n.ast) };
     }
   }
-  preScan(root);
+  root ??= fromMarkdown(region, GFM_SYNTAX);
 
-  for (const def of allDefs) {
-    const startOff = def.position.start.offset;
-    const slice = region.slice(startOff, def.position.end.offset);
-    const relOff = def.url ? Math.max(0, slice.indexOf(def.url)) : 0;
-    addRef({
-      rawTarget: def.url,
-      offset: regionStart + startOff + relOff,
-      isMedia: imageRefIds.has(def.identifier) && !linkRefIds.has(def.identifier),
-      origin: 'definition',
-    });
+  const defs = new Map();
+  if (hasDefs) {
+    const allDefs = [];
+    const imageRefIds = new Set();
+    const linkRefIds = new Set();
+    function preScan(node) {
+      if (!node || node.type === 'code' || node.type === 'inlineCode') return;
+      if (node.type === 'definition') {
+        allDefs.push(node);
+        if (!defs.has(node.identifier)) defs.set(node.identifier, node);
+      } else if (node.type === 'imageReference') imageRefIds.add(node.identifier);
+      else if (node.type === 'linkReference') linkRefIds.add(node.identifier);
+      if (Array.isArray(node.children)) for (const child of node.children) preScan(child);
+    }
+    preScan(root);
+    for (const def of allDefs) {
+      const startOff = def.position.start.offset;
+      const slice = source.slice(base + startOff, base + def.position.end.offset);
+      const relOff = def.url ? Math.max(0, slice.indexOf(def.url)) : 0;
+      addRef({
+        rawTarget: def.url,
+        offset: base + startOff + relOff,
+        isMedia: imageRefIds.has(def.identifier) && !linkRefIds.has(def.identifier),
+        origin: 'definition',
+      });
+    }
   }
 
   function walk(node) {
@@ -314,12 +306,12 @@ function extractMarkdownRegion(source, regionStart, regionEnd, addRef) {
 
     if (node.type === 'link' || node.type === 'image') {
       const startOff = node.position.start.offset;
-      const slice = region.slice(startOff, node.position.end.offset);
+      const slice = source.slice(base + startOff, base + node.position.end.offset);
       const searchFrom = slice.indexOf('](') >= 0 ? slice.indexOf('](') + 2 : 0;
       const urlIdx = node.url ? slice.indexOf(node.url, searchFrom) : -1;
       addRef({
         rawTarget: node.url ?? '',
-        offset: regionStart + startOff + (urlIdx >= 0 ? urlIdx : searchFrom),
+        offset: base + startOff + (urlIdx >= 0 ? urlIdx : searchFrom),
         isMedia: node.type === 'image',
         origin: node.type,
       });
@@ -328,7 +320,7 @@ function extractMarkdownRegion(source, regionStart, regionEnd, addRef) {
       if (def) {
         addRef({
           rawTarget: def.url ?? '',
-          offset: regionStart + node.position.start.offset,
+          offset: base + node.position.start.offset,
           isMedia: node.type === 'imageReference',
           origin: node.type,
         });
@@ -336,7 +328,7 @@ function extractMarkdownRegion(source, regionStart, regionEnd, addRef) {
     } else if (node.type === 'html') {
       const val = node.value ?? '';
       if (!/^\s*<!--[\s\S]*-->\s*$/.test(val)) {
-        extractHtmlReferences(val, regionStart + node.position.start.offset, addRef);
+        extractHtmlReferences(val, base + node.position.start.offset, addRef);
       }
     }
 
@@ -447,13 +439,18 @@ function collectRawDocumentReferences(doc) {
       let cursor = node.openEnd;
 
       if (node.kind !== 'block') {
+        let mdRun = [];
         for (const child of children) {
-          if (child.kind === 'markdown') continue;
-          if (child.start > cursor) extractMarkdownRegion(source, cursor, child.start, addRef);
+          if (child.kind === 'markdown') {
+            mdRun.push(child);
+            continue;
+          }
+          if (child.start > cursor) extractMarkdownRegion(source, cursor, child.start, addRef, mdRun);
+          mdRun = [];
           walkTree(child);
           cursor = child.end;
         }
-        if (node.closeStart > cursor) extractMarkdownRegion(source, cursor, node.closeStart, addRef);
+        if (node.closeStart > cursor) extractMarkdownRegion(source, cursor, node.closeStart, addRef, mdRun);
         return;
       }
 
@@ -464,11 +461,13 @@ function collectRawDocumentReferences(doc) {
         if (child.kind === 'markdown') {
           const slotStart = child.start;
           let slotEnd = child.end;
+          const mdRun = [child];
           while (i + 1 < children.length && children[i + 1].kind === 'markdown') {
             i += 1;
+            mdRun.push(children[i]);
             slotEnd = children[i].end;
           }
-          extractMarkdownRegion(source, slotStart, slotEnd, addRef);
+          extractMarkdownRegion(source, slotStart, slotEnd, addRef, mdRun);
           cursor = slotEnd;
         } else {
           walkTree(child);
@@ -933,6 +932,10 @@ export function buildContentGraph(
       blocks: effectiveBlocks,
       documentPath: doc.relPath,
     });
+    const cachedPost = doc.parsedDocument?._cachedPostContent;
+    if (!extracted.renderError && cachedPost && !cachedPost.hasWarning && cachedPost.blocks === effectiveBlocks) {
+      doc._cachedPostContent = cachedPost.content;
+    }
     anchors.set(doc.key, extracted.anchors);
     headings.set(doc.key, extracted.entries);
     dynamicBlocks.set(doc.key, extracted.dynamicBlocks);

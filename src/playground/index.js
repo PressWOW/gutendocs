@@ -40,15 +40,22 @@ export {
   assertSafeProjectStateDir,
   ensureModeDatabase,
   ensureProjectWordPressInstall,
+  getSharedWordPressCacheRoot,
   inspectProjectWordPressInstall,
+  listInstalledSharedWordPressVersions,
   matchesWordPressPin,
+  resolveWordPressStorageLayout,
   WP_INSTALL_SCHEMA_VERSION,
   WP_PHP_VERSION,
 } from './wp-install.js';
 export {
   findAnyCachedWordPressVersion,
   findCachedWordPressZip,
+  getLatestVersionCachePath,
   getPlaygroundCacheDir,
+  LATEST_WP_CACHE_TTL_MS,
+  readCachedLatestWordPressVersion,
   resolveWordPressVersion,
   WordPressVersionError,
+  writeCachedLatestWordPressVersion,
 } from './wp-version.js';

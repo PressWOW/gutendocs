@@ -23,9 +23,13 @@ test(
   async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'gd50-live-int-'));
     const cleanDir = mkdtempSync(path.join(os.tmpdir(), 'gd50-clean-parity-'));
+    const sharedCacheDir = mkdtempSync(path.join(os.tmpdir(), 'gd50-shared-wp-'));
+    const prevWpCacheDir = process.env.GUTENDOCS_WP_CACHE_DIR;
+    process.env.GUTENDOCS_WP_CACHE_DIR = sharedCacheDir;
     try {
-      // Row 1: First edit in empty folder -> 1 install, auto-init, zero gutendocs.json
+      // Row 1: First edit in empty folder -> 1 install into shared cache, auto-init, zero gutendocs.json
       const edit1 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      const installedWpVer = edit1.session.wordpressVersion;
       try {
         assert.equal(edit1.session.installed, true, 'first run must perform 1 core install');
         assert.equal(existsSync(path.join(dir, 'gutendocs.json')), false, 'Workflow 2: must not create gutendocs.json');
@@ -302,7 +306,7 @@ test(
       );
 
       // Row 6: Corrupt marker -> recreates cleanly without touching docs/ or .gutendocs/recovery/
-      writeFileSync(path.join(dir, '.gutendocs', 'wordpress', 'install.json'), '{broken');
+      writeFileSync(path.join(sharedCacheDir, installedWpVer, 'install.json'), '{broken');
       const edit4 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
       try {
         assert.equal(edit4.session.installed, true, 'corrupt WP state must recreate cleanly');
@@ -311,8 +315,11 @@ test(
         await edit4.stop();
       }
     } finally {
+      if (prevWpCacheDir === undefined) delete process.env.GUTENDOCS_WP_CACHE_DIR;
+      else process.env.GUTENDOCS_WP_CACHE_DIR = prevWpCacheDir;
       rmSync(dir, { recursive: true, force: true });
       rmSync(cleanDir, { recursive: true, force: true });
+      rmSync(sharedCacheDir, { recursive: true, force: true });
     }
   },
 );
@@ -324,6 +331,7 @@ test(
     const dir = mkdtempSync(path.join(os.tmpdir(), 'gd50-cut3-theme-'));
     try {
       mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+      writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Shadow Test', wordpressStorage: 'project' }, null, 2));
       writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nTheme shadow check.\n');
 
       // First boot establishes .gutendocs/wordpress/core with stock themes
@@ -341,7 +349,7 @@ test(
 
       // Configure project to select that theme slug and mount project-owned themes/<slug>/
       if (slug !== 'gutendocs') {
-        writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Shadow Test', theme: slug }, null, 2));
+        writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Shadow Test', theme: slug, wordpressStorage: 'project' }, null, 2));
       }
       const projThemeDir = path.join(dir, 'themes', slug);
       mkdirSync(path.join(projThemeDir, 'templates'), { recursive: true });

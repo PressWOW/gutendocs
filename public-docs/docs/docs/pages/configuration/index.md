@@ -37,13 +37,18 @@ The config format is `version: 1` for these settings. Existing projects without 
 
 ::::tabs
 :::tab {"label":"wordpress"}
-Set `wordpress` to `"latest"` (the default) to use the current stable WordPress release, or pin an exact release such as `"7.2"`. Apart from `"latest"`, only exact stable version numbers are accepted, never branch names like `nightly`. WordPress is fetched when you edit or build; it isn’t stored in your project. Stock WordPress core themes are part of the WordPress release, so pin `wordpress` when you select a stock theme by slug, or commit the theme under your themes folder.
+Set `wordpress` to `"latest"` (the default) to use the current stable WordPress release, or pin an exact release such as `"7.2"`. Apart from `"latest"`, only exact stable version numbers are accepted, never branch names like `nightly`. When set to `"latest"`, Gutendocs caches the resolved release for 24 hours and falls back to the cached release when offline; run `gutendocs update-wordpress` to check for a newer release immediately.
+
+Set `wordpressStorage` to `"shared"` (the default) to reuse one read-only WordPress installation per version in your user cache (`~/.cache/gutendocs/wordpress/`), or set `"wordpressStorage": "project"` to keep a separate WordPress installation inside `.gutendocs/wordpress/` for that project. Stock WordPress core themes are part of the WordPress release, so pin `wordpress` when you select a stock theme by slug, or commit the theme under your themes folder.
 :::
 :::tab {"label":"theme"}
 Set `theme` to a theme slug. `"gutendocs"` uses `themes/gutendocs/` when present and otherwise the bundled theme, which is a pure block theme with `style.css`, `theme.json`, `templates/`, and `parts/` and no PHP. Any other slug uses the folder with that name inside your themes folder when it has a valid `style.css`, and otherwise the stock WordPress core theme with that slug from the active WordPress release, for example `"twentytwentyfive"`. Your own theme can be a block, classic, hybrid, or child theme and can use PHP. Only the bundled theme must be PHP-free. A themes folder entry without a valid `style.css` fails at discovery, before WordPress starts. A missing stock theme slug and a child theme with a missing `Template:` parent fail during WordPress bootstrap preflight. See [Extending Gutendocs](../extending/index.md) for the full selection rules.
 :::
 :::tab {"label":"paths"}
 Use `paths` to move the standard folders. Each key you omit keeps its default, so `{ "paths": { "docs": "content" } }` moves only the content folder.
+:::
+:::tab {"label":"buildWorkers"}
+Set `buildWorkers` to an integer between `1` and `16` (default `4`) to control how many WordPress Playground workers render pages in parallel during `gutendocs build` on sites with 4 or more pages. Lower it on low-memory machines or raise it on large sites with many CPU cores.
 :::
 ::::
 

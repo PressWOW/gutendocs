@@ -1,10 +1,13 @@
-import { readdirSync, statSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readPackageVersion } from '../cli/version.js';
 import { isValidExactWordPressVersion } from '../config/index.js';
 
 const WP_VERSION_CHECK_URL = 'https://api.wordpress.org/core/version-check/1.7/';
+export const LATEST_WP_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const LATEST_WP_CACHE_FILENAME = 'gutendocs-latest-wp.json';
 
 export class WordPressVersionError extends Error {
   constructor(message, { requestedVersion, hint = null, cause = undefined } = {}) {
@@ -67,6 +70,73 @@ function compareVersionDesc(a, b) {
  */
 export function getPlaygroundCacheDir(homeDir = os.homedir()) {
   return path.join(homeDir, '.wordpress-playground');
+}
+
+export function getLatestVersionCachePath(cacheDir = getPlaygroundCacheDir()) {
+  return path.join(cacheDir, LATEST_WP_CACHE_FILENAME);
+}
+
+export function readCachedLatestWordPressVersion(cacheDir = getPlaygroundCacheDir()) {
+  const filePath = getLatestVersionCachePath(cacheDir);
+  try {
+    const data = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (!data || typeof data.version !== 'string' || !isValidExactWordPressVersion(data.version)) {
+      return null;
+    }
+    const checkedAtMs = typeof data.checkedAt === 'string' ? Date.parse(data.checkedAt) : Number(data.checkedAtMs);
+    if (!Number.isFinite(checkedAtMs)) {
+      return null;
+    }
+    return { version: data.version, checkedAtMs };
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedLatestWordPressVersion(cacheDir = getPlaygroundCacheDir(), version, nowMs = Date.now()) {
+  if (!cacheDir || typeof version !== 'string' || !isValidExactWordPressVersion(version)) {
+    return;
+  }
+  const filePath = getLatestVersionCachePath(cacheDir);
+  try {
+    mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+    const tmp = `${filePath}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(
+      tmp,
+      JSON.stringify({ version, checkedAt: new Date(nowMs).toISOString() }, null, 2) + '\n',
+      { encoding: 'utf8', mode: 0o600 },
+    );
+    renameSync(tmp, filePath);
+  } catch {
+    // Best-effort cache write; never fail a command if cache dir is read-only.
+  }
+}
+
+function findAnyInstalledWordPressVersion(installedVersionsDir) {
+  if (!installedVersionsDir || !existsSync(installedVersionsDir)) {
+    return null;
+  }
+  let entries;
+  try {
+    entries = readdirSync(installedVersionsDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const versions = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !isValidExactWordPressVersion(entry.name)) {
+      continue;
+    }
+    const verDir = path.join(installedVersionsDir, entry.name);
+    if (
+      existsSync(path.join(verDir, 'install.json')) &&
+      existsSync(path.join(verDir, 'core', 'wp-load.php')) &&
+      existsSync(path.join(verDir, 'seed.sqlite'))
+    ) {
+      versions.push(entry.name);
+    }
+  }
+  return versions.length > 0 ? versions.sort(compareVersionDesc)[0] : null;
 }
 
 /**
@@ -261,6 +331,11 @@ export async function resolveWordPressVersion(
     cacheDir = getPlaygroundCacheDir(),
     progress = null,
     signal = undefined,
+    forceRefresh = false,
+    useCache = fetchImpl === globalThis.fetch,
+    ttlMs = LATEST_WP_CACHE_TTL_MS,
+    nowMs = Date.now(),
+    installedVersionsDir = null,
   } = {},
 ) {
   if (signal?.aborted) {
@@ -270,7 +345,7 @@ export async function resolveWordPressVersion(
   progress?.start?.(
     'resolve',
     requestedVersion === 'latest'
-      ? 'Resolving WordPress version'
+      ? (forceRefresh ? 'Checking latest WordPress version' : 'Resolving WordPress version')
       : `Checking WordPress ${requestedVersion}`,
   );
 
@@ -295,8 +370,10 @@ export async function resolveWordPressVersion(
   }
 
   const envResolvedLatest = process.env.GUTENDOCS_TEST_RESOLVED_LATEST_WP;
+  const hasEnvOverride = fetchImpl === globalThis.fetch && envResolvedLatest !== undefined;
   if (
-    fetchImpl === globalThis.fetch &&
+    !forceRefresh &&
+    hasEnvOverride &&
     typeof envResolvedLatest === 'string' &&
     isValidExactWordPressVersion(envResolvedLatest)
   ) {
@@ -306,6 +383,24 @@ export async function resolveWordPressVersion(
     return {
       requested: 'latest',
       resolved: envResolvedLatest,
+      cachedZip,
+    };
+  }
+
+  const cachedLatest = !hasEnvOverride ? readCachedLatestWordPressVersion(cacheDir) : null;
+  if (
+    !forceRefresh &&
+    useCache &&
+    !hasEnvOverride &&
+    cachedLatest &&
+    nowMs - cachedLatest.checkedAtMs >= 0 &&
+    nowMs - cachedLatest.checkedAtMs < ttlMs
+  ) {
+    const cachedZip = findCachedWordPressZip(cachedLatest.version, cacheDir);
+    progress?.done?.(`WordPress ${cachedLatest.version} (cached)`);
+    return {
+      requested: 'latest',
+      resolved: cachedLatest.version,
       cachedZip,
     };
   }
@@ -356,17 +451,36 @@ export async function resolveWordPressVersion(
       );
     }
 
+    if ((useCache || forceRefresh) && !hasEnvOverride) {
+      writeCachedLatestWordPressVersion(cacheDir, resolved, nowMs);
+    }
+
     const cachedZip = findCachedWordPressZip(resolved, cacheDir);
     const usableCache = isUsablePlaygroundCacheZip(resolved, cachedZip, cacheDir);
     progress?.done?.(`WordPress ${resolved}${usableCache ? ' (cached)' : ''}`);
     return {
-      requested: requestedVersion,
+      requested: 'latest',
       resolved,
       cachedZip,
     };
   } catch (err) {
     if (signal?.aborted) {
       throw createAbortError(signal.reason ?? err);
+    }
+    if (!forceRefresh && useCache && !hasEnvOverride) {
+      const offlineFallback =
+        cachedLatest?.version ??
+        findAnyInstalledWordPressVersion(installedVersionsDir) ??
+        findAnyCachedWordPressVersion(cacheDir);
+      if (offlineFallback) {
+        const cachedZip = findCachedWordPressZip(offlineFallback, cacheDir);
+        progress?.done?.(`WordPress ${offlineFallback} (offline cache)`);
+        return {
+          requested: 'latest',
+          resolved: offlineFallback,
+          cachedZip,
+        };
+      }
     }
     if (err instanceof WordPressVersionError) {
       throw err;

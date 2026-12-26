@@ -3,65 +3,58 @@ import {
   appendHtmlFragment,
   escapeAttr,
   escapeHtml,
-  findElements,
   getAttr,
   hasClass,
   isNestedContentArticle,
   setAttr,
-  walkElements,
+  walkElementsReadOnly,
 } from './html-utils.js';
 
 export { slugifyHeading };
 
 const TOC_HEADING_TAGS = new Set(['h2', 'h3', 'h4']);
 
-function getHeadingTextContent(node) {
-  if (!node) return '';
-  if (node.nodeName === '#text') {
-    return node.value ?? '';
+function inspectHeading(root) {
+  let text = '';
+  let hasAnchor = false;
+  function visit(node) {
+    if (!node) return;
+    if (node.nodeName === '#text') {
+      text += node.value ?? '';
+      return;
+    }
+    if (node !== root && node.tagName && hasClass(node, 'gd-heading-anchor')) {
+      hasAnchor = true;
+      return;
+    }
+    const children = node.childNodes;
+    if (Array.isArray(children)) {
+      for (let i = 0; i < children.length; i += 1) visit(children[i]);
+    }
   }
-  if (typeof node.tagName === 'string' && hasClass(node, 'gd-heading-anchor')) {
-    return '';
-  }
-  if (!Array.isArray(node.childNodes)) {
-    return '';
-  }
-  return node.childNodes.map((child) => getHeadingTextContent(child)).join('');
+  visit(root);
+  return { text: text.replace(/\s+/g, ' ').trim(), hasAnchor };
 }
 
 function isInsideLink(node) {
-  let cursor = node?.parentNode;
-  while (cursor) {
-    if (cursor.tagName === 'a') {
-      return true;
-    }
-    cursor = cursor.parentNode;
+  for (let cursor = node?.parentNode; cursor; cursor = cursor.parentNode) {
+    if (cursor.tagName === 'a') return true;
   }
   return false;
 }
 
-function hasHeadingAnchor(node) {
-  return findElements(node, (el) => el !== node && hasClass(el, 'gd-heading-anchor')).length > 0;
-}
-
-/**
- * Locate the primary article prose container for heading extraction.
- *
- * @param {any} document
- * @returns {any|null}
- */
-export function findArticleContentRoot(document) {
+function scanDocument(document, collectAnchors) {
+  let tier1 = null;
   let tier2 = null;
   let tier3 = null;
   let tier4 = null;
+  const docAnchors = collectAnchors ? [] : null;
 
-  function visit(node) {
-    if (!node || typeof node !== 'object') return null;
-    if (typeof node.tagName === 'string') {
+  walkElementsReadOnly(document, (node) => {
+    if (!tier1) {
       if (hasClass(node, 'gd-prose') || hasClass(node, 'wp-block-post-content') || hasClass(node, 'entry-content')) {
-        return node;
-      }
-      if (!tier2 && node.tagName === 'article' && hasClass(node, 'gd-article')) {
+        tier1 = node;
+      } else if (!tier2 && node.tagName === 'article' && hasClass(node, 'gd-article')) {
         tier2 = node;
       } else if (!tier3 && node.tagName === 'article' && !isNestedContentArticle(node)) {
         tier3 = node;
@@ -69,128 +62,92 @@ export function findArticleContentRoot(document) {
         tier4 = node;
       }
     }
-    if (Array.isArray(node.childNodes)) {
-      for (const child of node.childNodes) {
-        const hit = visit(child);
-        if (hit) return hit;
+    if (docAnchors) {
+      const id = getAttr(node, 'id')?.trim();
+      if (id) docAnchors.push([node, id]);
+      if (node.tagName === 'a') {
+        const name = getAttr(node, 'name')?.trim();
+        if (name) docAnchors.push([node, name]);
       }
     }
-    return null;
-  }
+  });
 
-  return visit(document) ?? tier2 ?? tier3 ?? tier4 ?? null;
+  return { contentRoot: tier1 ?? tier2 ?? tier3 ?? tier4, docAnchors };
+}
+
+export function findArticleContentRoot(document) {
+  return scanDocument(document, false).contentRoot;
 }
 
 /**
- * Extract headings (`h2`–`h4`) from the rendered article, preserve unique explicit heading IDs
- * in pass 1, generate and deduplicate anchors for un-ID'd headings in pass 2, stamp final IDs
- * onto the heading elements, and render nested Table of Contents HTML.
- *
- * @param {any} document parse5 Document
- * @returns {{ entries: Array<{ level: number, id: string, text: string }>, tocHtml: string }}
+ * Extract headings (`h2`–`h4`) from the rendered article, preserve unique explicit heading IDs,
+ * generate deduplicated anchors for un-ID'd headings, stamp IDs onto the heading elements,
+ * and render nested Table of Contents HTML.
  */
 export function extractTocAndStampHeadings(document) {
-  const contentRoot = findArticleContentRoot(document);
-  if (!contentRoot) {
-    return { entries: [], tocHtml: '' };
-  }
+  const { contentRoot, docAnchors } = scanDocument(document, true);
+  if (!contentRoot) return { entries: [], tocHtml: '' };
 
-  // Collect all heading nodes with non-empty text inside contentRoot first
   const headingRecords = [];
-  walkElements(contentRoot, (node) => {
+  walkElementsReadOnly(contentRoot, (node) => {
     if (!TOC_HEADING_TAGS.has(node.tagName)) return;
-    const text = getHeadingTextContent(node).replace(/\s+/g, ' ').trim();
+    const { text, hasAnchor } = inspectHeading(node);
     if (!text) return;
     headingRecords.push({
       node,
       level: Number(node.tagName.slice(1)),
       text,
+      hasAnchor,
       explicitId: (getAttr(node, 'id') ?? '').trim(),
       resolvedId: null,
     });
   });
 
-  if (headingRecords.length === 0) {
-    return { entries: [], tocHtml: '' };
-  }
+  if (headingRecords.length === 0) return { entries: [], tocHtml: '' };
 
   const headingSet = new Set(headingRecords.map((r) => r.node));
-
-  // Reserve all existing non-heading IDs and <a name> anchors across the document
-  // so stamped heading IDs stay aligned with src/content/headings.js and collectRenderedAnchors.
   const usedIds = new Set();
-  walkElements(document, (node) => {
-    if (headingSet.has(node)) return;
-    const id = getAttr(node, 'id');
-    if (id && id.trim().length > 0) {
-      usedIds.add(id.trim());
-    }
-    if (node.tagName === 'a') {
-      const name = getAttr(node, 'name');
-      if (name && name.trim().length > 0) {
-        usedIds.add(name.trim());
-      }
-    }
-  });
+  for (const [node, val] of docAnchors) {
+    if (!headingSet.has(node)) usedIds.add(val);
+  }
 
   const resolvedIds = resolveHeadingIds(headingRecords, usedIds);
   const shouldAppendAnchors = hasClass(contentRoot, 'gd-heading-anchors');
 
-  for (let i = 0; i < headingRecords.length; i += 1) {
-    const record = headingRecords[i];
-    record.resolvedId = resolvedIds[i];
-    setAttr(record.node, 'id', resolvedIds[i]);
-
-    if (shouldAppendAnchors && !hasHeadingAnchor(record.node) && !isInsideLink(record.node)) {
+  const entries = headingRecords.map((record, i) => {
+    const id = resolvedIds[i];
+    record.resolvedId = id;
+    setAttr(record.node, 'id', id);
+    if (shouldAppendAnchors && !record.hasAnchor && !isInsideLink(record.node)) {
       appendHtmlFragment(
         record.node,
-        `<a class="gd-heading-anchor" href="#${escapeAttr(record.resolvedId)}" aria-label="Link to ${escapeAttr(record.text)}" data-pagefind-ignore=""></a>`,
+        `<a class="gd-heading-anchor" href="#${escapeAttr(id)}" aria-label="Link to ${escapeAttr(record.text)}" data-pagefind-ignore=""></a>`,
       );
     }
-  }
+    return { level: record.level, id, text: record.text };
+  });
 
-  const entries = headingRecords.map((record) => ({
-    level: record.level,
-    id: record.resolvedId,
-    text: record.text,
-  }));
-
-  const tocHtml = renderTocListHtml(entries);
-  return { entries, tocHtml };
+  return { entries, tocHtml: renderTocListHtml(entries) };
 }
 
-/**
- * Render a nested `<ol>` Table of Contents matching `src/theme/style.css` `.gd-toc-nav`.
- *
- * @param {Array<{ level: number, id: string, text: string }>} entries
- * @returns {string}
- */
 export function renderTocListHtml(entries) {
-  if (!entries || entries.length === 0) {
-    return '';
-  }
+  if (!entries || entries.length === 0) return '';
 
-  // Build hierarchical tree respecting heading levels (h2 > h3 > h4)
   const root = { level: 1, children: [] };
   const stack = [root];
-
   for (const entry of entries) {
     const node = { ...entry, children: [] };
-    while (stack.length > 1 && stack[stack.length - 1].level >= node.level) {
-      stack.pop();
-    }
+    while (stack.length > 1 && stack[stack.length - 1].level >= node.level) stack.pop();
     stack[stack.length - 1].children.push(node);
     stack.push(node);
   }
 
-  function renderChildren(nodes) {
-    if (nodes.length === 0) return '';
-    const items = nodes.map((node) => {
-      const sub = node.children.length > 0 ? renderChildren(node.children) : '';
-      return `<li><a href="#${escapeAttr(node.id)}">${escapeHtml(node.text)}</a>${sub}</li>`;
-    });
-    return `<ol>${items.join('')}</ol>`;
-  }
+  const renderChildren = (nodes) =>
+    nodes.length === 0
+      ? ''
+      : `<ol>${nodes
+          .map((n) => `<li><a href="#${escapeAttr(n.id)}">${escapeHtml(n.text)}</a>${renderChildren(n.children)}</li>`)
+          .join('')}</ol>`;
 
   return `<p class="gd-toc-title">On this page</p>${renderChildren(root.children)}`;
 }

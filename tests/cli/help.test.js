@@ -33,6 +33,11 @@ const SUBCOMMANDS = [
     hasQuiet: true,
     expectedUsage: /Usage: gutendocs deploy \[target\|path\] \[--dry-run\] \[--skip-build\] \[--no-delete\] \[-q\|--quiet\]/,
   },
+  {
+    name: 'update-wordpress',
+    hasQuiet: true,
+    expectedUsage: /Usage: gutendocs update-wordpress \[-q\|--quiet\]/,
+  },
 ];
 
 function createBufferStream({ isTTY = false, columns = 80 } = {}) {
@@ -200,7 +205,7 @@ test('unknown options fail safely with exit 1 and zero side effects across all s
     }
 
     // All other subcommands also fail safely with exit 1 and zero side effects on unknown options
-    for (const cmdName of ['edit', 'check', 'build', 'preview', 'deploy']) {
+    for (const cmdName of ['edit', 'check', 'build', 'preview', 'deploy', 'update-wordpress']) {
       const sub = runSubprocess([cmdName, '--unknown-flag'], dir);
       assert.equal(
         sub.status,

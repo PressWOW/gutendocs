@@ -61,15 +61,18 @@ function directive(ctx, match, marks, slug, tail) {
 // Let CommonMark decide whether backticks are fences, inline code or plain
 // text. Blank standalone wrapper tags so they don't hide Markdown slots.
 function codeRanges(source, start) {
+  const raw = source.slice(start);
+  if (!/`|~~~| {4}|\t/.test(raw)) return [];
   const ranges = [];
-  const body = source
-    .slice(start)
-    .replace(/^[ \t]*<\/?[a-z][^<>\r\n]*>[ \t]*$/gim, (line) => ' '.repeat(line.length));
+  const body = raw.replace(/^[ \t]*<\/?[a-z][^<>\r\n]*>[ \t]*$/gim, (line) => ' '.repeat(line.length));
   function collect(n) {
     if (n.type === 'code' || n.type === 'inlineCode') {
       const from = start + n.position.start.offset;
-      const indented = n.type === 'code' && !/^(?:`{3,}|~{3,})/.test(source.slice(from));
-      ranges.push({ from, end: start + n.position.end.offset, indented });
+      ranges.push({
+        from,
+        end: start + n.position.end.offset,
+        indented: n.type === 'code' && !/^(?:`{3,}|~{3,})/.test(source.slice(from)),
+      });
     }
     n.children?.forEach(collect);
   }
@@ -157,18 +160,8 @@ function scan(ctx, start, editor) {
 // A wrapper occupies complete lines at the edges of an inner-block slot.
 // Keep inline and opaque plugin HTML intact when no slot can be identified.
 const leafBlocks = new Set([
-  'html',
-  'freeform',
-  'code',
-  'preformatted',
-  'verse',
-  'paragraph',
-  'heading',
-  'image',
-  'separator',
-  'table',
-  'button',
-  'shortcode',
+  'html', 'freeform', 'code', 'preformatted', 'verse', 'paragraph',
+  'heading', 'image', 'separator', 'table', 'button', 'shortcode',
 ]);
 
 const FATAL_FREEFORM_HTML_ERRORS = new Set(['eof-in-tag', 'eof-in-comment', 'eof-before-tag-name']);
@@ -214,21 +207,11 @@ function slot(ctx, start, end) {
 }
 
 function isInlineSinceNode(child) {
-  if (
-    child.kind !== 'block' ||
-    child.name !== 'gutendocs/since' ||
-    !child.single ||
-    child.children.length > 0
-  ) {
+  if (child.kind !== 'block' || child.name !== 'gutendocs/since' || !child.single || child.children.length > 0) {
     return false;
   }
   const keys = Object.keys(child.attrs);
-  return (
-    keys.length === 1 &&
-    keys[0] === 'version' &&
-    typeof child.attrs.version === 'string' &&
-    child.attrs.version.length > 0
-  );
+  return keys.length === 1 && keys[0] === 'version' && typeof child.attrs.version === 'string' && child.attrs.version.length > 0;
 }
 
 /** Parse source Markdown or serialized editor markup into the same ordered tree. */

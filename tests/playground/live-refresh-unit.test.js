@@ -158,22 +158,38 @@ test('Cut 7: rewriteSrcsetUrls preserves descriptors, irregular whitespace, quer
       rescanCalls += 1;
       return origRescan(...args);
     };
-    const check1 = await store.check({ key: 'pages/nested/media', baseHash: moved.currentHash });
+    // In-place save() updates only the saved doc and keeps folder stats warm (zero rescan on save or follow-up reconcile)
+    const inPlaceSave = await store.save({
+      key: 'pages/nested/media',
+      baseHash: moved.currentHash,
+      metadata: { title: 'Media Saved In Place' },
+      postContent: moved.postContent,
+    });
+    assert.equal(inPlaceSave.status, 'ok');
+    assert.equal(rescanCalls, 0, 'in-place save must not run a project-wide rescan');
+    const postSaveReconcile = await store.reconcile({
+      type: 'page',
+      known: { 'pages/nested/media': inPlaceSave.currentHash },
+    });
+    assert.equal(postSaveReconcile.status, 'ok');
+    assert.equal(rescanCalls, 0, 'reconcile after in-place save must hit warm folder stats without rescan');
+
+    const check1 = await store.check({ key: 'pages/nested/media', baseHash: inPlaceSave.currentHash });
     assert.equal(check1.status, 'ok');
     assert.ok(check1.mediaStamp, 'referenced image must produce mediaStamp');
     assert.equal(rescanCalls, 0);
 
     writeFileSync(path.join(cfg.paths.docs, 'pages', 'assets', 'hero-1x.png'), '1x-updated-bytes');
-    const check2 = await store.check({ key: 'pages/nested/media', baseHash: moved.currentHash });
+    const check2 = await store.check({ key: 'pages/nested/media', baseHash: inPlaceSave.currentHash });
     assert.notEqual(check2.mediaStamp, check1.mediaStamp, 'replaced image must change mediaStamp');
 
     writeFileSync(
       path.join(cfg.paths.docs, 'pages', 'nested', 'media.md'),
-      movedMd.replace('title: Media', 'title: Media Single Parse'),
+      readFileSync(path.join(cfg.paths.docs, 'pages', 'nested', 'media.md'), 'utf8').replace('Media Saved In Place', 'Media Single Parse'),
     );
     const check3 = await store.check({
       key: 'pages/nested/media',
-      baseHash: moved.currentHash,
+      baseHash: inPlaceSave.currentHash,
       includeDocumentOnChange: true,
     });
     assert.equal(check3.status, 'conflict');

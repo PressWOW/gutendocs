@@ -243,64 +243,37 @@ function gutendocs_refresh_single_post_from_disk( int $post_id, bool $force = fa
 
 	$key  = (string) get_post_meta( $post_id, '_gutendocs_key', true );
 	$base = array( 'retired' => false, 'exists' => true, 'key' => $key, 'diagnostics' => array() );
+	$pin = static fn( array $extra ): array => gutendocs_pin_state( 'posts', $post_id, array_merge( $base, $extra ) );
+
 	if ( gutendocs_is_post_tombstoned( $post_id ) ) {
-		return gutendocs_pin_state(
-			'posts',
-			$post_id,
-			array_merge( $base, array( 'status' => 'missing', 'retired' => true, 'exists' => false, 'message' => 'File deleted or moved.' ) )
-		);
+		return $pin( array( 'status' => 'missing', 'retired' => true, 'exists' => false, 'message' => 'File deleted or moved.' ) );
 	}
 	if ( '' === $key || 'auto-draft' === $post->post_status ) {
 		return gutendocs_pin_state( 'posts', $post_id, array( 'status' => 'untracked', 'post_id' => $post_id, 'key' => '' ) );
 	}
 
-	$stored_hash  = (string) get_post_meta( $post_id, '_gutendocs_base_hash', true );
-	$fast_check   = ! $force && '' !== $stored_hash;
-	$ipc_options  = $fast_check
+	$stored_hash = (string) get_post_meta( $post_id, '_gutendocs_base_hash', true );
+	$fast_check  = ! $force && '' !== $stored_hash;
+	$ipc_options = $fast_check
 		? array( 'includeDocument' => false, 'includeDocumentOnChange' => true, 'includeAncestors' => true )
 		: array( 'includeDocument' => true, 'includeAncestors' => true );
-	$reply        = gutendocs_ipc_request( 'check', $key, $fast_check ? $stored_hash : null, $ipc_options, 12000 );
-	$status       = (string) ( $reply['status'] ?? 'error' );
+	$reply       = gutendocs_ipc_request( 'check', $key, $fast_check ? $stored_hash : null, $ipc_options, 12000 );
+	$status      = (string) ( $reply['status'] ?? 'error' );
+	$media_stamp = is_string( $reply['mediaStamp'] ?? null ) ? $reply['mediaStamp'] : null;
 
 	if ( 'missing' === $status || ! empty( $reply['retired'] ) ) {
 		gutendocs_quarantine_post( $post_id, (string) ( $reply['reason'] ?? 'deleted' ) );
-		return gutendocs_pin_state(
-			'posts',
-			$post_id,
-			array_merge( $base, array( 'status' => 'missing', 'retired' => true, 'exists' => false, 'message' => (string) ( $reply['message'] ?? 'File deleted or moved.' ) ) )
-		);
+		return $pin( array( 'status' => 'missing', 'retired' => true, 'exists' => false, 'message' => (string) ( $reply['message'] ?? 'File deleted or moved.' ) ) );
 	}
 	if ( 'invalid' === $status ) {
-		return gutendocs_pin_state(
-			'posts',
-			$post_id,
-			array_merge( $base, array( 'status' => 'invalid', 'diagnostics' => (array) ( $reply['diagnostics'] ?? array() ), 'message' => (string) ( $reply['message'] ?? 'Markdown file has validation errors.' ) ) )
-		);
+		return $pin( array( 'status' => 'invalid', 'diagnostics' => (array) ( $reply['diagnostics'] ?? array() ), 'message' => (string) ( $reply['message'] ?? 'Markdown file has validation errors.' ) ) );
 	}
 	if ( $fast_check && 'ok' === $status && ! isset( $reply['document'] ) ) {
-		return gutendocs_pin_state(
-			'posts',
-			$post_id,
-			array_merge(
-				$base,
-				array(
-					'status'     => 'ok',
-					'post_id'    => $post_id,
-					'baseHash'   => (string) ( $reply['currentHash'] ?? $stored_hash ),
-					'mediaStamp' => is_string( $reply['mediaStamp'] ?? null ) ? $reply['mediaStamp'] : null,
-					'document'   => null,
-					'projection' => null,
-				)
-			)
-		);
+		return $pin( array( 'status' => 'ok', 'post_id' => $post_id, 'baseHash' => (string) ( $reply['currentHash'] ?? $stored_hash ), 'mediaStamp' => $media_stamp, 'document' => null, 'projection' => null ) );
 	}
 	if ( ! in_array( $status, array( 'ok', 'conflict' ), true ) || ! is_array( $reply['document'] ?? null ) ) {
 		$mapped = in_array( $status, array( 'settling', 'timeout' ), true ) ? $status : 'error';
-		return gutendocs_pin_state(
-			'posts',
-			$post_id,
-			array_merge( $base, array( 'status' => $mapped, 'message' => (string) ( $reply['message'] ?? 'Could not load file from disk.' ) ) )
-		);
+		return $pin( array( 'status' => $mapped, 'message' => (string) ( $reply['message'] ?? 'Could not load file from disk.' ) ) );
 	}
 
 	$upsert = gutendocs_apply_disk_documents(
@@ -311,26 +284,17 @@ function gutendocs_refresh_single_post_from_disk( int $post_id, bool $force = fa
 		$force
 	);
 	if ( empty( $upsert['ok'] ) ) {
-		return gutendocs_pin_state(
-			'posts',
-			$post_id,
-			array_merge( $base, array( 'status' => 'error', 'message' => (string) ( $upsert['error'] ?? 'Failed to refresh document.' ) ) )
-		);
+		return $pin( array( 'status' => 'error', 'message' => (string) ( $upsert['error'] ?? 'Failed to refresh document.' ) ) );
 	}
 
-	return gutendocs_pin_state(
-		'posts',
-		$post_id,
-		array_merge(
-			$base,
-			array(
-				'status'     => 'ok',
-				'post_id'    => (int) $upsert['post_id'],
-				'baseHash'   => (string) ( $reply['currentHash'] ?? '' ),
-				'mediaStamp' => is_string( $reply['mediaStamp'] ?? null ) ? $reply['mediaStamp'] : null,
-				'document'   => $reply['document'],
-				'projection' => $upsert['projection'] ?? null,
-			)
+	return $pin(
+		array(
+			'status'     => 'ok',
+			'post_id'    => (int) $upsert['post_id'],
+			'baseHash'   => (string) ( $reply['currentHash'] ?? '' ),
+			'mediaStamp' => $media_stamp,
+			'document'   => $reply['document'],
+			'projection' => $upsert['projection'] ?? null,
 		)
 	);
 }
@@ -512,7 +476,8 @@ function gutendocs_enqueue_list_sync_assets( string $hook_suffix ): void {
 			'typeLabel'          => (string) ( $obj->labels->name ?? $post_type ),
 			'initialDigest'      => gutendocs_compute_admin_list_digest( $post_type ),
 			'initialDiagnostics' => array_values( $diagnostics ),
-			'pollInterval'       => 2000,
+			'fsSeqUrl'           => '/_gutendocs/fs-seq',
+			'pollInterval'       => 1000,
 		)
 	);
 }

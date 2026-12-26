@@ -1,79 +1,82 @@
 /* global wp, gutendocsListSyncState */
-(function () {
+(() => {
   'use strict';
 
   if (typeof wp === 'undefined' || !wp.apiFetch || typeof gutendocsListSyncState === 'undefined') {
     return;
   }
 
-  var postType = String(gutendocsListSyncState.postType || 'page');
-  var currentDigest = String(gutendocsListSyncState.initialDigest || '');
-  var baseIntervalMs = Math.max(1000, Number(gutendocsListSyncState.pollInterval) || 2000);
-  var pollTimer = null;
-  var inFlight = false;
-  var submitting = false;
-  var unloading = false;
-  var paused = false;
-  var needsRefresh = false;
-  var pendingDigest = null;
-  var version = 0;
-  var isInternalSwap = false;
-  var quickEditWasOpen = false;
-  var refreshListeners = [];
+  const postType = String(gutendocsListSyncState.postType || 'page');
+  const fsSeqUrl = typeof gutendocsListSyncState.fsSeqUrl === 'string' ? gutendocsListSyncState.fsSeqUrl : '';
+  const baseIntervalMs = Math.max(1000, Number(gutendocsListSyncState.pollInterval) || 2000);
+  const refreshListeners = [];
 
-  var postsForm = document.getElementById('posts-filter');
-  if (postsForm) {
-    postsForm.addEventListener('submit', function () {
-      submitting = true;
-    });
+  let currentDigest = String(gutendocsListSyncState.initialDigest || '');
+  let pollTimer = null;
+  let inFlight = false;
+  let submitting = false;
+  let unloading = false;
+  let paused = false;
+  let needsRefresh = false;
+  let pendingDigest = null;
+  let version = 0;
+  let isInternalSwap = false;
+  let quickEditWasOpen = false;
+  let lastFsSeq = null;
+
+  const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  const postsForm = document.getElementById('posts-filter');
+  postsForm?.addEventListener('submit', () => { submitting = true; });
+
+  async function fetchFsSeq() {
+    if (!fsSeqUrl || typeof window.fetch !== 'function') return null;
+    try {
+      const res = await window.fetch(fsSeqUrl, { credentials: 'same-origin', cache: 'no-store' });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return typeof data?.seq === 'number' ? data.seq : null;
+    } catch {
+      return null;
+    }
   }
 
   function insertNoticeElement(notice) {
-    var anchor = document.querySelector('.wrap .wp-header-end') || document.querySelector('.wrap h1');
-    if (anchor && anchor.parentNode) {
+    const anchor = document.querySelector('.wrap .wp-header-end') || document.querySelector('.wrap h1');
+    if (anchor?.parentNode) {
       anchor.parentNode.insertBefore(notice, anchor.nextSibling);
       return;
     }
-    var table = document.querySelector('.wp-list-table');
-    if (table && table.parentNode) {
-      table.parentNode.insertBefore(notice, table);
-    }
+    const table = document.querySelector('.wp-list-table');
+    if (table?.parentNode) table.parentNode.insertBefore(notice, table);
   }
 
   function clearNotice(selector) {
-    var existing = document.querySelector(selector);
-    if (existing && existing.parentNode) {
-      existing.parentNode.removeChild(existing);
-    }
+    const existing = document.querySelector(selector);
+    existing?.parentNode?.removeChild(existing);
   }
 
-  function showNotice(message, opts) {
-    var options = opts || {};
-    var className = String(options.className || 'gutendocs-list-notice');
-    clearNotice('.' + className);
+  function showNotice(message, opts = {}) {
+    const className = String(opts.className || 'gutendocs-list-notice');
+    clearNotice(`.${className}`);
 
-    var notice = document.createElement('div');
-    notice.className = 'notice notice-error is-dismissible ' + className;
+    const notice = document.createElement('div');
+    notice.className = `notice notice-error is-dismissible ${className}`;
     notice.setAttribute('role', 'alert');
     notice.setAttribute('aria-live', 'assertive');
-    if (options.dataAttr) {
-      notice.setAttribute(options.dataAttr, '1');
-    }
+    if (opts.dataAttr) notice.setAttribute(opts.dataAttr, '1');
 
-    var p = document.createElement('p');
+    const p = document.createElement('p');
     p.textContent = String(message || 'An error occurred.');
     notice.appendChild(p);
 
-    var dismissBtn = document.createElement('button');
+    const dismissBtn = document.createElement('button');
     dismissBtn.type = 'button';
     dismissBtn.className = 'notice-dismiss';
-    var sr = document.createElement('span');
+    const sr = document.createElement('span');
     sr.className = 'screen-reader-text';
-    sr.textContent = String(options.dismissLabel || 'Dismiss this notice.');
+    sr.textContent = String(opts.dismissLabel || 'Dismiss this notice.');
     dismissBtn.appendChild(sr);
-    dismissBtn.addEventListener('click', function () {
-      if (notice.parentNode) notice.parentNode.removeChild(notice);
-    });
+    dismissBtn.addEventListener('click', () => notice.parentNode?.removeChild(notice));
     notice.appendChild(dismissBtn);
 
     insertNoticeElement(notice);
@@ -81,56 +84,45 @@
   }
 
   function notifyRefresh(detail) {
-    var payload = {
-      postType: postType,
-      digest: currentDigest,
-      source: detail && detail.source ? detail.source : 'refresh',
-    };
-    for (var i = 0; i < refreshListeners.length; i += 1) {
-      try {
-        refreshListeners[i](payload);
-      } catch (_) {
-        // Keep other listeners running
-      }
+    const payload = { postType, digest: currentDigest, source: detail?.source || 'refresh' };
+    for (const fn of refreshListeners) {
+      try { fn(payload); } catch { /* keep other listeners running */ }
     }
     try {
       document.dispatchEvent(new CustomEvent('gutendocs:list-refreshed', { detail: payload }));
-    } catch (_) {
+    } catch {
       // Ignore if CustomEvent is unavailable in a minimal test environment
     }
   }
 
   function syncQuickEditBaseHash(inlineEditorRow) {
-    if (!inlineEditorRow || !inlineEditorRow.id) return;
-    var match = /^edit-(\d+)$/.exec(inlineEditorRow.id);
+    const match = inlineEditorRow?.id && /^edit-(\d+)$/.exec(inlineEditorRow.id);
     if (!match) return;
-    var hashEl = document.querySelector('#inline_' + match[1] + ' .gutendocs_base_hash');
-    var baseHash = hashEl ? String(hashEl.textContent || '').trim() : '';
+    const hashEl = document.querySelector(`#inline_${match[1]} .gutendocs_base_hash`);
+    const baseHash = hashEl ? String(hashEl.textContent || '').trim() : '';
 
-    var input = inlineEditorRow.querySelector('input[name="gutendocs_base_hash"]');
+    let input = inlineEditorRow.querySelector('input[name="gutendocs_base_hash"]');
     if (!input) {
       input = document.createElement('input');
       input.type = 'hidden';
       input.name = 'gutendocs_base_hash';
-      var submitCell = inlineEditorRow.querySelector('.submit') || inlineEditorRow.querySelector('td');
-      if (submitCell) submitCell.appendChild(input);
+      const submitCell = inlineEditorRow.querySelector('.submit') || inlineEditorRow.querySelector('td');
+      submitCell?.appendChild(input);
     }
-    if (input) input.value = baseHash;
+    input.value = baseHash;
 
-    var errNotice = inlineEditorRow.querySelector('.notice-error');
-    if (errNotice && !errNotice.getAttribute('role')) {
-      errNotice.setAttribute('role', 'alert');
-    }
+    const errNotice = inlineEditorRow.querySelector('.notice-error');
+    if (errNotice && !errNotice.getAttribute('role')) errNotice.setAttribute('role', 'alert');
   }
 
   function wrapInlineEditPost() {
     if (!window.inlineEditPost || typeof window.inlineEditPost.edit !== 'function' || window.inlineEditPost._gutendocsWrapped) {
       return;
     }
-    var origEdit = window.inlineEditPost.edit;
-    window.inlineEditPost.edit = function () {
-      var res = origEdit.apply(this, arguments);
-      var editorRow = document.querySelector('#the-list tr.inline-editor');
+    const origEdit = window.inlineEditPost.edit;
+    window.inlineEditPost.edit = function wrappedEdit(...args) {
+      const res = origEdit.apply(this, args);
+      const editorRow = document.querySelector('#the-list tr.inline-editor');
       if (editorRow) syncQuickEditBaseHash(editorRow);
       return res;
     };
@@ -138,11 +130,11 @@
   }
 
   function observeQuickEditLifecycle() {
-    var tbody = document.getElementById('the-list');
+    const tbody = document.getElementById('the-list');
     if (!tbody || typeof MutationObserver === 'undefined') return;
-    var observer = new MutationObserver(function () {
+    const observer = new MutationObserver(() => {
       if (isInternalSwap) return;
-      var editorRow = tbody.querySelector('tr.inline-editor');
+      const editorRow = tbody.querySelector('tr.inline-editor');
       if (editorRow) {
         quickEditWasOpen = true;
         syncQuickEditBaseHash(editorRow);
@@ -165,19 +157,18 @@
   }
 
   function isInlineOrBulkEditActive() {
-    if (submitting) return true;
-    if (document.querySelector('#the-list tr.inline-editor')) return true;
-    var bulk = document.getElementById('bulk-edit');
+    if (submitting || document.querySelector('#the-list tr.inline-editor')) return true;
+    const bulk = document.getElementById('bulk-edit');
     return Boolean(bulk && bulk.style.display !== 'none' && bulk.offsetParent !== null);
   }
 
   function isUserEditingList() {
     if (isInlineOrBulkEditActive()) return true;
-    var active = document.activeElement;
-    if (active && postsForm && postsForm.contains(active)) {
-      var tag = (active.tagName || '').toUpperCase();
+    const active = document.activeElement;
+    if (active && postsForm?.contains(active)) {
+      const tag = (active.tagName || '').toUpperCase();
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-        var type = (active.type || '').toLowerCase();
+        const type = (active.type || '').toLowerCase();
         if (type !== 'checkbox' && type !== 'button' && type !== 'submit') return true;
       }
     }
@@ -185,10 +176,10 @@
   }
 
   function renderDiagnosticsNotice(diagnostics) {
-    var list = Array.isArray(diagnostics) ? diagnostics : [];
-    var existing = document.querySelector('.gutendocs-list-diagnostics-notice');
+    const list = Array.isArray(diagnostics) ? diagnostics : [];
+    let existing = document.querySelector('.gutendocs-list-diagnostics-notice');
     if (list.length === 0) {
-      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      existing?.parentNode?.removeChild(existing);
       return;
     }
     if (!existing) {
@@ -198,65 +189,55 @@
       insertNoticeElement(existing);
     }
     existing.textContent = '';
-    var p = document.createElement('p');
-    var strong = document.createElement('strong');
+    const p = document.createElement('p');
+    const strong = document.createElement('strong');
     strong.textContent = 'Markdown validation errors on disk (fix these files to publish or edit updates):';
     p.appendChild(strong);
     existing.appendChild(p);
-    var ul = document.createElement('ul');
+    const ul = document.createElement('ul');
     ul.style.listStyle = 'disc';
     ul.style.marginLeft = '1.5em';
-    for (var i = 0; i < list.length; i += 1) {
-      var d = list[i];
+    for (const d of list) {
       if (!d || typeof d !== 'object') continue;
-      var li = document.createElement('li');
-      var code = document.createElement('code');
-      code.textContent = String(d.relativeFile || d.file || '') + ':' + String(d.line || 1) + ':' + String(d.column || 1);
+      const li = document.createElement('li');
+      const code = document.createElement('code');
+      code.textContent = `${d.relativeFile || d.file || ''}:${d.line || 1}:${d.column || 1}`;
       li.appendChild(code);
-      li.appendChild(document.createTextNode(' - ' + String(d.message || 'Validation error.')));
+      li.appendChild(document.createTextNode(` - ${d.message || 'Validation error.'}`));
       ul.appendChild(li);
     }
     existing.appendChild(ul);
   }
 
   // Workflow 5: Fetch current filtered list URL, parse inert HTML, and swap native table/views/counts/pagination in place.
-  async function refreshListInPlace(targetDigest, opts) {
-    var allowWhilePaused = Boolean(opts && opts.allowWhilePaused);
-    var skipFocusRestore = Boolean(opts && opts.skipFocusRestore);
-    var isBlocked = allowWhilePaused ? isInlineOrBulkEditActive : isUserEditingList;
+  async function refreshListInPlace(targetDigest, opts = {}) {
+    const allowWhilePaused = Boolean(opts.allowWhilePaused);
+    const skipFocusRestore = Boolean(opts.skipFocusRestore);
+    const isBlocked = allowWhilePaused ? isInlineOrBulkEditActive : isUserEditingList;
 
-    function deferRefresh() {
+    const deferRefresh = () => {
       needsRefresh = true;
       if (!paused && !allowWhilePaused && typeof targetDigest === 'string' && targetDigest) {
         pendingDigest = targetDigest;
       }
       return false;
-    }
+    };
 
-    if (unloading || (!allowWhilePaused && paused) || isBlocked()) {
-      return deferRefresh();
-    }
+    if (unloading || (!allowWhilePaused && paused) || isBlocked()) return deferRefresh();
 
-    var myVersion = ++version;
-    var response;
+    const myVersion = ++version;
+    let html;
     try {
-      response = await window.fetch(window.location.href, {
+      const response = await window.fetch(window.location.href, {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
       });
-    } catch (_) {
-      return deferRefresh();
-    }
-
-    if (!response.ok || unloading || myVersion !== version || (!allowWhilePaused && paused) || isBlocked()) {
-      return deferRefresh();
-    }
-
-    var html;
-    try {
+      if (!response.ok || unloading || myVersion !== version || (!allowWhilePaused && paused) || isBlocked()) {
+        return deferRefresh();
+      }
       html = await response.text();
-    } catch (_) {
+    } catch {
       return deferRefresh();
     }
 
@@ -264,25 +245,22 @@
       return deferRefresh();
     }
 
-    var doc = new DOMParser().parseFromString(html, 'text/html');
-    var nextTbody = doc.getElementById('the-list');
-    var curTbody = document.getElementById('the-list');
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const nextTbody = doc.getElementById('the-list');
+    const curTbody = document.getElementById('the-list');
     if (!nextTbody || !curTbody) return false;
 
-    // Preserve selected surviving checkbox IDs, focus, and scroll position
-    var selectedIds = {};
-    var checked = curTbody.querySelectorAll('input[name="post[]"]:checked');
-    for (var i = 0; i < checked.length; i += 1) {
-      selectedIds[String(checked[i].value)] = true;
+    const selectedIds = new Set();
+    for (const box of curTbody.querySelectorAll('input[name="post[]"]:checked')) {
+      selectedIds.add(String(box.value));
     }
-    var scrollX = window.scrollX;
-    var scrollY = window.scrollY;
-    var activeId = !skipFocusRestore && document.activeElement && document.activeElement.id ? document.activeElement.id : null;
+    const { scrollX, scrollY } = window;
+    const activeId = !skipFocusRestore && document.activeElement?.id ? document.activeElement.id : null;
 
-    // Preserve the existing #the-list element so WordPress core's delegated handlers (Quick Edit, etc.) stay attached
-    var frag = document.createDocumentFragment();
-    for (var k = 0; k < nextTbody.childNodes.length; k += 1) {
-      frag.appendChild(document.importNode(nextTbody.childNodes[k], true));
+    // Preserve #the-list so WordPress core's delegated handlers (Quick Edit, etc.) stay attached
+    const frag = document.createDocumentFragment();
+    for (const node of nextTbody.childNodes) {
+      frag.appendChild(document.importNode(node, true));
     }
     isInternalSwap = true;
     try {
@@ -291,41 +269,24 @@
       isInternalSwap = false;
     }
 
-    var nextBoxes = curTbody.querySelectorAll('input[name="post[]"]');
-    for (var j = 0; j < nextBoxes.length; j += 1) {
-      if (selectedIds[String(nextBoxes[j].value)]) {
-        nextBoxes[j].checked = true;
-      }
+    for (const box of curTbody.querySelectorAll('input[name="post[]"]')) {
+      if (selectedIds.has(String(box.value))) box.checked = true;
     }
 
-    var selectors = ['.subsubsub', '.tablenav.top .tablenav-pages', '.tablenav.bottom .tablenav-pages'];
-    for (var s = 0; s < selectors.length; s += 1) {
-      var curEl = document.querySelector(selectors[s]);
-      var nextEl = doc.querySelector(selectors[s]);
-      if (curEl && nextEl && curEl.parentNode) {
-        curEl.parentNode.replaceChild(document.importNode(nextEl, true), curEl);
-      }
+    for (const sel of ['.subsubsub', '.tablenav.top .tablenav-pages', '.tablenav.bottom .tablenav-pages']) {
+      const curEl = document.querySelector(sel);
+      const nextEl = doc.querySelector(sel);
+      if (curEl?.parentNode && nextEl) curEl.parentNode.replaceChild(document.importNode(nextEl, true), curEl);
     }
 
-    if (typeof targetDigest === 'string' && targetDigest) {
-      currentDigest = targetDigest;
-    }
+    if (typeof targetDigest === 'string' && targetDigest) currentDigest = targetDigest;
     needsRefresh = false;
     pendingDigest = null;
-
     notifyRefresh({ source: 'refresh' });
 
-    if (activeId) {
-      var restored = document.getElementById(activeId);
-      if (restored && typeof restored.focus === 'function') restored.focus({ preventScroll: true });
-    }
+    if (activeId) document.getElementById(activeId)?.focus?.({ preventScroll: true });
     window.scrollTo(scrollX, scrollY);
-
     return true;
-  }
-
-  function isHidden() {
-    return typeof document !== 'undefined' && document.visibilityState === 'hidden';
   }
 
   function clearTimer() {
@@ -337,20 +298,17 @@
 
   function scheduleNext(ms) {
     clearTimer();
-    if (unloading || isHidden() || paused) {
-      return;
-    }
-    var interval = Math.max(250, ms || baseIntervalMs);
-    pollTimer = window.setTimeout(function () {
+    if (unloading || isHidden() || paused) return;
+    pollTimer = window.setTimeout(() => {
       pollTimer = null;
       pollList();
-    }, interval);
+    }, Math.max(250, ms || baseIntervalMs));
   }
 
-  async function pollList(opts) {
-    var force = Boolean(opts && opts.force);
-    var allowWhilePaused = Boolean(opts && opts.allowWhilePaused);
-    var skipFocusRestore = Boolean(opts && opts.skipFocusRestore);
+  async function pollList(opts = {}) {
+    const force = Boolean(opts.force);
+    const allowWhilePaused = Boolean(opts.allowWhilePaused);
+    const skipFocusRestore = Boolean(opts.skipFocusRestore);
 
     if (unloading || (!force && isHidden())) {
       if (isHidden()) clearTimer();
@@ -361,9 +319,7 @@
       clearTimer();
       return false;
     }
-    if (inFlight && !force) {
-      return false;
-    }
+    if (inFlight && !force) return false;
     if (!force && !allowWhilePaused && needsRefresh && isUserEditingList()) {
       scheduleNext(baseIntervalMs);
       return false;
@@ -372,40 +328,43 @@
     inFlight = true;
     try {
       if (!force && !allowWhilePaused && needsRefresh && pendingDigest && !isUserEditingList()) {
-        await refreshListInPlace(pendingDigest, { skipFocusRestore: skipFocusRestore });
+        await refreshListInPlace(pendingDigest, { skipFocusRestore });
         if (unloading || paused) {
           if (paused) needsRefresh = true;
           return false;
         }
       }
 
-      var myVersion = version;
-      var nextDigest = currentDigest;
+      const seq = fsSeqUrl ? await fetchFsSeq() : null;
+      if (!force && !needsRefresh && seq !== null && lastFsSeq !== null && seq === lastFsSeq) {
+        return true;
+      }
+
+      const myVersion = version;
+      let nextDigest = currentDigest;
       try {
-        var res = await wp.apiFetch({
-          path: '/gutendocs/v1/list/' + encodeURIComponent(postType),
+        const res = await wp.apiFetch({
+          path: `/gutendocs/v1/list/${encodeURIComponent(postType)}`,
           method: 'GET',
         });
         if (unloading || (!allowWhilePaused && (paused || myVersion !== version))) {
           if (paused) needsRefresh = true;
           return false;
         }
+        if (seq !== null) lastFsSeq = seq;
         if (res && typeof res === 'object') {
           if (Array.isArray(res.diagnostics)) renderDiagnosticsNotice(res.diagnostics);
           if (res.status === 'ok' && typeof res.digest === 'string' && res.digest) {
             nextDigest = res.digest;
           }
         }
-      } catch (_) {
+      } catch {
         if (!force && !(needsRefresh && !isUserEditingList())) return false;
         if (pendingDigest) nextDigest = pendingDigest;
       }
 
       if (force || needsRefresh || (nextDigest && nextDigest !== currentDigest)) {
-        return await refreshListInPlace(nextDigest, {
-          allowWhilePaused: allowWhilePaused,
-          skipFocusRestore: skipFocusRestore,
-        });
+        return await refreshListInPlace(nextDigest, { allowWhilePaused, skipFocusRestore });
       }
       return true;
     } finally {
@@ -423,45 +382,24 @@
     clearTimer();
   }
 
-  async function endReorder(digestOrNull, opts) {
-    var forceRefresh = Boolean(opts && opts.forceRefresh);
-    var skipFocusRestore = Boolean(opts && opts.skipFocusRestore);
+  async function endReorder(digestOrNull, opts = {}) {
+    const hasDigest = typeof digestOrNull === 'string' && digestOrNull.length > 0;
+    const forceRefresh = Boolean(opts.forceRefresh);
+    const skipFocusRestore = Boolean(opts.skipFocusRestore);
 
-    if (typeof digestOrNull === 'string' && digestOrNull.length > 0) {
-      var ok = false;
+    if (hasDigest || forceRefresh) {
+      let ok = false;
       try {
-        ok = await refreshListInPlace(digestOrNull, {
-          allowWhilePaused: true,
-          skipFocusRestore: skipFocusRestore,
-        });
+        ok = hasDigest
+          ? await refreshListInPlace(digestOrNull, { allowWhilePaused: true, skipFocusRestore })
+          : await pollList({ force: true, allowWhilePaused: true, skipFocusRestore });
       } finally {
         paused = false;
         version += 1;
         if (!ok) needsRefresh = true;
-        if (!unloading && !isHidden()) {
-          scheduleNext(needsRefresh ? 300 : baseIntervalMs);
-        }
+        if (!unloading && !isHidden()) scheduleNext(needsRefresh ? 300 : baseIntervalMs);
       }
       return ok;
-    }
-
-    if (forceRefresh) {
-      var refreshed = false;
-      try {
-        refreshed = await pollList({
-          force: true,
-          allowWhilePaused: true,
-          skipFocusRestore: skipFocusRestore,
-        });
-      } finally {
-        paused = false;
-        version += 1;
-        if (!refreshed) needsRefresh = true;
-        if (!unloading && !isHidden()) {
-          scheduleNext(needsRefresh ? 300 : baseIntervalMs);
-        }
-      }
-      return refreshed;
     }
 
     // Drag cancel: release lock and flush any external refresh deferred while paused.
@@ -491,7 +429,7 @@
 
   window.addEventListener('focus', onVisibilityOrFocus);
   document.addEventListener('visibilitychange', onVisibilityOrFocus);
-  window.addEventListener('beforeunload', function () {
+  window.addEventListener('beforeunload', () => {
     unloading = true;
     clearTimer();
   });
@@ -503,32 +441,21 @@
   observeQuickEditLifecycle();
 
   window.gutendocsListSync = {
-    pollNow: function () {
-      return pollList();
-    },
-    getDigest: function () {
-      return currentDigest;
-    },
-    beginReorder: beginReorder,
-    endReorder: endReorder,
-    forceRefresh: function (opts) {
-      return pollList({
-        force: true,
-        skipFocusRestore: Boolean(opts && opts.skipFocusRestore),
-      });
-    },
-    onRefresh: function (fn) {
-      if (typeof fn !== 'function') {
-        return function () {};
-      }
+    pollNow: () => pollList(),
+    getDigest: () => currentDigest,
+    beginReorder,
+    endReorder,
+    forceRefresh: (opts) => pollList({ force: true, skipFocusRestore: Boolean(opts?.skipFocusRestore) }),
+    onRefresh(fn) {
+      if (typeof fn !== 'function') return () => {};
       refreshListeners.push(fn);
-      return function () {
-        var idx = refreshListeners.indexOf(fn);
+      return () => {
+        const idx = refreshListeners.indexOf(fn);
         if (idx !== -1) refreshListeners.splice(idx, 1);
       };
     },
-    showNotice: showNotice,
-    clearNotice: clearNotice,
+    showNotice,
+    clearNotice,
   };
 
   scheduleNext(baseIntervalMs);
