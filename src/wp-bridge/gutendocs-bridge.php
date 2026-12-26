@@ -201,7 +201,7 @@ add_action(
 			if ( ! $is_edit || ! gutendocs_is_reconcilable_frontend_request( $wp ) ) {
 				return;
 			}
-			$requested_id = (int) ( $wp->query_vars['page_id'] ?? $wp->query_vars['p'] ?? 0 );
+			$requested_id = (int) ( $wp->query_vars['page_id'] ?? $wp->query_vars['p'] ?? $wp->query_vars['preview_id'] ?? 0 );
 			if ( $requested_id > 0 && function_exists( 'gutendocs_refresh_single_post_from_disk' ) ) {
 				gutendocs_refresh_single_post_from_disk( $requested_id );
 				return;
@@ -249,9 +249,17 @@ add_action(
 		}
 
 		if ( $post_id > 0 ) {
-			$wp->query_vars = 'page' === $post_type
+			$resolved_vars = 'page' === $post_type
 				? array( 'page_id' => $post_id )
 				: array( 'p' => $post_id, 'post_type' => $post_type );
+			if ( $is_edit ) {
+				foreach ( array( 'preview', 'preview_id', 'preview_nonce' ) as $preview_key ) {
+					if ( isset( $wp->query_vars[ $preview_key ] ) && '' !== (string) $wp->query_vars[ $preview_key ] ) {
+						$resolved_vars[ $preview_key ] = $wp->query_vars[ $preview_key ];
+					}
+				}
+			}
+			$wp->query_vars                               = $resolved_vars;
 			$wp->matched_rule                             = 'gutendocs_canonical_route';
 			$GLOBALS['gutendocs_matched_canonical_route'] = $request_route;
 			return;

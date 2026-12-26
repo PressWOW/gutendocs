@@ -65,7 +65,7 @@ test('API contract: exposes flat methods returning void, no interrupt/getTimings
 test('emits immediate heading, stage transitions, changed real counts, and ASCII fallback', () => {
   const h = createHarness({ isTTY: true });
   h.progress.heading({ command: 'build', title: 'My Docs', includeDrafts: true });
-  h.progress.heading({ command: 'deploy', title: 'Ignored', target: 'prod' }); // duplicate ignored
+  h.progress.heading({ command: 'edit', title: 'Ignored' }); // duplicate ignored
 
   assert.deepEqual(h.chunks, ['==> Building My Docs (including drafts)\n']);
 
@@ -123,13 +123,14 @@ test('emits immediate heading, stage transitions, changed real counts, and ASCII
   h.progress.done();
   assert.equal(h.chunks.length, beforeOrphans);
 
-  // Interactive standalone build finish emits Next hint once (idempotent)
+  // Finish closes progress cleanly without stale Next hints (idempotent)
+  const beforeFinish = h.chunks.length;
   h.progress.finish();
-  assert.equal(h.chunks[h.chunks.length - 1], '    Next: gutendocs preview\n');
-  const afterFinish = h.chunks.length;
+  assert.equal(h.chunks.length, beforeFinish);
+  assert.doesNotMatch(h.raw, /Next: gutendocs preview/);
   h.progress.finish();
   h.progress.start('late', 'Ignored');
-  assert.equal(h.chunks.length, afterFinish);
+  assert.equal(h.chunks.length, beforeFinish);
 
   // ASCII fallback on C locale
   const ascii = createHarness({ isTTY: false, env: { LC_ALL: 'C', LANG: 'en_US.UTF-8' } });
@@ -143,38 +144,26 @@ test('emits immediate heading, stage transitions, changed real counts, and ASCII
   );
 });
 
-test('heading formats for edit, preview, and deploy (dry-run vs live) and Next hint gating', () => {
+test('heading formats for edit, preview, build, and update-wordpress omit stale Next hint', () => {
   const cases = [
-    [{ command: 'edit', title: 'Docs' }, '==> Starting editor for Docs\n', false],
-    [{ command: 'preview', title: 'Docs', includeDrafts: true }, '==> Previewing Docs (including drafts)\n', false],
-    [{ command: 'deploy', title: 'Docs', target: 'staging', dryRun: true }, '==> Dry-run deploy Docs to staging\n', false],
-    [{ command: 'deploy', title: 'Docs', target: 'prod', dryRun: false }, '==> Deploying Docs to prod\n', false],
-    [{ command: 'build', title: 'Docs' }, '==> Building Docs\n', true],
-    [{ command: 'update-wordpress', title: 'Docs' }, '==> Updating WordPress for Docs\n', false],
+    [{ command: 'edit', title: 'Docs' }, '==> Starting editor for Docs\n'],
+    [{ command: 'preview', title: 'Docs' }, '==> Starting preview for Docs\n'],
+    [{ command: 'build', title: 'Docs' }, '==> Building Docs\n'],
+    [{ command: 'update-wordpress', title: 'Docs' }, '==> Updating WordPress for Docs\n'],
   ];
-  for (const [opts, expectedHeading, expectHint] of cases) {
+  for (const [opts, expectedHeading] of cases) {
     const h = createHarness({ isTTY: true });
     h.progress.heading(opts);
     assert.equal(h.chunks[0], expectedHeading);
     h.progress.start('s1', 'Working');
     h.progress.done();
     h.progress.finish();
-    assert.equal(h.raw.includes('    Next: gutendocs preview\n'), expectHint);
-  }
-
-  // Non-TTY / CI / TERM=dumb suppress Next hint
-  for (const cfg of [
-    { isTTY: false, env: { LANG: 'en_US.UTF-8' } },
-    { isTTY: true, env: { LANG: 'en_US.UTF-8', CI: '1' } },
-    { isTTY: true, env: { LANG: 'en_US.UTF-8', TERM: 'dumb' } },
-  ]) {
-    const h = createHarness(cfg);
-    h.progress.heading({ command: 'build', title: 'Docs' });
-    h.progress.start('s1', 'Checking');
-    h.progress.done();
-    h.progress.finish();
     assert.doesNotMatch(h.raw, /Next: gutendocs preview/);
   }
+
+  const unknown = createHarness({ isTTY: true });
+  unknown.progress.heading({ command: 'bogus', title: 'Docs' });
+  assert.equal(unknown.raw, '');
 });
 
 test('quiet mode suppresses progress chrome while preserving warnings and fail diagnostics', () => {
@@ -240,12 +229,12 @@ test('fail uses active phase label, cancel emits clear output without Error bloc
   );
   assert.doesNotMatch(cancelH.raw, /\x1b|\r|Error \[/);
 
-  // Unfinished finish() suppresses Next hint
+  // Unfinished finish() emits nothing extra
   const unfinishedH = createHarness({ isTTY: true });
   unfinishedH.progress.heading({ command: 'build', title: 'My Docs' });
   unfinishedH.progress.start('render', 'Rendering pages');
   unfinishedH.progress.finish();
-  assert.doesNotMatch(unfinishedH.raw, /Next: gutendocs preview/);
+  assert.equal(unfinishedH.raw, '==> Building My Docs\n    - Rendering pages\n');
 });
 
 test('sanitizeCliText and progress redaction protect secrets, auth tokens, private paths, and control escapes', () => {

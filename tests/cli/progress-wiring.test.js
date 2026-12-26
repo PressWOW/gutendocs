@@ -7,23 +7,20 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { detectReachableHost } from '../../src/cli/browser.js';
-import { parseBuildArgs, runBuildCommand } from '../../src/cli/commands/build.js';
-import { parseDeployArgs } from '../../src/cli/commands/deploy.js';
+import { parseBuildArgs } from '../../src/cli/commands/build.js';
+import { parseEditArgs, parseInteractiveArgs, parsePreviewArgs } from '../../src/cli/commands/edit.js';
 import { initializeProject, refreshBundledSkill } from '../../src/cli/commands/init.js';
 import { formatCliError, runCli } from '../../src/cli/index.js';
 import { createProgress } from '../../src/cli/progress.js';
 import { loadConfig } from '../../src/config/index.js';
-import { toDeployError } from '../../src/deploy/errors.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI_ENTRY = path.join(REPO_ROOT, 'src', 'cli', 'index.js');
 const HAS_NODE_MODULES = existsSync(path.join(REPO_ROOT, 'node_modules', 'parse5'));
 const HAS_BUILD_DEPS =
-  HAS_NODE_MODULES &&
-  existsSync(path.join(REPO_ROOT, 'node_modules', 'pagefind')) &&
-  existsSync(path.join(REPO_ROOT, 'node_modules', 'sharp'));
-const HAS_DEPLOY_DEPS = HAS_NODE_MODULES;
+  HAS_NODE_MODULES
+  && existsSync(path.join(REPO_ROOT, 'node_modules', 'pagefind'))
+  && existsSync(path.join(REPO_ROOT, 'node_modules', 'sharp'));
 
 function createCapturingStream({ isTTY = false } = {}) {
   const chunks = [];
@@ -50,10 +47,6 @@ function createTempProject(extraConfig = {}) {
         version: 1,
         title: 'My Docs',
         wordpress: '7.2',
-        deploy: {
-          default: { plugin: 'folder', options: { path: '../published' } },
-          staging: { plugin: 'folder', options: { path: '../staging' } },
-        },
         ...extraConfig,
       },
       null,
@@ -124,38 +117,55 @@ test('real CLI spawn emits immediate stderr heading before heavy imports', async
     assert.ok(buildRun.stderr.startsWith('==> Building My Docs\n'), `Got:\n${buildRun.stderr}`);
     assert.ok(buildRun.firstByteMs < 1500);
 
-    const deployRun = await measureFirstStderrLine(['deploy', 'staging', '--dry-run']);
-    assert.ok(deployRun.firstByteMs !== null);
-    assert.ok(deployRun.stderr.startsWith('==> Dry-run deploy My Docs to staging\n'), `Got:\n${deployRun.stderr}`);
-    assert.ok(deployRun.firstByteMs < 1500);
+    const previewRun = await measureFirstStderrLine(['preview', '--no-open']);
+    assert.ok(previewRun.firstByteMs !== null);
+    assert.ok(previewRun.stderr.startsWith('==> Starting preview for My Docs\n'), `Got:\n${previewRun.stderr}`);
+    assert.ok(previewRun.firstByteMs < 1500);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('arg parsers and help text cover -q/--quiet, loopback edit default, preview --include-drafts, and deploy [target|path]', async () => {
-  assert.deepEqual(parseBuildArgs(['--include-drafts', '-q']), { includeDrafts: true, quiet: true });
-  assert.deepEqual(parseBuildArgs(['--quiet']), { includeDrafts: false, quiet: true });
-  assert.deepEqual(parseDeployArgs(['staging', '--dry-run', '--skip-build', '--no-delete', '--quiet']), {
-    target: 'staging',
-    dryRun: true,
-    skipBuild: true,
-    delete: false,
-    noDelete: true,
+test('arg parsers and help text cover -q/--quiet, build --output, loopback edit/preview defaults, and 6 commands', async () => {
+  assert.deepEqual(parseBuildArgs(['--output', '../site', '--include-drafts', '-q']), {
+    output: '../site',
+    includeDrafts: true,
     quiet: true,
   });
+  assert.deepEqual(parseBuildArgs(['--output=../out', '--quiet']), {
+    output: '../out',
+    includeDrafts: false,
+    quiet: true,
+  });
+  assert.deepEqual(parseEditArgs(['--no-open', '-q', '--port', '4321']), {
+    host: '127.0.0.1',
+    port: 4321,
+    openBrowser: false,
+    quiet: true,
+  });
+  assert.deepEqual(parsePreviewArgs(['--no-open', '-q', '--port', '4322']), {
+    host: '127.0.0.1',
+    port: 4322,
+    openBrowser: false,
+    quiet: true,
+  });
+  assert.throws(() => parsePreviewArgs(['--include-drafts']), /--include-drafts/);
+  assert.equal(parseInteractiveArgs(['--host', '127.0.0.1'], 'preview').hasExplicitHost, true);
+  assert.equal(parseInteractiveArgs([], 'preview').hasExplicitHost, false);
+  assert.throws(() => parsePreviewArgs(['--port', '70000']), (err) => err.stage === 'cli');
+  assert.throws(() => parsePreviewArgs(['--host']), (err) => err.stage === 'cli');
 
   const out = createCapturingStream();
   assert.equal(await runCli(['--help'], { stdout: out, stderr: createCapturingStream() }), 0);
-  assert.match(out.toString(), /build \[--include-drafts\] \[-q\|--quiet\]/);
+  assert.match(out.toString(), /build \[--output <folder>\] \[--include-drafts\] \[-q\|--quiet\]/);
   assert.match(out.toString(), /edit \[--host HOST\] \[--port N\] \[--no-open\] \[-q\|--quiet\]/);
-  assert.match(out.toString(), /preview \[--host HOST\] \[--port N\] \[--no-open\] \[--include-drafts\] \[-q\|--quiet\]/);
-  assert.match(out.toString(), /deploy \[target\|path\] \[--dry-run\] \[--skip-build\] \[--no-delete\] \[-q\|--quiet\]/);
+  assert.match(out.toString(), /preview \[--host HOST\] \[--port N\] \[--no-open\] \[-q\|--quiet\]/);
   assert.match(out.toString(), /update-wordpress \[-q\|--quiet\]/);
+  assert.doesNotMatch(out.toString(), /^\s+deploy\b/m);
 
   const emptyDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-help-tty-'));
   try {
-    for (const cmd of ['init', 'edit', 'check', 'build', 'preview', 'deploy', 'update-wordpress']) {
+    for (const cmd of ['init', 'edit', 'check', 'build', 'preview', 'update-wordpress']) {
       for (const flag of ['--help', '-h']) {
         const cmdOut = createCapturingStream();
         const cmdErr = createCapturingStream({ isTTY: true });
@@ -164,31 +174,20 @@ test('arg parsers and help text cover -q/--quiet, loopback edit default, preview
           0,
         );
         assert.equal(cmdErr.toString(), '');
-        if (cmd === 'build' || cmd === 'edit' || cmd === 'preview' || cmd === 'deploy' || cmd === 'update-wordpress') {
+        if (cmd === 'build' || cmd === 'edit' || cmd === 'preview' || cmd === 'update-wordpress') {
           assert.match(cmdOut.toString(), /-q, --quiet/);
         }
-        if (cmd === 'edit') {
+        if (cmd === 'edit' || cmd === 'preview') {
           assert.match(cmdOut.toString(), /default: 127\.0\.0\.1/);
-        }
-        if (cmd === 'preview') {
-          assert.match(cmdOut.toString(), /--include-drafts/);
         }
       }
     }
   } finally {
     rmSync(emptyDir, { recursive: true, force: true });
   }
-
-  const { parseEditArgs } = await import('../../src/cli/commands/edit.js');
-  assert.deepEqual(parseEditArgs(['--no-open', '-q', '--port', '4321']), {
-    host: '127.0.0.1',
-    port: 4321,
-    openBrowser: false,
-    quiet: true,
-  });
 });
 
-test('runCli wires build, deploy, quiet, signals (130/143), warnings, and stdout compatibility', async () => {
+test('runCli wires build, quiet, signals (130/143), warnings, and stdout compatibility', async () => {
   const dir = createTempProject();
   try {
     const buildOut = createCapturingStream();
@@ -213,7 +212,7 @@ test('runCli wires build, deploy, quiet, signals (130/143), warnings, and stdout
     assert.match(buildErr.toString(), /==> Building My Docs \(including drafts\)/);
     assert.match(buildErr.toString(), /    - Rendering pages  2 \/ 2\n/);
     assert.match(buildErr.toString(), /Warning: docs\/pages\/index\.md:1:1: \[alias-link\] Use canonical\./);
-    assert.match(buildErr.toString(), /    Next: gutendocs preview\n$/);
+    assert.doesNotMatch(buildErr.toString(), /Next: gutendocs preview/);
 
     // Quiet mode suppresses progress chrome, preserves warnings + stdout summary
     const quietOut = createCapturingStream();
@@ -232,29 +231,6 @@ test('runCli wires build, deploy, quiet, signals (130/143), warnings, and stdout
     assert.equal(quietCode, 0);
     assert.equal(quietErr.toString(), 'Warning: Keep me in quiet mode\n');
     assert.equal(quietOut.toString(), 'Built 1 page, 0 assets, indexed 1 page -> dist/\n');
-
-    // Deploy dry-run shares one reporter and suppresses Next hint
-    const deployOut = createCapturingStream();
-    const deployErr = createCapturingStream({ isTTY: true });
-    const deployCode = await runCli(['deploy', 'staging', '--dry-run'], {
-      cwd: dir,
-      stdout: deployOut,
-      stderr: deployErr,
-      env: { LANG: 'en_US.UTF-8' },
-      deployHandler: async ({ progress, target, dryRun, stdout }) => {
-        progress.done();
-        progress.start('render', 'Rendering pages', { current: 1, total: 1 });
-        progress.done();
-        progress.start('dryRun', `Reviewing changes for ${target}`);
-        stdout.write('[dry-run] + index.html\n');
-        progress.done();
-        assert.equal(dryRun, true);
-        stdout.write('Dry-run deploy target "staging" (folder): 1 files\n');
-      },
-    });
-    assert.equal(deployCode, 0);
-    assert.match(deployErr.toString(), /^==> Dry-run deploy My Docs to staging\n/);
-    assert.doesNotMatch(deployErr.toString(), /==> Building|Next: gutendocs preview|\x1b|\r/);
 
     // SIGINT (130) and SIGTERM (143) cancel synchronously with clear output and detach listeners
     for (const [sigName, expectedCode] of [
@@ -298,51 +274,15 @@ test('runCli wires build, deploy, quiet, signals (130/143), warnings, and stdout
       assert.equal(chunksAfterSecond, chunksAfterFirst);
       assert.doesNotMatch(sigErr.toString(), /\x1b|\r|Error \[/);
     }
-
-    // Implicit build failure propagation through deploy -> runBuildCommand
-    const failErr = createCapturingStream({ isTTY: true });
-    const failCode = await runCli(['deploy', 'staging'], {
-      cwd: dir,
-      stdout: createCapturingStream(),
-      stderr: failErr,
-      env: { LANG: 'en_US.UTF-8' },
-      deployHandler: async ({ config, stdout, stderr, progress, signal }) => {
-        progress.done();
-        await runBuildCommand({
-          args: [],
-          cwd: dir,
-          config,
-          stdout,
-          stderr,
-          progress,
-          signal,
-          emitHeading: false,
-          retryCommand: 'gutendocs deploy staging',
-          buildHandler: async ({ retryCommand }) => {
-            const err = new Error('Timed out waiting for WordPress 7.2 to start (30s).');
-            err.stage = 'playground';
-            err.path = path.join(dir, 'docs', 'pages', 'index.md');
-            err.hint = `Retry "${retryCommand}".`;
-            throw err;
-          },
-        });
-      },
-    });
-    assert.equal(failCode, 1);
-    assert.match(failErr.toString(), /✗ Checking project and content/);
-    assert.match(failErr.toString(), /Error \[playground\] \(path=docs\/pages\/index\.md\):/);
-    assert.match(failErr.toString(), /Fix: Retry "gutendocs deploy staging"\./);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('detectReachableHost returns a host string without importing src/playground', () => {
-  const host = detectReachableHost();
-  assert.equal(typeof host, 'string');
-  assert.ok(host.length > 0);
+test('src/cli/browser.js stays minimal and does not import src/playground', () => {
   const browserSrc = readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'browser.js'), 'utf8');
   assert.doesNotMatch(browserSrc, /playground/);
+  assert.doesNotMatch(browserSrc, /detectReachableHost/);
 });
 
 test('initializeProject and refreshBundledSkill follow Workflows 1, 2, and 11 safely', () => {
@@ -363,10 +303,8 @@ test('initializeProject and refreshBundledSkill follow Workflows 1, 2, and 11 sa
     assert.deepEqual(readFileSync(skillPath), bundledBytes);
     assert.deepEqual(JSON.parse(readFileSync(statePath, 'utf8')), { version: 1, sha256: bundledSha });
 
-    // Unchanged refresh returns 'unchanged'
     assert.equal(refreshBundledSkill(proj), 'unchanged');
 
-    // Simulated prior bundled digest in skill-state.json triggers atomic refresh
     const priorBytes = Buffer.from('# Old bundled skill\n', 'utf8');
     const priorSha = createHash('sha256').update(priorBytes).digest('hex');
     writeFileSync(skillPath, priorBytes);
@@ -375,18 +313,15 @@ test('initializeProject and refreshBundledSkill follow Workflows 1, 2, and 11 sa
     assert.deepEqual(readFileSync(skillPath), bundledBytes);
     assert.deepEqual(JSON.parse(readFileSync(statePath, 'utf8')), { version: 1, sha256: bundledSha });
 
-    // Customized skill is preserved
     const customBytes = Buffer.from('# Custom team skill\n', 'utf8');
     writeFileSync(skillPath, customBytes);
     assert.equal(refreshBundledSkill(proj), 'preserved');
     assert.deepEqual(readFileSync(skillPath), customBytes);
 
-    // Intentionally deleted skill returns 'missing' and is never resurrected by refreshBundledSkill
     rmSync(skillPath);
     assert.equal(refreshBundledSkill(proj), 'missing');
     assert.equal(existsSync(skillPath), false);
 
-    // Symlinked skill is preserved and never overwritten
     const external = path.join(root, 'external.md');
     writeFileSync(external, priorBytes);
     writeFileSync(statePath, JSON.stringify({ version: 1, sha256: priorSha }));
@@ -398,7 +333,7 @@ test('initializeProject and refreshBundledSkill follow Workflows 1, 2, and 11 sa
   }
 });
 
-test('formatCliError and toDeployError redact secrets and private paths across fields', () => {
+test('formatCliError redacts secrets and private paths across fields', () => {
   const projectRoot = '/tmp/my-docs-project';
   const env = { DEPLOY_SECRET_TOKEN: 'envSecretVal999' };
 
@@ -412,60 +347,23 @@ test('formatCliError and toDeployError redact secrets and private paths across f
   privateErr.hint = 'Check /home/alice/.ssh/id_rsa with envSecretVal999\x1b[0m';
 
   const formatted = formatCliError(privateErr, { env, projectRoot });
-  for (const leaked of ['abcdefghijklmnopqrstuvwxyz123456', 's3cr3tPass', 'querySecret456', 'targetPass', 'keySecret789', 'envSecretVal999', '/home/alice/.ssh', 'node_modules/@wp-playground/cli', '\x1b']) {
+  for (const leaked of [
+    'abcdefghijklmnopqrstuvwxyz123456',
+    's3cr3tPass',
+    'querySecret456',
+    'targetPass',
+    'keySecret789',
+    'envSecretVal999',
+    '/home/alice/.ssh',
+    'node_modules/@wp-playground/cli',
+    '\x1b',
+  ]) {
     assert.ok(!formatted.includes(leaked), `formatCliError leaked "${leaked}"`);
   }
   assert.match(formatted, /^Error \[playground fake\] \(/);
   assert.match(formatted, /path=<ssh>/);
   assert.match(formatted, /<dependency>/);
-
-  const wrapped = toDeployError(
-    Object.assign(new Error('Failed https://alice:s3cr3tPass@host.example/repo'), {
-      stage: 'playground',
-      path: '/tmp/my-docs/docs/pages/index.md',
-      hint: 'Retry "gutendocs deploy staging".',
-    }),
-    { code: 'BUILD_FAILED', stage: 'playground', target: 'staging', plugin: 'folder', path: '/tmp/my-docs/docs/pages/index.md', hint: 'Retry "gutendocs deploy staging".' },
-  );
-  assert.doesNotMatch(wrapped.message, /s3cr3tPass/);
-  assert.match(wrapped.message, /https:\/\/alice:\[REDACTED\]@host\.example\/repo/);
 });
-
-test(
-  'deploy() and folder adapter report progress and stay silent without progress',
-  { skip: !HAS_DEPLOY_DEPS && 'requires node_modules (parse5) to import src/deploy/index.js' },
-  async () => {
-    const { createBuildManifest, deploy } = await import('../../src/deploy/index.js');
-    const work = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-deploy-prog-'));
-    try {
-      const projectRoot = path.join(work, 'project');
-      const outputDir = path.join(projectRoot, 'dist');
-      const destDir = path.join(work, 'staging');
-      mkdirSync(path.join(projectRoot, 'docs', 'pages'), { recursive: true });
-      mkdirSync(outputDir, { recursive: true });
-      writeFileSync(path.join(outputDir, 'index.html'), '<h1>Home</h1>', 'utf8');
-      writeFileSync(
-        path.join(projectRoot, 'gutendocs.json'),
-        JSON.stringify({ version: 1, title: 'Deploy Test', deploy: { staging: { plugin: 'folder', options: { path: '../staging' } } } }, null, 2),
-        'utf8',
-      );
-      await createBuildManifest({ projectRoot, outputDir, wordpressVersion: '7.2', preview: false });
-      const config = loadConfig(projectRoot);
-
-      const liveStream = createCapturingStream({ isTTY: false });
-      const liveProgress = createProgress({ stream: liveStream, env: { LANG: 'en_US.UTF-8' } });
-      const summary = await deploy({ projectRoot, config, paths: config.paths, target: 'staging', skipBuild: true, progress: liveProgress });
-      assert.equal(summary.buildExecuted, false);
-      assert.equal(existsSync(path.join(destDir, 'index.html')), true);
-      assert.doesNotMatch(liveStream.toString(), /\x1b|\r/);
-
-      const silent = await captureProcessStderr(() => deploy({ projectRoot, config, paths: config.paths, target: 'staging', skipBuild: true }));
-      assert.equal(silent.stderr, '');
-    } finally {
-      rmSync(work, { recursive: true, force: true });
-    }
-  },
-);
 
 test(
   'runBuild() stays silent without progress and emits stages with progress',
@@ -498,6 +396,9 @@ test(
       const progErr = createCapturingStream({ isTTY: false });
       const progress = createProgress({ stream: progErr, env: { LANG: 'en_US.UTF-8' } });
       await runBuild({ config, stdout: createCapturingStream(), stderr: createCapturingStream(), progress, startSession: mockStartSession, fetchImpl: mockFetch });
+      assert.match(progErr.toString(), /- Checking project and content\n/);
+      assert.match(progErr.toString(), /- Writing output\n/);
+      assert.match(progErr.toString(), /✓ Writing output\n/);
       assert.match(progErr.toString(), /Warning: sample build warning/);
       assert.doesNotMatch(progErr.toString(), /\x1b|\r/);
     } finally {

@@ -8,14 +8,5 @@
       "image": "pages/authoring/editor-session.png"
     },
     "feed": true
-  },
-  "deploy": {
-    "live": {
-      "plugin": "rsync",
-      "options": {
-        "host": "hetzner",
-        "path": "~/public_html/docs.gutendocs.com"
-      }
-    }
   }
 }

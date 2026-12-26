@@ -317,7 +317,7 @@ test('resolveMetadataAsset accepts regular images inside docs and distinguishes 
   });
 });
 
-test('config hierarchy validates defaults, sitemap, robots, and deploy.redirects while rejecting retired contentTypes with migration guidance', async () => {
+test('config hierarchy validates defaults, sitemap, and robots while rejecting retired contentTypes with migration guidance', async () => {
   await withTempDir(async (dir) => {
     const valid = validateConfig(
       {
@@ -338,21 +338,12 @@ test('config hierarchy validates defaults, sitemap, robots, and deploy.redirects
         },
         sitemap: true,
         robots: { rules: ['User-agent: *', 'Disallow: /private/'] },
-        deploy: {
-          'auto-target': { plugin: 'folder', redirects: 'auto', options: { path: '../out-a' } },
-          'html-target': { plugin: 'folder', redirects: 'html', options: { path: '../out-b' } },
-          'htaccess-target': { plugin: 'folder', redirects: 'htaccess', options: { path: '../out-c' } },
-          'netlify-target': { plugin: 'folder', redirects: '_redirects', options: { path: '../out-d' } },
-        },
       },
       { projectRoot: dir },
     );
 
     assert.deepEqual(getContentTypes(valid).map((t) => t.folder), ['pages', 'posts', 'guides']);
-    assert.equal(valid.deploy['htaccess-target'].redirects, 'htaccess');
-    assert.equal(valid.deploy['netlify-target'].redirects, '_redirects');
-    assert.equal(valid.deploy['html-target'].redirects, 'html');
-    assert.equal(valid.deploy['auto-target'].redirects, 'auto');
+    assert.equal(Object.hasOwn(valid, 'deploy'), false);
 
     assert.equal(validateConfig({ version: 1, title: 'Docs', sitemap: false }, { projectRoot: dir }).sitemap, false);
     assert.equal(validateConfig({ version: 1, title: 'Docs', robots: false }, { projectRoot: dir }).robots, false);
@@ -377,8 +368,7 @@ test('config hierarchy validates defaults, sitemap, robots, and deploy.redirects
       [{ version: 1, title: 'D', postTypes: { guides: { type: 'guide', label: 'Guides', feed: true } } }, 'config-invalid'],
       [{ version: 1, title: 'D', postTypes: { guides: { type: 'guide', label: 'Guides', seo: {} } } }, 'config-invalid'],
       [{ version: 1, title: 'D', robots: { rules: ['User-agent: *'], extra: true } }, 'config-invalid'],
-      [{ version: 1, title: 'D', deploy: { live: { plugin: 'folder', options: { path: '../x' }, extra: true } } }, 'config-invalid'],
-      [{ version: 1, title: 'D', deploy: { live: { plugin: 'folder', redirects: 'invalid', options: { path: '../x' } } } }, 'config-invalid'],
+      [{ version: 1, title: 'D', deploy: { live: { plugin: 'folder', options: { path: '../x' } } } }, 'config-invalid'],
       // Explicit nulls
       [{ version: 1, title: 'D', siteUrl: null }, 'config-invalid'],
       [{ version: 1, title: 'D', defaults: null }, 'config-invalid'],
@@ -392,7 +382,7 @@ test('config hierarchy validates defaults, sitemap, robots, and deploy.redirects
       [{ version: 1, title: 'D', sitemap: null }, 'config-invalid'],
       [{ version: 1, title: 'D', robots: null }, 'config-invalid'],
       [{ version: 1, title: 'D', robots: { rules: null } }, 'config-invalid'],
-      [{ version: 1, title: 'D', deploy: { live: { plugin: 'folder', redirects: null, options: { path: '../x' } } } }, 'config-invalid'],
+      [{ version: 1, title: 'D', deploy: null }, 'config-invalid'],
       // Entry-only fields out of scope in defaults
       ...['featuredImage', 'aliases', 'title', 'order', 'status', 'parent'].map((field) => [
         { version: 1, title: 'D', defaults: { [field]: 'x' } },

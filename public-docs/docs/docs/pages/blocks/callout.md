@@ -16,7 +16,7 @@ Use the Callout block (`gutendocs/callout`) to highlight notes, tips, warnings, 
 ## Example
 
 :::note[Before you start]
-Back up your `gutendocs.json` before you restructure deploy targets.
+Back up your `gutendocs.json` before you change `paths.output` or custom post types.
 :::
 
 :::tip[Keyboard shortcut]
@@ -24,11 +24,11 @@ Press Ctrl+K or Cmd+K on any built page to open search.
 :::
 
 :::warning[Drafts and production]
-Building with `--include-drafts` adds draft pages to the output. Do not deploy that build to production.
+Building with `--include-drafts` adds draft pages to the output. Do not upload that build to production.
 :::
 
-:::danger[Deleting deployed files]
-`gutendocs deploy --delete` removes previously deployed files that are no longer in the build. Run it with `--dry-run` first and read the list.
+:::danger[Replacing files on your host]
+Running `rsync --delete` removes files on your server that are not in the built folder. Run it with `--dry-run` first and read the list.
 :::
 
 ## In Gutenberg
@@ -41,7 +41,7 @@ Write a directive using `note`, `tip`, `warning`, or `danger` as the slug, with 
 
 ```md title="callouts.md"
 :::note[Before you start]
-Back up your `gutendocs.json` before you restructure deploy targets.
+Back up your `gutendocs.json` before you change `paths.output` or custom post types.
 :::
 
 :::tip[Keyboard shortcut]

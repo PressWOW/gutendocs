@@ -41,7 +41,6 @@ export const SITES = [
     defaultSocialImage: 'assets/editor-session.png',
     expectedDefaultFeed: false,
     expectedPagesFeed: undefined,
-    deployPath: '~/public_html/gutendocs.com',
   },
   {
     name: 'docs',
@@ -51,7 +50,6 @@ export const SITES = [
     defaultSocialImage: 'pages/authoring/editor-session.png',
     expectedDefaultFeed: undefined,
     expectedPagesFeed: true,
-    deployPath: '~/public_html/docs.gutendocs.com',
   },
 ];
 
@@ -793,7 +791,9 @@ export async function createSmokePeerStubServer(siteKind) {
 export function createNodeShim(workDir) {
   const binDir = path.join(workDir, 'shim-bin');
   const logFile = path.join(workDir, 'node-shim.jsonl');
+  const rsyncLogFile = path.join(workDir, 'rsync-shim.jsonl');
   const shimPath = path.join(binDir, 'node');
+  const rsyncShimPath = path.join(binDir, 'rsync');
   mkdirSync(binDir, { recursive: true });
   writeFileSync(
     shimPath,
@@ -802,26 +802,55 @@ set -euo pipefail
 if [[ "\${1:-}" == "--input-type=module" ]]; then
     exec "$REAL_NODE" "$@"
 fi
-"$REAL_NODE" -e '
-const fs = require("node:fs");
-fs.appendFileSync(
-  process.env.SHIM_LOG,
-  JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(1) }) + "\\n"
-);
-' -- "$@"
+if [[ $# -gt 0 ]]; then
+    printf '%s\\0' "$PWD" "$#" "$@" >> "$SHIM_LOG"
+else
+    printf '%s\\0' "$PWD" "0" >> "$SHIM_LOG"
+fi
 `,
     'utf8',
   );
   chmodSync(shimPath, 0o755);
+  writeFileSync(
+    rsyncShimPath,
+    `#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -gt 0 ]]; then
+    printf '%s\\0' "$PWD" "$#" "$@" >> "$RSYNC_SHIM_LOG"
+else
+    printf '%s\\0' "$PWD" "0" >> "$RSYNC_SHIM_LOG"
+fi
+`,
+    'utf8',
+  );
+  chmodSync(rsyncShimPath, 0o755);
+  const parseNulCalls = (file) => {
+    if (!existsSync(file)) return [];
+    const raw = readFileSync(file, 'utf8');
+    if (!raw) return [];
+    const parts = raw.split('\0');
+    if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop();
+    const calls = [];
+    let i = 0;
+    while (i < parts.length) {
+      const cwd = parts[i++];
+      const argc = Number(parts[i++]);
+      calls.push({ cwd, args: parts.slice(i, i + argc) });
+      i += argc;
+    }
+    return calls;
+  };
   return {
     binDir,
     logFile,
+    rsyncLogFile,
     env(extra = {}) {
       const env = {
         ...process.env,
         PATH: `${binDir}:${process.env.PATH || ''}`,
         REAL_NODE: process.execPath,
         SHIM_LOG: logFile,
+        RSYNC_SHIM_LOG: rsyncLogFile,
         ...extra,
       };
       delete env.DISPLAY;
@@ -829,15 +858,14 @@ fs.appendFileSync(
       return env;
     },
     readCalls() {
-      if (!existsSync(logFile)) return [];
-      return readFileSync(logFile, 'utf8')
-        .trim()
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
+      return parseNulCalls(logFile);
+    },
+    readRsyncCalls() {
+      return parseNulCalls(rsyncLogFile);
     },
     resetLog() {
       rmSync(logFile, { force: true });
+      rmSync(rsyncLogFile, { force: true });
     },
   };
 }

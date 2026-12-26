@@ -15,12 +15,10 @@ import * as parse5 from 'parse5';
 import sharp from 'sharp';
 import { runCli } from '../../src/cli/index.js';
 import { loadConfig } from '../../src/config/index.js';
-import { BUILD_MANIFEST_RELATIVE_PATH, deploy, verifyBuildManifest } from '../../src/deploy/index.js';
 import { resolveSearchResultUrl, runBuild } from '../../src/build/index.js';
 import { findElements, getAttr, hasAttr } from '../../src/build/html-utils.js';
 import {
   createBufferStream,
-  createRichBuildProject,
   listFilesRecursive,
   queryBuiltPagefind,
   queryBuiltPagefindMany,
@@ -31,31 +29,31 @@ import {
 const NESTED_FIXTURE = path.join(REPO_ROOT, 'tests', 'fixtures', 'nested-docs');
 
 test(
-  'end-to-end headless Playground build on nested-docs fixture + subpath links + Pagefind + GD-10 deploy --skip-build',
+  'end-to-end headless Playground build on nested-docs fixture + subpath links + Pagefind + paths.output & --output= precedence',
   { timeout: 180_000 },
   async () => {
     const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-e2e-nested-'));
     const projectDir = path.join(workDir, 'project');
-    const deployDest = path.join(workDir, 'deployed-site');
+    const exportedDir = path.join(workDir, 'exported-site');
+    const configuredOutDir = path.join(workDir, 'configured-site');
 
     try {
       cpSync(NESTED_FIXTURE, projectDir, { recursive: true });
-      // Add a folder deploy target to verify GD-7 build -> GD-10 deploy --skip-build interoperability
-      const rawCfg = JSON.parse(readFileSync(path.join(projectDir, 'gutendocs.json'), 'utf8'));
-      rawCfg.deploy = {
-        default: { plugin: 'folder', options: { path: '../deployed-site' } },
-      };
-      writeFileSync(path.join(projectDir, 'gutendocs.json'), JSON.stringify(rawCfg, null, 2));
-
+      const cfgPath = path.join(projectDir, 'gutendocs.json');
+      const parsedCfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+      parsedCfg.paths = { ...(parsedCfg.paths ?? {}), output: '../configured-site' };
+      const rawCfgConfigured = JSON.stringify(parsedCfg, null, 2);
+      writeFileSync(cfgPath, rawCfgConfigured, 'utf8');
       const origSvgHash = sha256File(path.join(projectDir, 'docs', 'pages', 'guide', 'package.svg'));
 
       const stdout = createBufferStream();
       const stderr = createBufferStream();
       const exitCode = await runCli(['build'], { cwd: projectDir, stdout, stderr });
       assert.equal(exitCode, 0, stderr.toString());
-      assert.match(stdout.toString(), /Built 2 pages, \d+ assets?, indexed 2 pages -> dist\//);
+      assert.match(stdout.toString(), /Built 2 pages, \d+ assets?, indexed 2 pages -> \.\.\/configured-site\//);
+      assert.equal(existsSync(path.join(projectDir, 'dist')), false, 'configured paths.output must leave dist/ absent');
 
-      const distDir = path.join(projectDir, 'dist');
+      const distDir = configuredOutDir;
       assert.equal(existsSync(path.join(distDir, 'index.html')), true);
       assert.equal(existsSync(path.join(distDir, 'guide', 'install', 'index.html')), true);
       assert.equal(existsSync(path.join(distDir, 'pagefind', 'pagefind.js')), true);
@@ -130,56 +128,31 @@ test(
         `${base}guide/install/`,
       );
 
-      // Verify private manifest + GD-10 deploy --skip-build interoperability
-      const manifestPath = path.join(projectDir, BUILD_MANIFEST_RELATIVE_PATH);
-      assert.equal(existsSync(manifestPath), true);
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-      assert.equal(manifest.version, 1);
-      assert.equal(manifest.preview, false);
-      assert.ok(manifest.wordpressVersion);
+      // Verify zero build manifests written
+      assert.equal(existsSync(path.join(projectDir, '.gutendocs', 'build-manifest.json')), false);
+      assert.equal(existsSync(path.join(projectDir, '.gutendocs', 'builds')), false);
 
-      const verified = await verifyBuildManifest({ projectRoot: projectDir, outputDir: distDir });
-      assert.equal(verified.preview, false);
-      assert.equal(verified.files.length, emittedFiles.length);
+      // Mutate content, then override paths.output with --output=<abs> and prove only --output receives the change
+      const homeMdPath = path.join(projectDir, 'docs', 'pages', 'index.md');
+      writeFileSync(homeMdPath, `${readFileSync(homeMdPath, 'utf8').trimEnd()}\n\nGD55_OVERRIDE_MARKER_91\n`, 'utf8');
+      const configuredIndexHashBefore = sha256File(path.join(configuredOutDir, 'index.html'));
 
-      const deployOut = createBufferStream();
-      const deployErr = createBufferStream();
-      const deployCode = await runCli(['deploy', '--skip-build'], {
+      const overrideOut = createBufferStream();
+      const overrideErr = createBufferStream();
+      const overrideCode = await runCli(['build', `--output=${exportedDir}`], {
         cwd: projectDir,
-        stdout: deployOut,
-        stderr: deployErr,
+        stdout: overrideOut,
+        stderr: overrideErr,
       });
-      assert.equal(deployCode, 0, deployErr.toString());
-      assert.equal(existsSync(path.join(deployDest, 'index.html')), true);
-      assert.equal(existsSync(path.join(deployDest, 'guide', 'install', 'index.html')), true);
-      assert.equal(existsSync(path.join(deployDest, 'pagefind', 'pagefind.js')), true);
-    } finally {
-      rmSync(workDir, { recursive: true, force: true });
-    }
-  },
-);
-
-test(
-  'preview build (--include-drafts) renders draft pages, flags preview manifest, and blocks deploy --skip-build',
-  { timeout: 120_000 },
-  async () => {
-    const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-e2e-preview-'));
-
-    try {
-      const { projectDir } = await createRichBuildProject(workDir);
-      const config = loadConfig(projectDir);
-      const distDir = config.paths.output;
-
-      const previewSummary = await runBuild({ config, includeDrafts: true, stdout: createBufferStream() });
-      assert.equal(previewSummary.renderedPages, 5);
-      assert.equal(previewSummary.preview, true);
-      assert.equal(existsSync(path.join(distDir, 'section', 'index.html')), true);
-      assert.match(readFileSync(path.join(distDir, 'section', 'index.html'), 'utf8'), /Secret draft parent content/);
-
-      await assert.rejects(
-        () => deploy({ projectRoot: projectDir, config, paths: config.paths, target: 'default', skipBuild: true }),
-        (err) => err.code === 'PREVIEW_BUILD_REJECTED',
-      );
+      assert.equal(overrideCode, 0, overrideErr.toString());
+      assert.match(overrideOut.toString(), /exported-site/);
+      assert.match(readFileSync(path.join(exportedDir, 'index.html'), 'utf8'), /GD55_OVERRIDE_MARKER_91/);
+      assert.equal(existsSync(path.join(exportedDir, 'guide', 'install', 'index.html')), true);
+      assert.equal(existsSync(path.join(exportedDir, 'pagefind', 'pagefind.js')), true);
+      assert.equal(readFileSync(path.join(projectDir, 'gutendocs.json'), 'utf8'), rawCfgConfigured);
+      assert.equal(sha256File(path.join(configuredOutDir, 'index.html')), configuredIndexHashBefore);
+      assert.doesNotMatch(readFileSync(path.join(configuredOutDir, 'index.html'), 'utf8'), /GD55_OVERRIDE_MARKER_91/);
+      assert.equal(existsSync(path.join(projectDir, 'dist')), false);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
@@ -191,12 +164,12 @@ async function makeUniquePng(r, g, b) {
 }
 
 test(
-  'mixed-type build and deploy after draft preview excludes unpublished statuses, assets, search, feeds, sitemap, aliases, and removes published-to-private pages without touching siblings',
+  'mixed-type build to external --output after draft build excludes unpublished statuses, assets, search, feeds, sitemap, aliases, and removes published-to-private pages without touching siblings',
   { timeout: 240_000 },
   async () => {
     const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-e2e-mixed-pub-'));
     const projectDir = path.join(workDir, 'project');
-    const deployDest = path.join(workDir, 'deployed-site');
+    const exportDest = path.join(workDir, 'exported-site');
     const siblingFile = path.join(workDir, 'sibling-outside.txt');
     const siblingDir = path.join(workDir, 'sibling-dir');
 
@@ -217,9 +190,6 @@ test(
             siteUrl: 'https://example.org/manual/',
             postTypes: {
               guides: { type: 'guide', label: 'Guides', hierarchical: true },
-            },
-            deploy: {
-              default: { plugin: 'folder', options: { path: '../deployed-site' } },
             },
           },
           null,
@@ -439,7 +409,7 @@ test(
       const config = loadConfig(projectDir);
       const distDir = config.paths.output;
 
-      // Phase 1: Local draft preview build followed by deploy --skip-build fails closed
+      // Phase 1: Local draft preview build renders drafts to dist/ and never touches exportDest
       const previewSummary = await runBuild({ config, includeDrafts: true, stdout: createBufferStream() });
       assert.equal(previewSummary.preview, true);
       assert.equal(existsSync(path.join(distDir, 'draft-page', 'index.html')), true);
@@ -447,76 +417,78 @@ test(
       assert.equal(existsSync(path.join(distDir, 'guides', 'future-guide', 'index.html')), true);
       const previewAssets = listFilesRecursive(path.join(distDir, 'assets'));
       assert.ok(previewAssets.some((f) => f.includes('draft-only-inline')));
+      assert.equal(existsSync(exportDest), false, 'preview build to dist/ must not create external export dir');
+      assert.equal(existsSync(path.join(projectDir, '.gutendocs', 'build-manifest.json')), false);
+      assert.equal(existsSync(path.join(projectDir, '.gutendocs', 'builds')), false);
 
-      await assert.rejects(
-        () => deploy({ projectRoot: projectDir, config, paths: config.paths, target: 'default', skipBuild: true }),
-        (err) => err.code === 'PREVIEW_BUILD_REJECTED',
+      // Phase 2: Public build directly to external --output ../exported-site leaves draft dist/ untouched
+      const outExport2 = createBufferStream();
+      const errExport2 = createBufferStream();
+      assert.equal(
+        await runCli(['build', '--output', '../exported-site'], { cwd: projectDir, stdout: outExport2, stderr: errExport2 }),
+        0,
+        errExport2.toString(),
       );
-      assert.equal(existsSync(deployDest), false, 'rejected preview deploy must not create target dir');
 
-      // Phase 2: Public build + default deploy immediately after preview
-      const depOut2 = createBufferStream();
-      const depErr2 = createBufferStream();
-      assert.equal(await runCli(['deploy'], { cwd: projectDir, stdout: depOut2, stderr: depErr2 }), 0, depErr2.toString());
-
-      for (const rootDir of [distDir, deployDest]) {
-        // Direct URLs and aliases
-        for (const pubRoute of [
-          'index.html',
-          'retract-me/index.html',
-          'posts/launch-post/index.html',
-          'posts/second-post/index.html',
-          'guides/pub-guide/index.html',
-          'old-retract/index.html',
-          'old-pub-guide/index.html',
-        ]) {
-          assert.equal(existsSync(path.join(rootDir, ...pubRoute.split('/'))), true, `Missing ${pubRoute} in ${rootDir}`);
-        }
-        for (const hiddenRoute of [...unpublishedRoutes, ...unpublishedAliases]) {
-          assert.equal(
-            existsSync(path.join(rootDir, ...hiddenRoute.split('/'), 'index.html')),
-            false,
-            `Unpublished route/alias ${hiddenRoute} leaked into ${rootDir}`,
-          );
-        }
-
-        // Assets: published present, unpublished-only absent
-        const emittedAssets = listFilesRecursive(path.join(rootDir, 'assets'));
-        for (const stem of publishedAssetStems) {
-          assert.ok(emittedAssets.some((f) => f.includes(stem)), `Missing published asset ${stem} in ${rootDir}`);
-        }
-        for (const stem of unpublishedAssetStems) {
-          assert.equal(emittedAssets.some((f) => f.includes(stem)), false, `Unpublished asset ${stem} leaked into ${rootDir}`);
-        }
-
-        // Sitemap & feeds
-        const sitemap = readFileSync(path.join(rootDir, 'sitemap.xml'), 'utf8');
-        const sitemapLocs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
-        assert.deepEqual(sitemapLocs, [
-          'https://example.org/manual/',
-          'https://example.org/manual/guides/pub-guide/',
-          'https://example.org/manual/posts/launch-post/',
-          'https://example.org/manual/posts/second-post/',
-          'https://example.org/manual/retract-me/',
-        ]);
-
-        const itemLinks = (rel) =>
-          [...readFileSync(path.join(rootDir, ...rel.split('/')), 'utf8').matchAll(/<item>[\s\S]*?<link>([^<]+)<\/link>/g)].map(
-            (m) => m[1],
-          );
-        assert.deepEqual(itemLinks('feed.xml'), [
-          'https://example.org/manual/guides/pub-guide/',
-          'https://example.org/manual/posts/launch-post/',
-          'https://example.org/manual/posts/second-post/',
-          'https://example.org/manual/retract-me/',
-        ]);
-        assert.deepEqual(itemLinks('pages/feed.xml'), ['https://example.org/manual/retract-me/']);
-        assert.deepEqual(itemLinks('posts/feed.xml'), [
-          'https://example.org/manual/posts/launch-post/',
-          'https://example.org/manual/posts/second-post/',
-        ]);
-        assert.deepEqual(itemLinks('guides/feed.xml'), ['https://example.org/manual/guides/pub-guide/']);
+      // Direct URLs and aliases
+      for (const pubRoute of [
+        'index.html',
+        'retract-me/index.html',
+        'posts/launch-post/index.html',
+        'posts/second-post/index.html',
+        'guides/pub-guide/index.html',
+        'old-retract/index.html',
+        'old-pub-guide/index.html',
+      ]) {
+        assert.equal(existsSync(path.join(exportDest, ...pubRoute.split('/'))), true, `Missing ${pubRoute} in ${exportDest}`);
       }
+      for (const hiddenRoute of [...unpublishedRoutes, ...unpublishedAliases]) {
+        assert.equal(
+          existsSync(path.join(exportDest, ...hiddenRoute.split('/'), 'index.html')),
+          false,
+          `Unpublished route/alias ${hiddenRoute} leaked into ${exportDest}`,
+        );
+      }
+
+      // Assets: published present, unpublished-only absent
+      const emittedAssets = listFilesRecursive(path.join(exportDest, 'assets'));
+      for (const stem of publishedAssetStems) {
+        assert.ok(emittedAssets.some((f) => f.includes(stem)), `Missing published asset ${stem} in ${exportDest}`);
+      }
+      for (const stem of unpublishedAssetStems) {
+        assert.equal(emittedAssets.some((f) => f.includes(stem)), false, `Unpublished asset ${stem} leaked into ${exportDest}`);
+      }
+
+      // Sitemap & feeds
+      const sitemap = readFileSync(path.join(exportDest, 'sitemap.xml'), 'utf8');
+      const sitemapLocs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+      assert.deepEqual(sitemapLocs, [
+        'https://example.org/manual/',
+        'https://example.org/manual/guides/pub-guide/',
+        'https://example.org/manual/posts/launch-post/',
+        'https://example.org/manual/posts/second-post/',
+        'https://example.org/manual/retract-me/',
+      ]);
+
+      const itemLinks = (rel) =>
+        [...readFileSync(path.join(exportDest, ...rel.split('/')), 'utf8').matchAll(/<item>[\s\S]*?<link>([^<]+)<\/link>/g)].map(
+          (m) => m[1],
+        );
+      assert.deepEqual(itemLinks('feed.xml'), [
+        'https://example.org/manual/guides/pub-guide/',
+        'https://example.org/manual/posts/launch-post/',
+        'https://example.org/manual/posts/second-post/',
+        'https://example.org/manual/retract-me/',
+      ]);
+      assert.deepEqual(itemLinks('pages/feed.xml'), ['https://example.org/manual/retract-me/']);
+      assert.deepEqual(itemLinks('posts/feed.xml'), [
+        'https://example.org/manual/posts/launch-post/',
+        'https://example.org/manual/posts/second-post/',
+      ]);
+      assert.deepEqual(itemLinks('guides/feed.xml'), ['https://example.org/manual/guides/pub-guide/']);
+
+      // Unselected default dist/ still holds Phase 1 draft build
+      assert.equal(existsSync(path.join(distDir, 'draft-page', 'index.html')), true);
 
       // Navigation & rendered HTML across all published pages
       const publishedHtmlPaths = [
@@ -527,7 +499,7 @@ test(
         'guides/pub-guide/index.html',
       ];
       for (const relHtml of publishedHtmlPaths) {
-        const html = readFileSync(path.join(deployDest, ...relHtml.split('/')), 'utf8');
+        const html = readFileSync(path.join(exportDest, ...relHtml.split('/')), 'utf8');
         const ast = parse5.parse(html);
         const sidebarLinks = findElements(
           ast,
@@ -537,13 +509,13 @@ test(
         const sidebarHtml = parse5.serialize(sidebarLinks[0]);
         assert.match(sidebarHtml, /Retract Me/);
         for (const hiddenText of [...unpublishedTitles, ...unpublishedRoutes, ...unpublishedTokens]) {
-          assert.equal(html.includes(hiddenText), false, `Found "${hiddenText}" in deployed ${relHtml}`);
+          assert.equal(html.includes(hiddenText), false, `Found "${hiddenText}" in exported ${relHtml}`);
         }
       }
 
       // Post prev/next navigation excludes unpublished posts
       for (const postHtmlRel of ['posts/launch-post/index.html', 'posts/second-post/index.html']) {
-        const postAst = parse5.parse(readFileSync(path.join(deployDest, ...postHtmlRel.split('/')), 'utf8'));
+        const postAst = parse5.parse(readFileSync(path.join(exportDest, ...postHtmlRel.split('/')), 'utf8'));
         const prevNext = findElements(
           postAst,
           (n) => n.tagName === 'nav' && (getAttr(n, 'class') ?? '').includes('gd-prev-next'),
@@ -556,9 +528,9 @@ test(
         }
       }
 
-      // Pagefind search on deployed site: published tokens hit, all 12 unpublished tokens return 0
+      // Pagefind search on exported site: published tokens hit, all 12 unpublished tokens return 0
       const pfPhase2 = await queryBuiltPagefindMany(
-        deployDest,
+        exportDest,
         [...publishedTokens, ...unpublishedTokens],
         { mountPrefix: '/manual/' },
       );
@@ -572,28 +544,33 @@ test(
       assert.equal(readFileSync(siblingFile, 'utf8'), 'keep-sibling-file');
       assert.equal(readFileSync(path.join(siblingDir, 'keep.txt'), 'utf8'), 'keep-sibling-dir');
 
-      // Phase 3: Change published page to private -> rebuild & default redeploy removes page, alias, assets, search, feed, sitemap
+      // Phase 3: Change published page to private -> rebuild removes page, alias, assets, search, feed, sitemap without touching siblings
       writeFileSync(retractPath, retractPublishedMd.replace('status: publish', 'status: private'), 'utf8');
-      const depOut3 = createBufferStream();
-      const depErr3 = createBufferStream();
-      assert.equal(await runCli(['deploy'], { cwd: projectDir, stdout: depOut3, stderr: depErr3 }), 0, depErr3.toString());
+      const outExport3 = createBufferStream();
+      const errExport3 = createBufferStream();
+      assert.equal(
+        await runCli(['build', '--output', '../exported-site'], { cwd: projectDir, stdout: outExport3, stderr: errExport3 }),
+        0,
+        errExport3.toString(),
+      );
 
-      for (const rootDir of [distDir, deployDest]) {
-        assert.equal(existsSync(path.join(rootDir, 'retract-me', 'index.html')), false);
-        assert.equal(existsSync(path.join(rootDir, 'old-retract', 'index.html')), false);
-        assert.equal(existsSync(path.join(rootDir, 'pages', 'feed.xml')), false);
+      assert.equal(existsSync(path.join(exportDest, 'retract-me', 'index.html')), false);
+      assert.equal(existsSync(path.join(exportDest, 'old-retract', 'index.html')), false);
+      assert.equal(existsSync(path.join(exportDest, 'pages', 'feed.xml')), false);
 
-        const assets3 = listFilesRecursive(path.join(rootDir, 'assets'));
-        for (const stem of ['retract-featured', 'retract-inline', 'retract-pack']) {
-          assert.equal(assets3.some((f) => f.includes(stem)), false, `Retracted asset ${stem} remained in ${rootDir}`);
-        }
-        assert.doesNotMatch(readFileSync(path.join(rootDir, 'sitemap.xml'), 'utf8'), /retract-me/);
-        assert.doesNotMatch(readFileSync(path.join(rootDir, 'feed.xml'), 'utf8'), /retract-me/);
-        assert.doesNotMatch(readFileSync(path.join(rootDir, 'index.html'), 'utf8'), /Retract Me/);
+      const assets3 = listFilesRecursive(path.join(exportDest, 'assets'));
+      for (const stem of ['retract-featured', 'retract-inline', 'retract-pack']) {
+        assert.equal(assets3.some((f) => f.includes(stem)), false, `Retracted asset ${stem} remained in ${exportDest}`);
       }
+      assert.doesNotMatch(readFileSync(path.join(exportDest, 'sitemap.xml'), 'utf8'), /retract-me/);
+      assert.doesNotMatch(readFileSync(path.join(exportDest, 'feed.xml'), 'utf8'), /retract-me/);
+      assert.doesNotMatch(readFileSync(path.join(exportDest, 'index.html'), 'utf8'), /Retract Me/);
+
+      // Unselected default dist/ was left untouched by --output build
+      assert.equal(existsSync(path.join(distDir, 'draft-page', 'index.html')), true);
 
       const pfPhase3 = await queryBuiltPagefindMany(
-        deployDest,
+        exportDest,
         ['cobalt-retract-token-102', 'pub-home-quartz-101', 'pub-post-alpha-103', 'pub-guide-gamma-105'],
         { mountPrefix: '/manual/' },
       );
@@ -603,21 +580,6 @@ test(
       }
       assert.equal(readFileSync(siblingFile, 'utf8'), 'keep-sibling-file');
       assert.equal(readFileSync(path.join(siblingDir, 'keep.txt'), 'utf8'), 'keep-sibling-dir');
-
-      // Phase 4: --no-delete preserves destination-only .htaccess and emits stale-files warning
-      const htaccessPath = path.join(deployDest, '.htaccess');
-      writeFileSync(htaccessPath, 'Header set X-Test keep\n', 'utf8');
-      const depOut4 = createBufferStream();
-      const depErr4 = createBufferStream();
-      assert.equal(
-        await runCli(['deploy', '--skip-build', '--no-delete'], { cwd: projectDir, stdout: depOut4, stderr: depErr4 }),
-        0,
-        depErr4.toString(),
-      );
-      assert.equal(readFileSync(htaccessPath, 'utf8'), 'Header set X-Test keep\n');
-      const combined4 = `${depOut4.toString()}\n${depErr4.toString()}`;
-      assert.match(combined4, /--no-delete/i);
-      assert.match(combined4, /remain accessible/i);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }

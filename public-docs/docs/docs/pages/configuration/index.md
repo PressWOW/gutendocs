@@ -6,20 +6,17 @@ title: Configuration
 order: 20
 parent: look-it-up/index
 seo:
-  description: "Every gutendocs.json field: siteUrl, defaults, contentTypes, sitemap, robots, paths, post types, themes, and deploy targets."
+  description: "Every gutendocs.json field: siteUrl, defaults, sitemap, robots, paths, post types, and themes."
 ---
 
-One file configures a project: `gutendocs.json` in the project root. `gutendocs init` writes only the two required fields. Add other fields as you need them; every optional field has a default. Unknown keys are rejected with an error that names the key.
+One file configures a project: `gutendocs.json` in the project root. It is optional; create it only when overriding defaults. Every optional field has a default, and unknown keys are rejected with an error that names the key.
 
 ```json title="gutendocs.json"
 {
   "version": 1,
   "title": "My docs",
-  "deploy": {
-    "local-copy": {
-      "plugin": "folder",
-      "options": { "path": "../site-output" }
-    }
+  "paths": {
+    "output": "../site-output"
   }
 }
 ```
@@ -60,9 +57,9 @@ Set `buildWorkers` to an integer between `1` and `16` (default `4`) to control h
 | `paths.plugins` | `plugins` | WordPress plugins to install and activate for edit and build. |
 | `paths.themes` | `themes` | WordPress themes. The active one is selected by `theme`. |
 | `paths.blocks` | `blocks` | Lightweight Gutendocs block plugins. See [Extending Gutendocs](../extending/index.md). |
-| `paths.output` | `dist` | Static build output and the input for `gutendocs deploy`. |
+| `paths.output` | `dist` | Dedicated static build output folder for `gutendocs build`. |
 
-All paths must be relative and stay inside the project. Absolute paths and `..` segments are rejected before anything runs. No path may overlap `.git/` or `.gutendocs/`, and configured folders must be distinct from each other. Input folders may be nested inside each other. Only the output folder must stay separate from every input folder, including `deploy-plugins/`.
+Input paths (`docs`, `plugins`, `themes`, `blocks`) must be relative and stay inside the project root. `paths.output` also accepts parent traversal (such as `../site`) or an absolute path to an external dedicated folder, and can be overridden for a single run with `gutendocs build --output <folder>`. No path may use symlinks, overlap `.git/` or `.gutendocs/`, or target the filesystem root, home directory, or project root. `paths.output` must stay separate from every input folder (`docs`, `plugins`, `themes`, `blocks`, and `static`), and Gutendocs refuses to overwrite directories containing unrelated non-build files.
 
 ### postTypes
 
@@ -86,48 +83,9 @@ Folders under `docs/` map to content types. `pages` and `posts` are built in. Ad
 
 Folder keys must use lowercase ASCII letters, digits, and hyphens (`[a-z0-9-]`), with no leading, trailing, or consecutive hyphens. The folder names `pages`, `page`, `posts`, and `post` are reserved and cannot be redefined.
 
-### deploy
+### Migrating from deploy
 
-`deploy` maps target names to adapters. Each target needs a `plugin` slug and an `options` object, and the adapter validates those options before any build or upload starts. A target can also set `redirects` beside `plugin` and `options`. Target names must use lowercase ASCII letters, digits, and hyphens (`[a-z0-9-]`), with no leading, trailing, or consecutive hyphens. Running `gutendocs deploy` with no target name uses the target named `default`.
-
-`redirects` takes `"auto"` (the default), `"html"`, `"htaccess"`, or `"_redirects"`. The `folder`, `rsync`, and `sftp` adapters work with any static host, so under `"auto"` they default to `"html"` and include the HTML redirect stubs that `gutendocs build` writes for each alias. Set `"htaccess"` for exact Apache 301 rules, or `"_redirects"` for exact source, destination, and `301` lines; both respect the `siteUrl` subpath. Native rules are staged in a temporary copy made for that target at deploy time, so `paths.output` and its build manifest stay unchanged and can be reused for other targets. Gutendocs never overwrites an unmanaged `.htaccess` or `_redirects` file. Removing native rules or switching away from them needs explicit managed cleanup with `--delete`; without it, deploy stops and gives instructions.
-
-All three built-in adapters accept an optional `exclude` option: an array of POSIX globs matched against files in the build output. Exclude patterns that would drop active redirect stubs, their destinations, or generated native rules are rejected.
-
-| Adapter | Required options | Notes |
-| --- | --- | --- |
-| `folder` | `path` | Copies the build to a local folder. |
-| `rsync` | `host`, `path` | Uploads over SSH with an installed `rsync`. Optional `user` and `port`. |
-| `sftp` | `host`, `path` | Uploads with a built-in SSH client; no `rsync` installation needed. Optional `user`, `port`, and `concurrency` (1 to 16, default 4). |
-
-The `folder` adapter needs a `path` outside the project root. The path must not overlap any `paths.*` folder and cannot be the filesystem root.
-
-For `rsync`, `host` accepts a hostname, an IP address, or an alias from your SSH config. Its `path` must start with `/` or `~/` and cannot be `/`, `~`, or `~/` on its own. It reads these environment variables when set: `SSH_AUTH_SOCK`, `GUTENDOCS_SSH_CONFIG`, `GUTENDOCS_SSH_KNOWN_HOSTS`, `GUTENDOCS_SSH_KEY_FILE`, `GUTENDOCS_RSYNC_BIN`, and `GUTENDOCS_SSH_BIN`. The adapter connects with `BatchMode=yes` and `StrictHostKeyChecking=yes`, so the server host key must be in your `known_hosts` file.
-
-`sftp` follows the same `host` and `path` rules as `rsync`. It reads these environment variables when set: `SSH_AUTH_SOCK`, `GUTENDOCS_SSH_CONFIG`, `GUTENDOCS_SSH_KNOWN_HOSTS`, `GUTENDOCS_SSH_USER`, `GUTENDOCS_SSH_KEY_FILE`, `GUTENDOCS_SSH_PRIVATE_KEY`, and `GUTENDOCS_SSH_PASSPHRASE`. It verifies the server host key against `known_hosts` and rejects unknown hosts.
-
-```json title="gutendocs.json"
-{
-  "version": 1,
-  "title": "Docs",
-  "deploy": {
-    "default": { "plugin": "folder", "options": { "path": "../site-output" } },
-    "docs-server": {
-      "plugin": "sftp",
-      "redirects": "htaccess",
-      "options": { "host": "docs.example.com", "path": "/var/www/docs", "user": "deploy" }
-    }
-  }
-}
-```
-
-Don’t set `options.delete` in `gutendocs.json`; Gutendocs rejects it. Pass `--delete` on the command line instead. It removes only files recorded in `.gutendocs/deploy-state/<target>.json` from earlier deploys.
-
-:::danger[Never put credentials in gutendocs.json]
-Passwords and keys in config get committed to Git. The deploy adapters read credentials from your SSH agent, SSH key files, or environment variables instead, and Gutendocs rejects plaintext passwords, keys, and tokens in deploy options.
-:::
-
-Project-specific adapters live in `deploy-plugins/<slug>/index.mjs` and implement the same contract as the built-ins. See [Extending Gutendocs](../extending/index.md). A custom adapter can declare optional `capabilities.redirects`, for example `{ "formats": ["html", "htaccess"], "default": "html" }`. If it omits `capabilities.redirects`, the target ships HTML redirect stubs only.
+`gutendocs deploy` and the `"deploy"` block in `gutendocs.json` have been removed, so `"deploy"` is rejected as an unknown key. Remove `"deploy"` from `gutendocs.json`, set `paths.output` (or pass `--output <folder>` to `gutendocs build`), and transfer the built folder with `rsync` or your host uploader. See [Publish your site](../run-your-site/publish-your-site.md).
 
 ## Site URL, SEO defaults, sitemap, and feeds
 

@@ -292,7 +292,7 @@ const markersDir = process.env.GD_FX_MARKERS_DIR;
 if (markersDir) {
   appendFileSync(path.join(markersDir, 'cli.log'), JSON.stringify({ cwd: process.cwd(), args }) + '\\n');
 }
-if (args[0] === 'build' || args[0] === 'deploy') {
+if (args[0] === 'build') {
   const distDir = path.join(process.cwd(), 'dist');
   mkdirSync(distDir, { recursive: true });
   writeFileSync(path.join(distDir, 'index.html'), '<html></html>\\n', 'utf8');
@@ -380,6 +380,33 @@ test('tier2', () => {
         'public-docs/docs/gutendocs.json',
         JSON.stringify({ version: 1, title: 'Docs' }),
       );
+      writeFile(
+        repoDir,
+        'tests/installer/static-delivery.js',
+        `import path from 'node:path';
+export async function verifyStaticDeliveryGuard({ marketingRoot, docsRoot }) {
+  return {
+    skipped: true,
+    staticFiles: [],
+    marketingFileCount: 1,
+    docsFileCount: 1,
+    marketingOutputDir: path.join(marketingRoot, 'dist'),
+    docsOutputDir: path.join(docsRoot, 'dist'),
+  };
+}
+`,
+      );
+      writeFile(
+        parent,
+        'bin/rsync',
+        `#!/usr/bin/env bash
+if [[ -n "\${GD_FX_MARKERS_DIR:-}" ]]; then
+  printf '%s\\n' "$*" >> "\${GD_FX_MARKERS_DIR}/rsync.log"
+fi
+exit 0
+`,
+      );
+      chmodSync(path.join(parent, 'bin/rsync'), 0o755);
     }
 
     copyRunnerFiles(repoDir);
@@ -452,8 +479,11 @@ export async function cloneFixtureRepo({
   const mutateDuringTestFlag = path.join(markerDir, 'mutate-during-test');
   const cliLog = path.join(markerDir, 'cli.log');
 
+  const stubBinDir = path.join(parent, 'bin');
+  const basePath = process.env.PATH || '/usr/bin:/bin';
   const env = offlineGitEnv({
     GD_FX_MARKERS_DIR: markerDir,
+    ...(existsSync(stubBinDir) ? { PATH: `${stubBinDir}:${basePath}` } : {}),
     ...envExtra,
   });
 

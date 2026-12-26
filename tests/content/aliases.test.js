@@ -63,7 +63,7 @@ function makeDoc({
   return doc;
 }
 
-test('config siteUrl helpers and deploy target redirects validation', () => {
+test('config siteUrl helpers and reserved output paths validation', () => {
   assert.equal(normalizeSiteUrl('https://example.org'), 'https://example.org/');
   assert.equal(normalizeSiteUrl('https://example.org/manual'), 'https://example.org/manual/');
   assert.equal(normalizeSiteUrl('http://docs.example.org:8080/v1/'), 'http://docs.example.org:8080/v1/');
@@ -132,19 +132,11 @@ test('config siteUrl helpers and deploy target redirects validation', () => {
         postTypes: {
           guides: { type: 'guide', label: 'Guides', hierarchical: true },
         },
-        deploy: {
-          default: { plugin: 'folder', options: { path: '../out' } },
-          live: { plugin: 'rsync', redirects: 'htaccess', options: { host: 'hetzner', path: '/var/www' } },
-          cf: { plugin: 'sftp', redirects: '_redirects', options: { host: 'host', path: '/site' } },
-        },
       },
       { projectRoot: dir },
     );
 
     assert.equal(cfg.siteUrl, 'https://example.org/manual/');
-    assert.equal(cfg.deploy.default.redirects, 'auto');
-    assert.equal(cfg.deploy.live.redirects, 'htaccess');
-    assert.equal(cfg.deploy.cf.redirects, '_redirects');
 
     const reserved = getReservedOutputPaths(cfg);
     for (const expected of [
@@ -159,21 +151,6 @@ test('config siteUrl helpers and deploy target redirects validation', () => {
     ]) {
       assert.ok(reserved.has(expected), `Expected reserved path "${expected}"`);
     }
-
-    assert.throws(
-      () =>
-        validateConfig(
-          {
-            version: 1,
-            title: 'Docs',
-            deploy: {
-              live: { plugin: 'rsync', redirects: 'nginx', options: {} },
-            },
-          },
-          { projectRoot: dir },
-        ),
-      (err) => err instanceof ConfigError && err.key === 'deploy.live.redirects',
-    );
   });
 });
 

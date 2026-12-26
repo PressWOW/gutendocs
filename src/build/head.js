@@ -19,6 +19,7 @@ function isManagedHeadNode(node) {
     const property = (getAttr(node, 'property') ?? '').toLowerCase().trim();
     return (
       name === 'description' ||
+      name === 'generator' ||
       name === 'robots' ||
       isManagedOgKey(property) ||
       isManagedTwitterKey(name) ||
@@ -146,7 +147,10 @@ export async function applyDocumentHead(
   }
 
   const meta = (key, content, attr = 'name') => createElement('meta', [[attr, key], ['content', content]]);
-  const headNodes = [createElement('title', [], [createTextNode(seoTitle)])];
+  const headNodes = [
+    createElement('title', [], [createTextNode(seoTitle)]),
+    meta('generator', 'Gutendocs'),
+  ];
   if (seoDescription) headNodes.push(meta('description', seoDescription));
   headNodes.push(meta('robots', robotsPolicy));
   if (canonicalUrl) headNodes.push(createElement('link', [['rel', 'canonical'], ['href', canonicalUrl]]));

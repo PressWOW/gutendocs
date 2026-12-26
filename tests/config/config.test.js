@@ -10,9 +10,11 @@ import {
   getContentTypes,
   getSiteUrlBasePath,
   loadConfig,
+  resolveBuildOutputConfig,
   resolveContainedRegularFile,
   saveConfigOverrides,
   validateConfig,
+  validateOutputDestination,
 } from '../../src/config/index.js';
 
 function withTempDir(fn) {
@@ -39,7 +41,7 @@ test('minimal gutendocs.json resolves all defaults', () => {
     assert.equal(cfg.wordpress, 'latest');
     assert.equal(cfg.theme, 'gutendocs');
     assert.deepEqual(cfg.postTypes, {});
-    assert.deepEqual(cfg.deploy, {});
+    assert.equal(Object.hasOwn(cfg, 'deploy'), false);
     assert.deepEqual(cfg.relativePaths, DEFAULT_PATHS);
     assert.equal(cfg.paths.docs, path.join(realRoot, 'docs'));
     assert.equal(cfg.paths.plugins, path.join(realRoot, 'plugins'));
@@ -81,9 +83,6 @@ test('partial and full paths overrides resolve consistently relative to gutendoc
         },
         postTypes: {
           guides: { type: 'guide', label: 'Guides', hierarchical: true },
-        },
-        deploy: {
-          default: { plugin: 'folder', options: { path: '../out' } },
         },
       },
       { projectRoot: dir },
@@ -370,8 +369,148 @@ test('rejects case-folded collisions and output overlap in both directions', () 
           { version: 1, title: 'Docs', paths: { output: 'alias-out' } },
           { projectRoot: dir },
         ),
-      (err) => err instanceof ConfigError && /collision|overlaps/i.test(err.message),
+      (err) => err instanceof ConfigError && /symbolic link|collision|overlaps/i.test(err.message),
     );
+  });
+});
+
+test('GD-55: rejects deploy in gutendocs.json via ordinary unknown-key validation', () => {
+  withTempDir((dir) => {
+    for (const raw of [
+      { version: 1, title: 'Docs', deploy: null },
+      { version: 1, title: 'Docs', deploy: {} },
+      { version: 1, title: 'Docs', deploy: { live: { plugin: 'rsync', options: { host: 'x', path: '/y' } } } },
+    ]) {
+      assert.throws(
+        () => validateConfig(raw, { projectRoot: dir }),
+        (err) =>
+          err instanceof ConfigError &&
+          err.key === 'deploy' &&
+          err.code === 'config-invalid' &&
+          /Unknown configuration key "deploy"/.test(err.message),
+        `Expected ordinary unknown-key rejection for ${JSON.stringify(raw)}`,
+      );
+    }
+  });
+});
+
+test('GD-55: paths.output and resolveBuildOutputConfig support external dedicated folders and reject unsafe targets', () => {
+  withTempDir((outer) => {
+    const projectDir = path.join(outer, 'project');
+    mkdirSync(path.join(projectDir, 'docs'), { recursive: true });
+    mkdirSync(path.join(projectDir, 'static'), { recursive: true });
+    const realOuter = realpathSync(outer);
+    const realProject = realpathSync(projectDir);
+
+    // Relative sibling and native absolute path outside project root are valid
+    const relExt = validateConfig(
+      { version: 1, title: 'Docs', paths: { output: '../site' } },
+      { projectRoot: projectDir },
+    );
+    assert.equal(relExt.paths.output, path.join(realOuter, 'site'));
+    assert.equal(relExt.relativePaths.output, '../site');
+
+    const absTarget = path.join(realOuter, 'abs-export');
+    const absExt = validateConfig(
+      { version: 1, title: 'Docs', paths: { output: absTarget } },
+      { projectRoot: projectDir },
+    );
+    assert.equal(absExt.paths.output, absTarget);
+    assert.equal(absExt.relativePaths.output, absTarget);
+
+    // CLI override produces a run-local config (both in-project subdir and external sibling) without mutating base config or disk
+    const baseCfg = loadConfig(projectDir);
+    const inProject = resolveBuildOutputConfig(baseCfg, 'custom-sub');
+    assert.equal(inProject.paths.output, path.join(realProject, 'custom-sub'));
+    assert.equal(inProject.relativePaths.output, 'custom-sub');
+    const overridden = resolveBuildOutputConfig(baseCfg, '../one-off-site');
+    assert.equal(overridden.paths.output, path.join(realOuter, 'one-off-site'));
+    assert.equal(overridden.relativePaths.output, '../one-off-site');
+    assert.equal(baseCfg.paths.output, path.join(realProject, 'dist'));
+    assert.equal(existsSync(path.join(projectDir, 'gutendocs.json')), false);
+
+    // Reject nesting in both directions between distinct selected and alternate outputs
+    assert.throws(
+      () => resolveBuildOutputConfig(baseCfg, 'dist/nested'),
+      (err) => err instanceof ConfigError && err.key === '--output',
+    );
+    assert.throws(
+      () => resolveBuildOutputConfig(relExt, '../site/nested'),
+      (err) => err instanceof ConfigError && err.key === '--output',
+    );
+    const nestedCfg = validateConfig(
+      { version: 1, title: 'Docs', paths: { output: '../parent/site' } },
+      { projectRoot: projectDir },
+    );
+    assert.throws(
+      () => resolveBuildOutputConfig(nestedCfg, '../parent'),
+      (err) => err instanceof ConfigError && err.key === '--output',
+    );
+    // Exact same destination as configured output is allowed
+    assert.equal(resolveBuildOutputConfig(relExt, '../site').paths.output, relExt.paths.output);
+
+    // Reject filesystem root, home & ancestors, project root & ancestors, .git, .gutendocs, symlinks (live & dangling), non-dirs, inputs
+    const fileAsOut = path.join(realOuter, 'plain-file');
+    writeFileSync(fileAsOut, 'hi', 'utf8');
+    const danglingLink = path.join(realOuter, 'dangling-out');
+    symlinkSync(path.join(realOuter, 'does-not-exist'), danglingLink);
+    const realTargetDir = path.join(realOuter, 'real-dir');
+    mkdirSync(realTargetDir, { recursive: true });
+    const liveLink = path.join(realOuter, 'live-out-link');
+    symlinkSync(realTargetDir, liveLink);
+    const fakeHome = path.join(realOuter, 'fake-home');
+    mkdirSync(fakeHome, { recursive: true });
+
+    const forbiddenTargets = [
+      '/',
+      '.',
+      '..',
+      realProject,
+      realOuter,
+      fakeHome,
+      path.dirname(fakeHome),
+      '.git',
+      '.git/site',
+      '.gutendocs',
+      '.gutendocs/site',
+      '../.git/out',
+      '../.GUTENDOCS/out',
+      'docs',
+      'docs/sub',
+      'DOCS',
+      'plugins',
+      'plugins/sub',
+      'PLUGINS',
+      'themes',
+      'themes/sub',
+      'THEMES',
+      'blocks',
+      'blocks/sub',
+      'BLOCKS',
+      'static',
+      'static/sub',
+      fileAsOut,
+      path.join(fileAsOut, 'child'),
+      danglingLink,
+      path.join(danglingLink, 'child'),
+      liveLink,
+      path.join(liveLink, 'child'),
+      '',
+      '   ',
+    ];
+    for (const bad of forbiddenTargets) {
+      assert.throws(
+        () =>
+          validateOutputDestination(bad, {
+            projectRoot: projectDir,
+            paths: baseCfg.paths,
+            key: 'paths.output',
+            env: { HOME: fakeHome },
+          }),
+        ConfigError,
+        `Expected unsafe output target ${JSON.stringify(bad)} to be rejected`,
+      );
+    }
   });
 });
 

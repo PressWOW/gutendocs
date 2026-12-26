@@ -6,8 +6,6 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { findElements, getAttr, hasAttr } from '../../src/build/html-utils.js';
 import { runCli } from '../../src/cli/index.js';
-import { BUILD_MANIFEST_RELATIVE_PATH, verifyBuildManifest } from '../../src/deploy/index.js';
-import { createBuildManifest } from '../../src/deploy/manifest.js';
 import {
   assertCleanBuiltHtmlAndLinks,
   assertPageHeadSeo,
@@ -312,11 +310,9 @@ test(
       assert.equal(sawSvgImg, true, 'docs must render at least one SVG image without srcset');
       assert.equal(sawClientScript, true, 'docs must load gutendocs-client-*.js');
 
-      // Manifest valid & outside dist/
-      assert.equal(existsSync(path.join(docsProject, BUILD_MANIFEST_RELATIVE_PATH)), true);
-      const verified = await verifyBuildManifest({ projectRoot: docsProject, outputDir: distDir });
-      assert.equal(verified.preview, false);
-      assert.equal(verified.files.length, emittedFiles.length);
+      // Zero build manifests written
+      assert.equal(existsSync(path.join(docsProject, '.gutendocs', 'build-manifest.json')), false);
+      assert.equal(existsSync(path.join(docsProject, '.gutendocs', 'builds')), false);
 
       // Source images in docs/ untouched
       for (const [file, hashBefore] of sourceImagesBefore.entries()) {
@@ -380,10 +376,6 @@ test(
           '<!doctype html><html lang="en"><head><title>Marketing</title></head><body>Gutendocs</body></html>',
           'utf8',
         );
-        await createBuildManifest({
-          projectRoot: stagedMarketing,
-          outputDir: path.join(stagedMarketing, 'dist'),
-        });
 
         const shim = createNodeShim(workDir);
         const marketingStub = await createSmokePeerStubServer('marketing');
@@ -393,7 +385,7 @@ test(
         });
         try {
           shim.resetLog();
-          const { stdout: liveOut } = await execFileAsync(deployBin, [], {
+          const { stdout: liveOut, stderr: liveErr } = await execFileAsync(deployBin, [], {
             cwd: repoRoot,
             env: shim.env({
               GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
@@ -402,16 +394,20 @@ test(
             }),
             encoding: 'utf8',
           });
-          assert.match(liveOut, /OK static guard \(install\.sh, install\.ps1\)/);
+          assert.match(liveErr, /OK static guard \(install\.sh, install\.ps1\)/);
           assert.match(liveOut, /OK installers \(install\.sh, install\.ps1;/);
           assert.match(liveOut, /OK docs isolation \(install\.sh, install\.ps1 returned uncached 404\)/);
           assert.match(liveOut, /Deploy and live smoke checks passed/);
           const calls = shim.readCalls();
-          assert.equal(calls.length, 4);
+          assert.equal(calls.length, 2);
           assert.deepEqual(calls[0].args, [cliPath, 'build']);
           assert.deepEqual(calls[1].args, [cliPath, 'build']);
-          assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build', '--no-delete']);
-          assert.deepEqual(calls[3].args, [cliPath, 'deploy', 'live', '--skip-build']);
+          const rsyncCalls = shim.readRsyncCalls();
+          assert.equal(rsyncCalls.length, 2);
+          assert.ok(rsyncCalls[0].args.includes('--exclude=/.htaccess'));
+          assert.equal(rsyncCalls[0].args.at(-1), 'hetzner:~/public_html/gutendocs.com/');
+          assert.ok(rsyncCalls[1].args.includes('--delete'));
+          assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
 
           // bin/deploy smoke check FAILS when Pagefind index is missing
           await assert.rejects(

@@ -67,10 +67,8 @@ export async function runCli(
     env = process.env,
     signalTarget = process,
     buildHandler = null,
-    deployHandler = null,
     editDeps = {},
     checkDeps = {},
-    previewDeps = {},
   } = {},
 ) {
   const [command, ...rest] = argv;
@@ -116,11 +114,12 @@ export async function runCli(
         const { runCheckCommand } = await import('./commands/check.js');
         return await runCheckCommand({ args: rest, cwd, stdout, stderr, ...checkDeps });
       }
+      case 'edit':
       case 'preview': {
-        const { parsePreviewArgs, runPreviewCommand } = await import('./commands/preview.js');
-        return await runTracked(parsePreviewArgs(rest).quiet, ({ progress, signal, detachSignals }) =>
-          runPreviewCommand({
-            args: rest, cwd, stdout, stderr, progress, signal, onReady: detachSignals, ...previewDeps,
+        const { parseInteractiveArgs, runInteractiveCommand } = await import('./commands/edit.js');
+        return await runTracked(parseInteractiveArgs(rest, command).quiet, ({ progress, signal, detachSignals }) =>
+          runInteractiveCommand({
+            command, args: rest, cwd, stdout, ...editDeps, progress, signal, onReady: detachSignals,
           }),
         );
       }
@@ -128,20 +127,6 @@ export async function runCli(
         const { parseBuildArgs, runBuildCommand } = await import('./commands/build.js');
         return await runTracked(parseBuildArgs(rest).quiet, ({ progress, signal }) =>
           runBuildCommand({ args: rest, cwd, stdout, stderr, buildHandler, progress, signal }),
-        );
-      }
-      case 'edit': {
-        const { parseEditArgs, runEditCommand } = await import('./commands/edit.js');
-        return await runTracked(parseEditArgs(rest).quiet, ({ progress, signal, detachSignals }) =>
-          runEditCommand({
-            args: rest, cwd, stdout, ...editDeps, progress, signal, onReady: detachSignals,
-          }),
-        );
-      }
-      case 'deploy': {
-        const { parseDeployArgs, runDeployCommand } = await import('./commands/deploy.js');
-        return await runTracked(parseDeployArgs(rest).quiet, ({ progress, signal }) =>
-          runDeployCommand({ args: rest, cwd, stdout, stderr, deployHandler, progress, signal }),
         );
       }
       case 'update-wordpress': {
@@ -153,7 +138,7 @@ export async function runCli(
       default:
         throw Object.assign(new Error(`Unknown command "${command}".`), {
           stage: 'cli',
-          hint: 'Run "gutendocs --help" to see available commands (init, edit, check, build, preview, deploy, update-wordpress).',
+          hint: 'Run "gutendocs --help" to see available commands (init, edit, check, build, preview, update-wordpress).',
         });
     }
   } catch (err) {

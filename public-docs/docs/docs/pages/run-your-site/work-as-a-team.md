@@ -18,9 +18,9 @@ Commit your source and project configuration, and leave generated build output i
 | Keep in Git | Keep out of Git (`.gitignore`) |
 | --- | --- |
 | `gutendocs.json` | `dist/` (static build output) |
-| `docs/` (Markdown files and images beside them) | `.gutendocs/` (build manifest, deploy state, local caches) |
+| `docs/` (Markdown files and images beside them) | `.gutendocs/` (local WordPress state, recovery) |
 | `.agents/skills/gutendocs/SKILL.md` | Local editor or OS scratch files |
-| `themes/`, `plugins/`, `blocks/`, `deploy-plugins/` (when present) | Never commit SSH keys, passwords, or tokens |
+| `themes/`, `plugins/`, `blocks/` (when present) | Never commit SSH keys, passwords, or tokens |
 
 `gutendocs init` creates a `.gitignore` that excludes `dist/` and `.gutendocs/`.
 
@@ -51,7 +51,7 @@ Gutendocs does not merge simultaneous edits to the same file. Follow a simple tu
 
 1. **Writer edits in Gutenberg**: run `gutendocs edit` (or open a shared `Network:` link), make edits, click **Save**, and verify the page with Gutenberg's **View** preview.
 2. **Developer or coding agent edits Markdown**: once the writer has saved, edit the `.md` files directly or prompt your coding agent using `.agents/skills/gutendocs/SKILL.md`.
-3. **Verify before merging or deploying**: run `gutendocs check`, `gutendocs build`, and `gutendocs preview` (or `gutendocs deploy <target> --dry-run` before publishing).
+3. **Verify before merging or publishing**: run `gutendocs check` and `gutendocs build` (or `gutendocs build --output <folder>`), and inspect pages in `gutendocs preview` before transferring static output externally.
 4. **Return to Gutenberg**: you do not need to restart `gutendocs edit`. Clean open pages refresh automatically after disk edits, and admin lists show a refresh notice when new files arrive.
 
 If a file changes on disk while a writer has unsaved edits in Gutenberg, the editor blocks silent overwrites and asks whether to reload or overwrite. See [When the Markdown file changes on disk](../authoring/index.md#when-the-markdown-file-changes-on-disk) and [Agent skill](../agent-skill/index.md#handing-a-page-between-a-writer-an-agent-and-a-developer).

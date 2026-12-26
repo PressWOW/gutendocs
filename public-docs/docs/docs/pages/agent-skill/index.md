@@ -40,12 +40,12 @@ Add a top-level Getting started page with a short note callout and a steps block
 Check the result:
 
 1. Open `docs/pages/getting-started.md` and check for `parent: null`, the note, and the build steps. Open `docs/pages/index.md` and check that the new link points to `getting-started.md` and that existing blocks are unchanged.
-2. Run `gutendocs check`, then `gutendocs build`, then `gutendocs preview`. Open the new page in the preview. `gutendocs check` validates configuration, frontmatter, links, and assets. Read the page to confirm every product claim matches your project.
-3. Stop the preview with `Ctrl+C`. Run `gutendocs edit` and open the new page in Gutenberg to check that it loads before the next edit.
+2. Run `gutendocs check`, then `gutendocs build`, then `gutendocs preview` to open the local WordPress site frontend. `gutendocs check` validates configuration, frontmatter, links, and assets. Read the page to confirm every product claim matches your project.
+3. Run `gutendocs edit` (reusing the running local WordPress session, or starting it after stopping `preview`) and open the new page in Gutenberg to check that it loads before the next edit.
 
 ## What the skill covers
 
-The agent reads `gutendocs.json` at the project root first. `paths` and `postTypes` tell it where to find content, and `deploy` lists publishing targets. `siteUrl` sets the public address. `defaults` and `contentTypes` set site-wide and per-folder SEO and feed settings. `sitemap` and `robots` control `sitemap.xml` and `robots.txt`.
+The agent reads `gutendocs.json` at the project root first when present. `paths` and `postTypes` tell it where to find content and where `gutendocs build` exports static output. `siteUrl` sets the public address. `defaults` sets site-wide SEO and feed settings. `sitemap` and `robots` control `sitemap.xml` and `robots.txt`.
 
 For edits, the skill sets these rules:
 
@@ -57,8 +57,8 @@ For edits, the skill sets these rules:
 - Set `featuredImage` on the entry itself using a path relative to its Markdown file. Social cards use the entry’s `seo.image` first, then its Featured Image, then the configured image.
 - Use the built-in documentation directives: callouts (`note`, `tip`, `warning`, `danger`), `tabs` with `tab` children, `steps`, `cards` with `card` children, and `since` for a version badge. A fenced code block with a language and `title="..."` becomes the enhanced code block with a filename header and copy button.
 - Project blocks in `blocks/<slug>/` can add a `gutendocs.json` file with a static `render` setting, so `gutendocs build` writes the block's static HTML without PHP. Blocks have no PHP and no build step.
-- Run the CLI as `gutendocs init`, `gutendocs edit`, `gutendocs check`, `gutendocs build`, `gutendocs preview`, and `gutendocs deploy`. When asked to prepare, check, or verify a release, stop at `gutendocs deploy [target] --dry-run` (with `--skip-build` after a separate `gutendocs build`) and report the plan. Run a live `gutendocs deploy` only when expressly asked to publish.
-- Use `aliases` for old published routes. A URL alias preserves published URL links when a page moves, while relative `.md` links and `parent` keys point to files and navigation and need a manual update. Set `deploy.<target>.redirects` when a host needs native redirect rules instead of HTML stubs.
+- Run the CLI as `gutendocs init`, `gutendocs edit`, `gutendocs check`, `gutendocs build`, `gutendocs preview`, and `gutendocs update-wordpress`. When asked to prepare or verify a release, run `gutendocs build` (or `gutendocs build --output <folder>`) and stop; transfer files externally only when expressly asked to publish.
+- Use `aliases` for old published routes. A URL alias preserves published URL links with a portable HTML redirect stub when a page moves, while relative `.md` links and `parent` keys point to files and navigation and need a manual update.
 
 ## Working with an agent in a Gutendocs project
 

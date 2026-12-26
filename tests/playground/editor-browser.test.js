@@ -14,7 +14,6 @@ import {
   clickVisibleElement,
   createDirectBrowserEnv,
   GD29_SKIP_REASON,
-  SCENARIO_TIMEOUT_MS,
   typeIntoFirstParagraph,
 } from './gd29-helpers.js';
 
@@ -51,12 +50,73 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test(
   'Browser journey: empty-folder edit opens direct Pages without login, types and saves via real UI buttons to Markdown, and opens native View',
-  { skip: GD29_SKIP_REASON, timeout: SCENARIO_TIMEOUT_MS },
-  async () => {
+  { skip: GD29_SKIP_REASON, timeout: 300_000 },
+  async (t) => {
     const env = await createDirectBrowserEnv();
     try {
       const page = await env.newPage();
       try {
+        let viewTab = null;
+        let targetViewPage = page;
+        const draftGuidePath = path.join(env.projectDir, 'docs', 'pages', 'draft-guide.md');
+        const expectedPageTitles = ['Home', 'Draft Guide', 'Pending Guide', 'Private Guide', 'Future Guide'];
+        const inspectSidebarTree = async (scopeSel, expectedTitles, currentTitle) =>
+          targetViewPage.evaluate(
+            ({ scopeSelector, titles, activeTitle }) => {
+              const scope = document.querySelector(scopeSelector);
+              const sidebar = document.querySelector('#gd-sidebar');
+              const dialog = document.querySelector('#gd-sidebar-dialog');
+              const clipEl = dialog && dialog.open ? dialog : sidebar;
+              const clipRect = clipEl?.getBoundingClientRect();
+              const sbRect = sidebar?.getBoundingClientRect();
+              const submenu = scope?.querySelector('ul.wp-block-navigation__submenu-container');
+              const submenuStyle = submenu ? getComputedStyle(submenu) : null;
+              const hiddenControls = Array.from(
+                scope?.querySelectorAll('.wp-block-navigation-submenu__toggle, .wp-block-navigation__submenu-icon') || [],
+              ).map((el) => getComputedStyle(el).display);
+              const links = Array.from(scope?.querySelectorAll('a[href]') || []).map((a) => {
+                const r = a.getBoundingClientRect();
+                const s = getComputedStyle(a);
+                const topEl = r.width > 0 && r.height > 0 ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+                const inClip = Boolean(
+                  clipRect &&
+                    sbRect &&
+                    r.width > 0 &&
+                    r.height > 0 &&
+                    r.left >= Math.max(clipRect.left, sbRect.left) - 0.5 &&
+                    r.top >= Math.max(clipRect.top, sbRect.top) - 0.5 &&
+                    r.right <= Math.min(clipRect.right, sbRect.right) + 0.5 &&
+                    r.bottom <= Math.min(clipRect.bottom, sbRect.bottom) + 0.5,
+                );
+                return {
+                  text: (a.textContent || '').trim(),
+                  ariaCurrent: a.getAttribute('aria-current'),
+                  width: r.width,
+                  height: r.height,
+                  visibility: s.visibility,
+                  opacity: s.opacity,
+                  bg: s.backgroundColor,
+                  inClip,
+                  hitsSelf: Boolean(topEl && (topEl === a || a.contains(topEl))),
+                };
+              });
+              return {
+                hasSubmenu: Boolean(submenu),
+                submenuPosition: submenuStyle?.position ?? null,
+                submenuVisibility: submenuStyle?.visibility ?? null,
+                submenuOpacity: submenuStyle?.opacity ?? null,
+                hiddenControls,
+                horizontalOverflow: Boolean(sidebar && sidebar.scrollWidth > sidebar.clientWidth + 1),
+                missing: titles.filter((title) => !links.some((l) => l.text === title)),
+                activeLink: links.find((l) => l.text === activeTitle) ?? null,
+                links,
+              };
+            },
+            { args: [{ scopeSelector: scopeSel, titles: expectedTitles, activeTitle: currentTitle }] },
+          );
+
+        try {
+        await t.test('opens direct Pages, edits and saves starter page in Gutenberg, and opens native View', async () => {
         // 1. Direct Pages URL opens cleanly with native admin menu (zero login screen)
         await page.navigate(env.pagesUrl);
         await page.waitFor(
@@ -98,9 +158,8 @@ test(
         );
         const viewPopupPromise = env.waitForNewPage(env.origin, 15_000, page).catch(() => null);
         const clickedLink = await clickVisibleElement(page, /View Page/i, { label: 'View Page link' });
-        const viewTab = await viewPopupPromise;
-        const targetViewPage = viewTab || page;
-        try {
+        viewTab = await viewPopupPromise;
+        targetViewPage = viewTab || page;
           if (!viewTab && clickedLink.href && (await page.evaluate(() => window.location.href)).includes('/wp-admin/')) {
             await page.navigate(clickedLink.href);
           }
@@ -121,6 +180,9 @@ test(
             20_000,
           );
 
+        });
+
+        await t.test('renders desktop local View sidebar tree, admin-bar clearance, prev-next, and relative .md#fragment links', async () => {
           // 7. GD-45 local View writer journey (desktop 1440px + phone 375px, reusing booted session)
           const longParagraphs = Array.from(
             { length: 10 },
@@ -151,7 +213,6 @@ test(
             ].join('\n'),
             'utf8',
           );
-          const draftGuidePath = path.join(env.projectDir, 'docs', 'pages', 'draft-guide.md');
           writeFileSync(
             draftGuidePath,
             [
@@ -225,62 +286,6 @@ test(
               && document.querySelectorAll('.gd-heading-anchor').length >= 3`,
             20_000,
           );
-          const inspectSidebarTree = async (scopeSel, expectedTitles, currentTitle) =>
-            targetViewPage.evaluate(
-              ({ scopeSelector, titles, activeTitle }) => {
-                const scope = document.querySelector(scopeSelector);
-                const sidebar = document.querySelector('#gd-sidebar');
-                const dialog = document.querySelector('#gd-sidebar-dialog');
-                const clipEl = dialog && dialog.open ? dialog : sidebar;
-                const clipRect = clipEl?.getBoundingClientRect();
-                const sbRect = sidebar?.getBoundingClientRect();
-                const submenu = scope?.querySelector('ul.wp-block-navigation__submenu-container');
-                const submenuStyle = submenu ? getComputedStyle(submenu) : null;
-                const hiddenControls = Array.from(
-                  scope?.querySelectorAll('.wp-block-navigation-submenu__toggle, .wp-block-navigation__submenu-icon') || [],
-                ).map((el) => getComputedStyle(el).display);
-                const links = Array.from(scope?.querySelectorAll('a[href]') || []).map((a) => {
-                  const r = a.getBoundingClientRect();
-                  const s = getComputedStyle(a);
-                  const topEl = r.width > 0 && r.height > 0 ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
-                  const inClip = Boolean(
-                    clipRect &&
-                      sbRect &&
-                      r.width > 0 &&
-                      r.height > 0 &&
-                      r.left >= Math.max(clipRect.left, sbRect.left) - 0.5 &&
-                      r.top >= Math.max(clipRect.top, sbRect.top) - 0.5 &&
-                      r.right <= Math.min(clipRect.right, sbRect.right) + 0.5 &&
-                      r.bottom <= Math.min(clipRect.bottom, sbRect.bottom) + 0.5,
-                  );
-                  return {
-                    text: (a.textContent || '').trim(),
-                    ariaCurrent: a.getAttribute('aria-current'),
-                    width: r.width,
-                    height: r.height,
-                    visibility: s.visibility,
-                    opacity: s.opacity,
-                    bg: s.backgroundColor,
-                    inClip,
-                    hitsSelf: Boolean(topEl && (topEl === a || a.contains(topEl))),
-                  };
-                });
-                return {
-                  hasSubmenu: Boolean(submenu),
-                  submenuPosition: submenuStyle?.position ?? null,
-                  submenuVisibility: submenuStyle?.visibility ?? null,
-                  submenuOpacity: submenuStyle?.opacity ?? null,
-                  hiddenControls,
-                  horizontalOverflow: Boolean(sidebar && sidebar.scrollWidth > sidebar.clientWidth + 1),
-                  missing: titles.filter((t) => !links.some((l) => l.text === t)),
-                  activeLink: links.find((l) => l.text === activeTitle) ?? null,
-                  links,
-                };
-              },
-              { args: [{ scopeSelector: scopeSel, titles: expectedTitles, activeTitle: currentTitle }] },
-            );
-
-          const expectedPageTitles = ['Home', 'Draft Guide', 'Pending Guide', 'Private Guide', 'Future Guide'];
           const desktopHomeTree = await inspectSidebarTree('#gd-sidebar', expectedPageTitles, 'Home');
           assert.equal(desktopHomeTree.hasSubmenu, true, 'expected nested core/page-list submenu on desktop /');
           assert.equal(desktopHomeTree.submenuPosition, 'static', 'desktop sidebar submenu must stay in static flow');
@@ -391,7 +396,64 @@ test(
             20_000,
           );
 
-          // Open draft-guide in Gutenberg, save edit preserving raw .md#fragment links, then check Preview preserves unsaved dirty edit
+        });
+
+        await t.test('edits and saves draft and private pages and verifies Gutenberg Preview and WordPress View', async () => {
+          // Open draft-guide in Gutenberg, save edit preserving raw .md#fragment links, and verify BOTH View and Preview render saved text natively
+          const openGutenbergPreviewTab = async (editorPage) => {
+            const previewTogglePos = await editorPage.evaluate(() => {
+              const btn = document.querySelector('.editor-header button.editor-preview-dropdown__toggle, .edit-post-header button.editor-preview-dropdown__toggle');
+              if (!btn) return null;
+              const r = btn.getBoundingClientRect();
+              return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+            });
+            assert.ok(previewTogglePos, 'Gutenberg preview dropdown toggle must be visible');
+            await editorPage.raw.mouseClick(previewTogglePos.x, previewTogglePos.y);
+            await editorPage.waitFor(
+              'Gutenberg preview popover link visible',
+              `Array.from(document.querySelectorAll('.editor-preview-dropdown__popup a[href], .components-popover a[href]'))
+                .some((el) => !el.closest('#wpadminbar') && el.getBoundingClientRect().width > 0 && /preview/i.test((el.textContent || '') + ' ' + (el.getAttribute('href') || '')))`,
+              10_000,
+            );
+            const previewLinkPos = await editorPage.evaluate(() => {
+              const el = Array.from(document.querySelectorAll('.editor-preview-dropdown__popup a[href], .components-popover a[href]'))
+                .find((n) => !n.closest('#wpadminbar') && n.getBoundingClientRect().width > 0 && /preview/i.test((n.textContent || '') + ' ' + (n.getAttribute('href') || '')));
+              if (!el) return null;
+              const r = el.getBoundingClientRect();
+              return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            });
+            assert.ok(previewLinkPos, 'Preview in new tab link must appear in Gutenberg popover');
+            const tabPromise = env.waitForNewPage(env.origin, 30_000, editorPage);
+            await editorPage.raw.mouseClick(previewLinkPos.x, previewLinkPos.y);
+            return tabPromise;
+          };
+
+          const VIEW_LINK_SELECTOR =
+            '#wp-admin-bar-view a[href], .editor-header a[aria-label*="View"], .components-snackbar a[href]';
+          const openViewPageFromEditor = async (editorPage, expectedMarker, label) => {
+            await editorPage.waitFor(
+              `${label}: View Page control visible`,
+              `Array.from(document.querySelectorAll(${JSON.stringify(VIEW_LINK_SELECTOR)})).some((el) => {
+                const r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+              })`,
+              15_000,
+            );
+            const popupPromise = env.waitForNewPage(env.origin, 5_000, editorPage).catch(() => null);
+            await clickVisibleElement(editorPage, VIEW_LINK_SELECTOR, { label: `${label} View link` });
+            const tab = await popupPromise;
+            const viewTarget = tab || editorPage;
+            try {
+              await viewTarget.waitFor(
+                `${label}: View renders saved text`,
+                `!location.pathname.startsWith('/wp-admin') && document.body.innerText.includes(${JSON.stringify(expectedMarker)})`,
+                20_000,
+              );
+            } finally {
+              if (tab) await tab.close();
+            }
+          };
+
           await clickVisibleElement(targetViewPage, '#wp-admin-bar-edit a', { label: 'Edit Page admin bar link' });
           await targetViewPage.waitForEditorReady();
           const draftHashBefore = await targetViewPage.evaluate(() => window.gutendocsEditorSync.getState().baseHash);
@@ -410,38 +472,93 @@ test(
           assert.ok(draftDiskAfterSave.includes('../posts/private-note.md#private-notes'), 'Gutenberg save must preserve raw post .md#fragment link');
           assert.ok(draftDiskAfterSave.includes('./index.md#key-concepts'), 'Gutenberg save must preserve raw page .md#fragment link');
 
+          // GD-55: Draft page Gutenberg Preview renders freshly saved text natively
+          const draftPreviewTab = await openGutenbergPreviewTab(targetViewPage);
+          try {
+            await draftPreviewTab.waitFor(
+              'draft Gutenberg Preview renders saved text',
+              `document.readyState === 'complete' && !location.pathname.startsWith('/wp-admin') && document.body.innerText.includes('BrowserLinkSave45')`,
+              20_000,
+            );
+          } finally {
+            await draftPreviewTab.close();
+          }
+
+          // GD-55: Draft page WordPress View renders freshly saved text natively
+          await targetViewPage.navigate(`${env.origin}/wp-admin/edit.php?post_type=page`);
+          await targetViewPage.waitFor(
+            'Pages table ready with Draft Guide View/Preview action link',
+            `location.pathname.endsWith('/wp-admin/edit.php')
+              && document.readyState === 'complete'
+              && Array.from(document.querySelectorAll('#the-list tr')).some(
+                (tr) => /Draft Guide/.test(tr.querySelector('.row-title')?.textContent || '')
+                  && Boolean(tr.querySelector('.row-actions .view a[href]')),
+              )`,
+            20_000,
+          );
+          const draftViewHref = await targetViewPage.evaluate(() => {
+            const rows = Array.from(document.querySelectorAll('#the-list tr'));
+            const row = rows.find((tr) => /Draft Guide/.test(tr.querySelector('.row-title')?.textContent || ''));
+            return row?.querySelector('.row-actions .view a[href]')?.href ?? null;
+          });
+          assert.ok(draftViewHref, 'Draft Guide row must expose a WordPress View/Preview action link');
+          await targetViewPage.navigate(draftViewHref);
+          await targetViewPage.waitFor(
+            'draft WordPress View renders saved text',
+            `!location.pathname.startsWith('/wp-admin') && document.body.innerText.includes('BrowserLinkSave45')`,
+            20_000,
+          );
+
+          // GD-55: Private page edit + save in Gutenberg, then open BOTH WordPress View and Gutenberg Preview
+          const privateGuidePath = path.join(env.projectDir, 'docs', 'pages', 'private-guide.md');
+          await targetViewPage.navigate(`${env.origin}/private-guide/`);
+          await targetViewPage.waitFor(
+            'Edit Page admin bar link on private-guide',
+            `location.pathname === '/private-guide/' && document.readyState === 'complete' && Boolean(document.querySelector('#wp-admin-bar-edit a'))`,
+            20_000,
+          );
+          await clickVisibleElement(targetViewPage, '#wp-admin-bar-edit a', { label: 'Edit Page admin bar link on private-guide' });
+          await targetViewPage.waitForEditorReady();
+          const privHashBefore = await targetViewPage.evaluate(() => window.gutendocsEditorSync.getState().baseHash);
+          await typeIntoFirstParagraph(targetViewPage, ' BrowserPrivateSave55');
+          await targetViewPage.waitFor('private editor dirty', `window.wp.data.select('core/editor').isEditedPostDirty() === true`, 10_000);
+          await clickVisibleElement(targetViewPage, /^(Save|Update)$/i, { label: 'Save private page button' });
+          await targetViewPage.waitFor(
+            'private page save complete',
+            `window.gutendocsEditorSync.getState().baseHash !== ${JSON.stringify(privHashBefore)}
+              && !window.wp.data.select('core/editor').isSavingPost()
+              && !window.wp.data.select('core/editor').isEditedPostDirty()`,
+            30_000,
+          );
+          const privateDiskAfterSave = readFileSync(privateGuidePath, 'utf8');
+          assert.match(privateDiskAfterSave, /BrowserPrivateSave55/);
+          assert.match(privateDiskAfterSave, /^status:\s*private$/m, 'saving private page must preserve status: private');
+
+          const privPreviewTab = await openGutenbergPreviewTab(targetViewPage);
+          try {
+            await privPreviewTab.waitFor(
+              'private Gutenberg Preview renders saved text',
+              `document.readyState === 'complete' && !location.pathname.startsWith('/wp-admin') && document.body.innerText.includes('BrowserPrivateSave55')`,
+              20_000,
+            );
+          } finally {
+            await privPreviewTab.close();
+          }
+
+          await openViewPageFromEditor(targetViewPage, 'BrowserPrivateSave55', 'private-guide');
+
           // Open published home page in Gutenberg; WP Core Preview autosaves to /autosaves rather than saving directly to the post row
           await targetViewPage.navigate(`${env.origin}/`);
-          await targetViewPage.waitFor('Edit Page admin bar link on home', `Boolean(document.querySelector('#wp-admin-bar-edit a'))`, 20_000);
+          await targetViewPage.waitFor(
+            'Edit Page admin bar link on home',
+            `location.pathname === '/' && document.readyState === 'complete' && Boolean(document.querySelector('#wp-admin-bar-edit a'))`,
+            20_000,
+          );
           await clickVisibleElement(targetViewPage, '#wp-admin-bar-edit a', { label: 'Edit Page admin bar link on home' });
           await targetViewPage.waitForEditorReady();
           await typeIntoFirstParagraph(targetViewPage, ' UNSAVED_PREVIEW_GUARD_45');
           await targetViewPage.waitFor('published editor dirty before preview', `window.wp.data.select('core/editor').isEditedPostDirty() === true`, 10_000);
-          const previewTogglePos = await targetViewPage.evaluate(() => {
-            const btn = document.querySelector('.editor-header button.editor-preview-dropdown__toggle, .edit-post-header button.editor-preview-dropdown__toggle');
-            if (!btn) return null;
-            const r = btn.getBoundingClientRect();
-            return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
-          });
-          assert.ok(previewTogglePos, 'Gutenberg preview dropdown toggle must be visible');
-          await targetViewPage.raw.mouseClick(previewTogglePos.x, previewTogglePos.y);
-          await targetViewPage.waitFor(
-            'Gutenberg preview popover link visible',
-            `Array.from(document.querySelectorAll('.editor-preview-dropdown__popup a[href], .components-popover a[href]'))
-              .some((el) => !el.closest('#wpadminbar') && el.getBoundingClientRect().width > 0 && /preview/i.test((el.textContent || '') + ' ' + (el.getAttribute('href') || '')))`,
-            10_000,
-          );
-          const previewLinkPos = await targetViewPage.evaluate(() => {
-            const el = Array.from(document.querySelectorAll('.editor-preview-dropdown__popup a[href], .components-popover a[href]'))
-              .find((n) => !n.closest('#wpadminbar') && n.getBoundingClientRect().width > 0 && /preview/i.test((n.textContent || '') + ' ' + (n.getAttribute('href') || '')));
-            if (!el) return null;
-            const r = el.getBoundingClientRect();
-            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-          });
-          assert.ok(previewLinkPos, 'Preview in new tab link must appear in Gutenberg popover');
-          const previewTabPromise = env.waitForNewPage(env.origin, 15_000, targetViewPage);
-          await targetViewPage.raw.mouseClick(previewLinkPos.x, previewLinkPos.y);
-          const previewTab = await previewTabPromise;
+          const previewTab = await openGutenbergPreviewTab(targetViewPage);
           try {
             await previewTab.waitFor(
               'preview tab loaded on non-admin route',
@@ -462,6 +579,33 @@ test(
             false,
             'opening Preview must not write unsaved published-page edits to disk',
           );
+
+        });
+
+        await t.test('runs native local search, phone sidebar drawer, and keeps dist untouched', async () => {
+          const sendKey = async (p, key, code, virtualKeyCode, modifiers = 0, text = undefined) => {
+            const down = {
+              type: 'keyDown',
+              key,
+              code,
+              windowsVirtualKeyCode: virtualKeyCode,
+              nativeVirtualKeyCode: virtualKeyCode,
+              modifiers,
+            };
+            if (text !== undefined) {
+              down.text = text;
+              down.unmodifiedText = text;
+            }
+            await p.raw.send('Input.dispatchKeyEvent', down);
+            await p.raw.send('Input.dispatchKeyEvent', {
+              type: 'keyUp',
+              key,
+              code,
+              windowsVirtualKeyCode: virtualKeyCode,
+              nativeVirtualKeyCode: virtualKeyCode,
+              modifiers,
+            });
+          };
 
           // Fresh unvisited disk edit -> Ctrl+K -> Tab focus loop -> Enter submit -> zero Pagefind requests -> follow result
           writeFileSync(draftGuidePath, `${readFileSync(draftGuidePath, 'utf8').trimEnd()}\n\nBROWSER_FRESH_DISK_TOKEN_45\n`, 'utf8');
@@ -578,11 +722,11 @@ test(
           );
           assert.equal(existsSync(path.join(env.projectDir, 'dist')), false, 'local View browser journey must not write dist/');
           assertCleanBrowserSession(targetViewPage);
+          assertCleanBrowserSession(page);
+        });
         } finally {
           if (viewTab) await viewTab.close();
         }
-
-        assertCleanBrowserSession(page);
       } finally {
         await page.close();
       }

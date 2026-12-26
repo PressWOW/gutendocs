@@ -26,7 +26,7 @@ Every field in `gutendocs.json`, with defaults and limits.
 Folders, links, moves, and disk-change refreshes.
 :::
 :::card {"title":"Extending Gutendocs","href":"../extending/index.md"}
-Your own blocks, themes, plugins, and deploy adapters.
+Your own blocks, themes, and WordPress plugins.
 :::
 ::::
 

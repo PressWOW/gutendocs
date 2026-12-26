@@ -45,6 +45,8 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Changed
 
+- `gutendocs edit` and `gutendocs preview` now share one local WordPress site. `gutendocs edit` opens WordPress admin at Pages (`/wp-admin/edit.php?post_type=page`), and `gutendocs preview` opens the frontend (`/`) of that same site without starting a second WordPress instance or requiring a static build. WordPress **View** and Gutenberg **Preview** open that local frontend and show saved draft and private pages immediately after saving.
+- `gutendocs build` is now the only static export command. It runs `check` once and writes static HTML to `--output <folder>` (also `--output=<folder>`) for one run without changing `gutendocs.json`, otherwise to `paths.output` in `gutendocs.json`, otherwise to `dist/`. Both `paths.output` and `--output` accept an external dedicated folder (such as `../site` or an absolute path) while protecting source directories and unrelated files from cleanup.
 - WordPress core files now install once per version in your user cache (`~/.cache/gutendocs/wordpress/`) and are shared read-only across projects by default, while each project keeps only its small SQLite databases in `.gutendocs/`. `"wordpress": "latest"` caches the resolved release for 24 hours and falls back to the cached version when offline.
 - `gutendocs edit` and `gutendocs build` now disable WordPress post revisions, import changed Markdown documents inside a single SQLite transaction, and skip unchanged documents on restart, significantly reducing startup time.
 - All Gutendocs-owned code, WordPress bridge files, bundled theme and blocks, agent skill, documentation, and assets are now dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`), replacing Business Source License 1.1 and the separate GPL-2.0-or-later designation on the WordPress bridge. WordPress, WordPress Playground, and other third-party packages remain under their respective licenses (including `GPL-2.0-or-later`).
@@ -52,6 +54,10 @@ These changes are available from the [source repository](https://github.com/Pres
 - Static builds now render up to 4 pages in parallel by default (`buildWorkers`), pipeline HTML/asset processing with rendering, index pages in Pagefind directly from memory, decode each responsive image once, skip redundant Markdown re-parses, and ship a ~42% smaller client script by omitting edit-only code.
 - `gutendocs edit` now watches Markdown files directly for near-zero idle CPU and faster live refresh, updates single saved documents incrementally instead of rescanning the entire project, and splits bootstrap documents out of `bridge-config.json`.
 - Static builds run faster by encoding responsive image sizes in parallel, lowering lossless PNG compression to level 6, and rendering pages concurrently on sites with 12 or more pages.
+
+### Removed
+
+- Removed `gutendocs deploy` and the `"deploy"` configuration block in `gutendocs.json`. To upgrade, remove `"deploy"` from `gutendocs.json`, optionally set `paths.output` or pass `--output <folder>` to `gutendocs build`, and transfer the built folder with `rsync` or your host uploader.
 
 ### Fixed
 

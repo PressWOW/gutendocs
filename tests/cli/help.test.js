@@ -21,17 +21,12 @@ const SUBCOMMANDS = [
   {
     name: 'build',
     hasQuiet: true,
-    expectedUsage: /Usage: gutendocs build \[--include-drafts\] \[-q\|--quiet\]/,
+    expectedUsage: /Usage: gutendocs build \[--output <folder>\] \[--include-drafts\] \[-q\|--quiet\]/,
   },
   {
     name: 'preview',
     hasQuiet: true,
-    expectedUsage: /Usage: gutendocs preview \[--host HOST\] \[--port N\] \[--no-open\] \[--include-drafts\] \[-q\|--quiet\]/,
-  },
-  {
-    name: 'deploy',
-    hasQuiet: true,
-    expectedUsage: /Usage: gutendocs deploy \[target\|path\] \[--dry-run\] \[--skip-build\] \[--no-delete\] \[-q\|--quiet\]/,
+    expectedUsage: /Usage: gutendocs preview \[--host HOST\] \[--port N\] \[--no-open\] \[-q\|--quiet\]/,
   },
   {
     name: 'update-wordpress',
@@ -79,6 +74,7 @@ test('root help invocations (no args, --help, -h, help) exit 0 with usage on std
       assert.equal(sub.status, 0, `subprocess ${JSON.stringify(args)} failed: ${sub.stderr}`);
       assert.equal(sub.stderr, '', `subprocess ${JSON.stringify(args)} wrote to stderr`);
       assert.match(sub.stdout, /Usage: gutendocs <command> \[options\]/);
+      assert.doesNotMatch(sub.stdout, /^\s+deploy\b/m, 'root help must not list retired deploy command');
       for (const cmd of SUBCOMMANDS) {
         assert.match(sub.stdout, new RegExp(`\\b${cmd.name}\\b`));
         const cmdLine = sub.stdout
@@ -205,7 +201,7 @@ test('unknown options fail safely with exit 1 and zero side effects across all s
     }
 
     // All other subcommands also fail safely with exit 1 and zero side effects on unknown options
-    for (const cmdName of ['edit', 'check', 'build', 'preview', 'deploy', 'update-wordpress']) {
+    for (const cmdName of ['edit', 'check', 'build', 'preview', 'update-wordpress']) {
       const sub = runSubprocess([cmdName, '--unknown-flag'], dir);
       assert.equal(
         sub.status,
@@ -214,6 +210,15 @@ test('unknown options fail safely with exit 1 and zero side effects across all s
       );
       assert.equal(sub.stdout, '');
       assert.match(sub.stderr, /Error \[cli\]:/);
+      assert.deepEqual(readdirSync(dir), []);
+    }
+
+    // Removed deploy command fails via ordinary unknown-command handling even with --help or -h
+    for (const deployArgs of [['deploy'], ['deploy', '--help'], ['deploy', '-h'], ['deploy', 'live']]) {
+      const sub = runSubprocess(deployArgs, dir);
+      assert.equal(sub.status, 1, `Expected exit 1 for ${JSON.stringify(deployArgs)}`);
+      assert.equal(sub.stdout, '');
+      assert.match(sub.stderr, /Unknown command "deploy"/);
       assert.deepEqual(readdirSync(dir), []);
     }
 

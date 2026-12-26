@@ -1,24 +1,23 @@
 ---
-# docs-goal: Add custom blocks, themes, WordPress plugins, and deploy adapters
+# docs-goal: Add custom blocks, themes, and WordPress plugins
 # docs-audience: Developers
 # docs-proficiency: advanced
 title: Extending Gutendocs
 order: 50
 parent: customize/index
 seo:
-  description: Add custom blocks, themes, WordPress plugins, and deploy adapters to a Gutendocs project, with the contract each one follows.
+  description: Add custom blocks, themes, and WordPress plugins to a Gutendocs project, with the contract each one follows.
 ---
 
-Gutendocs has four extension points. Project code is trusted code: Gutendocs runs what you put in these folders, so review extensions as you review your own application code.
+Gutendocs has three extension points. Project code is trusted code: Gutendocs runs what you put in these folders, so review extensions as you review your own application code.
 
 | Folder | Extension point | Use it for |
 | --- | --- | --- |
 | `plugins/` | WordPress plugins | Anything that needs PHP, WordPress hooks, or server-side behavior during edit and build. |
-| `deploy-plugins/` | Deploy adapters | Publishing somewhere the built-in `folder`, `rsync`, and `sftp` adapters do not reach. |
 | `themes/` | WordPress themes | Your own layout, typography, and styling instead of the bundled theme. Block, classic, hybrid, and child themes are supported. |
 | `blocks/` | Lightweight Gutendocs block plugins | A custom block with its own editor and front-end assets. Put the Markdown mapping and static HTML settings in `block.json` under `gutendocs`, or use a block-local `gutendocs.json` sidecar instead. |
 
-If you moved the standard folders with `paths` in `gutendocs.json`, `plugins/`, `themes/`, and `blocks/` move with them. `deploy-plugins/` always stays in the project root.
+If you moved the standard folders with `paths` in `gutendocs.json`, `plugins/`, `themes/`, and `blocks/` move with them.
 
 ## What runs where
 
@@ -63,7 +62,7 @@ Editor plugins work in `gutendocs edit`. Code on `enqueue_block_editor_assets` a
 
 Build plugins run while pages render at build time. Shortcodes added with `add_shortcode`, dynamic blocks registered with `register_block_type` and a `render_callback` or `render.php`, `the_content` and `render_block` filters, and enqueued local CSS and JavaScript all produce static output. Local assets bundle into `dist/assets/`, and relative `url()` references in CSS resolve to bundled files. Rendered plugin content gets heading IDs and a table of contents entry on the same rules as theme content, and Pagefind indexes it.
 
-Plugins that need a live backend at read time do not work on the static site. The build rejects local and site URLs that point to a WordPress backend in HTML forms, links, buttons, and `formaction` targets, and in `src`, `poster`, and `data` attributes. The rejected endpoints are `/wp-admin/`, `admin-ajax.php`, `/wp-json/`, `?rest_route=`, `wp-login.php`, `xmlrpc.php`, and `wp-comments-post.php`. A hyperlink to the same path on an external site, such as `https://example.com/wp-json/`, is allowed. The build also rejects a form with an external action such as `<form action="https://...">`, because the static site must not depend on an external runtime. Client-side JavaScript that calls `fetch('/wp-json/...')` or `fetch('/wp-admin/admin-ajax.php')` passes the build, because the build does not run that code, and then returns HTTP 404 on a static host. Check plugin JavaScript for backend calls before you deploy.
+Plugins that need a live backend at read time do not work on the static site. The build rejects local and site URLs that point to a WordPress backend in HTML forms, links, buttons, and `formaction` targets, and in `src`, `poster`, and `data` attributes. The rejected endpoints are `/wp-admin/`, `admin-ajax.php`, `/wp-json/`, `?rest_route=`, `wp-login.php`, `xmlrpc.php`, and `wp-comments-post.php`. A hyperlink to the same path on an external site, such as `https://example.com/wp-json/`, is allowed. The build also rejects a form with an external action such as `<form action="https://...">`, because the static site must not depend on an external runtime. Client-side JavaScript that calls `fetch('/wp-json/...')` or `fetch('/wp-admin/admin-ajax.php')` passes the build, because the build does not run that code, and then returns HTTP 404 on a static host. Check plugin JavaScript for backend calls before you publish.
 
 ### What persists between sessions
 
@@ -78,48 +77,6 @@ Gutendocs uses an ephemeral SQLite database that resets at the start of every se
 | Comments | A link to an external discussion space, for example GitHub Discussions or a forum |
 | Login or restricted pages | Access control at the static host or edge, for example Cloudflare Access, an SSO proxy, or Basic Auth |
 | Database settings, menus, and widgets | The same content in committed files: `theme.json`, PHP templates, `functions.php`, plugin code, `gutendocs.json`, or `docs/` |
-
-## Deploy plugins
-
-A deploy adapter is an ES module at `deploy-plugins/<slug>/index.mjs` with a default export:
-
-```js title="deploy-plugins/<slug>/index.mjs"
-export default {
-  version: 1,
-  validate(options) {
-    // Throw an actionable error for options this adapter cannot use.
-  },
-  async deploy({ root, files, options, dryRun, signal, log }) {
-    // Upload the listed files from root, or throw on failure.
-  },
-};
-```
-
-How the adapter contract works:
-
-- `root` is an absolute, read-only snapshot of the finished build.
-- `files` is a list of `{ path, size, sha256 }` entries sorted by relative POSIX path, with `size` in bytes and a SHA-256 digest.
-- `dryRun` means report the planned changes and write nothing.
-- `options.delete` is a boolean set only by the `--delete` command-line flag, never from committed config. It tells your adapter that deletion was requested. Unlike the built-in adapters, a custom adapter receives no list of files to delete, so it must work out which previously deployed files are in scope and delete them itself.
-- Credentials come from the environment, SSH agent, or key files. Log through the provided `log` function; secrets are redacted for you, but never put a credential in `gutendocs.json`.
-
-The default export can also have a `resolveDestinationKey(options, context)` method. Gutendocs uses its return value to track which deployed files belong to a target in `.gutendocs/deploy-state/`, which `--delete` uses to decide what to remove later. Without it, Gutendocs derives the key from the target options.
-
-Custom adapter slugs cannot use the built-in names `folder`, `rsync`, or `sftp`. Symlinks inside a deploy plugin folder are rejected.
-
-Select the adapter by slug in a deploy target, exactly like a built-in:
-
-```json title="gutendocs.json"
-{
-  "version": 1,
-  "title": "Docs",
-  "deploy": {
-    "staging": { "plugin": "my-cloud", "options": { "bucket": "docs-staging" } }
-  }
-}
-```
-
-Use deploy plugins for cloud targets. An adapter moves finished files and cannot change what the build produced.
 
 ## Themes
 

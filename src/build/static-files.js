@@ -74,7 +74,7 @@ export function validateStaticFileCollisions(config, documents = [], redirects =
 
 /**
  * Copy explicitly listed project-root `static/` files verbatim into `stagingDir`
- * with exclusive writes (`wx`). Call after `writeRedirectStubs` and before `atomicSwapWithManifest`.
+ * with exclusive writes (`wx`). Call after `writeRedirectStubs` and before `atomicSwapOutput`.
  *
  * @param {string} stagingDir
  * @param {object} config

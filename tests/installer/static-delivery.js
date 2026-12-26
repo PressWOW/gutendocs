@@ -9,16 +9,24 @@ import {
   realpathSync,
 } from 'node:fs';
 import path from 'node:path';
+import { validateStagingTree } from '../../src/build/staging.js';
 import { loadConfig, resolveStaticFiles, validateStaticFilesList } from '../../src/config/index.js';
-import { DeployError } from '../../src/deploy/errors.js';
-import { compileExcludeMatcher, validateExcludePatterns } from '../../src/deploy/glob.js';
-import { verifyBuildManifest } from '../../src/deploy/manifest.js';
 
-export const PROTECTED_HOST_PATHS = Object.freeze(['.htaccess']);
 export const DEFAULT_PROTECTED_INSTALLER_FILES = Object.freeze(['install.sh', 'install.ps1']);
 export const EXPECTED_INSTALLER_CONTENT_TYPE = 'text/plain; charset=utf-8';
 export const EXPECTED_INSTALLER_XCTO = 'nosniff';
 export const EXPECTED_INSTALLER_CACHE_CONTROL = 'no-store, no-transform';
+
+export class StaticDeliveryError extends Error {
+  constructor(message, { code = 'STATIC_DELIVERY_ERROR', stage = 'guard', path: filePath = null, hint = null, cause } = {}) {
+    super(message, cause !== undefined ? { cause } : undefined);
+    this.name = 'StaticDeliveryError';
+    this.code = code;
+    this.stage = stage;
+    this.path = filePath;
+    this.hint = hint;
+  }
+}
 
 export function validateStaticScriptBytes(bytes, filename = '') {
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
@@ -52,7 +60,7 @@ export function validateStaticScriptBytes(bytes, filename = '') {
   };
 }
 
-function readRegularFileNoFollow(filePath, { target, code = 'STATIC_SOURCE_INVALID' } = {}) {
+function readRegularFileNoFollow(filePath, { code = 'STATIC_SOURCE_INVALID', missingMessage = null, missingHint = null } = {}) {
   const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
   let fd = -1;
   try {
@@ -60,21 +68,13 @@ function readRegularFileNoFollow(filePath, { target, code = 'STATIC_SOURCE_INVAL
       fd = openSync(filePath, openFlags);
     } catch (err) {
       if (err?.code === 'ELOOP') {
-        throw new DeployError(`Refusing symbolic link at "${filePath}".`, {
-          code,
-          stage: 'guard',
-          target,
-          path: filePath,
-          cause: err,
+        throw new StaticDeliveryError(`Refusing symbolic link at "${filePath}".`, {
+          code, stage: 'guard', path: filePath, cause: err,
         });
       }
       if (err?.code === 'ENOENT') {
-        throw new DeployError(`Missing required static source file "${filePath}".`, {
-          code,
-          stage: 'guard',
-          target,
-          path: filePath,
-          cause: err,
+        throw new StaticDeliveryError(missingMessage ?? `Missing required static source file "${filePath}".`, {
+          code, stage: 'guard', path: filePath, hint: missingHint, cause: err,
         });
       }
       throw err;
@@ -82,11 +82,8 @@ function readRegularFileNoFollow(filePath, { target, code = 'STATIC_SOURCE_INVAL
 
     const stat = fstatSync(fd);
     if (!stat.isFile()) {
-      throw new DeployError(`Expected regular file at "${filePath}".`, {
-        code,
-        stage: 'guard',
-        target,
-        path: filePath,
+      throw new StaticDeliveryError(`Expected regular file at "${filePath}".`, {
+        code, stage: 'guard', path: filePath,
       });
     }
     return readFileSync(fd);
@@ -95,23 +92,17 @@ function readRegularFileNoFollow(filePath, { target, code = 'STATIC_SOURCE_INVAL
   }
 }
 
-function readStaticSourceEntriesFromDir(sourceDir, names, target) {
+function readStaticSourceEntriesFromDir(sourceDir, names) {
   const absDir = path.resolve(sourceDir);
   const dirStat = lstatSync(absDir, { throwIfNoEntry: false });
   if (!dirStat) {
-    throw new DeployError(`Static source directory "${absDir}" does not exist.`, {
-      code: 'STATIC_SOURCE_INVALID',
-      stage: 'guard',
-      target,
-      path: absDir,
+    throw new StaticDeliveryError(`Static source directory "${absDir}" does not exist.`, {
+      code: 'STATIC_SOURCE_INVALID', stage: 'guard', path: absDir,
     });
   }
   if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-    throw new DeployError(`Static source directory "${absDir}" must be a real directory (not a symlink).`, {
-      code: 'STATIC_SOURCE_INVALID',
-      stage: 'guard',
-      target,
-      path: absDir,
+    throw new StaticDeliveryError(`Static source directory "${absDir}" must be a real directory (not a symlink).`, {
+      code: 'STATIC_SOURCE_INVALID', stage: 'guard', path: absDir,
     });
   }
   const realDir = realpathSync(absDir);
@@ -119,58 +110,46 @@ function readStaticSourceEntriesFromDir(sourceDir, names, target) {
     const candidate = path.join(realDir, name);
     const stat = lstatSync(candidate, { throwIfNoEntry: false });
     if (!stat) {
-      throw new DeployError(`Missing static source file "${name}" in "${realDir}".`, {
-        code: 'STATIC_SOURCE_INVALID',
-        stage: 'guard',
-        target,
-        path: candidate,
+      throw new StaticDeliveryError(`Missing static source file "${name}" in "${realDir}".`, {
+        code: 'STATIC_SOURCE_INVALID', stage: 'guard', path: candidate,
       });
     }
     if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new DeployError(`Static source file "${name}" in "${realDir}" must be a regular non-symlink file.`, {
-        code: 'STATIC_SOURCE_INVALID',
-        stage: 'guard',
-        target,
-        path: candidate,
+      throw new StaticDeliveryError(`Static source file "${name}" in "${realDir}" must be a regular non-symlink file.`, {
+        code: 'STATIC_SOURCE_INVALID', stage: 'guard', path: candidate,
       });
     }
     const realCandidate = realpathSync(candidate);
     if (realCandidate !== candidate) {
-      throw new DeployError(`Static source file "${name}" escapes "${realDir}".`, {
-        code: 'STATIC_SOURCE_INVALID',
-        stage: 'guard',
-        target,
-        path: candidate,
+      throw new StaticDeliveryError(`Static source file "${name}" escapes "${realDir}".`, {
+        code: 'STATIC_SOURCE_INVALID', stage: 'guard', path: candidate,
       });
     }
     return { name, sourcePath: realCandidate };
   });
 }
 
-function readVerifiedSourceFiles({ marketingConfig, staticFiles, sourceDir, target }) {
+function readVerifiedSourceFiles({ marketingConfig, staticFiles, sourceDir }) {
   let entries;
   if (sourceDir !== null && sourceDir !== undefined) {
-    entries = readStaticSourceEntriesFromDir(sourceDir, staticFiles, target);
+    entries = readStaticSourceEntriesFromDir(sourceDir, staticFiles);
   } else {
     const effectiveConfig =
-      staticFiles.length === (marketingConfig.staticFiles?.length ?? 0) &&
-      staticFiles.every((name, idx) => name === marketingConfig.staticFiles[idx])
+      staticFiles.length === (marketingConfig.staticFiles?.length ?? 0)
+      && staticFiles.every((name, idx) => name === marketingConfig.staticFiles[idx])
         ? marketingConfig
         : { ...marketingConfig, staticFiles };
     entries = resolveStaticFiles(effectiveConfig).map(({ name, sourcePath }) => ({ name, sourcePath }));
   }
 
   return entries.map(({ name, sourcePath }) => {
-    const bytes = readRegularFileNoFollow(sourcePath, { target });
+    const bytes = readRegularFileNoFollow(sourcePath);
     const lower = name.toLowerCase();
     if (lower.endsWith('.sh') || lower.endsWith('.ps1')) {
       const check = validateStaticScriptBytes(bytes, name);
       if (!check.ok) {
-        throw new DeployError(`Invalid static script "${name}": ${check.errors.join(' ')}`, {
-          code: 'STATIC_SOURCE_INVALID',
-          stage: 'guard',
-          target,
-          path: name,
+        throw new StaticDeliveryError(`Invalid static script "${name}": ${check.errors.join(' ')}`, {
+          code: 'STATIC_SOURCE_INVALID', stage: 'guard', path: name,
         });
       }
       return { name, sourcePath, bytes, byteLength: check.byteLength, sha256: check.sha256 };
@@ -185,13 +164,41 @@ function readVerifiedSourceFiles({ marketingConfig, staticFiles, sourceDir, targ
   });
 }
 
+function verifyBuiltOutputDir(config, label) {
+  const outputDir = config.paths.output;
+  const stat = lstatSync(outputDir, { throwIfNoEntry: false });
+  if (!stat) {
+    throw new StaticDeliveryError(`Missing ${label} built output directory "${outputDir}".`, {
+      code: 'OUTPUT_MISSING',
+      stage: 'guard',
+      path: outputDir,
+      hint: `Build ${label} first before transferring.`,
+    });
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new StaticDeliveryError(`${label} built output "${outputDir}" must be a real directory (not a symlink).`, {
+      code: 'OUTPUT_INVALID',
+      stage: 'guard',
+      path: outputDir,
+    });
+  }
+  const tree = validateStagingTree(outputDir);
+  if (tree.fileCount === 0 || !tree.files.includes('index.html')) {
+    throw new StaticDeliveryError(`${label} built output "${outputDir}" is incomplete (missing index.html).`, {
+      code: 'OUTPUT_INVALID',
+      stage: 'guard',
+      path: outputDir,
+      hint: `Rebuild ${label} before transferring.`,
+    });
+  }
+  return { root: realpathSync(outputDir), files: tree.files };
+}
+
 export async function verifyStaticDeliveryGuard({
   marketingRoot,
   docsRoot = null,
-  target = 'live',
   sourceDir = null,
   expectedStaticFiles = null,
-  signal = undefined,
 }) {
   const marketingConfig = loadConfig(marketingRoot);
   const staticFiles =
@@ -199,78 +206,45 @@ export async function verifyStaticDeliveryGuard({
       ? validateStaticFilesList(expectedStaticFiles, marketingConfig.configPath)
       : [...(marketingConfig.staticFiles ?? [])];
 
+  // Always verify both built output trees directly before any transfer (no build manifest required).
+  const marketingSnapshot = verifyBuiltOutputDir(marketingConfig, 'marketing');
+
+  let docsConfig = null;
+  let docsSnapshot = null;
+  if (docsRoot !== null && docsRoot !== undefined) {
+    docsConfig = loadConfig(docsRoot);
+    docsSnapshot = verifyBuiltOutputDir(docsConfig, 'docs');
+  }
+
   if (staticFiles.length === 0) {
-    return { ok: true, skipped: true, staticFiles: [], verified: [] };
+    return {
+      ok: true,
+      skipped: true,
+      staticFiles: [],
+      verified: [],
+      marketingOutputDir: marketingSnapshot.root,
+      docsOutputDir: docsSnapshot?.root ?? null,
+      marketingFileCount: marketingSnapshot.files.length,
+      docsFileCount: docsSnapshot?.files.length ?? 0,
+    };
   }
 
-  const sources = readVerifiedSourceFiles({ marketingConfig, staticFiles, sourceDir, target });
-  const targetDef = Object.prototype.hasOwnProperty.call(marketingConfig.deploy ?? {}, target)
-    ? marketingConfig.deploy[target]
-    : null;
-  if (!targetDef) {
-    throw new DeployError(`Deploy target "${target}" was not found in marketing gutendocs.json.`, {
-      code: 'TARGET_NOT_FOUND',
-      stage: 'guard',
-      target,
-      path: marketingConfig.configPath,
-    });
-  }
-
-  if (targetDef.redirects === 'htaccess' || targetDef.options?.redirects === 'htaccess') {
-    throw new DeployError(
-      `Deploy target "${target}" must not generate native ".htaccess" redirects when staticFiles are configured.`,
-      {
-        code: 'NATIVE_HTACCESS_FORBIDDEN',
-        stage: 'guard',
-        target,
-        path: marketingConfig.configPath,
-        hint: `Remove deploy.${target}.redirects so host-managed Apache .htaccess rules stay separate.`,
-      },
-    );
-  }
-
-  const excludePatterns = validateExcludePatterns(targetDef.options?.exclude, { target });
-  const isExcluded = compileExcludeMatcher(excludePatterns);
-  for (const name of staticFiles) {
-    if (isExcluded(name)) {
-      throw new DeployError(`Deploy target "${target}" excludes required static file "${name}".`, {
-        code: 'STATIC_FILE_EXCLUDED',
-        stage: 'guard',
-        target,
-        path: name,
-        hint: `Remove the options.exclude pattern matching "${name}" from deploy.${target}.`,
-      });
-    }
-  }
-
-  const marketingSnapshot = await verifyBuildManifest({
-    projectRoot: marketingConfig.projectRoot,
-    outputDir: marketingConfig.paths.output,
-    target,
-    signal,
-    siteUrl: marketingConfig.siteUrl,
-  });
-
-  const manifestByPath = new Map(marketingSnapshot.files.map((entry) => [entry.path, entry]));
+  const sources = readVerifiedSourceFiles({ marketingConfig, staticFiles, sourceDir });
   const verified = [];
   for (const src of sources) {
-    const manifestEntry = manifestByPath.get(src.name);
-    if (!manifestEntry) {
-      throw new DeployError(`Marketing build manifest is missing required static file "${src.name}".`, {
-        code: 'STATIC_MANIFEST_MISSING',
-        stage: 'guard',
-        target,
-        path: src.name,
-        hint: 'Rebuild the marketing site so dist/ and .gutendocs/build-manifest.json include all configured staticFiles.',
-      });
-    }
-    if (manifestEntry.size !== src.byteLength || manifestEntry.sha256 !== src.sha256) {
-      throw new DeployError(
-        `Marketing build output digest mismatch for "${src.name}" (manifest ${manifestEntry.sha256}, source ${src.sha256}).`,
+    const builtPath = path.join(marketingSnapshot.root, src.name);
+    const builtBytes = readRegularFileNoFollow(builtPath, {
+      code: 'STATIC_OUTPUT_MISSING',
+      missingMessage: `Marketing build output is missing required static file "${src.name}".`,
+      missingHint: 'Rebuild the marketing site so built output includes all configured staticFiles.',
+    });
+    const builtSha = crypto.createHash('sha256').update(builtBytes).digest('hex');
+    if (builtBytes.length !== src.byteLength || builtSha !== src.sha256) {
+      throw new StaticDeliveryError(
+        `Marketing build output digest mismatch for "${src.name}" (output ${builtSha}, source ${src.sha256}).`,
         {
           code: 'STATIC_DIGEST_MISMATCH',
           stage: 'guard',
-          target,
           path: src.name,
           hint: 'Rebuild the marketing site before deploying so outputs match reviewed sources.',
         },
@@ -279,42 +253,36 @@ export async function verifyStaticDeliveryGuard({
     verified.push({ name: src.name, byteLength: src.byteLength, sha256: src.sha256 });
   }
 
-  if (docsRoot !== null && docsRoot !== undefined) {
-    const docsConfig = loadConfig(docsRoot);
+  if (docsConfig && docsSnapshot) {
     const forbiddenLower = new Set(staticFiles.map((n) => n.toLowerCase()));
     for (const entry of docsConfig.staticFiles ?? []) {
       if (forbiddenLower.has(String(entry).toLowerCase())) {
-        throw new DeployError(`Docs site must not configure marketing static installer "${entry}".`, {
-          code: 'DOCS_STATIC_LEAK',
-          stage: 'guard',
-          target,
-          path: entry,
+        throw new StaticDeliveryError(`Docs site must not configure marketing static installer "${entry}".`, {
+          code: 'DOCS_STATIC_LEAK', stage: 'guard', path: entry,
         });
       }
     }
-
-    const docsSnapshot = await verifyBuildManifest({
-      projectRoot: docsConfig.projectRoot,
-      outputDir: docsConfig.paths.output,
-      target,
-      signal,
-      siteUrl: docsConfig.siteUrl,
-    });
-    for (const file of docsSnapshot.files) {
-      const lowerPath = file.path.toLowerCase();
-      const lowerBase = path.posix.basename(file.path).toLowerCase();
+    for (const relPath of docsSnapshot.files) {
+      const lowerPath = relPath.toLowerCase();
+      const lowerBase = path.posix.basename(relPath).toLowerCase();
       if (forbiddenLower.has(lowerPath) || forbiddenLower.has(lowerBase)) {
-        throw new DeployError(`Docs build output must not contain marketing static installer "${file.path}".`, {
-          code: 'DOCS_STATIC_LEAK',
-          stage: 'guard',
-          target,
-          path: file.path,
+        throw new StaticDeliveryError(`Docs build output must not contain marketing static installer "${relPath}".`, {
+          code: 'DOCS_STATIC_LEAK', stage: 'guard', path: relPath,
         });
       }
     }
   }
 
-  return { ok: true, skipped: false, staticFiles, verified, marketingFileCount: marketingSnapshot.files.length };
+  return {
+    ok: true,
+    skipped: false,
+    staticFiles,
+    verified,
+    marketingOutputDir: marketingSnapshot.root,
+    docsOutputDir: docsSnapshot?.root ?? null,
+    marketingFileCount: marketingSnapshot.files.length,
+    docsFileCount: docsSnapshot?.files.length ?? 0,
+  };
 }
 
 export function buildDefaultNegativeProbePaths(fileNames) {
@@ -383,10 +351,10 @@ function assertNoStoreNoTransform(rawHeader, url) {
     throw new Error(`Invalid Cache-Control "${rawHeader}" for ${url} (must include both no-store and no-transform).`);
   }
   if (
-    directives.has('public') ||
-    directives.has('immutable') ||
-    hasPositiveMaxAge(directives, 'max-age') ||
-    hasPositiveMaxAge(directives, 's-maxage')
+    directives.has('public')
+    || directives.has('immutable')
+    || hasPositiveMaxAge(directives, 'max-age')
+    || hasPositiveMaxAge(directives, 's-maxage')
   ) {
     throw new Error(`Invalid Cache-Control "${rawHeader}" for ${url}: response must not be cacheable.`);
   }
@@ -401,10 +369,10 @@ function assertUncachedErrorCacheControl(rawHeader, url, label = 'Negative probe
     throw new Error(`${label} ${url} returned Cache-Control "${rawHeader}" without no-store, no-cache, or max-age=0.`);
   }
   if (
-    directives.has('public') ||
-    directives.has('immutable') ||
-    hasPositiveMaxAge(directives, 'max-age') ||
-    hasPositiveMaxAge(directives, 's-maxage')
+    directives.has('public')
+    || directives.has('immutable')
+    || hasPositiveMaxAge(directives, 'max-age')
+    || hasPositiveMaxAge(directives, 's-maxage')
   ) {
     throw new Error(`${label} ${url} returned cacheable Cache-Control "${rawHeader}".`);
   }
@@ -475,10 +443,11 @@ export async function probeStaticAbsence({
     }
   }
 
-  const absent = [];
-  for (const relPath of cleanedNames) {
-    absent.push(await probeSingleUncached404({ normalizedBase, relPath, timeoutMs, fetchImpl, label: 'Absence probe' }));
-  }
+  const absent = await Promise.all(
+    cleanedNames.map((relPath) =>
+      probeSingleUncached404({ normalizedBase, relPath, timeoutMs, fetchImpl, label: 'Absence probe' }),
+    ),
+  );
   return { ok: true, absent };
 }
 
@@ -491,8 +460,7 @@ export async function probeStaticEndpoints({
   requireHttps = false,
 }) {
   const normalizedBase = normalizeProbeBaseUrl(baseUrl, requireHttps);
-  const positive = [];
-  for (const file of files) {
+  const probePositive = async (file) => {
     const cleanName = String(file.name).replace(/^\/+/, '');
     const expectedBuf = Buffer.isBuffer(file.expectedBytes) ? file.expectedBytes : Buffer.from(file.expectedBytes);
     const expectedSha = crypto.createHash('sha256').update(expectedBuf).digest('hex');
@@ -578,14 +546,18 @@ export async function probeStaticEndpoints({
       }
     }
 
-    positive.push({ name: cleanName, url, status: 200, byteLength: bodyBuf.length, sha256: bodySha });
-  }
+    return { name: cleanName, url, status: 200, byteLength: bodyBuf.length, sha256: bodySha };
+  };
 
   const negatives = negativePaths ?? buildDefaultNegativeProbePaths(files.map((file) => file.name));
-  const negative = [];
-  for (const negRel of negatives) {
-    negative.push(await probeSingleUncached404({ normalizedBase, relPath: negRel, timeoutMs, fetchImpl, label: 'Negative probe' }));
-  }
+  const [positive, negative] = await Promise.all([
+    Promise.all(files.map(probePositive)),
+    Promise.all(
+      negatives.map((negRel) =>
+        probeSingleUncached404({ normalizedBase, relPath: negRel, timeoutMs, fetchImpl, label: 'Negative probe' }),
+      ),
+    ),
+  ]);
 
   return { ok: true, positive, negative };
 }
@@ -608,7 +580,7 @@ export async function probeSiteStaticInstallers({
 
   if (names.length === 0) {
     if (sourceDir !== null && sourceDir !== undefined && String(sourceDir).trim() !== '') {
-      throw new DeployError(
+      throw new StaticDeliveryError(
         `Static installer smoke sourceDir "${sourceDir}" was provided, but marketing gutendocs.json configures no "staticFiles" and no explicit fileNames were passed.`,
         {
           code: 'STATIC_SMOKE_MISCONFIGURED',
@@ -621,7 +593,7 @@ export async function probeSiteStaticInstallers({
     return { ok: true, skipped: true, positive: [], negative: [] };
   }
 
-  const sources = readVerifiedSourceFiles({ marketingConfig, staticFiles: names, sourceDir, target: 'live' });
+  const sources = readVerifiedSourceFiles({ marketingConfig, staticFiles: names, sourceDir });
   return probeStaticEndpoints({
     baseUrl,
     files: sources.map(({ name, bytes }) => ({ name, expectedBytes: bytes })),

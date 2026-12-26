@@ -6,6 +6,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -47,7 +48,8 @@ test('CLI entrypoint has executable bit and responds to --help, --version, and u
   assert.match(helpOut, /\bcheck\b/);
   assert.match(helpOut, /build/);
   assert.match(helpOut, /\bpreview\b/);
-  assert.match(helpOut, /deploy/);
+  assert.match(helpOut, /update-wordpress/);
+  assert.doesNotMatch(helpOut, /^\s+deploy\b/m);
 
   const unknownErr = createBufferStream();
   const unknownCode = await runCli(['bogus'], {
@@ -56,7 +58,7 @@ test('CLI entrypoint has executable bit and responds to --help, --version, and u
   });
   assert.equal(unknownCode, 1);
   assert.match(unknownErr.toString(), /Unknown command "bogus"/);
-  assert.match(unknownErr.toString(), /init, edit, check, build, preview, deploy/);
+  assert.match(unknownErr.toString(), /init, edit, check, build, preview, update-wordpress/);
 
   const expectedHead = execFileSync('git', ['-C', REPO_ROOT, 'rev-parse', '--verify', 'HEAD'], {
     encoding: 'utf8',
@@ -73,12 +75,13 @@ test('CLI entrypoint has executable bit and responds to --help, --version, and u
   const linkDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-bin-link-'));
   const unrelatedRepoDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-unrelated-cwd-'));
   try {
-    execFileSync('git', ['init'], { cwd: unrelatedRepoDir, stdio: 'ignore' });
-    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: unrelatedRepoDir, stdio: 'ignore' });
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: unrelatedRepoDir, stdio: 'ignore' });
+    const cleanGitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+    execFileSync('git', ['init'], { cwd: unrelatedRepoDir, stdio: 'ignore', env: cleanGitEnv });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: unrelatedRepoDir, stdio: 'ignore', env: cleanGitEnv });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: unrelatedRepoDir, stdio: 'ignore', env: cleanGitEnv });
     writeFileSync(path.join(unrelatedRepoDir, 'note.txt'), 'unrelated\n', 'utf8');
-    execFileSync('git', ['add', 'note.txt'], { cwd: unrelatedRepoDir, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'init'], { cwd: unrelatedRepoDir, stdio: 'ignore' });
+    execFileSync('git', ['add', 'note.txt'], { cwd: unrelatedRepoDir, stdio: 'ignore', env: cleanGitEnv });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: unrelatedRepoDir, stdio: 'ignore', env: cleanGitEnv });
     const unrelatedSha = execFileSync('git', ['-C', unrelatedRepoDir, 'rev-parse', '--verify', 'HEAD'], {
       encoding: 'utf8',
     }).trim();
@@ -410,6 +413,9 @@ test('gutendocs init scaffolds starter docs, skill, and .gitignore without creat
     const indexMd = readFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), 'utf8');
     assert.match(indexMd, /^---\ntitle: "My Docs"\n---/);
     assert.match(indexMd, /:::note\[/);
+    assert.match(indexMd, /gutendocs preview/);
+    assert.match(indexMd, /gutendocs build/);
+    assert.doesNotMatch(indexMd, /gutendocs deploy/);
     assert.equal(statSync(path.join(projectDir, 'docs', 'posts')).isDirectory(), true);
     const skillPath = path.join(projectDir, '.agents', 'skills', 'gutendocs', 'SKILL.md');
     const statePath = path.join(projectDir, '.gutendocs', 'skill-state.json');
@@ -827,35 +833,44 @@ test('gutendocs init appends missing .gitignore rules byte-preservingly and copi
   }
 });
 
-test('edit, build, and deploy all consume the exact same resolved optional paths from gutendocs.json', async () => {
+test('edit, preview, and build all consume the exact same resolved optional paths from gutendocs.json', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-shared-paths-'));
   try {
-    writeFileSync(
-      path.join(dir, 'gutendocs.json'),
-      JSON.stringify(
-        {
-          version: 1,
-          title: 'Shared Paths',
-          paths: {
-            docs: 'content/manual',
-            plugins: 'wp/plugins',
-            themes: 'wp/themes',
-            blocks: 'ext/blocks',
-            output: 'build/site',
-          },
-          deploy: {
-            default: { plugin: 'folder', options: { path: '../published' } },
-          },
+    const configPath = path.join(dir, 'gutendocs.json');
+    const configRaw = JSON.stringify(
+      {
+        version: 1,
+        title: 'Shared Paths',
+        paths: {
+          docs: 'content/manual',
+          plugins: 'wp/plugins',
+          themes: 'wp/themes',
+          blocks: 'ext/blocks',
+          output: 'build/site',
         },
-        null,
-        2,
-      ),
-      'utf8',
+      },
+      null,
+      2,
     );
+    writeFileSync(configPath, configRaw, 'utf8');
 
     let editPaths = null;
+    let previewPaths = null;
     let buildPaths = null;
-    let deployPaths = null;
+    let overridePaths = null;
+
+    const makeFakeSession = (port) => ({
+      mode: 'edit',
+      playgroundOrigin: `http://127.0.0.1:${port}`,
+      networkOrigin: null,
+      playgroundPort: port,
+      wordpressVersion: '6.9.1',
+      importedCount: 1,
+      keyToPostId: {},
+      warnings: [],
+      exitPromise: new Promise(() => {}),
+      stop: async () => {},
+    });
 
     const editOut = createBufferStream();
     const editErr = createBufferStream();
@@ -867,24 +882,29 @@ test('edit, build, and deploy all consume the exact same resolved optional paths
         waitForSignal: false,
         startSession: async ({ config }) => {
           editPaths = config.paths;
-          return {
-            mode: 'edit',
-            playgroundOrigin: 'http://127.0.0.1:4321',
-            networkOrigin: 'http://dev-1:4321',
-            playgroundPort: 4321,
-            wordpressVersion: '6.9.1',
-            importedCount: 1,
-            keyToPostId: {},
-            warnings: [],
-            exitPromise: new Promise(() => {}),
-            stop: async () => {},
-          };
+          return makeFakeSession(4321);
         },
       },
     });
     assert.equal(editCode, 0, editErr.toString());
-    assert.match(editOut.toString(), /Local:\s+http:\/\/127\.0\.0\.1:4321/);
-    assert.match(editOut.toString(), /Network:\s+http:\/\/dev-1:4321/);
+    assert.match(editOut.toString(), /Local:\s+http:\/\/127\.0\.0\.1:4321\/wp-admin\/edit\.php\?post_type=page/);
+
+    const previewOut = createBufferStream();
+    const previewErr = createBufferStream();
+    const previewCode = await runCli(['preview', '--no-open'], {
+      cwd: dir,
+      stdout: previewOut,
+      stderr: previewErr,
+      editDeps: {
+        waitForSignal: false,
+        startSession: async ({ config }) => {
+          previewPaths = config.paths;
+          return makeFakeSession(4322);
+        },
+      },
+    });
+    assert.equal(previewCode, 0, previewErr.toString());
+    assert.match(previewOut.toString(), /Local:\s+http:\/\/127\.0\.0\.1:4322\//);
 
     const buildCode = await runCli(['build', '--include-drafts'], {
       cwd: dir,
@@ -897,23 +917,22 @@ test('edit, build, and deploy all consume the exact same resolved optional paths
     });
     assert.equal(buildCode, 0);
 
-    const deployCode = await runCli(['deploy', '--dry-run', '--skip-build'], {
+    const overrideCode = await runCli(['build', '--output', '../custom-export'], {
       cwd: dir,
       stdout: createBufferStream(),
       stderr: createBufferStream(),
-      deployHandler: async ({ config, target, dryRun, skipBuild }) => {
-        deployPaths = config.paths;
-        assert.equal(target, 'default');
-        assert.equal(dryRun, true);
-        assert.equal(skipBuild, true);
+      buildHandler: async ({ config }) => {
+        overridePaths = config.paths;
       },
     });
-    assert.equal(deployCode, 0);
+    assert.equal(overrideCode, 0);
 
+    assert.deepEqual(editPaths, previewPaths);
     assert.deepEqual(editPaths, buildPaths);
-    assert.deepEqual(buildPaths, deployPaths);
     assert.ok(editPaths.docs.endsWith(path.join('content', 'manual')));
     assert.ok(editPaths.output.endsWith(path.join('build', 'site')));
+    assert.equal(overridePaths.output, path.join(path.dirname(realpathSync(dir)), 'custom-export'));
+    assert.equal(readFileSync(configPath, 'utf8'), configRaw, 'build --output must never modify gutendocs.json');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -938,196 +957,41 @@ test('sanitizeCliText and formatCliError never leak launch tokens or cookies', (
   assert.match(formatted, /Fix: Use a fresh link/);
 });
 
-test('gutendocs deploy supports direct folder path without gutendocs.json and sole-target inference', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-cli-deploy-direct-'));
-  const projectDir = path.join(dir, 'project');
-  const directDest = path.join(dir, 'published-out');
-  const soleDest = path.join(dir, 'prod-out');
+test('gutendocs build --output validates missing, blank, repeated, and equals-form overrides', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-cli-build-out-'));
   try {
-    const outDir = path.join(projectDir, 'dist');
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(path.join(outDir, 'index.html'), '<h1>Direct Deploy</h1>\n', 'utf8');
-
-    const { createBuildManifest } = await import('../../src/deploy/index.js');
-    await createBuildManifest({
-      projectRoot: projectDir,
-      outputDir: outDir,
-      wordpressVersion: '6.9.1',
-      preview: false,
+    let seenOutput = null;
+    const eqCode = await runCli(['build', '--output=../eq-out'], {
+      cwd: dir,
+      stdout: createBufferStream(),
+      stderr: createBufferStream(),
+      buildHandler: async ({ config }) => {
+        seenOutput = config.paths.output;
+      },
     });
+    assert.equal(eqCode, 0);
+    assert.equal(seenOutput, path.join(path.dirname(realpathSync(dir)), 'eq-out'));
 
-    // 1. Direct folder path works with zero gutendocs.json
-    const outDirect = createBufferStream();
-    const errDirect = createBufferStream();
-    const codeDirect = await runCli(['deploy', '../published-out', '--skip-build'], {
-      cwd: projectDir,
-      stdout: outDirect,
-      stderr: errDirect,
-    });
-    assert.equal(codeDirect, 0, errDirect.toString());
-    assert.match(outDirect.toString(), /Deployed target "[^"]*published-out" \(folder\): 1 files/);
-    assert.equal(readFileSync(path.join(directDest, 'index.html'), 'utf8'), '<h1>Direct Deploy</h1>\n');
-
-    // 2. Sole configured target is inferred automatically when target is omitted
-    writeFileSync(
-      path.join(projectDir, 'gutendocs.json'),
-      JSON.stringify(
-        {
-          version: 1,
-          title: 'Sole Target',
-          deploy: {
-            production: { plugin: 'folder', options: { path: '../prod-out' } },
-          },
+    for (const badArgs of [
+      ['build', '--output'],
+      ['build', '--output', '--quiet'],
+      ['build', '--output='],
+      ['build', '--output', '   '],
+      ['build', '--output', '../a', '--output', '../b'],
+      ['build', '--output=../a', '--output=../b'],
+    ]) {
+      const err = createBufferStream();
+      const code = await runCli(badArgs, {
+        cwd: dir,
+        stdout: createBufferStream(),
+        stderr: err,
+        buildHandler: async () => {
+          throw new Error('buildHandler must not run on invalid --output');
         },
-        null,
-        2,
-      ),
-      'utf8',
-    );
-    const outSole = createBufferStream();
-    const errSole = createBufferStream();
-    const codeSole = await runCli(['deploy', '--skip-build'], {
-      cwd: projectDir,
-      stdout: outSole,
-      stderr: errSole,
-    });
-    assert.equal(codeSole, 0, errSole.toString());
-    assert.match(outSole.toString(), /Deployed target "production" \(folder\): 1 files/);
-    assert.equal(readFileSync(path.join(soleDest, 'index.html'), 'utf8'), '<h1>Direct Deploy</h1>\n');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('gutendocs deploy integrates directly with merged GD-10 src/deploy/index.js using resolved paths', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-cli-deploy-gd10-'));
-  const projectDir = path.join(dir, 'project');
-  const destDir = path.join(dir, 'published-out');
-  try {
-    const outDir = path.join(projectDir, 'build', 'site');
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(path.join(outDir, 'index.html'), '<h1>Hello</h1>\n', 'utf8');
-
-    const { createBuildManifest } = await import('../../src/deploy/index.js');
-    await createBuildManifest({
-      projectRoot: projectDir,
-      outputDir: outDir,
-      wordpressVersion: '6.9.1',
-      preview: false,
-    });
-
-    writeFileSync(
-      path.join(projectDir, 'gutendocs.json'),
-      JSON.stringify(
-        {
-          version: 1,
-          title: 'Deploy Integration',
-          paths: { output: 'build/site' },
-          deploy: {
-            default: { plugin: 'folder', options: { path: '../published-out' } },
-          },
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
-
-    const out = createBufferStream();
-    const err = createBufferStream();
-    const code = await runCli(['deploy', '--skip-build'], { cwd: projectDir, stdout: out, stderr: err });
-    assert.equal(code, 0, err.toString());
-    assert.match(out.toString(), /Deployed target "default" \(folder\): 1 files/);
-    assert.equal(readFileSync(path.join(destDir, 'index.html'), 'utf8'), '<h1>Hello</h1>\n');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('gutendocs deploy without --skip-build invokes the default build callback before deploying', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-cli-deploy-default-build-'));
-  const projectDir = path.join(dir, 'project');
-  const destDir = path.join(dir, 'published-out');
-  try {
-    const outDir = path.join(projectDir, 'build', 'site');
-    const pagesDir = path.join(projectDir, 'content', 'manual', 'pages');
-    mkdirSync(outDir, { recursive: true });
-    mkdirSync(pagesDir, { recursive: true });
-    writeFileSync(path.join(outDir, 'index.html'), '<h1>Prebuilt</h1>\n', 'utf8');
-    // Broken internal link causes runBuild to fail during validateContentGraph before Playground boots
-    writeFileSync(
-      path.join(pagesDir, 'index.md'),
-      '---\ntitle: Home\n---\n\nSee [Broken](./does-not-exist.md).\n',
-      'utf8',
-    );
-
-    const { createBuildManifest } = await import('../../src/deploy/index.js');
-    await createBuildManifest({
-      projectRoot: projectDir,
-      outputDir: outDir,
-      wordpressVersion: '6.9.1',
-      preview: false,
-    });
-
-    writeFileSync(
-      path.join(projectDir, 'gutendocs.json'),
-      JSON.stringify(
-        {
-          version: 1,
-          title: 'Default Build Deploy',
-          paths: { docs: 'content/manual', output: 'build/site' },
-          deploy: {
-            default: { plugin: 'folder', options: { path: '../published-out' } },
-          },
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
-
-    const outNoSkip = createBufferStream();
-    const errNoSkip = createBufferStream();
-    const codeNoSkip = await runCli(['deploy'], { cwd: projectDir, stdout: outNoSkip, stderr: errNoSkip });
-    assert.equal(codeNoSkip, 1, 'default deploy must run build and fail when build validation fails');
-    assert.match(errNoSkip.toString(), /Error \[validate\]/);
-    assert.match(errNoSkip.toString(), /Checking project and content/);
-    assert.match(errNoSkip.toString(), /does-not-exist\.md/);
-    assert.equal(existsSync(destDir), false, 'failed default build must block deploy');
-
-    const outSkip = createBufferStream();
-    const errSkip = createBufferStream();
-    const codeSkip = await runCli(['deploy', '--skip-build'], {
-      cwd: projectDir,
-      stdout: outSkip,
-      stderr: errSkip,
-    });
-    assert.equal(codeSkip, 0, errSkip.toString());
-    assert.equal(readFileSync(path.join(destDir, 'index.html'), 'utf8'), '<h1>Prebuilt</h1>\n');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('gutendocs deploy rejects retired --delete flag before build or transfer with migration guidance', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-cli-deploy-delete-'));
-  try {
-    const projectDir = path.join(dir, 'project');
-    const destDir = path.join(dir, 'published-out');
-    mkdirSync(path.join(projectDir, 'docs', 'pages'), { recursive: true });
-    writeFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHi.\n', 'utf8');
-
-    const out = createBufferStream();
-    const err = createBufferStream();
-    const code = await runCli(['deploy', '../published-out', '--delete'], {
-      cwd: projectDir,
-      stdout: out,
-      stderr: err,
-    });
-    assert.equal(code, 1);
-    assert.match(err.toString(), /--delete.*retired/i);
-    assert.match(err.toString(), /--no-delete/);
-    assert.equal(existsSync(destDir), false, 'rejected --delete must not create or touch destination');
+      });
+      assert.equal(code, 1, `Expected exit 1 for ${JSON.stringify(badArgs)}`);
+      assert.match(err.toString(), /Error \[cli\]/);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

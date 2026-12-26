@@ -266,6 +266,7 @@ if (process.env.GUTENDOCS_GUARD_ACTIVE === '1') {
 
   function resolveListenHost(requested) {
     if (ALLOW_TAILSCALE) return LISTEN_HOST;
+    if (LOOPBACK_HOSTS.has(LISTEN_HOST.toLowerCase())) return LISTEN_HOST;
     return typeof requested === 'string' && LOOPBACK_HOSTS.has(requested.toLowerCase())
       ? requested
       : '127.0.0.1';

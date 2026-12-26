@@ -25,31 +25,23 @@ gutendocs check
 gutendocs build
 ```
 
-The terminal shows live progress as WordPress starts, renders pages, and indexes search, and ends with `Built ... -> dist/` and `Next: gutendocs preview`.
+The terminal shows live progress as WordPress starts, renders pages, and indexes search, and writes the static site to `dist/` (or `paths.output` / `--output <folder>`).
 
-A normal build does not include pages or posts with `status: draft`. To build drafts on your machine, see [CLI reference](cli-reference.md#build-drafts).
+A normal build does not include pages or posts with `status: draft`. To view drafts locally without building, use `gutendocs preview` or Gutenberg's **View** / **Preview** controls. To include drafts in a static build for local inspection, see [CLI reference](cli-reference.md#build-drafts).
 
-## Preview the build
+## Preview the local site
 
 ```sh title="preview.sh"
 gutendocs preview
 ```
 
-Gutendocs prints the address and opens the built site in your browser:
-
-```text title="preview-output.txt"
-Gutendocs preview ready (serving dist/)
-Local:   http://127.0.0.1:<port>/
-Network: http://<host>:<port>/
-```
-
-Do not open `dist/index.html` as a file. Page links and search need the preview server.
+`gutendocs preview` opens the frontend (`/`) of the same local WordPress site used by `gutendocs edit`. If `gutendocs edit` is already running, `gutendocs preview` reuses that active session without starting a second WordPress instance. It does not require `dist/` or a static build.
 
 Open your changed page in the preview and check your change.
 
 In a starter project created with `gutendocs init my-docs`, open the home page. The note title is `Before you begin` and the note text is `Create a project folder.`
 
-Stop the preview with `Ctrl+C` before you run `gutendocs edit` or another command.
+Stop the local server with `Ctrl+C` when you are done.
 
 ## Optional follow-up: make a second edit in a text editor or with a coding agent
 
@@ -81,6 +73,6 @@ Gutendocs does not merge simultaneous edits. Save in Gutenberg before editing th
 
 ## Rebuild after an edit
 
-`gutendocs preview` shows the files in `dist/`. After you edit a Markdown file, an image, or `gutendocs.json`, run `gutendocs build` again and refresh the browser. If `dist/` has no built files, `gutendocs preview` stops and tells you to run `gutendocs build`.
+`gutendocs preview` reads your local WordPress site directly, so saved edits appear on reload without rebuilding `dist/`. To update static HTML for hosting (including Pagefind search), run `gutendocs build` (or `gutendocs build --output <folder>` for a one-off export folder).
 
 For server options and command flags, see [CLI reference](cli-reference.md). Site settings are in [Configuration](../configuration/index.md). To publish the built site to a host, see [Publish your site](../run-your-site/publish-your-site.md).

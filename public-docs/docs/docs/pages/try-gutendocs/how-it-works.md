@@ -19,7 +19,7 @@ Developers and coding agents edit the exact same `.md` files directly. Because G
 
 ## WordPress runs locally and resets each session
 
-When you run `gutendocs edit` or `gutendocs build`, Gutendocs starts a local WordPress session using WordPress Playground and PHP-WASM. You do not need PHP, MySQL, or a hosted WordPress server.
+When you run `gutendocs edit`, `gutendocs preview`, or `gutendocs build`, Gutendocs starts a local WordPress session using WordPress Playground and PHP-WASM. You do not need PHP, MySQL, or a hosted WordPress server. `gutendocs edit` and `gutendocs preview` share the same running local WordPress site.
 
 Each session loads your Markdown files, `gutendocs.json`, and any project themes, plugins, or blocks into a fresh SQLite database. Database-only state such as WordPress options, Customizer settings, or Site Editor database overrides resets on the next run. Everything you want to keep lives in project files under Git.
 
@@ -32,12 +32,12 @@ Each session loads your Markdown files, `gutendocs.json`, and any project themes
 Gutendocs keeps three states separate:
 
 - **Save in Gutenberg** updates the local Markdown file on disk. The **Publish** button in Gutenberg also saves the entry and marks it as published in the file. Neither action changes `dist/` or your live website.
-- **Build** writes static files to `dist/` with `gutendocs build`. **Preview** shows a local build, either from Gutenberg's **View** controls during `gutendocs edit` or from the terminal with `gutendocs preview`.
-- **Deploy** copies or uploads the built site to a configured target with `gutendocs deploy`. Deploy is the step that puts the site on a host.
+- **Preview** opens the frontend (`/`) of your local WordPress site via `gutendocs preview`, WordPress **View**, or Gutenberg **Preview** (reusing the same local session as `gutendocs edit`, including saved drafts and private pages).
+- **Build and publish**: `gutendocs build` is the single export command that writes static HTML to `dist/` (or `paths.output` / `--output <folder>`). Transfer that built folder to your host with `rsync` or your host uploader.
 
 ## Next steps
 
 - Install Gutendocs and try a starter project in [Getting started](../getting-started/index.md).
 - Learn visual editing and browser-only previews in [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md).
 - Review the Markdown format in [Authoring](../authoring/index.md).
-- Set up deployment in [Publish your site](../run-your-site/publish-your-site.md).
+- Export static HTML and upload it in [Publish your site](../run-your-site/publish-your-site.md).

@@ -38,7 +38,7 @@ export function assertCleanBrowserSession(page, { allow404Paths = ['/favicon.ico
   // WordPress 7.2 Core enables CSS `@view-transition { navigation: auto }` in wp-admin;
   // navigating from wp-admin to a page without `@view-transition` emits a benign browser abort.
   const realPageErrors = (page.pageErrors || []).filter(
-    (msg) => !/ViewTransition opt-in disabled/i.test(String(msg)),
+    (msg) => !/ViewTransition opt-in disabled|Transition was aborted because of invalid state\. Page already revealed/i.test(String(msg)),
   );
   assert.deepEqual(realPageErrors, [], `unexpected browser pageErrors: ${JSON.stringify(realPageErrors)}`);
   assert.deepEqual(page.consoleErrors, [], `unexpected browser consoleErrors: ${JSON.stringify(page.consoleErrors)}`);

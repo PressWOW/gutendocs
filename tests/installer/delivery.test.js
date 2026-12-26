@@ -21,7 +21,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AssetPipeline } from '../../src/build/assets.js';
 import { writeRedirectStubs } from '../../src/build/redirects.js';
-import { atomicSwapWithManifest, createStagingDirectory } from '../../src/build/staging.js';
+import { atomicSwapOutput, createStagingDirectory } from '../../src/build/staging.js';
 import { validateStaticFileCollisions, writeStaticFiles } from '../../src/build/static-files.js';
 import { loadConfig, resolveStaticFiles, validateStaticFilesList } from '../../src/config/index.js';
 import { runProjectCheck } from '../../src/content/check.js';
@@ -30,12 +30,6 @@ import {
   diagnoseRenderedLinks,
   validateContentGraph,
 } from '../../src/content/graph.js';
-import { resolveDeployTarget } from '../../src/deploy/index.js';
-import {
-  BUILD_MANIFEST_RELATIVE_PATH,
-  createBuildManifest,
-  verifyBuildManifest,
-} from '../../src/deploy/manifest.js';
 import {
   DEFAULT_PROTECTED_INSTALLER_FILES,
   EXPECTED_INSTALLER_CACHE_CONTROL,
@@ -200,7 +194,9 @@ function writeProjectConfig(projectRoot, cfg) {
 function createNodePassthroughShim(workDir, { simulateBuild = false } = {}) {
   const binDir = path.join(workDir, 'shim-bin');
   const logFile = path.join(workDir, 'node-shim.jsonl');
+  const rsyncLogFile = path.join(workDir, 'rsync-shim.jsonl');
   const shimPath = path.join(binDir, 'node');
+  const rsyncShimPath = path.join(binDir, 'rsync');
   const buildHelper = path.join(workDir, 'shim-build.mjs');
   mkdirSync(binDir, { recursive: true });
   if (simulateBuild) {
@@ -208,17 +204,15 @@ function createNodePassthroughShim(workDir, { simulateBuild = false } = {}) {
       buildHelper,
       `import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { createBuildManifest } from ${JSON.stringify(path.join(REPO_ROOT, 'src', 'deploy', 'manifest.js'))};
 const cwd = process.cwd();
 const cfg = JSON.parse(readFileSync(path.join(cwd, 'gutendocs.json'), 'utf8'));
 const distDir = path.join(cwd, cfg.paths?.output || 'dist');
 mkdirSync(distDir, { recursive: true });
-writeFileSync(path.join(distDir, 'index.html'), '<html></html>\\n', 'utf8');
+writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html><head><meta name="generator" content="Gutendocs"></head><body><main>OK</main></body></html>\\n', 'utf8');
 for (const name of cfg.staticFiles || []) {
   const src = path.join(cwd, 'static', name);
   if (existsSync(src)) cpSync(src, path.join(distDir, name));
 }
-await createBuildManifest({ projectRoot: cwd, outputDir: distDir });
 `,
       'utf8',
     );
@@ -238,10 +232,54 @@ fi
 if [[ "\${SIMULATE_BUILD:-0}" == "1" && "\${2:-}" == "build" ]]; then
     exec "$REAL_NODE" "$BUILD_HELPER"
 fi
+if [[ "\${SIMULATE_BUILD_FAIL:-0}" == "1" && "\${2:-}" == "build" ]]; then
+    echo "simulated build failure" >&2
+    exit 1
+fi
 `,
     'utf8',
   );
   chmodSync(shimPath, 0o755);
+  writeFileSync(
+    rsyncShimPath,
+    `#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -gt 0 ]]; then
+    printf '%s\\0' "$PWD" "$#" "$@" >> "$RSYNC_SHIM_LOG"
+else
+    printf '%s\\0' "$PWD" "0" >> "$RSYNC_SHIM_LOG"
+fi
+if [[ "\${RSYNC_FAIL:-0}" == "1" ]]; then
+    echo "simulated rsync failure" >&2
+    exit 23
+fi
+`,
+    'utf8',
+  );
+  chmodSync(rsyncShimPath, 0o755);
+  const parseNulCalls = (file) => {
+    if (!existsSync(file)) return [];
+    const raw = readFileSync(file, 'utf8');
+    if (!raw) return [];
+    const parts = raw.split('\0');
+    if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop();
+    const calls = [];
+    let i = 0;
+    while (i < parts.length) {
+      if (i + 2 > parts.length) {
+        throw new Error(`Truncated shim log record at field ${i} of ${parts.length}`);
+      }
+      const cwd = parts[i++];
+      const argc = Number(parts[i++]);
+      if (!Number.isInteger(argc) || argc < 0 || i + argc > parts.length) {
+        throw new Error(`Invalid shim log argc=${argc} at field ${i - 1} of ${parts.length}`);
+      }
+      const args = parts.slice(i, i + argc);
+      i += argc;
+      calls.push({ cwd, args });
+    }
+    return calls;
+  };
   return {
     env(extra = {}) {
       const env = {
@@ -249,6 +287,7 @@ fi
         PATH: `${binDir}:${process.env.PATH || ''}`,
         REAL_NODE: process.execPath,
         SHIM_LOG: logFile,
+        RSYNC_SHIM_LOG: rsyncLogFile,
         SIMULATE_BUILD: simulateBuild ? '1' : '0',
         BUILD_HELPER: buildHelper,
         ...extra,
@@ -258,32 +297,14 @@ fi
       return env;
     },
     readCalls() {
-      if (!existsSync(logFile)) return [];
-      const raw = readFileSync(logFile, 'utf8');
-      if (!raw) return [];
-      const parts = raw.split('\0');
-      if (parts.length > 0 && parts[parts.length - 1] === '') {
-        parts.pop();
-      }
-      const calls = [];
-      let i = 0;
-      while (i < parts.length) {
-        if (i + 2 > parts.length) {
-          throw new Error(`Truncated shim log record at field ${i} of ${parts.length}`);
-        }
-        const cwd = parts[i++];
-        const argc = Number(parts[i++]);
-        if (!Number.isInteger(argc) || argc < 0 || i + argc > parts.length) {
-          throw new Error(`Invalid shim log argc=${argc} at field ${i - 1} of ${parts.length}`);
-        }
-        const args = parts.slice(i, i + argc);
-        i += argc;
-        calls.push({ cwd, args });
-      }
-      return calls;
+      return parseNulCalls(logFile);
+    },
+    readRsyncCalls() {
+      return parseNulCalls(rsyncLogFile);
     },
     resetLog() {
       rmSync(logFile, { force: true });
+      rmSync(rsyncLogFile, { force: true });
     },
   };
 }
@@ -414,23 +435,11 @@ function seedGuardFixtures(tmp) {
     title: 'Marketing',
     siteUrl: 'https://gutendocs.com/',
     staticFiles: ['install.sh', 'install.ps1'],
-    deploy: {
-      live: {
-        plugin: 'rsync',
-        options: { host: 'example.invalid', path: '~/public_html/gutendocs.com' },
-      },
-    },
   };
   const baseDocsCfg = {
     version: 1,
     title: 'Docs',
     siteUrl: 'https://docs.gutendocs.com/',
-    deploy: {
-      live: {
-        plugin: 'rsync',
-        options: { host: 'example.invalid', path: '~/public_html/docs.gutendocs.com' },
-      },
-    },
   };
 
   writeProjectConfig(marketingRoot, baseMarketingCfg);
@@ -563,7 +572,7 @@ test('validateStaticFilesList and loadConfig reject invalid, reserved, forbidden
         paths: { output: 'out' },
         staticFiles: ['install.sh'],
       });
-      assert.throws(() => loadConfig(symProj), /symlink|overlaps with static/i);
+      assert.throws(() => loadConfig(symProj), /symbolic link|symlink|overlaps with static/i);
     });
   });
 });
@@ -698,7 +707,7 @@ test('validateStaticFileCollisions catches case-insensitive document route and r
   }
 });
 
-test('writeStaticFiles copies exact bytes with 0644 mode, rejects collisions and symlinks, records manifest digests, and preserves prior output on rollback', async (t) => {
+test('writeStaticFiles copies exact bytes with 0644 mode, rejects collisions and symlinks, and preserves prior output on rollback', async (t) => {
   await withTempDir('gd-static-write-', async (tmp) => {
     const proj = path.join(tmp, 'proj');
     const staticDir = path.join(proj, 'static');
@@ -717,7 +726,7 @@ test('writeStaticFiles copies exact bytes with 0644 mode, rejects collisions and
 
     const cfg = loadConfig(proj);
 
-    await t.test('copies exact bytes, normalizes 0755 to 0644, excludes unlisted files, and records manifest digests', async () => {
+    await t.test('copies exact bytes, normalizes 0755 to 0644, and excludes unlisted files', async () => {
       const staging = createStagingDirectory(cfg.paths.output);
       writeFileSync(path.join(staging, 'index.html'), '<!doctype html><title>Home</title>\n', 'utf8');
       writeRedirectStubs(staging, [{ from: '/old/', to: '/' }], cfg.siteUrl);
@@ -734,14 +743,12 @@ test('writeStaticFiles copies exact bytes with 0644 mode, rejects collisions and
       assert.equal(lstatSync(path.join(staging, 'install.sh')).mode & 0o777, 0o644);
       assert.equal(lstatSync(path.join(staging, 'install.ps1')).mode & 0o777, 0o644);
 
-      const manifest = await atomicSwapWithManifest({
+      writeFileSync(path.join(staging, 'index.html'), '<!doctype html><html><head><meta name="generator" content="Gutendocs"></head><body><main>OK</main></body></html>\n', 'utf8');
+      await atomicSwapOutput({
         projectRoot: cfg.projectRoot,
         outputDir: cfg.paths.output,
         stagingDir: staging,
-        wordpressVersion: 'test',
-        preview: false,
-        redirects: [{ from: '/old/', to: '/' }],
-        redirectSiteUrl: cfg.siteUrl,
+        staticFiles: cfg.staticFiles,
       });
       const distTree = walkTree(cfg.paths.output);
       assertNoForbiddenStaticFiles(distTree, 'dist');
@@ -751,12 +758,8 @@ test('writeStaticFiles copies exact bytes with 0644 mode, rejects collisions and
       assert.equal(distTree.files.includes('unlisted.txt'), false);
       assert.deepEqual(readFileSync(path.join(cfg.paths.output, 'install.sh')), SAMPLE_SH);
       assert.deepEqual(readFileSync(path.join(cfg.paths.output, 'install.ps1')), SAMPLE_PS1);
-      const entrySh = manifest.files.find((f) => f.path === 'install.sh');
-      const entryPs1 = manifest.files.find((f) => f.path === 'install.ps1');
-      assert.equal(entrySh?.sha256, sha256(SAMPLE_SH));
-      assert.equal(entrySh?.size, SAMPLE_SH.length);
-      assert.equal(entryPs1?.sha256, sha256(SAMPLE_PS1));
-      assert.equal(entryPs1?.size, SAMPLE_PS1.length);
+      assert.equal(existsSync(path.join(cfg.projectRoot, '.gutendocs', 'build-manifest.json')), false);
+      assert.equal(existsSync(path.join(cfg.projectRoot, '.gutendocs', 'builds')), false);
     });
 
     await t.test('rejects case-folded collisions, redirect collisions, pre-existing staging symlink, and symlinked staging dir', () => {
@@ -782,20 +785,18 @@ test('writeStaticFiles copies exact bytes with 0644 mode, rejects collisions and
       assert.throws(() => writeStaticFiles(symStaging, cfg), /must be a real directory/i);
     });
 
-    await t.test('atomicSwapWithManifest rollback preserves prior dist/ and manifest and cleans up staging', async () => {
-      const priorManifestBytes = readFileSync(path.join(cfg.projectRoot, BUILD_MANIFEST_RELATIVE_PATH));
+    await t.test('atomicSwapOutput rollback preserves prior dist/ and cleans up staging', async () => {
       const priorIndexBytes = readFileSync(path.join(cfg.paths.output, 'index.html'));
       const stagingFail = createStagingDirectory(cfg.paths.output);
-      writeFileSync(path.join(stagingFail, 'index.html'), '<!doctype html><title>Broken</title>\n', 'utf8');
+      writeFileSync(path.join(stagingFail, 'index.html'), '<!doctype html><html><head><meta name="generator" content="Gutendocs"></head><body><main>Broken</main></body></html>\n', 'utf8');
       writeStaticFiles(stagingFail, cfg);
       await assert.rejects(
         () =>
-          atomicSwapWithManifest({
+          atomicSwapOutput({
             projectRoot: cfg.projectRoot,
             outputDir: cfg.paths.output,
             stagingDir: stagingFail,
-            wordpressVersion: 'test',
-            preview: false,
+            staticFiles: cfg.staticFiles,
             afterSwapHook: () => {
               throw new Error('simulated swap failure');
             },
@@ -804,19 +805,18 @@ test('writeStaticFiles copies exact bytes with 0644 mode, rejects collisions and
       );
       assert.equal(existsSync(stagingFail), false, 'failed staging directory must be cleaned up');
       assert.deepEqual(readFileSync(path.join(cfg.paths.output, 'index.html')), priorIndexBytes);
-      assert.deepEqual(readFileSync(path.join(cfg.projectRoot, BUILD_MANIFEST_RELATIVE_PATH)), priorManifestBytes);
     });
 
-    await t.test('src/build/index.js invokes validateStaticFileCollisions, writeRedirectStubs, writeStaticFiles, and atomicSwapWithManifest in executable order', () => {
+    await t.test('src/build/index.js invokes validateStaticFileCollisions, writeRedirectStubs, writeStaticFiles, and atomicSwapOutput in executable order', () => {
       const code = stripJsCommentsPreserveStrings(readFileSync(path.join(REPO_ROOT, 'src', 'build', 'index.js'), 'utf8'));
       const collisionCall = code.match(/\bvalidateStaticFileCollisions\s*\(/);
       const redirectCalls = [...code.matchAll(/\bwriteRedirectStubs\s*\(\s*stagingDir\b/g)];
       const staticCalls = [...code.matchAll(/\bwriteStaticFiles\s*\(\s*stagingDir\s*,\s*config\s*\)/g)];
-      const swapCalls = [...code.matchAll(/\batomicSwapWithManifest\s*\(\s*\{/g)];
+      const swapCalls = [...code.matchAll(/\batomicSwapOutput\s*\(\s*\{/g)];
       assert.ok(collisionCall, 'src/build/index.js must call validateStaticFileCollisions');
       assert.equal(redirectCalls.length, 1, 'expected exactly one writeRedirectStubs call in build pipeline');
       assert.equal(staticCalls.length, 1, 'expected exactly one writeStaticFiles call in build pipeline');
-      assert.equal(swapCalls.length, 1, 'expected exactly one atomicSwapWithManifest call in build pipeline');
+      assert.equal(swapCalls.length, 1, 'expected exactly one atomicSwapOutput call in build pipeline');
       assert.ok(staticCalls[0].index > redirectCalls[0].index);
       assert.ok(swapCalls[0].index > staticCalls[0].index);
     });
@@ -1304,14 +1304,12 @@ test('validateStaticScriptBytes accepts clean LF/ASCII scripts and rejects empty
   }
 });
 
-test('verifyStaticDeliveryGuard validates digests and blocks exclusions, mismatches, missing manifests, symlinks, bad scripts, and docs leaks', async (t) => {
-  await t.test('passes on valid digests and rejects missing expectedStaticFiles when marketing config empties staticFiles', async () => {
+test('verifyStaticDeliveryGuard validates built dist/ trees and installer digests directly (no manifest) and blocks mismatches, missing output, symlinks, bad scripts, and docs leaks', async (t) => {
+  await t.test('passes on valid built outputs, still verifies both dist/ trees when staticFiles is empty, and rejects missing installer or missing dist/', async () => {
     await withTempDir('gd-guard-ok-', async (tmp) => {
       const { marketingRoot, docsRoot, baseMarketingCfg } = seedGuardFixtures(tmp);
-      await createBuildManifest({ projectRoot: marketingRoot, outputDir: path.join(marketingRoot, 'dist') });
-      await createBuildManifest({ projectRoot: docsRoot, outputDir: path.join(docsRoot, 'dist') });
 
-      const ok = await verifyStaticDeliveryGuard({ marketingRoot, docsRoot, target: 'live' });
+      const ok = await verifyStaticDeliveryGuard({ marketingRoot, docsRoot });
       assert.equal(ok.ok, true);
       assert.equal(ok.skipped, false);
       assert.deepEqual(
@@ -1322,83 +1320,57 @@ test('verifyStaticDeliveryGuard validates digests and blocks exclusions, mismatc
         ],
       );
 
-      // Removing staticFiles without expectedStaticFiles skips; passing expectedStaticFiles still enforces
+      // Removing staticFiles skips only installer checks while still verifying both built dist/ trees
       writeProjectConfig(marketingRoot, { ...baseMarketingCfg, staticFiles: [] });
-      assert.deepEqual(await verifyStaticDeliveryGuard({ marketingRoot }), {
-        ok: true,
-        skipped: true,
-        staticFiles: [],
-        verified: [],
-      });
+      const skipped = await verifyStaticDeliveryGuard({ marketingRoot, docsRoot });
+      assert.equal(skipped.ok, true);
+      assert.equal(skipped.skipped, true);
+      assert.deepEqual(skipped.staticFiles, []);
+      assert.deepEqual(skipped.verified, []);
+      assert.ok(skipped.marketingOutputDir.endsWith(path.join('marketing', 'dist')));
+      assert.ok(skipped.docsOutputDir.endsWith(path.join('docs', 'dist')));
+
       rmSync(path.join(marketingRoot, 'dist', 'install.ps1'));
-      await createBuildManifest({ projectRoot: marketingRoot, outputDir: path.join(marketingRoot, 'dist') });
       await assert.rejects(
         () =>
           verifyStaticDeliveryGuard({
             marketingRoot,
             docsRoot,
-            target: 'live',
             expectedStaticFiles: ['install.sh', 'install.ps1'],
           }),
-        (err) => err.code === 'STATIC_MANIFEST_MISSING',
+        (err) => err.code === 'STATIC_OUTPUT_MISSING',
       );
     });
   });
 
-  await t.test('rejects exclude patterns matching either installer', async () => {
-    for (const pattern of ['install.sh', '/install.sh', './install.sh', 'install.*', '*', 'install.?h', '*.sh', '*.ps1']) {
-      await withTempDir('gd-guard-excl-', async (tmp) => {
-        const { marketingRoot, docsRoot, baseMarketingCfg } = seedGuardFixtures(tmp);
-        writeProjectConfig(marketingRoot, {
-          ...baseMarketingCfg,
-          deploy: {
-            live: {
-              plugin: 'rsync',
-              options: { host: 'example.invalid', path: '~/public_html/gutendocs.com', exclude: [pattern] },
-            },
-          },
-        });
-        await createBuildManifest({ projectRoot: marketingRoot, outputDir: path.join(marketingRoot, 'dist') });
-        await createBuildManifest({ projectRoot: docsRoot, outputDir: path.join(docsRoot, 'dist') });
-        await assert.rejects(
-          () => verifyStaticDeliveryGuard({ marketingRoot, docsRoot, target: 'live' }),
-          (err) => err.code === 'STATIC_FILE_EXCLUDED',
-          `expected exclusion rejection for pattern ${pattern}`,
-        );
-      });
-    }
-  });
-
-  await t.test('detects disk-vs-manifest tampering, stale manifest digest mismatch, and missing manifest', async () => {
+  await t.test('detects built dist/ tampering and missing dist/ without any manifest file', async () => {
     await withTempDir('gd-guard-digest-', async (tmp) => {
       const { marketingRoot, docsRoot } = seedGuardFixtures(tmp);
-      await createBuildManifest({ projectRoot: marketingRoot, outputDir: path.join(marketingRoot, 'dist') });
-      await createBuildManifest({ projectRoot: docsRoot, outputDir: path.join(docsRoot, 'dist') });
 
-      // Tamper dist/install.sh without rewriting manifest (caught by verifyBuildManifest and guard)
       writeFileSync(path.join(marketingRoot, 'dist', 'install.sh'), '#!/usr/bin/env bash\necho disk\n', 'utf8');
       await assert.rejects(
-        () => verifyBuildManifest({ projectRoot: marketingRoot, outputDir: path.join(marketingRoot, 'dist') }),
-        /does not match build manifest.*install\.sh/i,
-      );
-      await assert.rejects(
-        () => verifyStaticDeliveryGuard({ marketingRoot, docsRoot, target: 'live' }),
-        /does not match build manifest.*install\.sh/i,
-      );
-
-      // Rewrite manifest with tampered bytes (caught by source-vs-manifest guard check)
-      await createBuildManifest({ projectRoot: marketingRoot, outputDir: path.join(marketingRoot, 'dist') });
-      await assert.rejects(
-        () => verifyStaticDeliveryGuard({ marketingRoot, docsRoot, target: 'live' }),
+        () => verifyStaticDeliveryGuard({ marketingRoot, docsRoot }),
         (err) => err.code === 'STATIC_DIGEST_MISMATCH',
       );
 
-      // Missing manifest file
-      rmSync(path.join(marketingRoot, BUILD_MANIFEST_RELATIVE_PATH));
+      rmSync(path.join(marketingRoot, 'dist'), { recursive: true, force: true });
       await assert.rejects(
-        () => verifyStaticDeliveryGuard({ marketingRoot, docsRoot, target: 'live' }),
-        (err) => err.code === 'MANIFEST_MISSING',
+        () => verifyStaticDeliveryGuard({ marketingRoot, docsRoot }),
+        (err) => err.code === 'OUTPUT_MISSING',
       );
+    });
+  });
+
+  await t.test('rejects missing, incomplete, or forbidden docs/dist/ output', async () => {
+    await withTempDir('gd-guard-docs-out-', async (tmp) => {
+      const { marketingRoot, docsRoot } = seedGuardFixtures(tmp);
+      writeFileSync(path.join(docsRoot, 'dist', 'leak.md'), '# nope\n', 'utf8');
+      await assert.rejects(() => verifyStaticDeliveryGuard({ marketingRoot, docsRoot }), /Forbidden artifact/i);
+      rmSync(path.join(docsRoot, 'dist', 'leak.md'));
+      rmSync(path.join(docsRoot, 'dist', 'index.html'));
+      await assert.rejects(() => verifyStaticDeliveryGuard({ marketingRoot, docsRoot }), (err) => err.code === 'OUTPUT_INVALID');
+      rmSync(path.join(docsRoot, 'dist'), { recursive: true, force: true });
+      await assert.rejects(() => verifyStaticDeliveryGuard({ marketingRoot, docsRoot }), (err) => err.code === 'OUTPUT_MISSING');
     });
   });
 
@@ -1408,10 +1380,8 @@ test('verifyStaticDeliveryGuard validates digests and blocks exclusions, mismatc
         const sub = path.join(tmp, `leak-dist-${name}`);
         const { marketingRoot, docsRoot } = seedGuardFixtures(sub);
         writeFileSync(path.join(docsRoot, 'dist', name), name.endsWith('.sh') ? SAMPLE_SH : SAMPLE_PS1);
-        await createBuildManifest({ projectRoot: marketingRoot, outputDir: path.join(marketingRoot, 'dist') });
-        await createBuildManifest({ projectRoot: docsRoot, outputDir: path.join(docsRoot, 'dist') });
         await assert.rejects(
-          () => verifyStaticDeliveryGuard({ marketingRoot, docsRoot, target: 'live' }),
+          () => verifyStaticDeliveryGuard({ marketingRoot, docsRoot }),
           (err) => err.code === 'DOCS_STATIC_LEAK',
         );
       }
@@ -1419,34 +1389,30 @@ test('verifyStaticDeliveryGuard validates digests and blocks exclusions, mismatc
       const subCfg = path.join(tmp, 'leak-cfg');
       const { marketingRoot: mr2, docsRoot: dr2, baseDocsCfg } = seedGuardFixtures(subCfg);
       writeProjectConfig(dr2, { ...baseDocsCfg, staticFiles: ['install.ps1'] });
-      await createBuildManifest({ projectRoot: mr2, outputDir: path.join(mr2, 'dist') });
-      await createBuildManifest({ projectRoot: dr2, outputDir: path.join(dr2, 'dist') });
       await assert.rejects(
-        () => verifyStaticDeliveryGuard({ marketingRoot: mr2, docsRoot: dr2, target: 'live' }),
+        () => verifyStaticDeliveryGuard({ marketingRoot: mr2, docsRoot: dr2 }),
         (err) => err.code === 'DOCS_STATIC_LEAK',
       );
 
       const subBad = path.join(tmp, 'bad-src');
       const { marketingRoot: mr3, docsRoot: dr3 } = seedGuardFixtures(subBad);
-      await createBuildManifest({ projectRoot: mr3, outputDir: path.join(mr3, 'dist') });
-      await createBuildManifest({ projectRoot: dr3, outputDir: path.join(dr3, 'dist') });
 
       writeFileSync(path.join(mr3, 'static', 'install.sh'), 'echo hi\r\n', 'utf8');
       await assert.rejects(
-        () => verifyStaticDeliveryGuard({ marketingRoot: mr3, docsRoot: dr3, target: 'live' }),
+        () => verifyStaticDeliveryGuard({ marketingRoot: mr3, docsRoot: dr3 }),
         (err) => err.code === 'STATIC_SOURCE_INVALID',
       );
 
       writeFileSync(path.join(mr3, 'static', 'install.sh'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), SAMPLE_SH]));
       await assert.rejects(
-        () => verifyStaticDeliveryGuard({ marketingRoot: mr3, docsRoot: dr3, target: 'live' }),
+        () => verifyStaticDeliveryGuard({ marketingRoot: mr3, docsRoot: dr3 }),
         (err) => err.code === 'STATIC_SOURCE_INVALID',
       );
 
       writeFileSync(path.join(mr3, 'static', 'install.sh'), SAMPLE_SH);
       writeFileSync(path.join(mr3, 'static', 'install.ps1'), '# caf\u00e9\n', 'utf8');
       await assert.rejects(
-        () => verifyStaticDeliveryGuard({ marketingRoot: mr3, docsRoot: dr3, target: 'live' }),
+        () => verifyStaticDeliveryGuard({ marketingRoot: mr3, docsRoot: dr3 }),
         (err) => err.code === 'STATIC_SOURCE_INVALID',
       );
 
@@ -1454,7 +1420,7 @@ test('verifyStaticDeliveryGuard validates digests and blocks exclusions, mismatc
       rmSync(path.join(mr3, 'static', 'install.sh'));
       symlinkSync(path.join(mr3, 'dist', 'install.sh'), path.join(mr3, 'static', 'install.sh'));
       await assert.rejects(
-        () => verifyStaticDeliveryGuard({ marketingRoot: mr3, docsRoot: dr3, target: 'live' }),
+        () => verifyStaticDeliveryGuard({ marketingRoot: mr3, docsRoot: dr3 }),
         (err) => err.code === 'unsafe-static-file',
       );
 
@@ -1465,8 +1431,8 @@ test('verifyStaticDeliveryGuard validates digests and blocks exclusions, mismatc
       rmSync(path.join(mr3, 'dist', 'install.sh'));
       symlinkSync(path.join(mr3, 'static', 'install.sh'), path.join(mr3, 'dist', 'install.sh'));
       await assert.rejects(
-        () => verifyStaticDeliveryGuard({ marketingRoot: mr3, docsRoot: dr3, target: 'live' }),
-        (err) => err.code === 'OUTPUT_SYMLINK',
+        () => verifyStaticDeliveryGuard({ marketingRoot: mr3, docsRoot: dr3 }),
+        /symbolic link/i,
       );
     });
   });
@@ -1664,23 +1630,17 @@ test(
       const sitesRoot = path.join(tmp, 'sites');
       const marketingDir = path.join(sitesRoot, 'public-docs', 'marketing');
       const docsDir = path.join(sitesRoot, 'public-docs', 'docs');
-      const remoteMkt = path.join(tmp, 'remote-mkt');
-      const remoteDocs = path.join(tmp, 'remote-docs');
       mkdirSync(path.join(marketingDir, 'static'), { recursive: true });
-      mkdirSync(remoteMkt, { recursive: true });
-      mkdirSync(remoteDocs, { recursive: true });
       writeProjectConfig(marketingDir, {
         version: 1,
         title: 'Gutendocs',
         siteUrl: 'https://gutendocs.com/',
         ...(marketingStatic.length > 0 ? { staticFiles: marketingStatic } : {}),
-        deploy: { live: { plugin: 'folder', options: { path: remoteMkt } } },
       });
       writeProjectConfig(docsDir, {
         version: 1,
         title: 'Gutendocs Docs',
         siteUrl: 'https://docs.gutendocs.com/',
-        deploy: { live: { plugin: 'folder', options: { path: remoteDocs } } },
       });
       writeFileSync(path.join(marketingDir, 'static', 'install.sh'), SAMPLE_SH);
       writeFileSync(path.join(marketingDir, 'static', 'install.ps1'), SAMPLE_PS1);
@@ -1692,7 +1652,7 @@ test(
         if (marketingStatic.includes('install.ps1')) writeFileSync(path.join(marketingDir, 'dist', 'install.ps1'), SAMPLE_PS1);
         writeFileSync(path.join(docsDir, 'dist', 'index.html'), '<html></html>\n', 'utf8');
       }
-      return { sitesRoot, marketingDir, docsDir, remoteMkt, remoteDocs };
+      return { sitesRoot, marketingDir, docsDir };
     };
 
     const mktRoutes = {
@@ -1710,7 +1670,7 @@ test(
       '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: 10 } } }),
     };
 
-    await t.test('default flow builds both sites first, passes static guard, and deploys both with --skip-build', async () => {
+    await t.test('default flow builds both sites first, passes static guard, and transfers via external rsync', async () => {
       await withTempDir('gd-deploy-default-', async (tmp) => {
         const { sitesRoot, marketingDir, docsDir } = makeSites(tmp, { writeDist: false });
         const shim = createNodePassthroughShim(tmp, { simulateBuild: true });
@@ -1720,22 +1680,42 @@ test(
           encoding: 'utf8',
         });
         assert.equal(res.status, 0, res.stderr);
-        assert.match(res.stdout, /OK static guard \(install\.sh, install\.ps1\)/);
+        assert.match(res.stderr, /OK static guard \(install\.sh, install\.ps1\)/);
         assert.deepEqual(shim.readCalls(), [
           { cwd: marketingDir, args: [cliPath, 'build'] },
           { cwd: docsDir, args: [cliPath, 'build'] },
-          { cwd: marketingDir, args: [cliPath, 'deploy', 'live', '--skip-build', '--no-delete', '--dry-run'] },
-          { cwd: docsDir, args: [cliPath, 'deploy', 'live', '--skip-build', '--dry-run'] },
         ]);
+        assert.deepEqual(
+          shim.readRsyncCalls().map((c) => c.args),
+          [
+            ['-a', '--exclude=/.htaccess', '--dry-run', `${path.join(marketingDir, 'dist')}/`, 'hetzner:~/public_html/gutendocs.com/'],
+            ['-a', '--delete', '--dry-run', `${path.join(docsDir, 'dist')}/`, 'hetzner:~/public_html/docs.gutendocs.com/'],
+          ],
+        );
+
+        // --no-delete omits --delete on docs while keeping --exclude=/.htaccess on marketing
+        shim.resetLog();
+        const noDel = spawnSync(DEPLOY_SCRIPT, ['--dry-run', '--skip-build', '--no-delete'], {
+          cwd: REPO_ROOT,
+          env: shim.env({ GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot }),
+          encoding: 'utf8',
+        });
+        assert.equal(noDel.status, 0, noDel.stderr);
+        assert.equal(shim.readCalls().length, 0);
+        assert.deepEqual(
+          shim.readRsyncCalls().map((c) => c.args),
+          [
+            ['-a', '--exclude=/.htaccess', '--dry-run', `${path.join(marketingDir, 'dist')}/`, 'hetzner:~/public_html/gutendocs.com/'],
+            ['-a', '--dry-run', `${path.join(docsDir, 'dist')}/`, 'hetzner:~/public_html/docs.gutendocs.com/'],
+          ],
+        );
       });
     });
 
-    await t.test('digest mismatch stops before any deploy invocation', async () => {
+    await t.test('digest mismatch stops before any rsync transfer', async () => {
       await withTempDir('gd-deploy-mismatch-', async (tmp) => {
-        const { sitesRoot, marketingDir, docsDir } = makeSites(tmp);
+        const { sitesRoot, marketingDir } = makeSites(tmp);
         writeFileSync(path.join(marketingDir, 'dist', 'install.sh'), '#!/usr/bin/env bash\necho bad\n', 'utf8');
-        await createBuildManifest({ projectRoot: marketingDir, outputDir: path.join(marketingDir, 'dist') });
-        await createBuildManifest({ projectRoot: docsDir, outputDir: path.join(docsDir, 'dist') });
 
         const shim = createNodePassthroughShim(tmp);
         const res = spawnSync(DEPLOY_SCRIPT, ['--dry-run', '--skip-build'], {
@@ -1746,14 +1726,13 @@ test(
         assert.notEqual(res.status, 0);
         assert.match(res.stderr, /STATIC_DIGEST_MISMATCH|digest mismatch/i);
         assert.equal(shim.readCalls().length, 0);
+        assert.equal(shim.readRsyncCalls().length, 0);
       });
     });
 
-    await t.test('--delete is rejected cleanly with migration guidance before any deploy invocation', async () => {
+    await t.test('--delete is rejected cleanly with migration guidance before any transfer', async () => {
       await withTempDir('gd-deploy-delete-', async (tmp) => {
-        const { sitesRoot, marketingDir, docsDir } = makeSites(tmp);
-        await createBuildManifest({ projectRoot: marketingDir, outputDir: path.join(marketingDir, 'dist') });
-        await createBuildManifest({ projectRoot: docsDir, outputDir: path.join(docsDir, 'dist') });
+        const { sitesRoot } = makeSites(tmp);
 
         const shim = createNodePassthroughShim(tmp);
         const blocked = spawnSync(DEPLOY_SCRIPT, ['--dry-run', '--skip-build', '--delete'], {
@@ -1765,14 +1744,13 @@ test(
         assert.match(blocked.stderr, /--delete has been retired/i);
         assert.match(blocked.stderr, /--no-delete/i);
         assert.equal(shim.readCalls().length, 0);
+        assert.equal(shim.readRsyncCalls().length, 0);
       });
     });
 
-    await t.test('non-dry-run smoke checks verify deploy calls, docs 404 isolation, and fail on tampered bytes, bad headers, redirects, and 5xx', async () => {
+    await t.test('non-dry-run smoke checks verify rsync calls, docs 404 isolation, and fail on tampered bytes, bad headers, redirects, and 5xx', async () => {
       await withTempDir('gd-deploy-smoke-', async (tmp) => {
         const { sitesRoot, marketingDir, docsDir } = makeSites(tmp);
-        await createBuildManifest({ projectRoot: marketingDir, outputDir: path.join(marketingDir, 'dist') });
-        await createBuildManifest({ projectRoot: docsDir, outputDir: path.join(docsDir, 'dist') });
         const shim = createNodePassthroughShim(tmp);
 
         const makeDocsHandler = () => (req, res) => {
@@ -1815,10 +1793,14 @@ test(
             assert.equal(liveOk.status, 0, liveOk.stderr);
             assert.match(liveOk.stdout, /OK installers \(install\.sh, install\.ps1; 4 negative probes returned 404\)/);
             assert.match(liveOk.stdout, /OK docs isolation \(install\.sh, install\.ps1 returned uncached 404\)/);
-            assert.deepEqual(shim.readCalls(), [
-              { cwd: marketingDir, args: [cliPath, 'deploy', 'live', '--skip-build', '--no-delete'] },
-              { cwd: docsDir, args: [cliPath, 'deploy', 'live', '--skip-build'] },
-            ]);
+            assert.equal(shim.readCalls().length, 0);
+            assert.deepEqual(
+              shim.readRsyncCalls().map((c) => c.args),
+              [
+                ['-a', '--exclude=/.htaccess', `${path.join(marketingDir, 'dist')}/`, 'hetzner:~/public_html/gutendocs.com/'],
+                ['-a', '--delete', `${path.join(docsDir, 'dist')}/`, 'hetzner:~/public_html/docs.gutendocs.com/'],
+              ],
+            );
 
             const wrongSh = Buffer.from('#!/usr/bin/env bash\necho wrong\n', 'utf8');
             const smokeFailureCases = [
@@ -1891,9 +1873,7 @@ test(
 
     await t.test('bin/deploy rejects GUTENDOCS_SMOKE_STATIC_DIR when marketing staticFiles is empty', async () => {
       await withTempDir('gd-deploy-smoke-empty-', async (tmp) => {
-        const { sitesRoot, marketingDir, docsDir } = makeSites(tmp, { marketingStatic: [] });
-        await createBuildManifest({ projectRoot: marketingDir, outputDir: path.join(marketingDir, 'dist') });
-        await createBuildManifest({ projectRoot: docsDir, outputDir: path.join(docsDir, 'dist') });
+        const { sitesRoot, marketingDir } = makeSites(tmp, { marketingStatic: [] });
         const shim = createNodePassthroughShim(tmp);
         const makeBasicHandler = (routes) => (req, res) => {
           const pathname = (req.url || '/').split('?')[0];
@@ -1922,6 +1902,73 @@ test(
         });
       });
     });
+
+    await t.test('non-zero build or rsync aborts before subsequent transfer or smoke checks', async () => {
+      await withTempDir('gd-deploy-abort-', async (tmp) => {
+        const { sitesRoot } = makeSites(tmp);
+        const shim = createNodePassthroughShim(tmp);
+
+        const buildFail = spawnSync(DEPLOY_SCRIPT, ['--dry-run'], {
+          cwd: REPO_ROOT,
+          env: shim.env({ GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot, SIMULATE_BUILD_FAIL: '1' }),
+          encoding: 'utf8',
+        });
+        assert.notEqual(buildFail.status, 0);
+        assert.equal(shim.readRsyncCalls().length, 0);
+
+        let smokeRequests = 0;
+        await withHttpServer((_req, res) => { smokeRequests += 1; res.writeHead(200); res.end('ok'); }, async (url) => {
+          shim.resetLog();
+          const rsyncFail = await runCommandAsync(DEPLOY_SCRIPT, ['--skip-build'], {
+            cwd: REPO_ROOT,
+            env: shim.env({
+              GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
+              RSYNC_FAIL: '1',
+              GUTENDOCS_SMOKE_MARKETING_URL: url,
+              GUTENDOCS_SMOKE_DOCS_URL: url,
+            }),
+          });
+          assert.notEqual(rsyncFail.status, 0);
+          assert.equal(smokeRequests, 0, 'failed rsync must abort before smoke checks');
+        });
+      });
+    });
+
+    await t.test(
+      'local real rsync preserves marketing .htaccess and deletes stale docs files unless --no-delete',
+      { skip: spawnSync('rsync', ['--version']).status !== 0 && 'rsync not available' },
+      async () => {
+        await withTempDir('gd-real-rsync-', async (tmp) => {
+          const mktSrc = path.join(tmp, 'mkt-src');
+          const mktDst = path.join(tmp, 'mkt-dst');
+          const docsSrc = path.join(tmp, 'docs-src');
+          const docsDst = path.join(tmp, 'docs-dst');
+          mkdirSync(mktSrc, { recursive: true });
+          mkdirSync(mktDst, { recursive: true });
+          mkdirSync(docsSrc, { recursive: true });
+          mkdirSync(path.join(docsDst, 'old'), { recursive: true });
+
+          writeFileSync(path.join(mktSrc, 'index.html'), '<h1>Mkt</h1>\n', 'utf8');
+          writeFileSync(path.join(mktDst, '.htaccess'), 'Header set X-Host keep\n', 'utf8');
+          writeFileSync(path.join(docsSrc, 'index.html'), '<h1>Docs</h1>\n', 'utf8');
+          writeFileSync(path.join(docsDst, 'old', 'index.html'), '<h1>Stale</h1>\n', 'utf8');
+
+          const mktSync = spawnSync('rsync', ['-a', '--exclude=/.htaccess', `${mktSrc}/`, `${mktDst}/`], { encoding: 'utf8' });
+          assert.equal(mktSync.status, 0, mktSync.stderr);
+          assert.equal(readFileSync(path.join(mktDst, '.htaccess'), 'utf8'), 'Header set X-Host keep\n');
+          assert.equal(readFileSync(path.join(mktDst, 'index.html'), 'utf8'), '<h1>Mkt</h1>\n');
+
+          const keepSync = spawnSync('rsync', ['-a', `${docsSrc}/`, `${docsDst}/`], { encoding: 'utf8' });
+          assert.equal(keepSync.status, 0, keepSync.stderr);
+          assert.equal(existsSync(path.join(docsDst, 'old', 'index.html')), true);
+
+          const delSync = spawnSync('rsync', ['-a', '--delete', `${docsSrc}/`, `${docsDst}/`], { encoding: 'utf8' });
+          assert.equal(delSync.status, 0, delSync.stderr);
+          assert.equal(existsSync(path.join(docsDst, 'old', 'index.html')), false);
+          assert.equal(readFileSync(path.join(docsDst, 'index.html'), 'utf8'), '<h1>Docs</h1>\n');
+        });
+      },
+    );
   },
 );
 
@@ -1967,30 +2014,11 @@ test('probeStaticAbsence enforces uncached 404 isolation and rejects 200, redire
   );
 });
 
-test('verifyStaticDeliveryGuard rejects NATIVE_HTACCESS_FORBIDDEN and probeSiteStaticInstallers rejects empty staticFiles with sourceDir', async () => {
-  await withTempDir('gd-guard-htaccess-', async (tmp) => {
+test('probeSiteStaticInstallers rejects empty staticFiles with explicit sourceDir', async () => {
+  await withTempDir('gd-guard-empty-src-', async (tmp) => {
     const marketingRoot = path.join(tmp, 'marketing');
-    const outDir = path.join(tmp, 'out');
     mkdirSync(path.join(marketingRoot, 'static'), { recursive: true });
-    mkdirSync(path.join(marketingRoot, 'dist'), { recursive: true });
-    mkdirSync(outDir, { recursive: true });
     writeFileSync(path.join(marketingRoot, 'static', 'install.sh'), SAMPLE_SH);
-    writeFileSync(path.join(marketingRoot, 'static', 'install.ps1'), SAMPLE_PS1);
-    writeFileSync(path.join(marketingRoot, 'dist', 'install.sh'), SAMPLE_SH);
-    writeFileSync(path.join(marketingRoot, 'dist', 'install.ps1'), SAMPLE_PS1);
-    writeProjectConfig(marketingRoot, {
-      version: 1,
-      title: 'Marketing',
-      siteUrl: 'https://gutendocs.com/',
-      staticFiles: ['install.sh', 'install.ps1'],
-      deploy: { live: { plugin: 'folder', redirects: 'htaccess', options: { path: outDir } } },
-    });
-    await createBuildManifest({ projectRoot: marketingRoot, outputDir: path.join(marketingRoot, 'dist') });
-
-    await assert.rejects(
-      () => verifyStaticDeliveryGuard({ marketingRoot, docsRoot: null, target: 'live' }),
-      (err) => err.code === 'NATIVE_HTACCESS_FORBIDDEN',
-    );
 
     // Empty staticFiles with explicit sourceDir fails closed with STATIC_SMOKE_MISCONFIGURED.
     const emptyRoot = path.join(tmp, 'marketing-empty');
@@ -1998,7 +2026,6 @@ test('verifyStaticDeliveryGuard rejects NATIVE_HTACCESS_FORBIDDEN and probeSiteS
       version: 1,
       title: 'Marketing',
       siteUrl: 'https://gutendocs.com/',
-      deploy: { live: { plugin: 'folder', options: { path: outDir } } },
     });
     await assert.rejects(
       () =>

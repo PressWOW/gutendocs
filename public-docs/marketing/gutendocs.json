@@ -13,14 +13,5 @@
       "image": "assets/editor-session.png"
     },
     "feed": false
-  },
-  "deploy": {
-    "live": {
-      "plugin": "rsync",
-      "options": {
-        "host": "hetzner",
-        "path": "~/public_html/gutendocs.com"
-      }
-    }
   }
 }

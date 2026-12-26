@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { planDiscovery } from '../../src/build/discovery.js';
 import { serializeDocument } from '../../src/content/index.js';
-import { resolveDeployTarget } from '../../src/deploy/index.js';
-import { createBuildManifest } from '../../src/deploy/manifest.js';
 import { discoverThemes } from '../../src/playground/plugins.js';
 import {
   assertCleanBuiltHtmlAndLinks,
@@ -26,7 +24,7 @@ import {
 } from './helpers.js';
 
 for (const site of SITES) {
-  test(`${site.name}: valid config and offline resolveDeployTarget for hetzner rsync target`, async () => {
+  test(`${site.name}: valid config without deploy map and valid default social image`, async () => {
     const { config } = loadSite(site);
     assert.equal(config.version, 1);
     assert.equal(config.title, site.title);
@@ -54,21 +52,7 @@ for (const site of SITES) {
       assert.equal(config.defaults?.feed, true);
       assert.deepEqual(config.staticFiles, []);
     }
-    assert.deepEqual(Object.keys(config.deploy), ['live']);
-    assert.equal(config.deploy.live.plugin, 'rsync');
-    assert.equal(config.deploy.live.options.host, 'hetzner');
-    assert.equal(config.deploy.live.options.path, site.deployPath);
-
-    const resolved = await resolveDeployTarget({
-      projectRoot: site.root,
-      config,
-      paths: config.paths,
-      target: 'live',
-    });
-    assert.equal(resolved.target, 'live');
-    assert.equal(resolved.plugin, 'rsync');
-    assert.equal(resolved.options.host, 'hetzner');
-    assert.equal(resolved.options.path, site.deployPath);
+    assert.equal(Object.hasOwn(config, 'deploy'), false, `${site.name}: deploy map must be removed from gutendocs.json`);
   });
 
   test(`${site.name}: tree parses with no duplicate routes, cycles, or missing parents and round-trips byte-identically`, () => {
@@ -266,6 +250,25 @@ test('README and public docs obey unpublished-npm, security-setting, deploy-leak
       /\bgutendocs\s+deploy\s+live\b/i,
       `${file}: must not show "gutendocs deploy live" in copyable examples`,
     );
+    if (!file.endsWith(path.join('changelog', 'index.md'))) {
+      let fenceInfo = null;
+      for (const line of content.split('\n')) {
+        const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(line);
+        if (fenceMatch) {
+          if (!fenceInfo) fenceInfo = fenceMatch[2].trim().toLowerCase();
+          else if (/^(`{3,}|~{3,})\s*$/.test(line)) fenceInfo = null;
+          continue;
+        }
+        if (/\bgutendocs\s+deploy\b/i.test(line)) {
+          assert.equal(
+            fenceInfo === 'bash' || fenceInfo === 'sh',
+            false,
+            `${file}: must not show "gutendocs deploy" in shell example: ${line}`,
+          );
+          assert.match(line, /removed|migrat/i, `${file}: stray "gutendocs deploy" reference must state removal/migration: ${line}`);
+        }
+      }
+    }
   }
 });
 
@@ -618,8 +621,7 @@ test(
         (err) => err.status === 1,
       );
 
-      // Stage isolated sitesRoot with valid static-installer build manifests & prior deploy state
-      // so bin/deploy's GD-42 build-first, static guard, and --delete safety checks execute offline.
+      // Stage isolated sitesRoot with built dist/ outputs so bin/deploy runs offline without build manifests.
       const sitesRoot = path.join(workDir, 'sites-root');
       const mktStage = path.join(sitesRoot, 'public-docs', 'marketing');
       const docsStage = path.join(sitesRoot, 'public-docs', 'docs');
@@ -632,16 +634,14 @@ test(
         writeFileSync(path.join(mktStage, 'dist', name), bytes);
       }
       writeFileSync(path.join(mktStage, 'dist', 'index.html'), '<!doctype html><html lang="en"><head><title>Marketing</title></head><body>Gutendocs</body></html>');
-      await createBuildManifest({ projectRoot: mktStage, outputDir: path.join(mktStage, 'dist') });
 
       mkdirSync(path.join(docsStage, 'dist'), { recursive: true });
       writeFileSync(path.join(docsStage, 'gutendocs.json'), readFileSync(path.join(SITES[1].root, 'gutendocs.json')));
       writeFileSync(path.join(docsStage, 'dist', 'index.html'), '<!doctype html><html lang="en"><head><title>Docs</title></head><body>Gutendocs</body></html>');
-      await createBuildManifest({ projectRoot: docsStage, outputDir: path.join(docsStage, 'dist') });
 
-      // 4. bin/deploy --dry-run builds both sites, passes static guard, deploys marketing with --no-delete, and skips smoke checks
+      // 4. bin/deploy --dry-run builds both sites, passes static guard, transfers via external rsync with safe flags, and skips smoke checks
       shim.resetLog();
-      const dryRunOut = execFileSync(deployBin, ['--dry-run'], {
+      const dryRun = spawnSync(deployBin, ['--dry-run'], {
         cwd: repoRoot,
         env: shim.env({
           GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
@@ -650,18 +650,22 @@ test(
         }),
         encoding: 'utf8',
       });
-      assert.match(dryRunOut, /OK static guard \(install\.sh, install\.ps1\)/);
-      assert.match(dryRunOut, /live HTTP smoke checks skipped/);
+      assert.equal(dryRun.status, 0, dryRun.stderr);
+      assert.match(dryRun.stderr, /OK static guard \(install\.sh, install\.ps1\)/);
+      assert.match(dryRun.stdout, /live HTTP smoke checks skipped/);
       calls = shim.readCalls();
-      assert.equal(calls.length, 4);
+      assert.equal(calls.length, 2);
       assert.equal(calls[0].cwd, mktStage);
       assert.deepEqual(calls[0].args, [cliPath, 'build']);
       assert.equal(calls[1].cwd, docsStage);
       assert.deepEqual(calls[1].args, [cliPath, 'build']);
-      assert.equal(calls[2].cwd, mktStage);
-      assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build', '--no-delete', '--dry-run']);
-      assert.equal(calls[3].cwd, docsStage);
-      assert.deepEqual(calls[3].args, [cliPath, 'deploy', 'live', '--skip-build', '--dry-run']);
+
+      const rsyncCalls = shim.readRsyncCalls();
+      assert.equal(rsyncCalls.length, 2);
+      assert.ok(rsyncCalls[0].args.includes('--exclude=/.htaccess') && rsyncCalls[0].args.includes('--dry-run'));
+      assert.equal(rsyncCalls[0].args.at(-1), 'hetzner:~/public_html/gutendocs.com/');
+      assert.ok(rsyncCalls[1].args.includes('--delete') && rsyncCalls[1].args.includes('--dry-run'));
+      assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
 
       // 5. bin/deploy rejects retired --delete cleanly with exit 2
       assert.throws(

@@ -11,7 +11,7 @@ seo:
 
 Use these guides when you are writing or updating pages, whether you work in Gutenberg, in a text editor, or with a coding agent.
 
-- [Edit in Gutenberg](edit-in-gutenberg.md) covers visual editing, browser-only editor links, live static preview, and drafts.
+- [Edit in Gutenberg](edit-in-gutenberg.md) covers visual editing, browser-only editor links, local site preview, and drafts.
 - [Authoring](../authoring/index.md) covers Markdown files, folder layout, combining Markdown with Gutenberg blocks, disk-change conflicts, and moving pages.
 - [Images and assets](../authoring/images.md) explains where to store images, how uploads work, and what the build writes.
 - [Accessible pages](../authoring/accessible-pages.md) covers alt text, heading hierarchy, and descriptive link text.

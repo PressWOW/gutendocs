@@ -16,8 +16,8 @@ Use the Enhanced code block (`gutendocs/code`) when a snippet needs a visible fi
 ## Example
 
 ```sh title="scripts/release.sh"
-gutendocs build
-gutendocs deploy docs-server --dry-run
+gutendocs check
+gutendocs build --output ../site
 ```
 
 ## In Gutenberg
@@ -30,8 +30,8 @@ A fenced code block becomes `gutendocs/code` when its opening fence has a langua
 
 ````md title="code.md"
 ```sh title="scripts/release.sh"
-gutendocs build
-gutendocs deploy docs-server --dry-run
+gutendocs check
+gutendocs build --output ../site
 ```
 ````
 

@@ -18,11 +18,12 @@ import vm from 'node:vm';
 import * as parse5 from 'parse5';
 import sharp from 'sharp';
 import { validateConfig } from '../../src/config/index.js';
-import { verifyBuildManifest } from '../../src/deploy/manifest.js';
+import { runProjectCheck } from '../../src/content/check.js';
 import { resolveWordPressVersion } from '../../src/playground/wp-version.js';
 import {
+  assertSafeExistingOutput,
   AssetPipeline,
-  atomicSwapWithManifest,
+  atomicSwapOutput,
   attachPlainCodeCopyScript,
   BuildError,
   buildPagefindIndex,
@@ -612,8 +613,13 @@ test('AssetPipeline rewrites CSS url()/@import recursively and rejects broken li
 test('staging validation blocks .md, llms.txt, llms-full.txt, .gutendocs/, secrets, and symlinks; failed rebuild rolls back atomically', async () => {
   await withTempDir(async (dir) => {
     const outputDir = path.join(dir, 'dist');
-    mkdirSync(outputDir, { recursive: true });
-    writeFileSync(path.join(outputDir, 'index.html'), '<h1>Previous Good Build</h1>', 'utf8');
+    const seedStage = createStagingDirectory(outputDir);
+    writeFileSync(path.join(seedStage, 'index.html'), '<!doctype html><html><head><meta name="generator" content="Gutendocs"></head><body><main><h1>Previous Good Build</h1></main></body></html>', 'utf8');
+    await atomicSwapOutput({
+      projectRoot: dir,
+      outputDir,
+      stagingDir: seedStage,
+    });
 
     // Forbidden file checks
     for (const forbiddenRel of [
@@ -638,7 +644,7 @@ test('staging validation blocks .md, llms.txt, llms-full.txt, .gutendocs/, secre
     // Symlink check
     const symStage = createStagingDirectory(outputDir);
     try {
-      writeFileSync(path.join(symStage, 'index.html'), '<h1>OK</h1>');
+      writeFileSync(path.join(symStage, 'index.html'), '<main data-pagefind-body><h1>OK</h1></main>');
       symlinkSync(path.join(symStage, 'index.html'), path.join(symStage, 'link.html'));
       assert.throws(() => validateStagingTree(symStage), BuildError);
     } finally {
@@ -647,16 +653,14 @@ test('staging validation blocks .md, llms.txt, llms-full.txt, .gutendocs/, secre
 
     // Atomic rollback on swap failure leaves previous dist/ completely intact
     const goodStage = createStagingDirectory(outputDir);
-    writeFileSync(path.join(goodStage, 'index.html'), '<h1>New Build</h1>', 'utf8');
+    writeFileSync(path.join(goodStage, 'index.html'), '<head><meta name="generator" content="Gutendocs"></head><main><h1>New Build</h1></main>', 'utf8');
 
     await assert.rejects(
       () =>
-        atomicSwapWithManifest({
+        atomicSwapOutput({
           projectRoot: dir,
           outputDir,
           stagingDir: goodStage,
-          wordpressVersion: '6.9.1',
-          preview: false,
           afterSwapHook: () => {
             throw new Error('Simulated disk failure after swap');
           },
@@ -664,26 +668,20 @@ test('staging validation blocks .md, llms.txt, llms-full.txt, .gutendocs/, secre
       /Simulated disk failure/,
     );
 
-    assert.equal(readFileSync(path.join(outputDir, 'index.html'), 'utf8'), '<h1>Previous Good Build</h1>');
+    assert.match(readFileSync(path.join(outputDir, 'index.html'), 'utf8'), /Previous Good Build/);
     assert.equal(existsSync(goodStage), false, 'failed staging directory must be cleaned up');
 
-    // Successful swap writes manifest verified by GD-10 verifyBuildManifest()
+    // Successful swap replaces dist/ without writing any build manifest
     const okStage = createStagingDirectory(outputDir);
-    writeFileSync(path.join(okStage, 'index.html'), '<h1>Fresh Build</h1>', 'utf8');
-    const manifest = await atomicSwapWithManifest({
+    writeFileSync(path.join(okStage, 'index.html'), '<head><meta name="generator" content="Gutendocs"></head><main><h1>Fresh Build</h1></main>', 'utf8');
+    await atomicSwapOutput({
       projectRoot: dir,
       outputDir,
       stagingDir: okStage,
-      wordpressVersion: '6.9.1',
-      preview: false,
     });
-    assert.equal(manifest.version, 1);
-    assert.equal(manifest.preview, false);
-    assert.equal(readFileSync(path.join(outputDir, 'index.html'), 'utf8'), '<h1>Fresh Build</h1>');
-
-    const verified = await verifyBuildManifest({ projectRoot: dir, outputDir });
-    assert.equal(verified.files.length, 1);
-    assert.equal(verified.files[0].path, 'index.html');
+    assert.match(readFileSync(path.join(outputDir, 'index.html'), 'utf8'), /Fresh Build/);
+    assert.equal(existsSync(path.join(dir, '.gutendocs', 'build-manifest.json')), false);
+    assert.equal(existsSync(path.join(dir, '.gutendocs', 'builds')), false);
   });
 });
 
@@ -1131,25 +1129,213 @@ test('stripWordPressCoreNoise removes private editor state scripts and nonces wh
   assert.match(out, /type="importmap"/);
 });
 
-test('atomicSwapWithManifest rejects dangling symlink at outputDir', async () => {
+test('atomicSwapOutput rejects dangling and live symlinks at outputDir', async () => {
   await withTempDir(async (dir) => {
     const outputDir = path.join(dir, 'dist');
-    symlinkSync(path.join(dir, 'nonexistent-target'), outputDir);
     const stagingDir = createStagingDirectory(outputDir);
-    writeFileSync(path.join(stagingDir, 'index.html'), '<h1>Hi</h1>');
+    writeFileSync(path.join(stagingDir, 'index.html'), '<head><meta name="generator" content="Gutendocs"></head><main><h1>Hi</h1></main>');
+
+    symlinkSync(path.join(dir, 'nonexistent-target'), outputDir);
+    await assert.rejects(
+      () => atomicSwapOutput({ projectRoot: dir, outputDir, stagingDir }),
+      (err) => err instanceof BuildError && /symbolic link|not a regular directory/i.test(err.message),
+    );
+    assert.equal(existsSync(stagingDir), false);
+
+    // Live symlink pointing to a real directory is rejected without touching target contents
+    const realTarget = path.join(dir, 'real-target');
+    mkdirSync(realTarget, { recursive: true });
+    writeFileSync(path.join(realTarget, 'keep.txt'), 'keep', 'utf8');
+    rmSync(outputDir);
+    symlinkSync(realTarget, outputDir);
+    const stagingDir2 = createStagingDirectory(outputDir);
+    writeFileSync(path.join(stagingDir2, 'index.html'), '<head><meta name="generator" content="Gutendocs"></head><main><h1>Hi</h1></main>');
+    await assert.rejects(
+      () => atomicSwapOutput({ projectRoot: dir, outputDir, stagingDir: stagingDir2 }),
+      (err) => err instanceof BuildError && /symbolic link|not a regular directory/i.test(err.message),
+    );
+    assert.equal(readFileSync(path.join(realTarget, 'keep.txt'), 'utf8'), 'keep');
+    assert.equal(existsSync(stagingDir2), false);
+  });
+});
+
+test('GD-55: manifest-free unrelated-file protection and single shared check pass in runBuild', async () => {
+  await withTempDir(async (workDir) => {
+    const projectRoot = path.join(workDir, 'project');
+    mkdirSync(path.join(projectRoot, 'docs', 'pages'), { recursive: true });
+    writeFileSync(path.join(projectRoot, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHello world.\n', 'utf8');
+    const extDir = path.join(workDir, 'exported-site');
+
+    // 1. Nonempty folder with unrelated file is refused untouched
+    mkdirSync(extDir, { recursive: true });
+    writeFileSync(path.join(extDir, 'unrelated.txt'), 'precious', 'utf8');
+    const stage1 = createStagingDirectory(extDir);
+    writeFileSync(path.join(stage1, 'index.html'), '<main data-pagefind-body><h1>Site</h1></main>', 'utf8');
+    await assert.rejects(
+      () => atomicSwapOutput({ projectRoot, outputDir: extDir, stagingDir: stage1 }),
+      (err) => err instanceof BuildError && /unexpected file "unrelated\.txt"/i.test(err.message),
+    );
+    assert.equal(readFileSync(path.join(extDir, 'unrelated.txt'), 'utf8'), 'precious');
+    assert.equal(existsSync(stage1), false);
+
+    // 2. Hand-written HTML, foreign Pagefind sites, and Pagefind-only folders are refused
+    rmSync(path.join(extDir, 'unrelated.txt'));
+    writeFileSync(path.join(extDir, 'index.html'), '<!doctype html><html><body><h1>Hand-written site</h1></body></html>', 'utf8');
+    assert.throws(
+      () => assertSafeExistingOutput(extDir),
+      (err) => err instanceof BuildError && /does not look like Gutendocs-generated HTML/i.test(err.message),
+    );
+    writeFileSync(path.join(extDir, 'index.html'), '<!doctype html><html><body><main data-pagefind-body><h1>External Astro Site</h1></main></body></html>', 'utf8');
+    assert.throws(
+      () => assertSafeExistingOutput(extDir),
+      (err) => err instanceof BuildError && /does not look like Gutendocs-generated HTML/i.test(err.message),
+    );
+    rmSync(path.join(extDir, 'index.html'));
+    mkdirSync(path.join(extDir, 'pagefind'), { recursive: true });
+    writeFileSync(path.join(extDir, 'pagefind', 'pagefind.js'), 'export {};', 'utf8');
+    assert.throws(
+      () => assertSafeExistingOutput(extDir),
+      (err) => err instanceof BuildError && /no Gutendocs-generated HTML pages found/i.test(err.message),
+    );
+
+    // 3. Valid Gutendocs output (including div-only classic themes without data-pagefind-body) swaps cleanly
+    rmSync(extDir, { recursive: true, force: true });
+    mkdirSync(extDir, { recursive: true });
+    const stageValid = createStagingDirectory(extDir);
+    mkdirSync(path.join(stageValid, 'assets'), { recursive: true });
+    mkdirSync(path.join(stageValid, 'pagefind'), { recursive: true });
+    writeFileSync(path.join(stageValid, 'index.html'), '<!doctype html><html><head><meta name="generator" content="Gutendocs"></head><body><div class="content"><h1>V1</h1></div></body></html>', 'utf8');
+    writeFileSync(path.join(stageValid, 'assets', 'gutendocs-client-0123456789ab.js'), '// js\n', 'utf8');
+    writeFileSync(path.join(stageValid, 'pagefind', 'pagefind.js'), 'export {};\n', 'utf8');
+    writeFileSync(path.join(stageValid, 'robots.txt'), 'User-agent: *\nAllow: /\n', 'utf8');
+    writeFileSync(path.join(stageValid, 'sitemap.xml'), '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>', 'utf8');
+    writeFileSync(path.join(stageValid, 'feed.xml'), '<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>', 'utf8');
+    writeFileSync(path.join(stageValid, 'install.sh'), '#!/usr/bin/env bash\necho ok\n', 'utf8');
+    await atomicSwapOutput({ projectRoot, outputDir: extDir, stagingDir: stageValid, staticFiles: ['install.sh'] });
+
+    // Repeated build into the same Gutendocs output succeeds
+    const stageV2 = createStagingDirectory(extDir);
+    writeFileSync(path.join(stageV2, 'index.html'), '<!doctype html><html><head><meta name="generator" content="Gutendocs"></head><body><div><h1>V2</h1></div></body></html>', 'utf8');
+    await atomicSwapOutput({ projectRoot, outputDir: extDir, stagingDir: stageV2, staticFiles: ['install.sh'] });
+    assert.match(readFileSync(path.join(extDir, 'index.html'), 'utf8'), /V2/);
+
+    // Extra empty subdir, nested unrelated files, dotfiles, or symlink inside existing output are refused
+    mkdirSync(path.join(extDir, 'hand-created-empty-dir'));
+    assert.throws(
+      () => assertSafeExistingOutput(extDir),
+      (err) => err instanceof BuildError && /unexpected empty directory "hand-created-empty-dir"/i.test(err.message),
+    );
+    rmSync(path.join(extDir, 'hand-created-empty-dir'), { recursive: true });
+
+    for (const [relBad, errRe] of [
+      ['assets/notes.txt', /unexpected file "assets\/notes\.txt"/i],
+      ['guide/extra.txt', /unexpected file "guide\/extra\.txt"/i],
+      ['.htaccess', /Forbidden artifact "\.htaccess"/i],
+      ['.env', /Forbidden artifact "\.env"/i],
+    ]) {
+      const absBad = path.join(extDir, ...relBad.split('/'));
+      mkdirSync(path.dirname(absBad), { recursive: true });
+      writeFileSync(absBad, 'keep-me', 'utf8');
+      assert.throws(() => assertSafeExistingOutput(extDir), (err) => err instanceof BuildError && errRe.test(err.message));
+      assert.equal(readFileSync(absBad, 'utf8'), 'keep-me');
+      rmSync(absBad);
+      if (relBad.includes('/')) rmSync(path.dirname(absBad), { recursive: true });
+    }
+
+    symlinkSync(path.join(extDir, 'index.html'), path.join(extDir, 'link.html'));
+    assert.throws(
+      () => assertSafeExistingOutput(extDir),
+      (err) => err instanceof BuildError && /symbolic link/i.test(err.message),
+    );
+    rmSync(path.join(extDir, 'link.html'));
+
+    // 4. runBuild fails fast (0 Playground starts) on check error and unsafe output, forwards staticFiles,
+    //    and otherwise calls runProjectCheck once while reusing parsed docs & blockRegistry with zero manifests.
+    const cfg = validateConfig({ version: 1, title: 'Shared Check Docs' }, { projectRoot });
+    let failSessionCalls = 0;
+    const noStartSession = async () => {
+      failSessionCalls += 1;
+      throw new Error('startSession must not run on fail-fast build errors');
+    };
+    const safeDist = cfg.paths.output;
+    mkdirSync(safeDist, { recursive: true });
+    writeFileSync(path.join(safeDist, 'index.html'), '<!doctype html><html><head><meta name="generator" content="Gutendocs"></head><body><main>Prior</main></body></html>', 'utf8');
 
     await assert.rejects(
       () =>
-        atomicSwapWithManifest({
-          projectRoot: dir,
-          outputDir,
-          stagingDir,
-          wordpressVersion: '6.9.1',
-          preview: false,
+        runBuild({
+          config: cfg,
+          stdout: { write() {} },
+          stderr: { write() {} },
+          checkProjectFn: async () => ({
+            ok: false,
+            exitCode: 1,
+            errors: [{ severity: 'error', code: 'broken-link', file: 'docs/pages/index.md', line: 1, column: 1, message: 'Broken link.' }],
+            warnings: [],
+            graph: null,
+            blockRegistry: null,
+          }),
+          startSession: noStartSession,
         }),
-      (err) => err instanceof BuildError && /not a regular directory/i.test(err.message),
+      BuildError,
     );
-    assert.equal(existsSync(stagingDir), false);
+    assert.equal(failSessionCalls, 0, 'failed check must not boot Playground');
+    assert.match(readFileSync(path.join(safeDist, 'index.html'), 'utf8'), /Prior/);
+
+    writeFileSync(path.join(safeDist, 'unrelated.txt'), 'precious-dist', 'utf8');
+    await assert.rejects(
+      () => runBuild({ config: cfg, stdout: { write() {} }, stderr: { write() {} }, startSession: noStartSession }),
+      (err) => err instanceof BuildError && /unexpected file "unrelated\.txt"/i.test(err.message),
+    );
+    assert.equal(failSessionCalls, 0, 'unsafe existing output must not boot Playground');
+    assert.equal(readFileSync(path.join(safeDist, 'unrelated.txt'), 'utf8'), 'precious-dist');
+    rmSync(path.join(safeDist, 'unrelated.txt'));
+
+    // Forward config.staticFiles to assertSafeExistingOutput so rebuilding a site with install.sh succeeds
+    mkdirSync(path.join(projectRoot, 'static'), { recursive: true });
+    writeFileSync(path.join(projectRoot, 'static', 'install.sh'), '#!/usr/bin/env bash\necho ok\n', 'utf8');
+    writeFileSync(path.join(safeDist, 'install.sh'), '#!/usr/bin/env bash\necho ok\n', 'utf8');
+    const cfgWithStatic = validateConfig({ version: 1, title: 'Shared Check Docs', staticFiles: ['install.sh'] }, { projectRoot });
+    let checkCalls = 0;
+    let checkResultObj = null;
+    let sessionCalls = 0;
+    let sessionDocs = null;
+    let sessionRegistry = null;
+
+    const summary = await runBuild({
+      config: cfgWithStatic,
+      stdout: { write() {} },
+      stderr: { write() {} },
+      checkProjectFn: async (opts) => {
+        checkCalls += 1;
+        checkResultObj = await runProjectCheck(opts);
+        return checkResultObj;
+      },
+      startSession: async ({ documents, blockRegistry }) => {
+        sessionCalls += 1;
+        sessionDocs = documents;
+        sessionRegistry = blockRegistry;
+        return {
+          mode: 'build',
+          wordpressVersion: '6.9.1',
+          playgroundOrigin: 'http://127.0.0.1:41999',
+          stop: async () => {},
+        };
+      },
+      fetchImpl: async () => ({
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+        text: async () => '<!doctype html><html><head><title>Home</title></head><body><main><h1>Home</h1><p>Hello world.</p></main></body></html>',
+      }),
+    });
+
+    assert.equal(checkCalls, 1, 'runBuild must call runProjectCheck exactly once');
+    assert.equal(sessionCalls, 1, 'runBuild must start exactly one Playground session');
+    assert.equal(sessionRegistry, checkResultObj.blockRegistry, 'runBuild must reuse checked blockRegistry without re-discovering');
+    assert.equal(sessionDocs[0], checkResultObj.graph.documents[0], 'runBuild must reuse parsed document objects from check');
+    assert.equal('manifest' in summary, false, 'build summary must not include a manifest');
+    assert.equal(existsSync(path.join(projectRoot, '.gutendocs', 'build-manifest.json')), false);
+    assert.equal(existsSync(path.join(projectRoot, '.gutendocs', 'builds')), false);
   });
 });
 

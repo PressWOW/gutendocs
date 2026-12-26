@@ -99,7 +99,11 @@ test('skill obeys policy and leak guardrails (no llms.txt twins, CC0-1.0 notice,
     if (/llms(-full)?\.txt|\.md` output twins/.test(line)) {
       assert.match(line, /do not|never/i, `excluded output may only appear as a prohibition: ${line}`);
     }
+    if (/\bgutendocs\s+deploy\b/i.test(line)) {
+      assert.match(line, /removed|do not|never/i, `retired deploy reference must note removal: ${line}`);
+    }
   }
+  assert.doesNotMatch(skill, /build-manifest\.json/i, 'SKILL.md must not reference removed build-manifest.json');
   assert.match(skill, /CC0 1\.0 Universal/);
   assert.match(skill, /CC0-1\.0/);
   assert.doesNotMatch(skill, /Business Source License 1\.1|\bBSL 1\.1\b|source-available/i);
@@ -128,7 +132,7 @@ test('skill documents the exact CLI surface from live gutendocs --help', async (
       assert.ok(m, `could not parse CLI command usage from --help line: ${line}`);
       return `gutendocs ${m[1]}`;
     });
-  assert.ok(helpCommands.length >= 4, 'expected at least init, edit, build, deploy in --help');
+  assert.equal(helpCommands.length, 6, 'expected exactly 6 commands (init, edit, check, build, preview, update-wordpress) in --help');
 
   const bashFence = fences.find((fence) => fence.info === 'bash');
   assert.ok(bashFence, 'SKILL.md must include a bash CLI workflow block');
@@ -165,7 +169,7 @@ test('skill Workflow #2 allows requested extension/config files and points to Cu
 });
 
 test('gutendocs init scaffolds the bundled skill, auto-refreshes known prior digests, and preserves a customized skill', async () => {
-  const priorBundledSha = 'a015cf51c2c79282bf89694836ae310eb35c4bf5ee0ba058fca837a50fa4c7fa';
+  const priorBundledSha = 'f56d7cfc01e2a55ba9be83a03feb8c55a1255937eec96ddd44702a53dd577fbf';
   const currentSha = createHash('sha256').update(Buffer.from(skill, 'utf8')).digest('hex');
   assert.equal(
     KNOWN_PRIOR_BUNDLED_SKILL_SHA256.has(priorBundledSha),
@@ -198,11 +202,20 @@ test('gutendocs init scaffolds the bundled skill, auto-refreshes known prior dig
     assert.equal(readFileSync(scaffolded, 'utf8'), skill);
     assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).sha256, currentSha);
 
-    // Customized skill is preserved verbatim by both refreshBundledSkill and gutendocs init.
+    // Default KNOWN_PRIOR_BUNDLED_SKILL_SHA256 refreshes cleanly with no second argument.
+    const olderContent = Buffer.from('# Prior tracked snapshot\n', 'utf8');
+    const olderDigest = createHash('sha256').update(olderContent).digest('hex');
+    writeFileSync(scaffolded, olderContent);
+    writeFileSync(statePath, JSON.stringify({ version: 1, sha256: olderDigest }));
+    assert.equal(refreshBundledSkill(siteDir), 'updated');
+    assert.equal(readFileSync(scaffolded, 'utf8'), skill);
+    assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).sha256, currentSha);
+
+    // Customized skill is preserved verbatim by both refreshBundledSkill (default) and gutendocs init.
     const customized = `${skill}\nLocal project note.\n`;
     writeFileSync(scaffolded, customized, 'utf8');
     assert.equal(
-      refreshBundledSkill(siteDir, { knownPriorDigests: new Set([priorDigest]) }),
+      refreshBundledSkill(siteDir),
       'preserved',
       'customized skill must not be overwritten',
     );

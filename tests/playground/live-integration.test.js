@@ -1,16 +1,46 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { discoverBlocks } from '../../src/blocks/index.js';
 import { runBuild } from '../../src/build/index.js';
-import { runEditCommand } from '../../src/cli/commands/edit.js';
+import { runEditCommand, runPreviewCommand } from '../../src/cli/commands/edit.js';
 import { loadConfig } from '../../src/config/index.js';
 import * as content from '../../src/content/index.js';
 import { startPlaygroundSession } from '../../src/playground/runner.js';
 
 const SKIP_LIVE = process.env.GUTENDOCS_SKIP_LIVE_PLAYGROUND === '1';
+const CLI_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'cli', 'index.js');
+
+function runCliSubprocess(args, cwd, timeoutMs = 15_000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_ENTRY, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+    }, timeoutMs);
+    child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+    child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`Timed out running "gutendocs ${args.join(' ')}" after ${timeoutMs}ms\nstderr:\n${stderr}`));
+        return;
+      }
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
 
 function extractCookieHeader(res) {
   const cookies = res.headers.getSetCookie?.() || [];
@@ -19,17 +49,21 @@ function extractCookieHeader(res) {
 
 test(
   'Project-local WP lifecycle: empty-folder edit, direct Pages/View, all statuses, direct media, simultaneous build, warm vs clean build parity, and recovery',
-  { skip: SKIP_LIVE, timeout: 240_000 },
-  async () => {
+  { skip: SKIP_LIVE, timeout: 360_000 },
+  async (t) => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'gd50-live-int-'));
     const cleanDir = mkdtempSync(path.join(os.tmpdir(), 'gd50-clean-parity-'));
     const sharedCacheDir = mkdtempSync(path.join(os.tmpdir(), 'gd50-shared-wp-'));
     const prevWpCacheDir = process.env.GUTENDOCS_WP_CACHE_DIR;
     process.env.GUTENDOCS_WP_CACHE_DIR = sharedCacheDir;
     try {
-      // Row 1: First edit in empty folder -> 1 install into shared cache, auto-init, zero gutendocs.json
-      const edit1 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
-      const installedWpVer = edit1.session.wordpressVersion;
+      let installedWpVer = '';
+      let port1 = 0;
+
+      await t.test('first edit auto-inits empty folder, serves direct Pages and media, and allows simultaneous build', async () => {
+        // Row 1: First edit in empty folder -> 1 install into shared cache, auto-init, zero gutendocs.json
+        const edit1 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+        installedWpVer = edit1.session.wordpressVersion;
       try {
         assert.equal(edit1.session.installed, true, 'first run must perform 1 core install');
         assert.equal(existsSync(path.join(dir, 'gutendocs.json')), false, 'Workflow 2: must not create gutendocs.json');
@@ -133,8 +167,10 @@ test(
         await edit1.stop();
       }
 
-      const port1 = edit1.session.playgroundPort;
+      port1 = edit1.session.playgroundPort;
+      });
 
+      await t.test('restarted edit reuses port, renders unpublished statuses and native search, and shares session with preview', async () => {
       // Row 3: Restart edit -> 0 installs, port reused, active-theme View shows publish/draft/private/pending/future, excludes trashed!
       const edit2 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
       try {
@@ -265,11 +301,73 @@ test(
           'empty auto-draft page_id must return 404 for logged-in admin',
         );
 
-        // Local View makes zero writes to dist/ or build-manifest.json
+        // GD-55 Direction 1: spawned child `gutendocs preview --no-open` reuses running edit session across PIDs, zero dist/
+        const cliPreview = await runCliSubprocess(['preview', '--no-open'], dir);
+        assert.equal(cliPreview.code, 0, cliPreview.stderr);
+        assert.match(cliPreview.stdout, /reused WordPress/);
+        assert.ok(cliPreview.stdout.includes(`Local:   ${edit2.session.playgroundOrigin}/`), cliPreview.stdout);
+        assert.equal(existsSync(path.join(dir, 'dist')), false, 'reused preview must not create dist/');
+        assert.equal(existsSync(path.join(dir, '.gutendocs', 'session.json')), false);
+        assert.equal(existsSync(path.join(dir, '.gutendocs', 'wordpress', 'edit.lock')), true);
+        assert.equal((await fetch(`${edit2.session.playgroundOrigin}/`)).status, 200, 'primary edit session must stay alive after preview reuse');
+
+        // GD-55: Saving edits to draft and private pages renders updated text natively on local frontend immediately
+        const restAuth = { Cookie: edCookies, 'X-WP-Nonce': nonceMatch[1], 'Content-Type': 'application/json' };
+        for (const [key, route, marker] of [
+          ['pages/draft-note', '/draft-note/', 'LIVE_DRAFT_SAVE_55'],
+          ['pages/private-note', '/private-note/', 'LIVE_PRIVATE_SAVE_55'],
+        ]) {
+          const postId = edit2.session.keyToPostId[key];
+          assert.ok(postId > 0, `missing postId for ${key}`);
+          const getRec = await (await fetch(`${edit2.session.playgroundOrigin}/wp-json/wp/v2/pages/${postId}?context=edit`, { headers: restAuth })).json();
+          const saveRes = await fetch(`${edit2.session.playgroundOrigin}/wp-json/wp/v2/pages/${postId}`, {
+            method: 'POST',
+            headers: {
+              ...restAuth,
+              'X-Gutendocs-Key': key,
+              'X-Gutendocs-Base-Hash': getRec.gutendocs.baseHash,
+            },
+            body: JSON.stringify({
+              content: `${getRec.content.raw}\n\n<!-- wp:paragraph -->\n<p>${marker}</p>\n<!-- /wp:paragraph -->`,
+            }),
+          });
+          assert.equal(saveRes.status, 200, `REST save failed for ${key}`);
+          const viewRes = await fetch(`${edit2.session.playgroundOrigin}${route}`, { headers: authHeaders });
+          assert.equal(viewRes.status, 200, `local frontend must return 200 for ${route}`);
+          assert.match(await viewRes.text(), new RegExp(marker), `local frontend must render saved text for ${route}`);
+        }
+
+        // Local View makes zero writes to dist/ or private build manifests
         assert.equal(existsSync(path.join(dir, 'dist')), false, 'local View must not create dist/');
+        assert.equal(existsSync(path.join(dir, '.gutendocs', 'builds')), false, 'local View must not write .gutendocs/builds/');
         assert.equal(existsSync(path.join(dir, '.gutendocs', 'build-manifest.json')), false, 'local View must not write build-manifest.json');
       } finally {
         await edit2.stop();
+      }
+      });
+
+      await t.test('preview starts first without dist, shares session with edit, and next edit keeps trashed page deleted', async () => {
+      // GD-55 Direction 2: gutendocs preview starts first with no dist/, then gutendocs edit reuses same session and opens Pages
+      const previewFirst = await runPreviewCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      try {
+        assert.equal(previewFirst.reused, false);
+        assert.equal(previewFirst.session.installed, false);
+        assert.equal(previewFirst.links.localUrl, `${previewFirst.session.playgroundOrigin}/`);
+        assert.equal(existsSync(path.join(dir, 'dist')), false, 'preview-first must not create dist/');
+        assert.equal((await fetch(previewFirst.links.localUrl)).status, 200);
+
+        const cliEdit = await runCliSubprocess(['edit', '--no-open'], dir);
+        assert.equal(cliEdit.code, 0, cliEdit.stderr);
+        assert.match(cliEdit.stdout, /reused WordPress/);
+        const expectedPagesUrl = `${previewFirst.session.playgroundOrigin}/wp-admin/edit.php?post_type=page`;
+        assert.ok(cliEdit.stdout.includes(`Local:   ${expectedPagesUrl}`), cliEdit.stdout);
+        assert.equal(existsSync(path.join(dir, 'dist')), false);
+        assert.equal(existsSync(path.join(dir, '.gutendocs', 'wordpress', 'edit.lock')), true);
+        const reusedPagesRes = await fetch(expectedPagesUrl, { redirect: 'manual' });
+        assert.equal(reusedPagesRes.status, 200);
+        assert.ok((await reusedPagesRes.text()).includes('id="the-list"'));
+      } finally {
+        await previewFirst.stop();
       }
 
       // Verify deleted/trashed page NEVER resurrects from reused SQLite on next edit restart
@@ -281,7 +379,9 @@ test(
       } finally {
         await edit3.stop();
       }
+      });
 
+      await t.test('warm static build matches clean checkout parity and corrupt WP marker recovers cleanly', async () => {
       // Warm static build excludes ALL non-published pages and .gutendocs/recovery/ and matches a clean checkout build
       const warmCfg = loadConfig(dir);
       await runBuild({ config: warmCfg });
@@ -314,6 +414,7 @@ test(
       } finally {
         await edit4.stop();
       }
+      });
     } finally {
       if (prevWpCacheDir === undefined) delete process.env.GUTENDOCS_WP_CACHE_DIR;
       else process.env.GUTENDOCS_WP_CACHE_DIR = prevWpCacheDir;

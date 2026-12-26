@@ -37,6 +37,7 @@ import {
   getSharedWordPressCacheRoot,
   makeAbortError,
   PlaygroundRuntimeError,
+  readLiveLockOwner,
   stopChildGracefully,
   waitInterruptible,
   WP_PHP_VERSION,
@@ -45,6 +46,7 @@ import {
   createWordPressDownloadObserver,
   getPlaygroundCacheDir,
   resolveWordPressVersion,
+  writeAtomicJson,
 } from './wp-version.js';
 
 export { createWordPressDownloadObserver, findFreeLoopbackPort, PlaygroundRuntimeError };
@@ -52,7 +54,11 @@ export { createWordPressDownloadObserver, findFreeLoopbackPort, PlaygroundRuntim
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_SRC_DIR = path.resolve(MODULE_DIR, '..');
 const LOOPBACK_GUARD_URL = pathToFileURL(path.join(MODULE_DIR, 'loopback-guard.js')).href;
-const HEALTH_PROBE_PATH = '/wp-content/mu-plugins/gutendocs-bridge/health-probe.php';
+export const HEALTH_PROBE_PATH = '/wp-content/mu-plugins/gutendocs-bridge/health-probe.php';
+
+export function formatUrlHost(host) {
+  return typeof host === 'string' && host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+}
 
 export function resolvePlaygroundCliPath(startDir = MODULE_DIR) {
   let cursor = path.resolve(startDir);
@@ -518,7 +524,7 @@ export async function startPlaygroundSession({
 
   const lockPath = mode === 'edit' ? layout.editLockPath : layout.buildLockPath;
   const modeLock = await acquireFileLock(lockPath, {
-    timeoutMs: startupTimeoutMs,
+    timeoutMs: mode === 'edit' ? 200 : startupTimeoutMs,
     signal,
     purpose: mode,
   });
@@ -560,10 +566,16 @@ export async function startPlaygroundSession({
     const { dbDir } = ensureModeDatabase(layout, mode, { wpVersion: wpVersionInfo.resolved });
     const playgroundPort =
       port > 0 ? port : await findFreeLoopbackPort(listenerPolicy.listenHost);
-    const playgroundOrigin = `http://127.0.0.1:${playgroundPort}`;
+    const localOriginHost =
+      listenerPolicy.listenHost === '0.0.0.0'
+        ? '127.0.0.1'
+        : listenerPolicy.listenHost === '::'
+          ? '::1'
+          : listenerPolicy.listenHost;
+    const playgroundOrigin = `http://${formatUrlHost(localOriginHost)}:${playgroundPort}`;
     const effectiveSiteUrl = siteUrl ?? playgroundOrigin;
     const networkOrigin = listenerPolicy.networkHost
-      ? `http://${listenerPolicy.networkHost}:${playgroundPort}`
+      ? `http://${formatUrlHost(listenerPolicy.networkHost)}:${playgroundPort}`
       : null;
 
     const warnings = [];
@@ -867,19 +879,41 @@ export async function startPlaygroundSession({
       );
     }
 
+    const wordpressVersion = bootstrapStatus.wordpressVersion || wpVersionInfo.resolved;
+    if (mode === 'edit') {
+      const lockOwner = readLiveLockOwner(layout.editLockPath);
+      if (lockOwner) {
+        writeAtomicJson(layout.editLockPath, {
+          ...lockOwner,
+          projectRoot: realpathSync(config.projectRoot),
+          sessionId,
+          healthChallenge,
+          accessMode: listenerPolicy.accessMode,
+          listenHost: listenerPolicy.listenHost,
+          port: playgroundPort,
+          localOrigin: playgroundOrigin,
+          networkOrigin,
+          wordpressVersion,
+          importedCount: bootstrapStatus.importedCount,
+        });
+      }
+    }
+
     progress?.done?.(
       `WordPress ${wpVersionInfo.resolved} ready${installed ? '' : ' (reused)'}`,
     );
 
     return {
       sessionId,
+      healthChallenge,
       mode,
       installed,
       accessMode: listenerPolicy.accessMode,
+      listenHost: listenerPolicy.listenHost,
       playgroundPort,
       playgroundOrigin,
       networkOrigin,
-      wordpressVersion: bootstrapStatus.wordpressVersion || wpVersionInfo.resolved,
+      wordpressVersion,
       theme: bootstrapStatus.theme,
       plugins: bootstrapStatus.activatedPlugins ?? [],
       importedCount: bootstrapStatus.importedCount,

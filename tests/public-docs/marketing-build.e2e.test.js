@@ -6,8 +6,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
 import { runCli } from '../../src/cli/index.js';
-import { BUILD_MANIFEST_RELATIVE_PATH, verifyBuildManifest } from '../../src/deploy/index.js';
-import { createBuildManifest } from '../../src/deploy/manifest.js';
 import {
   EXPECTED_INSTALLER_CACHE_CONTROL,
   EXPECTED_INSTALLER_CONTENT_TYPE,
@@ -152,26 +150,17 @@ test(
         );
       }
 
-      // Manifest valid & outside dist/
-      assert.equal(existsSync(path.join(marketingProject, BUILD_MANIFEST_RELATIVE_PATH)), true);
-      const verified = await verifyBuildManifest({ projectRoot: marketingProject, outputDir: distDir });
-      assert.equal(verified.preview, false);
-      assert.equal(verified.files.length, emittedFiles.length);
+      // Zero build manifests written
+      assert.equal(existsSync(path.join(marketingProject, '.gutendocs', 'build-manifest.json')), false);
+      assert.equal(existsSync(path.join(marketingProject, '.gutendocs', 'builds')), false);
 
-      // Static installer scripts copied byte-for-byte with matching build-manifest digests (.gitattributes excluded)
+      // Static installer scripts copied byte-for-byte (.gitattributes excluded)
       assert.equal(existsSync(path.join(distDir, '.gitattributes')), false, 'dist/.gitattributes must not be emitted');
-      const manifestByPath = new Map(verified.files.map((entry) => [entry.path, entry]));
       for (const scriptName of ['install.sh', 'install.ps1']) {
         const srcScript = path.join(SITES[0].root, 'static', scriptName);
         const distScript = path.join(distDir, scriptName);
         assert.equal(existsSync(distScript), true, `marketing dist/${scriptName} must exist`);
-        const srcBytes = readFileSync(srcScript);
-        const srcSha = sha256File(srcScript);
-        assert.equal(sha256File(distScript), srcSha, `dist/${scriptName} must match static source SHA-256 byte-for-byte`);
-        const entry = manifestByPath.get(scriptName);
-        assert.ok(entry, `build-manifest.json must record ${scriptName}`);
-        assert.equal(entry.size, srcBytes.length, `build-manifest size mismatch for ${scriptName}`);
-        assert.equal(entry.sha256, srcSha, `build-manifest sha256 mismatch for ${scriptName}`);
+        assert.equal(sha256File(distScript), sha256File(srcScript), `dist/${scriptName} must match static source SHA-256 byte-for-byte`);
       }
 
       // Home install-option structure, safety gate, and local asset bundling
@@ -376,7 +365,6 @@ test(
       const guardResult = await verifyStaticDeliveryGuard({
         marketingRoot: marketingProject,
         docsRoot: null,
-        target: 'live',
       });
       assert.equal(guardResult.ok, true);
       assert.equal(guardResult.skipped, false);
@@ -417,10 +405,6 @@ test(
           '<!doctype html><html lang="en"><head><title>Docs</title></head><body>Gutendocs</body></html>',
           'utf8',
         );
-        await createBuildManifest({
-          projectRoot: stagedDocs,
-          outputDir: path.join(stagedDocs, 'dist'),
-        });
 
         const shim = createNodeShim(workDir);
         const docsStub = await createSmokePeerStubServer('docs');
@@ -433,7 +417,7 @@ test(
         });
         try {
           shim.resetLog();
-          const { stdout: liveOut } = await execFileAsync(deployBin, [], {
+          const { stdout: liveOut, stderr: liveErr } = await execFileAsync(deployBin, [], {
             cwd: repoRoot,
             env: shim.env({
               GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
@@ -442,15 +426,19 @@ test(
             }),
             encoding: 'utf8',
           });
-          assert.match(liveOut, /OK static guard \(install\.sh, install\.ps1\)/);
+          assert.match(liveErr, /OK static guard \(install\.sh, install\.ps1\)/);
           assert.match(liveOut, /OK installers \(install\.sh, install\.ps1;/);
           assert.match(liveOut, /Deploy and live smoke checks passed/);
           const calls = shim.readCalls();
-          assert.equal(calls.length, 4);
+          assert.equal(calls.length, 2);
           assert.deepEqual(calls[0].args, [cliPath, 'build']);
           assert.deepEqual(calls[1].args, [cliPath, 'build']);
-          assert.deepEqual(calls[2].args, [cliPath, 'deploy', 'live', '--skip-build', '--no-delete']);
-          assert.deepEqual(calls[3].args, [cliPath, 'deploy', 'live', '--skip-build']);
+          const rsyncCalls = shim.readRsyncCalls();
+          assert.equal(rsyncCalls.length, 2);
+          assert.ok(rsyncCalls[0].args.includes('--exclude=/.htaccess'));
+          assert.equal(rsyncCalls[0].args.at(-1), 'hetzner:~/public_html/gutendocs.com/');
+          assert.ok(rsyncCalls[1].args.includes('--delete'));
+          assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
 
           // bin/deploy smoke check FAILS when navHtml leaks a local/WP URL
           await assert.rejects(

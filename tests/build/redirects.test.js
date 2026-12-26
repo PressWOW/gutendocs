@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -18,7 +19,7 @@ import { validateConfig } from '../../src/config/index.js';
 import { findElements, getAttr } from '../../src/build/html-utils.js';
 import {
   AssetPipeline,
-  atomicSwapWithManifest,
+  atomicSwapOutput,
   BuildError,
   buildPagefindIndex,
   createStagingDirectory,
@@ -29,7 +30,6 @@ import {
   writeRedirectStubs,
 } from '../../src/build/index.js';
 import { applySlotsAndPagefind, renderSearchSlotHtml } from '../../src/build/html-utils.js';
-import { deploy, hashFileSha256, verifyBuildManifest } from '../../src/deploy/index.js';
 import * as content from '../../src/content/index.js';
 import { renderThemeTemplate } from '../theme/fixture.js';
 
@@ -395,30 +395,27 @@ test('Pagefind excludes redirect stubs both when written after indexing and via 
   });
 });
 
-test('atomicSwapWithManifest forwards redirects and redirectSiteUrl to manifest creation', async () => {
+test('atomicSwapOutput swaps redirect stubs into output without writing build manifests', async () => {
   await withTempDir(async (dir) => {
     const outputDir = path.join(dir, 'dist');
     const stagingDir = createStagingDirectory(outputDir);
     mkdirSync(path.join(stagingDir, 'guide'), { recursive: true });
-    writeFileSync(path.join(stagingDir, 'index.html'), '<h1>Home</h1>', 'utf8');
-    writeFileSync(path.join(stagingDir, 'guide', 'index.html'), '<h1>Guide</h1>', 'utf8');
+    writeFileSync(path.join(stagingDir, 'index.html'), '<!doctype html><html><head><meta name="generator" content="Gutendocs"></head><body><main><h1>Home</h1></main></body></html>', 'utf8');
+    writeFileSync(path.join(stagingDir, 'guide', 'index.html'), '<!doctype html><html><head><meta name="generator" content="Gutendocs"></head><body><main><h1>Guide</h1></main></body></html>', 'utf8');
 
     const redirects = [{ from: '/old-guide/', to: '/guide/', status: 301 }];
     writeRedirectStubs(stagingDir, redirects, 'https://example.org/docs/');
 
-    const manifest = await atomicSwapWithManifest({
+    await atomicSwapOutput({
       projectRoot: dir,
       outputDir,
       stagingDir,
-      wordpressVersion: '6.9.1',
-      preview: false,
-      redirects,
-      redirectSiteUrl: 'https://example.org/docs/',
     });
 
     assert.equal(existsSync(path.join(outputDir, 'old-guide', 'index.html')), true);
-    assert.equal(manifest.version, 1);
-    assert.deepEqual(manifest.redirects, redirects);
+    assert.equal(isGeneratedRedirectStub(readFileSync(path.join(outputDir, 'old-guide', 'index.html'), 'utf8')), true);
+    assert.equal(existsSync(path.join(dir, '.gutendocs', 'build-manifest.json')), false);
+    assert.equal(existsSync(path.join(dir, '.gutendocs', 'builds')), false);
   });
 });
 
@@ -536,7 +533,7 @@ test('runBuild emits published alias stubs, warns on alias links, validates draf
         { from: '/legacy/start/', to: '/guide/', status: 301 },
         { from: '/old-guide/', to: '/guide/', status: 301 },
       ]);
-      assert.deepEqual(summary.manifest.redirects, summary.redirects);
+      assert.equal('manifest' in summary, false);
       assert.match(stderr.toString(), /Warning:.*alias-link/i);
 
       const distDir = cfg.paths.output;
@@ -558,7 +555,7 @@ test('runBuild emits published alias stubs, warns on alias links, validates draf
       });
       assert.equal(previewSummary.renderedPages, 3);
       assert.equal(existsSync(path.join(distDir, 'draft-old', 'index.html')), false, 'draft alias must not be emitted even in preview builds');
-      assert.deepEqual(previewSummary.manifest.redirects, [
+      assert.deepEqual(previewSummary.redirects, [
         { from: '/legacy/start/', to: '/guide/', status: 301 },
         { from: '/old-guide/', to: '/guide/', status: 301 },
       ]);
@@ -619,27 +616,22 @@ async function snapshotDirHashes(rootDir, prefix = '', acc = new Map()) {
     if (entry.isDirectory()) {
       await snapshotDirHashes(full, rel, acc);
     } else if (entry.isFile()) {
-      acc.set(rel, await hashFileSha256(full));
+      acc.set(rel, createHash('sha256').update(readFileSync(full)).digest('hex'));
     }
   }
   return acc;
 }
 
-test('full GD-15 writer E2E: direct rename -> keep alias -> build -> portable HTML stub deploy -> follow stub', async () => {
+test('full GD-15 writer E2E: direct rename -> keep alias -> build -> portable HTML stub export -> follow stub', async () => {
   await withTempDir(async (workDir) => {
     const dir = path.join(workDir, 'project');
     mkdirSync(path.join(dir, 'docs', 'pages', 'getting-started', 'assets'), { recursive: true });
     mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
 
-    const deployAutoDir = path.join(workDir, 'deploy-auto');
-
     const rawConfig = {
       version: 1,
       title: 'Writer E2E Docs',
       siteUrl: 'https://example.org/manual/',
-      deploy: {
-        'auto-html': { plugin: 'folder', options: { path: '../deploy-auto' } },
-      },
     };
     writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify(rawConfig, null, 2), 'utf8');
     const config = validateConfig(rawConfig, { projectRoot: dir });
@@ -855,62 +847,43 @@ test('full GD-15 writer E2E: direct rename -> keep alias -> build -> portable HT
       assert.equal((await queryPagefind(distDir, 'Continue to')).length, 0);
       assert.equal((await queryPagefind(distDir, '"Continue to"')).length, 0);
 
-      const verified = await verifyBuildManifest({
-        projectRoot: dir,
-        outputDir: distDir,
-        siteUrl: config.siteUrl,
-      });
-      assert.deepEqual(verified.redirects, [
-        { from: '/getting-started/install/', to: '/guides/install/', status: 301 },
-      ]);
-      assert.equal(verified.redirectSiteUrl, 'https://example.org/manual/');
+      assert.equal(existsSync(path.join(distDir, 'getting-started', 'install', 'index.html')), true);
+      assert.equal(existsSync(path.join(distDir, '.htaccess')), false);
+      assert.equal(existsSync(path.join(distDir, '_redirects')), false);
+      assert.equal(existsSync(path.join(dir, '.gutendocs', 'build-manifest.json')), false);
+      assert.equal(existsSync(path.join(dir, '.gutendocs', 'builds')), false);
 
-      // Phase C: Deploy portable HTML redirect stubs with byte-identical dist/ & manifest
-      const manifestPath = path.join(dir, '.gutendocs', 'build-manifest.json');
-      const manifestBytesBefore = readFileSync(manifestPath);
-      const distHashesBefore = await snapshotDirHashes(distDir);
+      // Follow the HTML stub's meta refresh and fallback link in the built output
+      const builtStub = readFileSync(
+        path.join(distDir, 'getting-started', 'install', 'index.html'),
+        'utf8',
+      );
+      const stubAst = parse5.parse(builtStub);
+      const refreshMeta = findElements(
+        stubAst,
+        (n) => n.tagName === 'meta' && getAttr(n, 'http-equiv') === 'refresh',
+      )[0];
+      const fallbackAnchor = findElements(stubAst, (n) => n.tagName === 'a')[0];
+      const refreshContent = getAttr(refreshMeta, 'content') ?? '';
+      const refreshTarget = refreshContent.replace(/^0;url=/i, '');
+      const anchorTarget = getAttr(fallbackAnchor, 'href') ?? '';
 
-      await deploy({ projectRoot: dir, target: 'auto-html', skipBuild: true });
-      assert.equal(existsSync(path.join(deployAutoDir, '.htaccess')), false);
-      assert.equal(existsSync(path.join(deployAutoDir, '_redirects')), false);
+      assert.equal(refreshTarget, '../../guides/install/');
+      assert.equal(anchorTarget, '../../guides/install/');
 
-      // Verify dist/ and build-manifest.json stayed byte-for-byte identical after deploy
-      assert.deepEqual(readFileSync(manifestPath), manifestBytesBefore);
-      const distHashesAfter = await snapshotDirHashes(distDir);
-      assert.deepEqual([...distHashesAfter.entries()], [...distHashesBefore.entries()]);
+      for (const base of ['https://example.org/manual/', 'https://example.org/']) {
+        const fromUrl = new URL('getting-started/install/', base);
+        const resolvedRefresh = new URL(refreshTarget, fromUrl);
+        const resolvedAnchor = new URL(anchorTarget, fromUrl);
+        assert.equal(resolvedRefresh.href, resolvedAnchor.href);
 
-      // Follow the HTML stub's meta refresh and fallback link in the deployed target
-      for (const targetDir of [deployAutoDir]) {
-        const deployedStub = readFileSync(
-          path.join(targetDir, 'getting-started', 'install', 'index.html'),
-          'utf8',
-        );
-        const stubAst = parse5.parse(deployedStub);
-        const refreshMeta = findElements(
-          stubAst,
-          (n) => n.tagName === 'meta' && getAttr(n, 'http-equiv') === 'refresh',
-        )[0];
-        const fallbackAnchor = findElements(stubAst, (n) => n.tagName === 'a')[0];
-        const refreshContent = getAttr(refreshMeta, 'content') ?? '';
-        const refreshTarget = refreshContent.replace(/^0;url=/i, '');
-        const anchorTarget = getAttr(fallbackAnchor, 'href') ?? '';
-
-        assert.equal(refreshTarget, '../../guides/install/');
-        assert.equal(anchorTarget, '../../guides/install/');
-
-        for (const base of ['https://example.org/manual/', 'https://example.org/']) {
-          const fromUrl = new URL('getting-started/install/', base);
-          const resolvedRefresh = new URL(refreshTarget, fromUrl);
-          const resolvedAnchor = new URL(anchorTarget, fromUrl);
-          assert.equal(resolvedRefresh.href, resolvedAnchor.href);
-
-          const basePath = new URL(base).pathname;
-          const relRoute = resolvedRefresh.pathname.slice(basePath.length);
-          const targetHtmlPath = path.join(targetDir, ...relRoute.split('/').filter(Boolean), 'index.html');
-          assert.equal(existsSync(targetHtmlPath), true);
-          assert.match(readFileSync(targetHtmlPath, 'utf8'), /cobalt-harbor-51/);
-        }
+        const basePath = new URL(base).pathname;
+        const relRoute = resolvedRefresh.pathname.slice(basePath.length);
+        const targetHtmlPath = path.join(distDir, ...relRoute.split('/').filter(Boolean), 'index.html');
+        assert.equal(existsSync(targetHtmlPath), true);
+        assert.match(readFileSync(targetHtmlPath, 'utf8'), /cobalt-harbor-51/);
       }
+      assert.ok((await snapshotDirHashes(distDir)).size >= 4);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

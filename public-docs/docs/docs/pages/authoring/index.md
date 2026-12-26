@@ -15,8 +15,8 @@ Pages are Markdown files with YAML frontmatter. A writer can edit a page visuall
 
 1. Save any unsaved edits in Gutenberg first. If you want to run CLI commands in the same terminal as `gutendocs edit`, stop the editor with `Ctrl+C` or open a second terminal in the project folder.
 2. Open a Markdown file in a text editor, for example `docs/pages/index.md`. Change a line of text and save the file.
-3. Run `gutendocs check`, then `gutendocs build`, then `gutendocs preview`. Open your page in the preview and check your change.
-4. Stop the preview with `Ctrl+C` when you are done.
+3. Run `gutendocs check`, then `gutendocs build` to verify static output, or run `gutendocs preview` to open the local WordPress site frontend (reusing any active `gutendocs edit` session).
+4. Stop the local server with `Ctrl+C` when you are done.
 
 You do not need to restart `gutendocs edit` to see a saved Markdown edit in Gutenberg. See [When the Markdown file changes on disk](#when-the-markdown-file-changes-on-disk) below.
 
@@ -159,7 +159,7 @@ aliases:
 
 The frontmatter change is a byte-preserving diff, so unrelated lines in the file stay as they are. Relative images on the moved page are rebased for its new location. Gutendocs never rewrites other files.
 
-After `gutendocs build`, `/getting-started/install/` has a static HTML redirect stub that points to `/guides/install/`. The stub is excluded from Pagefind search, `sitemap.xml`, and RSS feeds. A deploy target configured with `redirects: "htaccess"` or `redirects: "_redirects"` also stages matching 301 rules at deploy time.
+After `gutendocs build`, `/getting-started/install/` has a portable static HTML redirect stub that points to `/guides/install/`. The stub is excluded from Pagefind search, `sitemap.xml`, and RSS feeds.
 
 The second link needs a manual edit. `docs/posts/release.md` uses a relative Markdown source link:
 

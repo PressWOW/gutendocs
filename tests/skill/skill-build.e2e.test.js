@@ -335,32 +335,6 @@ test(
         false,
         'dist/ must not expose .gutendocs runtime files',
       );
-
-      // Verify gutendocs deploy --dry-run --skip-build works with the skill's folder deploy target.
-      const fullConfigExample = JSON.parse(configJsonBlocks.at(-1).body);
-      assert.ok(fullConfigExample.deploy, 'full gutendocs.json example must define deploy');
-      const minimalWithDeploy = {
-        ...JSON.parse(configJsonBlocks[0].body),
-        deploy: fullConfigExample.deploy,
-      };
-      writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify(minimalWithDeploy, null, 2), 'utf8');
-      const deployDryRun = await runCliProcess(['deploy', '--dry-run', '--skip-build'], dir, { signal: t.signal });
-      assert.equal(
-        deployDryRun.code,
-        0,
-        `gutendocs deploy --dry-run --skip-build exited ${deployDryRun.code}:\nstdout:\n${deployDryRun.stdout}\nstderr:\n${deployDryRun.stderr}`,
-      );
-      assert.doesNotMatch(
-        deployDryRun.stderr,
-        /\b(?:warn|warning|error)\b|\x1b/i,
-        `deploy dry-run must emit zero warnings, errors, or ANSI escapes on non-TTY stderr, got:\n${deployDryRun.stderr}`,
-      );
-      assert.match(deployDryRun.stderr, /^==> Dry-run deploy /);
-      assert.equal(
-        existsSync(path.join(workDir, 'site')),
-        false,
-        'deploy --dry-run must not write files to destination',
-      );
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }

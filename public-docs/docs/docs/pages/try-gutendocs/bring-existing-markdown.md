@@ -72,4 +72,4 @@ gutendocs build
 gutendocs preview
 ```
 
-Fix every reported error, then open the preview URL in a browser to check navigation and search.
+Fix every reported error, then open the local WordPress frontend URL from `gutendocs preview` to check your pages and use `gutendocs build` to export static HTML with Pagefind search.

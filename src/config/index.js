@@ -3,6 +3,7 @@ import {
   existsSync, linkSync, lstatSync, readFileSync, readlinkSync,
   realpathSync, renameSync, unlinkSync, writeFileSync,
 } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -24,11 +25,12 @@ export const RESERVED_STATIC_FILENAMES = new Set([
 ]);
 export const ALLOWED_TOP_LEVEL_KEYS = Object.freeze([
   'version', 'title', 'tagline', 'logo', 'siteUrl', 'wordpress', 'wordpressStorage', 'buildWorkers', 'theme', 'paths', 'staticFiles',
-  'postTypes', 'defaults', 'sitemap', 'robots', 'deploy',
+  'postTypes', 'defaults', 'sitemap', 'robots',
 ]);
 export const DEFAULT_BUILD_WORKERS = 4;
 export const ALLOWED_WORDPRESS_STORAGE = Object.freeze(['shared', 'project']);
 export const ALLOWED_PATH_KEYS = Object.freeze(['docs', 'plugins', 'themes', 'blocks', 'output']);
+export const INPUT_PATH_KEYS = Object.freeze(['docs', 'plugins', 'themes', 'blocks']);
 export const RESERVED_FOLDER_SLUGS = new Set(['pages', 'page', 'posts', 'post']);
 export const RESERVED_WP_POST_TYPES = new Set([
   'post', 'posts', 'page', 'pages', 'attachment', 'revision', 'nav_menu_item',
@@ -37,7 +39,6 @@ export const RESERVED_WP_POST_TYPES = new Set([
   'wp_font_family', 'wp_font_face',
 ]);
 
-const ALLOWED_REDIRECT_MODES = Object.freeze(['auto', 'html', 'htaccess', '_redirects']);
 const DEFAULT_ROBOTS_RULES = Object.freeze(['User-agent: *', 'Allow: /']);
 const ENTRY_ONLY_FIELDS = new Set(['title', 'order', 'status', 'parent', 'featuredImage', 'aliases']);
 const ALLOWED_SEO_LAYER_KEYS = new Set(['title', 'description', 'noindex', 'image']);
@@ -401,6 +402,193 @@ function resolveRealPathWithMissingLeaves(targetAbsPath) {
 
 const normLower = (filePath) => path.resolve(filePath).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 const overlaps = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+const isSameOrAncestor = (candidate, descendant) => candidate === descendant || descendant.startsWith(`${candidate}/`);
+
+function isDarwinSystemAlias(absPath) {
+  if (process.platform !== 'darwin' || (absPath !== '/tmp' && absPath !== '/var' && absPath !== '/etc')) return false;
+  try {
+    return realpathSync(absPath) === `/private${absPath}`;
+  } catch {
+    return false;
+  }
+}
+
+export function validateOutputDestination(
+  rawValue,
+  {
+    projectRoot,
+    paths: pathsMap = null,
+    key = 'paths.output',
+    configPath = CONFIG_FILENAME,
+    locations = null,
+    alternateOutputs = [],
+    env = process.env,
+  } = {},
+) {
+  const failOut = (message, hint, target = rawValue) => {
+    failAt(locations, key, configPath, message, {
+      code: 'paths-invalid', ...(target !== undefined ? { target } : {}), hint,
+    });
+  };
+
+  if (typeof rawValue !== 'string' || !rawValue.trim()) {
+    failOut(
+      `Invalid ${key}: expected a nonblank output directory path.`,
+      `Set ${key} to a dedicated folder such as "dist" or "../site".`,
+      undefined,
+    );
+  }
+  if (rawValue !== rawValue.trim() || CONTROL_CHAR_RE.test(rawValue)) {
+    failOut(
+      `Invalid ${key} ("${rawValue}"): path must not contain leading/trailing whitespace or control characters.`,
+      'Use a clean folder path such as "dist" or "../site".',
+    );
+  }
+  const hasBadPlatformSyntax = process.platform !== 'win32'
+    ? WINDOWS_DRIVE_RE.test(rawValue) || rawValue.includes('\\') || rawValue.startsWith('//')
+    : rawValue.startsWith('\\\\') || rawValue.startsWith('//');
+  if (hasBadPlatformSyntax) {
+    failOut(
+      `Invalid ${key} ("${rawValue}"): non-native drive, UNC, or backslash paths are not allowed.`,
+      'Use a relative path (like "dist" or "../site") or a native absolute path.',
+    );
+  }
+
+  const absRoot = path.resolve(projectRoot);
+  const realProjectRoot = existsSync(absRoot) ? realpathSync(absRoot) : absRoot;
+  const resolvedTarget = path.resolve(realProjectRoot, rawValue);
+  const parsedRoot = path.parse(resolvedTarget).root;
+  const components = resolvedTarget.slice(parsedRoot.length).split(path.sep).filter(Boolean);
+
+  for (const comp of components) {
+    const lowerComp = comp.toLowerCase();
+    if (lowerComp === '.git' || lowerComp === '.gutendocs') {
+      failOut(
+        `Invalid ${key} ("${rawValue}"): path must not contain reserved "${comp}" directory.`,
+        'Choose an output directory outside ".git/" and ".gutendocs/".',
+      );
+    }
+  }
+
+  // Inspect existing path components with lstat (including dangling symlinks) and track deepest existing ancestor.
+  let cursor = parsedRoot;
+  let deepestExisting = parsedRoot;
+  let firstMissingIdx = components.length;
+  for (let i = 0; i < components.length; i += 1) {
+    cursor = path.join(cursor, components[i]);
+    const st = lstatSync(cursor, { throwIfNoEntry: false });
+    if (!st) {
+      firstMissingIdx = i;
+      break;
+    }
+    if (st.isSymbolicLink()) {
+      if (i < components.length - 1 && isDarwinSystemAlias(cursor)) {
+        deepestExisting = cursor;
+        continue;
+      }
+      failOut(
+        `Invalid ${key} ("${rawValue}"): symbolic links are not allowed in output path ("${cursor}").`,
+        'Point output directly to a real directory without symbolic link components.',
+      );
+    }
+    if (!st.isDirectory()) {
+      failOut(
+        `Invalid ${key} ("${rawValue}"): existing path "${cursor}" is not a directory.`,
+        'Choose an empty folder or remove the conflicting file before building.',
+      );
+    }
+    deepestExisting = cursor;
+  }
+
+  const realBase = existsSync(deepestExisting) ? realpathSync(deepestExisting) : deepestExisting;
+  const canonicalTarget = firstMissingIdx < components.length
+    ? path.join(realBase, ...components.slice(firstMissingIdx))
+    : realBase;
+
+  if (components.length === 0 || path.parse(canonicalTarget).root === canonicalTarget) {
+    failOut(
+      `Invalid ${key} ("${rawValue}"): refusing to write output to filesystem root "${canonicalTarget}".`,
+      'Choose a dedicated subdirectory for static build output.',
+    );
+  }
+
+  const targetLower = normLower(canonicalTarget);
+  if (isSameOrAncestor(targetLower, normLower(realProjectRoot))) {
+    failOut(
+      `Invalid ${key} ("${rawValue}"): output path must not be the project root or one of its ancestors.`,
+      'Choose a dedicated subdirectory inside or beside the project (such as "dist" or "../site").',
+    );
+  }
+
+  const rawHome = env?.HOME || env?.USERPROFILE || os.homedir();
+  if (typeof rawHome === 'string' && rawHome.trim()) {
+    const canonicalHome = resolveRealPathWithMissingLeaves(path.resolve(rawHome.trim()));
+    if (isSameOrAncestor(targetLower, normLower(canonicalHome))) {
+      failOut(
+        `Invalid ${key} ("${rawValue}"): refusing to write output to the home directory or one of its ancestors.`,
+        'Choose a dedicated subdirectory for static build output.',
+      );
+    }
+  }
+
+  const protectedDirs = [
+    ...['.git', '.gutendocs'].map((name) => [`reserved directory "${name}/"`, path.join(realProjectRoot, name), `Choose a directory outside "${name}/".`]),
+    ...INPUT_PATH_KEYS.map((k) => [`paths.${k}`, path.resolve(realProjectRoot, pathsMap?.[k] ?? DEFAULT_PATHS[k]), 'Keep build output disjoint from all project input directories (docs, plugins, themes, blocks, static).']),
+    [STATIC_DIR_NAME, path.join(realProjectRoot, STATIC_DIR_NAME), 'Keep build output disjoint from all project input directories (docs, plugins, themes, blocks, static).'],
+  ];
+  for (const [label, rawDir, hint] of protectedDirs) {
+    const canonicalDir = resolveRealPathWithMissingLeaves(rawDir);
+    if (overlaps(targetLower, normLower(rawDir)) || overlaps(targetLower, normLower(canonicalDir))) {
+      failOut(`Invalid ${key} ("${rawValue}"): output directory overlaps with ${label}.`, hint);
+    }
+  }
+
+  for (const altRaw of alternateOutputs) {
+    if (!altRaw || typeof altRaw !== 'string') continue;
+    const altLower = normLower(resolveRealPathWithMissingLeaves(path.resolve(realProjectRoot, altRaw)));
+    if (targetLower !== altLower && overlaps(targetLower, altLower)) {
+      failOut(
+        `Invalid ${key} ("${rawValue}"): output directory must not nest inside or enclose another output destination ("${altRaw}").`,
+        'Choose a separate dedicated folder that does not overlap the configured output directory.',
+      );
+    }
+  }
+
+  const relFromRoot = path.relative(realProjectRoot, canonicalTarget);
+  const isInsideRoot = Boolean(relFromRoot) && !relFromRoot.startsWith('..') && !path.isAbsolute(relFromRoot);
+  const displayPath = !isInsideRoot && path.isAbsolute(rawValue)
+    ? canonicalTarget
+    : relFromRoot.split(path.sep).join('/');
+
+  return { absPath: canonicalTarget, displayPath };
+}
+
+export function resolveBuildOutputConfig(config, rawOutput = undefined, { env = process.env } = {}) {
+  if (!config?.projectRoot || !config?.paths) {
+    throw new ConfigError('resolveBuildOutputConfig requires a validated project config.');
+  }
+  if (rawOutput === undefined) {
+    validateOutputDestination(config.paths.output, {
+      projectRoot: config.projectRoot, paths: config.paths, key: 'paths.output', configPath: config.configPath, env,
+    });
+    return config;
+  }
+
+  const { absPath, displayPath } = validateOutputDestination(rawOutput, {
+    projectRoot: config.projectRoot,
+    paths: config.paths,
+    key: '--output',
+    configPath: config.configPath,
+    alternateOutputs: [config.paths.output, path.join(config.projectRoot, DEFAULT_PATHS.output)],
+    env,
+  });
+
+  return {
+    ...config,
+    paths: { ...config.paths, output: absPath },
+    relativePaths: { ...config.relativePaths, output: displayPath },
+  };
+}
 
 function validateRelativePathString(key, rawValue, configPath, locations) {
   const fullKey = `paths.${key}`;
@@ -472,7 +660,7 @@ export function resolveProjectPaths(rawPaths, projectRoot, configPath = path.joi
 
   const relative = {};
   const absolute = {};
-  for (const key of ALLOWED_PATH_KEYS) {
+  for (const key of INPUT_PATH_KEYS) {
     const rawValue = rawPaths && hasOwn(rawPaths, key) ? rawPaths[key] : DEFAULT_PATHS[key];
     const rel = validateRelativePathString(key, rawValue, configPath, locations);
     const realPath = resolveRealPathInspectingSymlinks(realProjectRoot, rel.split('/'), key, rawValue, configPath, locations);
@@ -495,10 +683,10 @@ export function resolveProjectPaths(rawPaths, projectRoot, configPath = path.joi
     absolute[key] = realPath;
   }
 
-  for (let i = 0; i < ALLOWED_PATH_KEYS.length; i += 1) {
-    for (let j = i + 1; j < ALLOWED_PATH_KEYS.length; j += 1) {
-      const a = ALLOWED_PATH_KEYS[i];
-      const b = ALLOWED_PATH_KEYS[j];
+  for (let i = 0; i < INPUT_PATH_KEYS.length; i += 1) {
+    for (let j = i + 1; j < INPUT_PATH_KEYS.length; j += 1) {
+      const a = INPUT_PATH_KEYS[i];
+      const b = INPUT_PATH_KEYS[j];
       if (relative[a].toLowerCase() === relative[b].toLowerCase() || normLower(absolute[a]) === normLower(absolute[b])) {
         fail(`paths.${b}`, `Path collision between paths.${a} ("${relative[a]}") and paths.${b} ("${relative[b]}").`, {
           target: relative[b], hint: `Assign distinct directories to paths.${a} and paths.${b}.`,
@@ -507,18 +695,17 @@ export function resolveProjectPaths(rawPaths, projectRoot, configPath = path.joi
     }
   }
 
-  const inputDirs = [
-    ...['docs', 'plugins', 'themes', 'blocks'].map((key) => ({ key: `paths.${key}`, rel: relative[key], real: absolute[key] })),
-    { key: STATIC_DIR_NAME, rel: STATIC_DIR_NAME, real: resolveRealPathWithMissingLeaves(path.join(realProjectRoot, STATIC_DIR_NAME)) },
-  ];
-  for (const input of inputDirs) {
-    if (overlaps(relative.output.toLowerCase(), input.rel.toLowerCase()) || overlaps(normLower(absolute.output), normLower(input.real))) {
-      fail('paths.output', `Invalid paths.output ("${relative.output}"): output directory overlaps with ${input.key} ("${input.rel}").`, {
-        target: relative.output,
-        hint: 'Keep paths.output disjoint from all input directories (docs, plugins, themes, blocks, static).',
-      });
-    }
-  }
+  const rawOutput = rawPaths && hasOwn(rawPaths, 'output') ? rawPaths.output : DEFAULT_PATHS.output;
+  const resolvedOut = validateOutputDestination(rawOutput, {
+    projectRoot: realProjectRoot,
+    paths: absolute,
+    key: 'paths.output',
+    configPath,
+    locations,
+  });
+  relative.output = resolvedOut.displayPath;
+  absolute.output = resolvedOut.absPath;
+
   return { relative, absolute, realProjectRoot };
 }
 
@@ -997,54 +1184,11 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
     }
   }
 
-  const deploy = {};
-  if (rawConfig.deploy !== undefined) {
-    if (!isPlainObject(rawConfig.deploy)) {
-      fail('deploy', 'Invalid "deploy": expected an object mapping target names to adapter configs.', {
-        hint: 'Define deploy targets as { "default": { "plugin": "folder", "options": { "path": "../site" } } }.',
-      });
-    }
-    for (const [name, def] of Object.entries(rawConfig.deploy)) {
-      const targetKey = `deploy.${name}`;
-      if (!SLUG_RE.test(name)) {
-        fail(targetKey, `Invalid deploy target name "${name}": use lowercase ASCII letters, digits, and interior hyphens.`, {
-          hint: 'Rename the target to a lowercase slug such as "default" or "live".',
-        });
-      }
-      if (!isPlainObject(def)) {
-        fail(targetKey, `Invalid ${targetKey}: expected an object with "plugin" and "options".`, {
-          hint: 'Provide { "plugin": "folder", "options": {} }.',
-        });
-      }
-      assertAllowedKeys(def, ['plugin', 'options', 'redirects'], targetKey, cfgPath, locations, 'Allowed fields for a deploy target: plugin, options, redirects.');
-      if (typeof def.plugin !== 'string' || !SLUG_RE.test(def.plugin)) {
-        fail(`${targetKey}.plugin`, `Invalid ${targetKey}.plugin (${JSON.stringify(def.plugin)}): expected a lowercase adapter slug.`, {
-          hint: 'Use "folder", "rsync", or "command".',
-        });
-      }
-      if (!isPlainObject(def.options)) {
-        fail(`${targetKey}.options`, `Invalid ${targetKey}.options: expected an object.`, {
-          hint: 'Provide an options object matching the selected deploy target.',
-        });
-      }
-      let redirects = 'auto';
-      if (def.redirects !== undefined) {
-        if (typeof def.redirects !== 'string' || !ALLOWED_REDIRECT_MODES.includes(def.redirects)) {
-          fail(`${targetKey}.redirects`, `Invalid ${targetKey}.redirects (${JSON.stringify(def.redirects)}): expected one of ${ALLOWED_REDIRECT_MODES.join(', ')}.`, {
-            hint: `Use one of: ${ALLOWED_REDIRECT_MODES.join(', ')}.`,
-          });
-        }
-        redirects = def.redirects;
-      }
-      deploy[name] = { plugin: def.plugin, options: structuredClone(def.options), redirects };
-    }
-  }
-
   const staticFiles = validateStaticFilesList(rawConfig.staticFiles, cfgPath, locations);
   const resolvedPaths = resolveProjectPaths(rawConfig.paths, projectRoot, cfgPath, locations);
   const config = {
     version: 1, title, tagline, logo, siteUrl, wordpress, wordpressStorage, buildWorkers, theme, staticFiles, postTypes, defaults,
-    sitemap, robots, deploy, projectRoot: resolvedPaths.realProjectRoot, configPath: cfgPath,
+    sitemap, robots, projectRoot: resolvedPaths.realProjectRoot, configPath: cfgPath,
     configExists: Boolean(configExists), paths: resolvedPaths.absolute, relativePaths: resolvedPaths.relative,
   };
   if (locations) configLocationsMap.set(config, locations);
@@ -1135,7 +1279,6 @@ function stripDefaultOverrides(merged, validated, defaultTitle) {
     ['staticFiles', validated.staticFiles.length > 0, [...validated.staticFiles]],
     ['postTypes', Object.keys(validated.postTypes).length > 0, structuredClone(merged.postTypes)],
     ['defaults', Object.keys(validated.defaults).length > 0, structuredClone(merged.defaults)],
-    ['deploy', Object.keys(validated.deploy).length > 0, structuredClone(merged.deploy)],
   ];
   for (const [key, keep, val] of checks) {
     if (hasOwn(merged, key) && keep) minimal[key] = val;

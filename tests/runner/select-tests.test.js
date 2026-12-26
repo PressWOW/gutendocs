@@ -79,9 +79,6 @@ const POST_SPLIT_TESTS = [
   'tests/content/patch.test.js',
   'tests/content/regressions.test.js',
   'tests/content/roundtrip.test.js',
-  'tests/deploy/folder-adapter.test.js',
-  'tests/deploy/orchestrator.test.js',
-  'tests/deploy/rsync-adapter.test.js',
   'tests/hygiene.test.js',
   'tests/installer/delivery.test.js',
   'tests/installer/install-ps1.test.js',
@@ -161,8 +158,8 @@ function makeBufStream() {
 
 test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
-  assert.equal(post.all.length, 74);
-  assert.equal(post.tier1.length, 48);
+  assert.equal(post.all.length, 71);
+  assert.equal(post.tier1.length, 45);
   assert.equal(post.tier2.length, 16);
   assert.equal(post.tier3.length, 10);
   assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
@@ -215,7 +212,7 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   const full = selectTests({ mode: 'full', allTests: POST_SPLIT_TESTS, importGraph: g });
   const sel = selectTests({ mode: 'select', changedFiles: ['AGENTS.md'], allTests: POST_SPLIT_TESTS, importGraph: g });
 
-  assert.equal(fast.tier1.length, 48);
+  assert.equal(fast.tier1.length, 45);
   assert.deepEqual(fast.tier2, []);
   assert.deepEqual(fast.tier3, []);
   assert.deepEqual(tier1.selected, fast.selected);
@@ -226,7 +223,7 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   assert.deepEqual(tier3.tier1, []);
   assert.deepEqual(tier3.tier2, []);
   assert.equal(tier3.tier3.length, 10);
-  assert.equal(full.selected.length, 74);
+  assert.equal(full.selected.length, 71);
   assert.equal(sel.mode, 'select');
   assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
   assert.deepEqual(sel.tier2, []);
@@ -324,6 +321,8 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(dev.tier3, []);
   assert.ok(dev.tier1.includes('tests/public-docs/sites.test.js'));
   const depScript = sel(['bin/deploy']);
+  assert.ok(depScript.tier1.includes('tests/runner/check-cache.test.js'));
+  assert.ok(depScript.tier1.includes('tests/installer/delivery.test.js'));
   assert.deepEqual(depScript.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/public-docs/marketing-build.e2e.test.js',
@@ -352,18 +351,6 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(cliCheck.tier2, ['tests/cli/e2e-check-preview.test.js']);
   assert.deepEqual(cliCheck.tier3, []);
 
-  // CLI preview
-  const cliPreview = sel(['src/cli/commands/preview.js']);
-  assert.deepEqual(cliPreview.tier1, [
-    'tests/baseline.test.js',
-    'tests/cli/cli.test.js',
-    'tests/cli/help.test.js',
-    'tests/cli/preview.test.js',
-    'tests/hygiene.test.js',
-  ]);
-  assert.deepEqual(cliPreview.tier2, ['tests/cli/e2e-check-preview.test.js']);
-  assert.deepEqual(cliPreview.tier3, []);
-
   // CLI build (selects both theme-compat split siblings)
   const cliBuild = sel(['src/cli/commands/build.js']);
   assert.deepEqual(cliBuild.tier2, [
@@ -378,8 +365,9 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   ]);
   assert.deepEqual(cliBuild.tier3, []);
 
-  // CLI edit (selects both theme-compat siblings in Tier 2)
+  // CLI edit/preview (selects preview tests, local WordPress runtime tests, and theme-compat siblings)
   const cliEdit = sel(['src/cli/commands/edit.js']);
+  assert.ok(cliEdit.tier1.includes('tests/cli/preview.test.js'));
   assert.ok(cliEdit.tier1.includes('tests/playground/live-refresh-unit.test.js'));
   assert.deepEqual(cliEdit.tier2, [
     'tests/theme/theme-compat-classic.e2e.test.js',
@@ -388,12 +376,12 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/playground/live-integration.test.js',
     'tests/cli/e2e-check-preview.test.js',
   ]);
-  assert.deepEqual(cliEdit.tier3, []);
+  assert.deepEqual(cliEdit.tier3, ['tests/playground/editor-browser.test.js']);
 
   // CLI index / progress
   for (const p of ['src/cli/index.js', 'src/cli/progress.js']) {
     const r = sel([p]);
-    assert.equal(r.tier1.length, 48);
+    assert.equal(r.tier1.length, 45);
     assert.deepEqual(r.tier2, [
       'tests/public-docs/docs-build.e2e.test.js',
       'tests/playground/live-integration.test.js',
@@ -406,15 +394,11 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     assert.deepEqual(r.tier3, []);
   }
 
-  // Deploy
-  const depAdapter = sel(['src/deploy/adapters/rsync.js']);
-  assert.ok(depAdapter.tier1.includes('tests/deploy/rsync-adapter.test.js'));
-  assert.ok(depAdapter.tier1.includes('tests/deploy/folder-adapter.test.js'));
-  assert.deepEqual(depAdapter.tier2, []);
-  assert.deepEqual(depAdapter.tier3, []);
-
-  assert.deepEqual(sel(['src/deploy/manifest.js']).tier2, ['tests/build/e2e.test.js']);
-  assert.deepEqual(sel(['src/deploy/index.js']).tier2, ['tests/build/e2e.test.js']);
+  // Build staging
+  const buildStaging = sel(['src/build/staging.js']);
+  assert.ok(buildStaging.tier1.includes('tests/build/unit.test.js'));
+  assert.ok(buildStaging.tier1.includes('tests/installer/delivery.test.js'));
+  assert.ok(buildStaging.tier2.includes('tests/build/e2e.test.js'));
 
   // Theme (code-copy-browser moved to Tier 3)
   const theme = sel(['src/theme/theme.json']);
@@ -715,7 +699,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
 
   const contentCore = sel(['src/content/markdown.js']);
   assert.equal(contentCore.mode, 'select');
-  assert.equal(contentCore.tier1.length, 48);
+  assert.equal(contentCore.tier1.length, 45);
   assert.ok(!contentCore.tier2.includes('tests/theme/theme-live.e2e.test.js'));
   assert.equal(contentCore.tier2.length, TIER2_LPT_ORDER.length - 1);
   assert.equal(contentCore.tier3.length, TIER3_LPT_ORDER.length);
@@ -826,23 +810,6 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   assert.equal(realClassified.tier1Set.has('tests/hygiene.test.js'), true);
   const realGraph = buildImportGraph(REPO_ROOT);
 
-  // deploy helper -> all 3 deploy tests
-  const deployHelperSel = selectTests({
-    repoRoot: REPO_ROOT,
-    mode: 'select',
-    changedFiles: ['tests/deploy/helpers.js'],
-    allTests: realTests,
-    importGraph: realGraph,
-  });
-  assert.equal(deployHelperSel.mode, 'select');
-  for (const t of [
-    'tests/deploy/folder-adapter.test.js',
-    'tests/deploy/orchestrator.test.js',
-    'tests/deploy/rsync-adapter.test.js',
-  ]) {
-    assert.ok(deployHelperSel.selected.includes(t), `missing ${t}`);
-  }
-
   // static-delivery helper -> delivery.test.js (Tier 1) and marketing-build.e2e.test.js (Tier 2)
   const staticDeliverySel = selectTests({
     repoRoot: REPO_ROOT,
@@ -908,16 +875,17 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   });
   assert.ok(tocSel.tier1.includes('tests/content/graph.test.js'));
 
-  // src/deploy/manifest.js -> tests/build/unit.test.js and tests/cli/preview.test.js
-  const manifestSel = selectTests({
+  // src/build/staging.js -> tests/build/unit.test.js, tests/installer/delivery.test.js, and tests/build/e2e.test.js
+  const stagingSel = selectTests({
     repoRoot: REPO_ROOT,
     mode: 'select',
-    changedFiles: ['src/deploy/manifest.js'],
+    changedFiles: ['src/build/staging.js'],
     allTests: realTests,
     importGraph: realGraph,
   });
-  assert.ok(manifestSel.tier1.includes('tests/build/unit.test.js'));
-  assert.ok(manifestSel.tier1.includes('tests/cli/preview.test.js'));
+  assert.ok(stagingSel.tier1.includes('tests/build/unit.test.js'));
+  assert.ok(stagingSel.tier1.includes('tests/installer/delivery.test.js'));
+  assert.ok(stagingSel.tier2.includes('tests/build/e2e.test.js'));
 
   // src/cli/browser.js (unruled file) -> resolved via reverse ESM lookup without leaking into src/cli/index.js
   const browserSel = selectTests({
@@ -932,22 +900,9 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   assert.ok(browserSel.tier1.includes('tests/cli/progress-wiring.test.js'));
   assert.ok(browserSel.tier2.includes('tests/playground/live-integration.test.js'));
   assert.ok(browserSel.tier2.includes('tests/cli/e2e-check-preview.test.js'));
+  assert.ok(browserSel.tier3.includes('tests/playground/editor-browser.test.js'));
   assert.ok(!browserSel.tier2.includes('tests/blocks/local-e2e.test.js'));
   assert.ok(!browserSel.tier2.includes('tests/build/e2e.test.js'));
-
-  // src/deploy/adapters/{rsync,folder}.js do NOT explode across barrels
-  for (const adapterFile of ['src/deploy/adapters/rsync.js', 'src/deploy/adapters/folder.js']) {
-    const adapterSel = selectTests({
-      repoRoot: REPO_ROOT,
-      mode: 'select',
-      changedFiles: [adapterFile],
-      allTests: realTests,
-      importGraph: realGraph,
-    });
-    assert.equal(adapterSel.mode, 'select', adapterFile);
-    assert.equal(adapterSel.tier2.length, 0, adapterFile);
-    assert.equal(adapterSel.tier3.length, 0, adapterFile);
-  }
 
   // Fixture change selects consumers
   const fixtureSel = selectTests({
@@ -1025,15 +980,15 @@ test('changed split test runs itself and deletions/renames/combined diffs behave
   assert.deepEqual(gd29Control.tier2, []);
   assert.deepEqual(gd29Control.tier3, ['tests/playground/gd29-refresh-handoff-browser.test.js']);
 
-  const gd30Control = selectTests({
+  const previewControl = selectTests({
     mode: 'select',
-    changedFiles: ['tests/deploy/folder-adapter.test.js'],
+    changedFiles: ['tests/cli/preview.test.js'],
     allTests: POST_SPLIT_TESTS,
     importGraph: emptyGraph(),
   });
-  assert.ok(gd30Control.tier1.includes('tests/deploy/folder-adapter.test.js'));
-  assert.deepEqual(gd30Control.tier2, []);
-  assert.deepEqual(gd30Control.tier3, []);
+  assert.ok(previewControl.tier1.includes('tests/cli/preview.test.js'));
+  assert.deepEqual(previewControl.tier2, []);
+  assert.deepEqual(previewControl.tier3, []);
 
   const rawZ = [
     'R100', 'public-docs/marketing/old.md', 'public-docs/docs/new.md',

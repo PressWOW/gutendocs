@@ -34,15 +34,23 @@ gutendocs init my-docs
 cd my-docs
 ```
 
-`gutendocs init` creates the project config and content folders. It writes `gutendocs.json` and a starter page at `docs/pages/index.md`. It also adds an empty `docs/posts/` folder and the agent guide at `.agents/skills/gutendocs/SKILL.md`. A `.gitignore` keeps `dist/` and `.gutendocs/` out of Git. If a file already exists, `init` keeps it and writes only the missing files. The [Agent skill guide](https://docs.gutendocs.com/agent-skill/) explains how to check that your agent loads the skill and how to update it without losing customizations.
+`gutendocs init` scaffolds a starter page at `docs/pages/index.md`, an empty `docs/posts/` folder, and the agent guide at `.agents/skills/gutendocs/SKILL.md`. A `.gitignore` keeps `dist/` and `.gutendocs/` out of Git. `gutendocs.json` is optional; create it only when overriding defaults. If a file already exists, `init` keeps it and writes only the missing files. The [Agent skill guide](https://docs.gutendocs.com/agent-skill/) explains how to check that your agent loads the skill and how to update it without losing customizations.
 
-Edit the starter page in Gutenberg:
+Edit the starter page in WordPress:
 
 ```sh
 gutendocs edit
 ```
 
-The command opens the editor in your browser and signs you in automatically. Save to update the Markdown file. After saving, you can open the static preview directly from Gutenberg's **View** controls without leaving the editor. Stop the editor with `Ctrl+C` in the terminal before the next command, or open a second terminal in the project folder.
+`gutendocs edit` starts the local WordPress site and opens WordPress admin at Pages (`/wp-admin/edit.php?post_type=page`) signed in automatically. Save in Gutenberg to update the Markdown file on disk. WordPress **View** and Gutenberg **Preview** open the local site frontend, including saved draft and private pages.
+
+View the local site frontend directly from the terminal:
+
+```sh
+gutendocs preview
+```
+
+`gutendocs preview` opens the frontend (`/`) of that same local WordPress site. If `gutendocs edit` is already running, `preview` reuses that active session without starting a second WordPress instance (and vice versa). Stop the local server with `Ctrl+C` when you are done.
 
 Check the project before you build:
 
@@ -52,34 +60,26 @@ gutendocs check
 
 `gutendocs check` reports errors in the config, frontmatter, and links. It does not start WordPress.
 
-Build the site:
+Export the static site:
 
 ```sh
 gutendocs build
 ```
 
-Gutendocs downloads WordPress if it is not cached yet. `gutendocs edit` may already have downloaded and cached it. Output goes to `dist/`.
+`gutendocs build` is the single export command. It runs `check` once and writes static HTML to `--output <folder>` for one run (without editing `gutendocs.json`), otherwise to `paths.output` when configured in `gutendocs.json`, otherwise to `dist/` (supporting external dedicated folders such as `../site`). Transfer the built folder to any static host with `rsync` or your host uploader. The [documentation](https://docs.gutendocs.com) covers configuration and hosting in full.
 
-Preview the build over HTTP. Opening `dist/index.html` as a file breaks page links and search, so serve the folder instead:
-
-```sh
-gutendocs preview
-```
-
-Open the local URL printed in your terminal in your browser. Stop the preview with `Ctrl+C` when you are done.
-
-To publish, add a deploy target in `gutendocs.json`. Start with a local folder target or a dry run before you upload to a server. The [documentation](https://docs.gutendocs.com) covers configuration and deployment in full.
+Upgrading from an older `gutendocs.json` with a `"deploy"` block? Remove `"deploy"` from `gutendocs.json`, optionally set `paths.output` (or pass `--output <folder>` to `gutendocs build`), and transfer the built folder with `rsync` or your host uploader.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `gutendocs init [directory]` | Creates a project. With no argument, it uses the current folder. |
-| `gutendocs edit` | Opens the local Gutenberg editor for the project. |
+| `gutendocs edit` | Opens WordPress admin (Pages) for the local site, starting or reusing the local session. |
 | `gutendocs check` | Checks config, frontmatter, links, heading anchors, and assets. It does not start WordPress. |
-| `gutendocs build` | Writes the static site to `dist/`. Draft pages are left out of a normal build. |
-| `gutendocs preview` | Shows the built static output in a browser. |
-| `gutendocs deploy [target]` | Builds and publishes to the named target (or `default` if omitted). |
+| `gutendocs build` | Runs `check` once and exports static HTML to `--output <folder>`, `paths.output`, or `dist/`. Drafts are left out of a normal build. |
+| `gutendocs preview` | Opens the frontend (`/`) of the same local WordPress site, starting or reusing the local session. |
+| `gutendocs update-wordpress` | Checks wordpress.org for the latest stable WordPress release and updates local storage. |
 
 ## Repository layout
 
@@ -89,7 +89,6 @@ To publish, add a deploy target in `gutendocs.json`. Start with a local folder t
 - `src/playground/` - Subprocess runner and message transport for `@wp-playground/cli`.
 - `src/blocks/` - Block-plugin discovery, Markdown mappings, and built-in documentation blocks.
 - `src/build/` - Static rendering, navigation, responsive images, and Pagefind integration.
-- `src/deploy/` - Deployment target resolution and adapters.
 - `src/theme/` - Minimal WordPress block theme (zero PHP).
 - `src/wp-bridge/` - Isolated PHP must-use plugin and WordPress hooks.
 - `tests/` - Test suites.

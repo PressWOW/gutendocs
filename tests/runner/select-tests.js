@@ -91,7 +91,6 @@ export const SPLIT_E2E_PAIRS = Object.freeze([
 export const BARREL_FILES = new Set([
   'src/cli/index.js',
   'src/playground/index.js',
-  'src/deploy/index.js',
   'src/content/index.js',
   'src/build/index.js',
   'src/blocks/index.js',
@@ -1001,20 +1000,6 @@ function addProgressCliTests(selected, allTestsSet) {
   }
 }
 
-function addDeployRule(selected, classified) {
-  for (const f of classified.all) {
-    if (f.startsWith('tests/deploy/') && f.endsWith('.test.js')) selected.add(f);
-  }
-  addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
-  addResolved(selected, classified.allSet, [
-    'tests/cli/cli.test.js',
-    'tests/cli/help.test.js',
-    'tests/build/redirects.test.js',
-    'tests/config/v1.1-config.test.js',
-  ]);
-  addProgressCliTests(selected, classified.allSet);
-}
-
 /**
  * Determine whether a changed path matches an explicit domain/manifest rule.
  * Returns `{ kind: 'full'|'ruled'|'unruled', reason, apply?(selected, classified) }`.
@@ -1137,6 +1122,7 @@ function matchManifestRule(file) {
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
+        addFastTarget(selected, classified, 'tests/runner/check-cache.test.js');
         addResolved(selected, classified.allSet, [
           'tests/public-docs/marketing-build.e2e.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
@@ -1186,21 +1172,6 @@ function matchManifestRule(file) {
       },
     };
   }
-  if (file === 'src/cli/commands/preview.js') {
-    return {
-      kind: 'ruled',
-      reason: 'CLI preview command (src/cli/commands/preview.js)',
-      isolatedFromRevs: true,
-      apply(selected, classified) {
-        addResolved(selected, classified.allSet, [
-          'tests/cli/preview.test.js',
-          'tests/cli/cli.test.js',
-          'tests/cli/help.test.js',
-          'tests/cli/e2e-check-preview.test.js',
-        ]);
-      },
-    };
-  }
   if (file === 'src/cli/commands/build.js') {
     return {
       kind: 'ruled',
@@ -1224,27 +1195,18 @@ function matchManifestRule(file) {
   if (file === 'src/cli/commands/edit.js') {
     return {
       kind: 'ruled',
-      reason: 'CLI edit command (src/cli/commands/edit.js)',
+      reason: 'CLI edit/preview command (src/cli/commands/edit.js)',
       isolatedFromRevs: true,
       apply(selected, classified) {
         for (const f of getTier1ByPrefix(classified, 'tests/cli/')) selected.add(f);
         for (const f of getTier1ByPrefix(classified, 'tests/playground/')) selected.add(f);
         addResolved(selected, classified.allSet, [
           'tests/playground/live-integration.test.js',
+          'tests/playground/editor-browser.test.js',
           'tests/cli/e2e-check-preview.test.js',
           ...THEME_COMPAT_TESTS,
           'tests/playground/plugin-compat.e2e.test.js',
         ]);
-      },
-    };
-  }
-  if (file === 'src/cli/commands/deploy.js') {
-    return {
-      kind: 'ruled',
-      reason: 'CLI deploy command (src/cli/commands/deploy.js)',
-      isolatedFromRevs: true,
-      apply(selected, classified) {
-        addDeployRule(selected, classified);
       },
     };
   }
@@ -1279,30 +1241,7 @@ function matchManifestRule(file) {
     };
   }
 
-  // 7. Deploy pipeline
-  if (file.startsWith('src/deploy/')) {
-    const touchesManifestOrBarrel = file === 'src/deploy/manifest.js' || file === 'src/deploy/index.js';
-    return {
-      kind: 'ruled',
-      reason: `Deploy module (${file})`,
-      isolatedFromRevs: true,
-      apply(selected, classified) {
-        addDeployRule(selected, classified);
-        if (touchesManifestOrBarrel) {
-          addResolved(selected, classified.allSet, ['tests/build/e2e.test.js']);
-        }
-        if (file === 'src/deploy/manifest.js') {
-          // preview.js reads .gutendocs/build-manifest.json without a static ESM import after GD-30
-          addResolved(selected, classified.allSet, [
-            'tests/build/unit.test.js',
-            'tests/cli/preview.test.js',
-          ]);
-        }
-      },
-    };
-  }
-
-  // 8. Theme (bundled docs theme only; marketing uses its own standalone `landing` theme)
+  // 7. Theme (bundled docs theme only; marketing uses its own standalone `landing` theme)
   if (file.startsWith('src/theme/')) {
     const isStyleCss = file === 'src/theme/style.css';
     const isThemeJson = file === 'src/theme/theme.json';
@@ -1521,7 +1460,6 @@ function matchManifestRule(file) {
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/build/unit.test.js');
         addFastTarget(selected, classified, 'tests/build/redirects.test.js');
-        addFastTarget(selected, classified, 'tests/cli/preview.test.js');
         addFastTarget(selected, classified, 'tests/theme/theme.test.js');
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addResolved(selected, classified.allSet, [
@@ -1575,9 +1513,6 @@ function matchManifestRule(file) {
       reason: `Static file copy module (${file})`,
       isolatedFromRevs: true,
       apply(selected, classified) {
-        for (const f of classified.all) {
-          if (f.startsWith('tests/deploy/') && f.endsWith('.test.js')) selected.add(f);
-        }
         addFastTarget(selected, classified, 'tests/build/unit.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
@@ -1594,9 +1529,6 @@ function matchManifestRule(file) {
       reason: `Redirect stub generator (${file})`,
       isolatedFromRevs: true,
       apply(selected, classified) {
-        for (const f of classified.all) {
-          if (f.startsWith('tests/deploy/') && f.endsWith('.test.js')) selected.add(f);
-        }
         addFastTarget(selected, classified, 'tests/build/unit.test.js');
         addFastTarget(selected, classified, 'tests/build/redirects.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
@@ -1654,7 +1586,6 @@ function matchManifestRule(file) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
         addResolved(selected, classified.allSet, [
-          'tests/cli/preview.test.js',
           'tests/build/e2e.test.js',
           'tests/build/hierarchy-order.e2e.test.js',
           'tests/build/blocks-theme.e2e.test.js',
@@ -1846,13 +1777,6 @@ function shouldStopRevEdgeForRuledFile(changedFile, edgeTarget) {
   if (BARREL_FILES.has(edgeTarget)) return true;
   if (changedFile === 'src/cli/help.js' && edgeTarget.startsWith('src/cli/commands/')) return true;
   if (PLAYGROUND_NARROW_FILES.has(changedFile) && edgeTarget === 'src/playground/runner.js') {
-    return true;
-  }
-  if (
-    changedFile.startsWith('src/deploy/') &&
-    (edgeTarget === 'src/build/staging.js' ||
-      (edgeTarget === 'src/cli/commands/preview.js' && changedFile !== 'src/deploy/manifest.js'))
-  ) {
     return true;
   }
   return false;
@@ -2228,7 +2152,6 @@ export function selectTests({
         const { reachedTests, reachedSrc } = collectReverseImporters(file, graph, {
           stopPredicate: (target) =>
             BARREL_FILES.has(target) ||
-            target === 'src/cli/commands/preview.js' ||
             target === 'src/cli/commands/edit.js',
         });
         let appliedAny = false;

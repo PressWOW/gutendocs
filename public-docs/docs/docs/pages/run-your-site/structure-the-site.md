@@ -55,14 +55,15 @@ Register extra content folders under `postTypes` in `gutendocs.json`, setting `"
 
 Set `status: draft` in frontmatter (or click **Save draft** in Gutenberg) to keep a page out of normal builds, `sitemap.xml`, and RSS feeds. Published pages cannot link to drafts during a normal build.
 
-To inspect drafts locally:
+To inspect saved draft and private pages locally, open the local WordPress site with `gutendocs preview` or use WordPress **View** / Gutenberg **Preview** inside `gutendocs edit` (no static build needed).
 
-```sh title="preview-drafts.sh"
+If you need a local static export that includes drafts:
+
+```sh title="build-drafts.sh"
 gutendocs build --include-drafts
-gutendocs preview --host 127.0.0.1
 ```
 
-Run a normal `gutendocs build` before deploying. In `gutendocs edit`, drafts open in an isolated **Draft preview** without touching `dist/`.
+Run a normal `gutendocs build` again before uploading static output to your host.
 
 ## Moving pages without breaking links
 

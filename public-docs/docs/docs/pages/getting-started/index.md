@@ -82,9 +82,9 @@ Gutendocs starts the editor and opens it in your browser. You are already signed
 
 If someone else runs the project and sent you a browser-only editor link, you do not need a terminal or local files; see [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#if-you-only-have-a-browser).
 
-If the project has `docs/pages/index.md`, `gutendocs edit` opens that home page in Gutenberg. Otherwise it opens the Pages list. From an open page, click the WordPress icon at the top left to switch between pages and posts.
+`gutendocs edit` opens WordPress admin at Pages (`/wp-admin/edit.php?post_type=page`). Open any page or post to edit it in Gutenberg.
 
-If you have an existing project, open your page, make a small change, and click **Save**. You can inspect the static result directly from Gutenberg's **View** controls without stopping `gutendocs edit`. See [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md) for the full visual editing and in-editor preview guide.
+If you have an existing project, open your page, make a small change, and click **Save**. You can open the local site frontend directly from WordPress **View**, Gutenberg **Preview**, or `gutendocs preview` without stopping `gutendocs edit`. See [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md) for the full visual editing and local preview guide.
 
 ### First edit in a starter project
 
@@ -111,7 +111,7 @@ The rest of the page keeps its text.
 
 Stop the editor before the next command. In the terminal that runs `gutendocs edit`, press `Ctrl+C`. Or open a second terminal in the project folder and run the next commands there.
 
-Go to [Your first build](first-build.md) to run `gutendocs check`, `gutendocs build`, and `gutendocs preview`. In the preview, the home page shows the note title `Before you begin` and the note text `Create a project folder.`
+Go to [Your first build](first-build.md) to run `gutendocs check`, `gutendocs build`, and `gutendocs preview`. On the local site frontend, the home page shows the note title `Before you begin` and the note text `Create a project folder.`
 
 Gutendocs does not merge simultaneous edits. Save in Gutenberg before a developer or coding agent edits the same file. See [Authoring in Markdown](../authoring/index.md#when-the-markdown-file-changes-on-disk) for how Gutenberg handles disk changes and conflicts, and [Agent skill](../agent-skill/index.md) for the agent handoff workflow.
 

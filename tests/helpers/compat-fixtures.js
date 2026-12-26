@@ -15,7 +15,6 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { isValidExactWordPressVersion } from '../../src/config/index.js';
-import { BUILD_MANIFEST_RELATIVE_PATH } from '../../src/deploy/index.js';
 import { findElements, getAttr } from '../../src/build/html-utils.js';
 
 export const TINY_PNG = Buffer.from(
@@ -362,7 +361,6 @@ export function assertPopulatedGutendocsSlots(ast, slots, { expectHref, expectTo
 export function assertWordPressVersionConsistency({
   sessionVersion = null,
   buildSummary,
-  projectRoot,
 }) {
   assert.ok(
     buildSummary && typeof buildSummary.wordpressVersion === 'string',
@@ -373,15 +371,6 @@ export function assertWordPressVersionConsistency({
     isValidExactWordPressVersion(version),
     true,
     `Expected exact stable WordPress version, got "${version}"`,
-  );
-
-  const manifestPath = path.join(projectRoot, BUILD_MANIFEST_RELATIVE_PATH);
-  assert.equal(existsSync(manifestPath), true, `Expected build manifest at ${manifestPath}`);
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  assert.equal(
-    manifest.wordpressVersion,
-    version,
-    `Build manifest wordpressVersion ("${manifest.wordpressVersion}") must match buildSummary ("${version}")`,
   );
 
   if (sessionVersion !== null && sessionVersion !== undefined) {

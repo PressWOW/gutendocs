@@ -22,17 +22,17 @@ Edit and preview pages in your browser with no terminal, install, or local proje
 Understand how Gutendocs works, install the CLI, create a starter project, or bring existing Markdown.
 :::
 :::card {"title":"Run your site","href":"run-your-site/index.md"}
-Structure sections, publish with dry runs, host on any static server, set up SEO and feeds, and work in Git.
+Structure sections, export static HTML, host on any static server, set up SEO and feeds, and work in Git.
 :::
 :::card {"title":"Customize","href":"customize/index.md"}
-Build custom blocks, themes, WordPress plugins, and deploy adapters inside your project.
+Build custom blocks, themes, and WordPress plugins inside your project.
 :::
 ::::
 
 Also in this site:
 
 - [Write pages](write-pages/index.md): visual editing in [Edit in Gutenberg](write-pages/edit-in-gutenberg.md), direct editing in [Authoring in Markdown](authoring/index.md), [Content blocks](blocks/index.md), and the [Agent skill](agent-skill/index.md).
-- [Look it up](look-it-up/index.md): [Configuration](configuration/index.md) for `gutendocs.json`, [CLI reference](getting-started/cli-reference.md) for `init`, `edit`, `check`, `build`, `preview`, and `deploy`, and [Page settings](look-it-up/page-settings.md) for YAML frontmatter.
+- [Look it up](look-it-up/index.md): [Configuration](configuration/index.md) for `gutendocs.json`, [CLI reference](getting-started/cli-reference.md) for `init`, `edit`, `check`, `build`, `preview`, and `update-wordpress`, and [Page settings](look-it-up/page-settings.md) for YAML frontmatter.
 - [Help](help/index.md): [Troubleshooting](help/troubleshooting.md), [Changelog](changelog/index.md), and [Licensing](licensing/index.md).
 
 ## The first edit

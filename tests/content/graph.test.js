@@ -1557,7 +1557,7 @@ test('unavailable WordPress archive/pagination queries are caught in authored an
   );
 });
 
-test('extractHeadingsFromMarkdown caches buildPostContent per block registry and checkProject honors skipRoundTrip', async () => {
+test('extractHeadingsFromMarkdown caches buildPostContent per block registry and checkProject populates cached content once', async () => {
   const { blocks } = discoverBlocks();
   const doc = parseDocument(Buffer.from('---\ntitle: Cache\n---\n\n## Section\n\nBody.\n', 'utf8'), {
     path: 'docs/pages/cache.md',
@@ -1578,8 +1578,8 @@ test('extractHeadingsFromMarkdown caches buildPostContent per block registry and
   assert.deepEqual(recomputed.entries.map((e) => e.text), ['Section']);
   assert.equal(doc._cachedPostContent?.blocks, otherBlocks);
 
-  // checkProject skips roundTripVerifier when skipRoundTrip: true
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-skip-rt-'));
+  // checkProject runs roundTripVerifier once per document and caches post content
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-check-rt-'));
   try {
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
     writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHello.\n');
@@ -1589,13 +1589,10 @@ test('extractHeadingsFromMarkdown caches buildPostContent per block registry and
       calls += 1;
       return [];
     };
-    const skipped = await checkProject(config, { roundTripVerifier, skipRoundTrip: true });
-    assert.equal(skipped.ok, true);
-    assert.equal(calls, 0);
-    assert.equal(typeof skipped.graph.documents[0]._cachedPostContent, 'string');
     const full = await checkProject(config, { roundTripVerifier });
     assert.equal(full.ok, true);
     assert.equal(calls, 1);
+    assert.equal(typeof full.graph.documents[0]._cachedPostContent, 'string');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

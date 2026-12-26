@@ -6,7 +6,7 @@ title: CLI reference
 order: 10
 parent: look-it-up/index
 seo:
-  description: Command options for gutendocs edit, preview, build, and deploy, launch token recovery, and publishing a site.
+  description: Command options for gutendocs init, edit, check, build, preview, and update-wordpress, plus static export and migration notes.
 ---
 
 Use these options for custom server settings, draft builds, and publishing. For the first setup, edit, and preview path, see [Getting started](index.md) and [Your first build](first-build.md).
@@ -137,11 +137,11 @@ Run `gutendocs init` with no folder name to create a project in the current fold
 
 ## Help and progress output
 
-All seven commands (`init`, `edit`, `check`, `build`, `preview`, `deploy`, and `update-wordpress`) accept `-h` or `--help`. The command prints usage to `stdout` and makes no changes.
+All six commands (`init`, `edit`, `check`, `build`, `preview`, and `update-wordpress`) accept `-h` or `--help`. The command prints usage to `stdout` and makes no changes.
 
-`gutendocs edit`, `gutendocs build`, `gutendocs preview`, `gutendocs deploy`, and `gutendocs update-wordpress` show live progress on `stderr`. The progress includes download progress when WordPress is not cached yet. In CI or a non-TTY pipe, the progress is plain, bounded milestone lines. An interactive `gutendocs build` also prints `Next: gutendocs preview` at the end.
+`gutendocs edit`, `gutendocs build`, `gutendocs preview`, and `gutendocs update-wordpress` show live progress on `stderr`. The progress includes download progress when WordPress is not cached yet. In CI or a non-TTY pipe, the progress is plain, bounded milestone lines.
 
-`gutendocs edit`, `gutendocs build`, `gutendocs preview`, `gutendocs deploy`, and `gutendocs update-wordpress` accept `-q` or `--quiet` to suppress progress output on `stderr`. Warnings, errors, exit codes, and `stdout` output are unchanged. `gutendocs init` and `gutendocs check` do not accept `-q` or `--quiet`.
+`gutendocs edit`, `gutendocs build`, `gutendocs preview`, and `gutendocs update-wordpress` accept `-q` or `--quiet` to suppress progress output on `stderr`. Warnings, errors, exit codes, and `stdout` output are unchanged. `gutendocs init` and `gutendocs check` do not accept `-q` or `--quiet`.
 
 ## WordPress caching, updates, and page addresses
 
@@ -149,25 +149,29 @@ Gutendocs installs each WordPress release once into your shared user cache (`~/.
 
 When `wordpress` is `"latest"`, Gutendocs caches the resolved version for 24 hours and falls back to the cached version when offline. Run `gutendocs update-wordpress` to check wordpress.org right away and install any newer stable release.
 
-The build writes the static site to `dist/` by default. In the built site, `docs/pages/index.md` is at `/`, `docs/pages/<slug>.md` is at `/<slug>/`, and `docs/posts/<slug>.md` is at `/posts/<slug>/`.
+`gutendocs build` writes the static site to `dist/` by default, `paths.output` when configured in `gutendocs.json`, or `--output <folder>` for a single run. In the built site, `docs/pages/index.md` is at `/`, `docs/pages/<slug>.md` is at `/<slug>/`, and `docs/posts/<slug>.md` is at `/posts/<slug>/`.
 
 ## Editor and preview server options
 
-`gutendocs edit` and `gutendocs preview` accept these options:
+`gutendocs edit` and `gutendocs preview` share one local WordPress site:
+
+- `gutendocs edit` opens WordPress admin at Pages (`/wp-admin/edit.php?post_type=page`).
+- `gutendocs preview` opens the frontend (`/`) of that same local WordPress site.
+
+Either command can run first. When a local session is already running for the project, running the other command reuses that active session without starting a second WordPress instance and opens the requested URL. Neither command reads or builds `dist/`.
+
+Both commands accept these options:
 
 | Option | Effect |
 | --- | --- |
-| `--host HOST` | Address to bind. The default is `0.0.0.0`. |
-| `--port N` | Port to use, from 1 to 65535. Omit the option to use a free port. |
+| `--host HOST` | Address to bind. Defaults to `127.0.0.1` (loopback). Pass an explicit private address only when you want private network access. |
+| `--port N` | Port to use, from 1 to 65535. Omit the option to reuse the remembered port or pick a free port. |
 | `--no-open` | Print the address and do not open a browser. |
+| `-q, --quiet` | Suppress progress output on `stderr`. |
 
-`gutendocs edit` also accepts `-q` or `--quiet` to suppress progress output on `stderr`. `gutendocs preview` does not accept `-q` or `--quiet`. See [Help and progress output](#help-and-progress-output).
+Stop the local WordPress server with `Ctrl+C`.
 
-With the default `--host 0.0.0.0`, the server prints a `Local:` address and a `Network:` address. Other devices on your network can open the `Network:` address while the server runs. With `--host 127.0.0.1`, the server prints only a `Local:` address and stays on your machine. Content is shared only while the server runs; stop it to close access.
-
-Stop `gutendocs edit` or `gutendocs preview` with `Ctrl+C`.
-
-Gutenberg's **View** controls inside `gutendocs edit` build an authenticated local static preview of saved files. That preview does not write to `dist/` and does not deploy the site. `gutendocs preview` is separate: it serves an existing `dist/` build from the CLI.
+WordPress **View** and Gutenberg **Preview** inside `gutendocs edit` open the same local WordPress frontend. Saved `draft`, `private`, `pending`, `future`, and `publish` entries are visible to the local author immediately after saving, without running `gutendocs build`.
 
 ## Launch token has already been used
 
@@ -175,60 +179,40 @@ The address that `gutendocs edit` opens contains a single-use launch token. If y
 
 ## Build drafts
 
-A normal `gutendocs build` does not include pages and posts with `status: draft`. To include drafts in a local build, run:
+To inspect saved draft and private pages locally without building static output, run `gutendocs preview` or use WordPress **View** / Gutenberg **Preview** in `gutendocs edit`.
+
+A normal `gutendocs build` excludes `draft`, `pending`, `private`, `future`, and trashed entries from direct URLs, navigation, Pagefind search, `sitemap.xml`, RSS feeds, aliases, and unique linked assets. To include non-trash drafts in a static build for local inspection, run:
 
 ```sh title="build-drafts.sh"
 gutendocs build --include-drafts
 ```
 
-Preview a draft build on your machine only:
-
-```sh title="preview-drafts.sh"
-gutendocs preview --host 127.0.0.1
-```
-
-With `--host 127.0.0.1`, the preview prints only a `Local:` address, so other devices on your network cannot open the draft build. Run a normal `gutendocs build` again before you share or publish the site.
+Run a normal `gutendocs build` again before you upload or share the static output.
 
 ## Publish a site
 
-Publishing is separate from saving and previewing. Saving in Gutenberg updates a Markdown file. `gutendocs preview` shows the current build on your machine. `gutendocs deploy` builds the site and copies or uploads the output to a target.
+`gutendocs build` is the single static export command. Destination priority is:
 
-Add a target to `gutendocs.json`. A local folder target copies the build to a folder on your machine:
+1. `--output <folder>` (or `--output=<folder>`) for one run, without modifying `gutendocs.json` or touching `dist/` / `paths.output`.
+2. `paths.output` in `gutendocs.json`.
+3. `dist/` inside the project root (default).
 
-```json title="gutendocs.json"
-{
-  "version": 1,
-  "title": "My docs",
-  "deploy": {
-    "local-copy": {
-      "plugin": "folder",
-      "options": { "path": "../site-output" }
-    }
-  }
-}
-```
+Both `paths.output` and `--output <folder>` accept a project subdirectory or an external dedicated folder (such as `../site` or an absolute path). Gutendocs protects project/home/filesystem roots, `.git/`, `.gutendocs/`, symlinks, source folders, and unrelated files from cleanup.
 
-Run a dry run first. A dry run lists the changes and does not copy or upload files:
-
-```sh title="deploy-dry-run.sh"
-gutendocs deploy local-copy --dry-run
-```
-
-Publish after you check the dry run output:
-
-```sh title="deploy.sh"
-gutendocs deploy local-copy
+```sh title="export-and-upload.sh"
+gutendocs build --output ../site-output
+rsync -a --delete ../site-output/ user@docs.example.com:/var/www/docs/
 ```
 
 | Option | Effect |
 | --- | --- |
-| `[target]` | Target name from `gutendocs.json`. If you omit the name, Gutendocs uses the target named `default`. |
-| `--dry-run` | Lists the changes and does not copy or upload files. |
-| `--skip-build` | Publishes the existing build output. Gutendocs checks the build before it copies or uploads files. |
-| `--delete` | Removes files that Gutendocs published in an earlier deploy and that are no longer in the build. |
-| `-q, --quiet` | Suppresses progress output on `stderr`. Warnings, errors, exit codes, and `stdout` output are unchanged. |
+| `--output <folder>` | Export to `<folder>` for one run without editing `gutendocs.json` (also `--output=<folder>`). |
+| `--include-drafts` | Include draft documents in the static build output (do not publish). |
+| `-q, --quiet` | Suppress progress output on `stderr`. Warnings, errors, exit codes, and `stdout` output are unchanged. |
 
-Do not put passwords or keys in `gutendocs.json`. The `rsync` and `sftp` targets read credentials from your SSH agent, SSH key files, or environment variables. [Configuration](../configuration/index.md) lists every deploy target and option.
+### Migrating from gutendocs deploy
+
+`gutendocs deploy` and `"deploy"` in `gutendocs.json` have been removed. Remove `"deploy"` from `gutendocs.json`, set `paths.output` (or pass `--output <folder>` to `gutendocs build`), and transfer the built folder with `rsync` or your host uploader. See [Publish your site](../run-your-site/publish-your-site.md).
 
 ## Troubleshooting
 

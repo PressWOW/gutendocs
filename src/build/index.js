@@ -1,12 +1,9 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import * as parse5 from 'parse5';
-import { discoverBlocks } from '../blocks/index.js';
-import { readPackageVersion } from '../cli/version.js';
 import { DEFAULT_BUILD_WORKERS, resolveStaticFiles } from '../config/index.js';
-import { checkProject, formatDiagnosticLine } from '../content/check.js';
+import { formatDiagnosticLine, runProjectCheck } from '../content/check.js';
 import { diagnoseRenderedLinks } from '../content/graph.js';
-import { checkInputInventoryFreshness, collectInputInventory } from '../deploy/manifest.js';
 import { compareSiblings } from '../playground/page-ordering.js';
 import { startPlaygroundSession } from '../playground/runner.js';
 import { AssetPipeline, createBlockedRssError, stripWordPressCoreNoise } from './assets.js';
@@ -42,12 +39,16 @@ import {
 import { ResponsiveImageProcessor } from './images.js';
 import { isGeneratedRedirectStub, renderRedirectStub, writeRedirectStubs } from './redirects.js';
 import { buildPagefindIndex } from './search.js';
-import { atomicSwapWithManifest, createStagingDirectory, validateStagingTree } from './staging.js';
+import {
+  assertOutputSafe,
+  assertSafeExistingOutput,
+  atomicSwapOutput,
+  createStagingDirectory,
+  validateStagingTree,
+} from './staging.js';
 import { validateStaticFileCollisions, writeStaticFiles } from './static-files.js';
 import { extractTocAndStampHeadings, slugifyHeading } from './toc.js';
 
-const DEFAULT_BUNDLED_THEME_DIR = path.resolve(import.meta.dirname, '../theme');
-const DEFAULT_BUNDLED_BLOCKS_DIR = path.resolve(import.meta.dirname, '../blocks');
 const BLOCK_RENDER_WARNING_CODES = new Set(['block-default-render', 'block-saved-wrapper']);
 
 function normalizeBuildErrorPath(file, config) {
@@ -164,7 +165,7 @@ export async function runBuild({
   progress = null,
   signal = undefined,
   retryCommand = 'gutendocs build',
-  contentAdapter: injectedContentAdapter = null,
+  checkProjectFn = runProjectCheck,
   startSession = startPlaygroundSession,
   fetchImpl = globalThis.fetch,
   wpVersionFetcher = globalThis.fetch,
@@ -199,13 +200,8 @@ export async function runBuild({
     }
   };
 
-  // 1. Single validation pass via checkProject (skipping inverse round-trip check during build)
-  const checkDeps = {
-    discoverBlocksFn: () => discoverBlocks({ blocks: config.paths.blocks }),
-    skipRoundTrip: true,
-    ...(injectedContentAdapter ? { contentAdapter: injectedContentAdapter } : {}),
-  };
-  const checkResult = await checkProject(config, checkDeps);
+  // 1. Single shared check pass (same operation as `gutendocs check`), reusing parsed graph and block registry
+  const checkResult = await checkProjectFn({ config });
   const deferredBlockWarnings = [];
   const preBuildWarnings = [];
   for (const w of checkResult.warnings ?? []) {
@@ -217,7 +213,7 @@ export async function runBuild({
   }
 
   const graph = checkResult.graph;
-  const blockRegistry = checkResult.blockRegistry ?? discoverBlocks({ blocks: config.paths.blocks });
+  const blockRegistry = checkResult.blockRegistry;
   const allDocuments = graph?.documents ?? [];
   const includedDocuments = includeDrafts
     ? allDocuments.filter((d) => (d.metadata?.status ?? 'publish') !== 'trash')
@@ -261,18 +257,12 @@ export async function runBuild({
   const resolvedByKey = new Map(includedDocuments.map((doc) => [doc.key, getResolvedMetadata(config, doc)]));
   const discoveryPlan = planDiscovery(config, includedDocuments);
 
-  const buildMode = includeDrafts ? 'drafts' : 'public';
-  const toolVersion = readPackageVersion();
-  const extraRoots = [
-    bundledThemeDir ?? DEFAULT_BUNDLED_THEME_DIR,
-    bundledBlocksDir ?? DEFAULT_BUNDLED_BLOCKS_DIR,
-  ];
-  const inputInventory = collectInputInventory(config, { mode: buildMode, toolVersion, extraRoots });
-
   throwIfAborted(signal);
+  const { absPath: canonicalOutput } = assertOutputSafe(config.projectRoot, config.paths.output, config.paths);
+  assertSafeExistingOutput(canonicalOutput, { staticFiles: config.staticFiles ?? [] });
   progress?.done?.();
 
-  const stagingDir = createStagingDirectory(config.paths.output);
+  const stagingDir = createStagingDirectory(canonicalOutput);
   let session = null;
   let stopSessionPromise = null;
 
@@ -575,31 +565,12 @@ export async function runBuild({
     writeRedirectStubs(stagingDir, activeRedirects, redirectSiteUrl);
     writeStaticFiles(stagingDir, config);
 
-    const freshness = checkInputInventoryFreshness(
-      config.projectRoot,
-      { preview: Boolean(includeDrafts), inputInventory },
-      { config, mode: buildMode, toolVersion, extraRoots },
-    );
-    if (!freshness.fresh) {
-      throw new BuildError(
-        `Build inputs changed during build (${freshness.reason}). Re-run the build to publish a consistent snapshot.`,
-        {
-          stage: 'build',
-          path: config.projectRoot,
-          hint: 'Wait for source edits to complete and run "gutendocs build" again.',
-        },
-      );
-    }
-
-    const manifest = await atomicSwapWithManifest({
+    await atomicSwapOutput({
       projectRoot: config.projectRoot,
       outputDir: config.paths.output,
+      paths: config.paths,
+      staticFiles: config.staticFiles ?? [],
       stagingDir,
-      wordpressVersion,
-      preview: Boolean(includeDrafts),
-      redirects: activeRedirects,
-      redirectSiteUrl,
-      inputInventory,
       beforeSwapHook,
       afterSwapHook,
     });
@@ -621,7 +592,6 @@ export async function runBuild({
       indexedPages: searchResult.indexedPages,
       redirects: activeRedirects,
       warnings: collectedWarnings,
-      manifest,
     };
 
     if (!config.siteUrl && stdout) {
@@ -660,8 +630,9 @@ export default runBuild;
 export {
   applyDocumentHead,
   applySlotsAndPagefind,
+  assertSafeExistingOutput,
   AssetPipeline,
-  atomicSwapWithManifest,
+  atomicSwapOutput,
   attachPlainCodeCopyScript,
   BuildError,
   buildPagefindIndex,

@@ -134,9 +134,6 @@ export async function createRichBuildProject(workDir) {
         postTypes: {
           guides: { type: 'guide', label: 'Guides', hierarchical: true },
         },
-        deploy: {
-          default: { plugin: 'folder', options: { path: '../out-deploy' } },
-        },
       },
       null,
       2,

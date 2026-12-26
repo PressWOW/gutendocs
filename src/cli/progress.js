@@ -37,7 +37,7 @@ const GENERIC_PATH_RULES = [
   [/(?:\/(?:private\/)?(?:var\/)?tmp|\/var\/folders|[A-Za-z]:\\Users\\[^\\\s'",;:()\[\]{}<>]+\\AppData\\Local\\Temp)(?:[/\\][^\s'",;:()\[\]{}<>]+)+/g, '<temp>'],
 ];
 
-const HEADING_COMMANDS = new Set(['build', 'edit', 'deploy', 'preview', 'update-wordpress']);
+const HEADING_COMMANDS = new Set(['build', 'edit', 'preview', 'update-wordpress']);
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -192,13 +192,12 @@ function formatMetric(metric) {
   return null;
 }
 
-function formatHeadingBody({ cmd, title, target, dryRun, includeDrafts }) {
+function formatHeadingBody({ cmd, title, includeDrafts }) {
   const draftsSuffix = includeDrafts ? ' (including drafts)' : '';
   if (cmd === 'build') return `Building ${title}${draftsSuffix}`;
   if (cmd === 'edit') return `Starting editor for ${title}`;
-  if (cmd === 'preview') return `Previewing ${title}${draftsSuffix}`;
-  if (cmd === 'update-wordpress') return `Updating WordPress for ${title}`;
-  return `${dryRun ? 'Dry-run deploy' : 'Deploying'} ${title} to ${target}`;
+  if (cmd === 'preview') return `Starting preview for ${title}`;
+  return `Updating WordPress for ${title}`;
 }
 
 export function sanitizeCliText(text, { env = process.env, projectRoot, secrets = [] } = {}) {
@@ -213,12 +212,6 @@ export function createProgress({
   secrets = [],
 } = {}) {
   const isQuiet = Boolean(quiet);
-  const ci = String(env?.CI ?? '').trim().toLowerCase();
-  const term = String(env?.TERM ?? '').trim().toLowerCase();
-  const isInteractive = !isQuiet && stream?.isTTY === true
-    && (!ci || ci === '0' || ci === 'false')
-    && term !== 'dumb';
-
   const locale = [env?.LC_ALL, env?.LC_CTYPE, env?.LANG].find((v) => typeof v === 'string' && v.trim());
   const supportsUtf8 = Boolean(locale && /utf-?8/i.test(locale));
   const okMark = supportsUtf8 ? '✓' : '[ok]';
@@ -255,7 +248,7 @@ export function createProgress({
   }
 
   return {
-    heading({ command, title, target, dryRun = false, includeDrafts = false } = {}) {
+    heading({ command, title, includeDrafts = false } = {}) {
       const cmd = typeof command === 'string' ? command.trim().toLowerCase() : '';
       if (closed || active || headingCommand || startedIds.size > 0 || !HEADING_COMMANDS.has(cmd)) return;
       headingCommand = cmd;
@@ -263,8 +256,6 @@ export function createProgress({
       const body = formatHeadingBody({
         cmd,
         title: sanitizeLabel(title, 'project'),
-        target: sanitizeLabel(target, 'target'),
-        dryRun,
         includeDrafts,
       });
       write(`==> ${body}\n`);
@@ -323,11 +314,7 @@ export function createProgress({
     },
 
     finish() {
-      if (closed) return;
-      const previous = close();
-      if (!previous && isInteractive && headingCommand === 'build') {
-        write('    Next: gutendocs preview\n');
-      }
+      if (!closed) close();
     },
   };
 }

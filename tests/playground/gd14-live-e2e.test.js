@@ -148,21 +148,24 @@ test(
 );
 
 test(
-  'Mixed-type status save, reopen, future-to-publish transitions, trash exclusion, and zero build/deploy side effects',
+  'Mixed-type status save, reopen, future-to-publish transitions, trash exclusion, and zero build side effects',
   { skip: SKIP_LIVE, timeout: 240_000 },
   async () => {
     const workDir = mkdtempSync(path.join(os.tmpdir(), 'gd44-status-e2e-'));
     const projectDir = path.join(workDir, 'project');
-    const deployDest = path.join(workDir, 'deploy-target');
 
-    const assertNoBuildOrDeployOutput = (label) => {
+    const assertNoBuildOutput = (label) => {
       assert.equal(existsSync(path.join(projectDir, 'dist')), false, `${label}: dist/ must not be created`);
+      assert.equal(
+        existsSync(path.join(projectDir, '.gutendocs', 'builds')),
+        false,
+        `${label}: build manifests must not be created`,
+      );
       assert.equal(
         existsSync(path.join(projectDir, '.gutendocs', 'build-manifest.json')),
         false,
-        `${label}: build manifest must not be created`,
+        `${label}: legacy build manifest must not be created`,
       );
-      assert.equal(existsSync(deployDest), false, `${label}: deploy target must not be created`);
     };
 
     try {
@@ -178,9 +181,6 @@ test(
             title: 'Mixed Status Edit',
             postTypes: {
               guides: { type: 'guide', label: 'Guides', hierarchical: true },
-            },
-            deploy: {
-              default: { plugin: 'folder', options: { path: '../deploy-target' } },
             },
           },
           null,
@@ -307,16 +307,16 @@ test(
           assert.doesNotMatch(disk, /^status:/m, `${key} must not inject status: into frontmatter`);
         }
 
-        // Gutenberg status changes update only disk and never trigger build or deploy
+        // Gutenberg status changes update only disk and never trigger a build
         const draftToPub = await client.save('pages/draft-page', hashes['pages/draft-page'], { status: 'publish' });
         assert.equal(draftToPub.status, 'publish');
         assert.match(readFileSync(path.join(projectDir, 'docs/pages/draft-page.md'), 'utf8'), /^status:\s*publish$/m);
-        assertNoBuildOrDeployOutput('after draft -> publish');
+        assertNoBuildOutput('after draft -> publish');
 
         const pubToPriv = await client.save('pages/draft-page', draftToPub.gutendocs.baseHash, { status: 'private' });
         assert.equal(pubToPriv.status, 'private');
         assert.match(readFileSync(path.join(projectDir, 'docs/pages/draft-page.md'), 'utf8'), /^status:\s*private$/m);
-        assertNoBuildOrDeployOutput('after publish -> private');
+        assertNoBuildOutput('after publish -> private');
 
         // Pending post edit preserves pending; private guide -> draft; future guide edit preserves future
         const pendSaved = await client.save('posts/pending-post', hashes['posts/pending-post'], {
@@ -375,7 +375,7 @@ test(
         assert.equal(existsSync(path.join(projectDir, 'docs/guides/trash-guide.md')), false);
         assert.equal((await fetch(`${origin}/posts/trash-post/`)).status, 404);
         assert.equal((await fetch(`${origin}/guides/trash-guide/`)).status, 404);
-        assertNoBuildOrDeployOutput('end of session 1');
+        assertNoBuildOutput('end of session 1');
       } finally {
         await edit1.stop();
       }
@@ -432,7 +432,7 @@ test(
         assert.equal(edit2.session.keyToPostId['guides/trash-guide'], undefined);
         assert.equal((await fetch(`${origin}/posts/trash-post/`)).status, 404);
         assert.equal((await fetch(`${origin}/guides/trash-guide/`)).status, 404);
-        assertNoBuildOrDeployOutput('end of session 2');
+        assertNoBuildOutput('end of session 2');
       } finally {
         await edit2.stop();
       }

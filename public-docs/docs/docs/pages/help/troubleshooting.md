@@ -66,8 +66,8 @@ If the file on disk became invalid YAML or Markdown, Gutenberg blocks saving unt
 
 ## Preview looks outdated or dist/ is missing
 
-- **Inside Gutenberg's View preview**: when a saved edit or external Markdown change arrives, the status bar marks the tab **Preview outdated**. Click **Refresh** in the status bar. If your editor tab has unsaved edits, click **Save** in Gutenberg first, then refresh.
-- **Using `gutendocs preview` from the CLI**: `gutendocs preview` serves the files currently in `dist/`. After editing Markdown, images, or `gutendocs.json`, run `gutendocs build` again and reload your browser. If `dist/` is empty or missing, run `gutendocs build` first.
-- **Opened `dist/index.html` directly as a file**: page links and search break over `file://`. Run `gutendocs preview` instead.
+- **Inside WordPress View, Gutenberg Preview, or `gutendocs preview`**: all three open the same local WordPress frontend directly from disk without needing `dist/`. If you have unsaved edits in Gutenberg, click **Save** first, then reload the preview page.
+- **Updating `dist/` (or `paths.output` / `--output <folder>`)**: `gutendocs build` writes static HTML for hosting. If `dist/` is empty, missing, or outdated after Markdown, image, or config edits, run `gutendocs build`.
+- **Opened `dist/index.html` directly as a file**: page links and Pagefind search expect an HTTP web root rather than `file://`. Use `gutendocs preview` for local viewing or serve the built folder over HTTP.
 
 See [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#save-preview-and-publish-states) and [Your first build](../getting-started/first-build.md#rebuild-after-an-edit).

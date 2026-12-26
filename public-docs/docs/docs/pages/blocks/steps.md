@@ -19,7 +19,7 @@ Use the Steps block (`gutendocs/steps`) when readers must follow a sequence of a
 1. Create the project with `gutendocs init mysite`.
 2. Write your first page in `docs/pages/index.md`.
 3. Edit it with `gutendocs edit`.
-4. Build the site with `gutendocs build`, then publish it with `gutendocs deploy` to a target you have checked with `--dry-run`.
+4. Export static HTML with `gutendocs build` (or `gutendocs build --output <folder>`) and transfer the built folder to your host.
 :::
 
 ## In Gutenberg

@@ -46,6 +46,8 @@ export const KNOWN_PRIOR_BUNDLED_SKILL_SHA256 = new Set([
   '5e7a5d7b097f8b0506f882a6bdeab391c74c301d80f498acf27cbf9724393b89',
   'a015cf51c2c79282bf89694836ae310eb35c4bf5ee0ba058fca837a50fa4c7fa',
   'a400295f35708c628f7e610cfe74e3d109a607f84d65e950f5fe691e73f1aa41',
+  'f56d7cfc01e2a55ba9be83a03feb8c55a1255937eec96ddd44702a53dd577fbf',
+  'b1c1e52867e925e6b8a12427b4c78b0dae96e100924f05e00a488ae54ea8ae7b',
 ]);
 
 const FALLBACK_SKILL = `---
@@ -57,8 +59,9 @@ description: Author and build documentation in a Gutendocs project.
 
 - Pages live under \`docs/pages/\` (\`docs/pages/index.md\` owns \`/\`).
 - Posts live under \`docs/posts/\`.
-- Run \`gutendocs edit\` to open the local Gutenberg editor.
-- Run \`gutendocs build\` to generate the static site in \`dist/\`.
+- Run \`gutendocs edit\` to open WordPress admin Pages for the local site.
+- Run \`gutendocs preview\` to open the local WordPress site frontend (\`/\`).
+- Run \`gutendocs build\` (or \`gutendocs build --output <folder>\`) to export static HTML to \`dist/\` (or \`paths.output\`).
 `;
 
 function sha256Hex(buffer) {
@@ -364,10 +367,10 @@ export function initializeProject({ cwd = process.cwd(), directory = '.' } = {})
 title: ${JSON.stringify(title)}
 ---
 
-Welcome to ${title}. Edit this page visually with \`gutendocs edit\` or edit the Markdown file directly.
+Welcome to ${title}. Edit this page in WordPress with \`gutendocs edit\` or edit the Markdown file directly.
 
 :::note[Next steps]
-Run \`gutendocs edit\` to open Gutenberg, or \`gutendocs build\` to generate static output in \`dist/\`.
+Run \`gutendocs edit\` to open WordPress admin Pages, \`gutendocs preview\` to open the local site frontend, or \`gutendocs build\` (or \`gutendocs build --output <folder>\`) to export static HTML to \`dist/\`.
 :::
 `;
 

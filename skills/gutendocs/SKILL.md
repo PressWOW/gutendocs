@@ -1,25 +1,25 @@
 ---
 name: gutendocs
-description: Author, edit, extend, check, build, preview, and deploy documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg block markup), frontmatter, inline tooltips, aliases, SEO metadata, featured images, built-in or custom blocks, themes, plugins, or gutendocs.json, or when installing, updating, or running gutendocs init, edit, check, build, preview, or deploy. Not for generic WordPress sites or non-Gutendocs static site generators.
+description: Author, edit, extend, check, preview, and build static documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg block markup), frontmatter, inline tooltips, aliases, SEO metadata, featured images, built-in or custom blocks, themes, plugins, or gutendocs.json, or when installing, updating, or running gutendocs init, edit, check, build, preview, or update-wordpress. Not for generic WordPress sites or non-Gutendocs static site generators.
 ---
 
 # Gutendocs
 
 All Gutendocs-owned code, WordPress bridge files, bundled theme and blocks, agent skill, documentation, and assets are dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`). Third-party npm dependencies, WordPress Core, and WordPress Playground are fetched separately and remain under their own licenses (including `GPL-2.0-or-later`); never claim third-party software under CC0.
 
-Writers edit visually in Gutenberg; developers and coding agents edit the same Markdown files directly, taking turns one at a time. Saving or changing publication status in Gutenberg updates only the `.md` file on disk and never triggers `gutendocs build` or `gutendocs deploy`.
+Writers edit visually in WordPress and Gutenberg; developers and coding agents edit the same Markdown files directly, taking turns one at a time. Saving or changing publication status in Gutenberg updates only the `.md` file on disk and never triggers `gutendocs build`.
 
 ## Before you start
 
-Check whether `gutendocs.json` exists at the project root. It is optional: when absent, Gutendocs uses defaults (`docs/`, `dist/`, `plugins/`, `themes/`, `blocks/`, theme `gutendocs`, WordPress `latest`, and a title derived from the folder name). When present, read it first for configured `paths`, `siteUrl`, `postTypes`, `defaults`, `staticFiles`, and `deploy` targets. Never assume default paths or inherited metadata without checking.
+Check whether `gutendocs.json` exists at the project root. It is optional: when absent, Gutendocs uses defaults (`docs/`, `dist/`, `plugins/`, `themes/`, `blocks/`, theme `gutendocs`, WordPress `latest`, and a title derived from the folder name). When present, read it first for configured `paths`, `siteUrl`, `postTypes`, `defaults`, and `staticFiles`. Never assume default paths or inherited metadata without checking.
 
 ## Workflow
 
 1. Ground every documented product claim in project evidence before writing. State only commands, flags, options, outputs, and behavior verified from the user's prompt or project files. Omit unsupported flags, subcommands, exit codes, config options, or sample outputs. If essential facts are missing, ask the user and leave published pages untouched. Create a `status: draft` page (unlinked from published pages) only when explicitly requested. Never put editorial questions, TODOs, placeholders, or links to draft pages where `gutendocs build` would publish them.
 2. For content edits, change only the requested files and sections under `paths.docs`. When explicitly asked to configure or extend the project, edit only the requested files under `blocks/`, `themes/`, `plugins/`, or `gutendocs.json` (see `### Custom blocks: blocks/<slug>/` when creating a custom block). Preserve untouched Markdown, Gutenberg block comments and wrapper HTML, existing frontmatter style and unknown YAML keys, and unrelated local edits.
 3. Verify your edits: run `gutendocs check` for fast offline feedback (no WordPress, writes, or network), or `gutendocs build` to validate once and verify rendered HTML, dynamic heading anchors, search, and assets. Fix errors caused by your edits; leave pre-existing errors in unrelated files untouched and report their file, line, and error.
-4. For release preparation or verification, run `gutendocs build` and `gutendocs deploy [target|path] --dry-run --skip-build` (or `gutendocs deploy [target|path] --dry-run`), then stop and report the plan. Run a live `gutendocs deploy` only when expressly asked to publish.
-5. Use `gutendocs edit` only when a human needs the visual Gutenberg editor. Gutendocs is turn-based and does not merge simultaneous edits: confirm the writer has saved in Gutenberg before editing the same file, and write complete valid files atomically. External Markdown and media edits work without restarting `gutendocs edit`:
+4. For static export or release preparation, run `gutendocs build` (or `gutendocs build --output <folder>` for a one-off destination without editing `gutendocs.json`), then stop and report the output folder. Transfer the built files with an external tool (such as `rsync` or a host uploader) only when expressly asked to publish.
+5. Use `gutendocs edit` (WordPress admin Pages) or `gutendocs preview` (local WordPress site frontend `/`) when a human needs the visual editor or local site view. Both commands share one local WordPress session. Gutendocs is turn-based and does not merge simultaneous edits: confirm the writer has saved in Gutenberg before editing the same file, and write complete valid files atomically. External Markdown and media edits work without restarting `gutendocs edit`:
    - Opening a page loads the latest valid file from disk; an open clean editor refreshes automatically; idle Pages/Posts lists update automatically in place when files are added, moved, or removed (preserving selection, filters, and active Quick/bulk edits while keeping validation errors visible).
    - Replacing an image on disk updates without restarting `gutendocs edit`.
    - Unsaved edits trigger a non-dismissible conflict warning offering **Save my copy** (writes an unpublished draft under `.gutendocs/recovery/` outside content and output, then reloads the disk version) and **Reload from disk**. Invalid or deleted/moved files lock saving and offer **Save my copy** when dirty.
@@ -50,7 +50,7 @@ Create an empty project folder.
 :::
 ```
 
-4. The writer reopens the page or views the open clean editor in Gutenberg and sees `Before you begin` with `Create an empty project folder.` - no restart and no manual refresh. Run `gutendocs build` (or `gutendocs preview` to auto-build and serve) to verify `dist/`.
+4. The writer reopens the page or views the open clean editor in Gutenberg and sees `Before you begin` with `Create an empty project folder.` - no restart and no manual refresh. Run `gutendocs preview` to view the page on the local WordPress frontend (reusing any running `edit` session), and run `gutendocs build` to verify static output in `dist/`.
 
 ## Project structure
 
@@ -83,20 +83,19 @@ Run every command from the project root. Pass `-h` or `--help` to `gutendocs` or
 gutendocs init [directory]
 gutendocs edit [--host HOST] [--port N] [--no-open] [-q|--quiet]
 gutendocs check
-gutendocs build [--include-drafts] [-q|--quiet]
-gutendocs preview [--host HOST] [--port N] [--no-open] [--include-drafts] [-q|--quiet]
-gutendocs deploy [target|path] [--dry-run] [--skip-build] [--no-delete] [-q|--quiet]
+gutendocs build [--output <folder>] [--include-drafts] [-q|--quiet]
+gutendocs preview [--host HOST] [--port N] [--no-open] [-q|--quiet]
 gutendocs update-wordpress [-q|--quiet]
 ```
 
-- `gutendocs edit`: binds `127.0.0.1` by default, accepts `--no-open` for headless/agent runs, and stays running until stopped. Initializes an empty folder (same scaffold as `init`, no `gutendocs.json`), auto-refreshes an unchanged bundled `.agents/skills/gutendocs/SKILL.md` on existing projects (preserving local customizations), reuses a shared read-only WordPress install per version in `~/.cache/gutendocs/wordpress/` by default (override with `"wordpressStorage": "project"` in `gutendocs.json`), remembers the last available host/port in `.gutendocs/edit-address.json`, and opens direct `/wp-admin/edit.php?post_type=page` signed in as the local default administrator (no login, no launch tokens, no gateway). Native menus, plugin screens, deep links, and active-theme **View** work in the running editor; View shows saved `publish`, `draft`, `private`, `pending`, and `future` (scheduled) entries (excluding trash) across `pages`, `posts`, and configured `postTypes` without building or deploying.
+- `gutendocs edit`: opens WordPress admin at Pages (`/wp-admin/edit.php?post_type=page`) signed in as the local default administrator (no login, no launch tokens, no gateway). Starts the local WordPress site if not running (including empty-folder initialization and untouched bundled skill refresh) or reuses the active local session shared with `preview`. Binds `127.0.0.1` by default (explicit `--host` for private Tailscale access), accepts `--port N`, `--no-open`, and `-q`/`--quiet`, reuses the shared read-only WordPress install per version in `~/.cache/gutendocs/wordpress/` by default (override with `"wordpressStorage": "project"` in `gutendocs.json`), and remembers the last available host/port in `.gutendocs/edit-address.json`. Native menus, plugin screens, deep links, WordPress **View**, and Gutenberg **Preview** work in the running session; View and Preview open the local WordPress frontend and show saved `publish`, `draft`, `private`, `pending`, and `future` (scheduled) entries (excluding trash) immediately after save without building static output.
+- `gutendocs preview`: opens the frontend (`/`) of that same local WordPress site. Starts the local WordPress site if not running (including empty-folder initialization and untouched bundled skill refresh) or reuses the active `edit` session without starting a second WordPress instance. Accepts the same flags as `edit` (`--host`, `--port`, `--no-open`, `-q`/`--quiet`), binds `127.0.0.1` by default, requires no `dist/` directory or static build, and lets the local author view saved `draft`, `private`, `pending`, `future`, and `publish` pages in the active theme.
 - `gutendocs update-wordpress [-q|--quiet]`: forces a fresh wordpress.org check (bypassing the 24-hour `"latest"` cache) and installs or verifies the resolved WordPress release in the configured WordPress storage (`"shared"` cache by default, or `"project"` when configured in `gutendocs.json`).
 - `gutendocs init [directory]`: idempotent setup that scaffolds `docs/pages/index.md`, `docs/posts/`, `.agents/skills/gutendocs/SKILL.md`, and `.gitignore` (`dist/`, `.gutendocs/`), without creating `gutendocs.json`. On rerun it adds missing files and refreshes an unchanged bundled skill while preserving existing files and customized skills.
 - `gutendocs check`: optional fast offline validator (zero WordPress, writes, or network) checking config, frontmatter, links (including public links to `draft`, `pending`, `private`, or `future` targets across all post types), heading anchors, local images, aliases, local blocks, and round-trip integrity. Exits `0` on pass/warnings, `1` on errors.
-- `gutendocs build`: validates once (stopping before WordPress on errors) and exports the static site to `dist/` (or `paths.output`). Normal builds include only published entries (explicit `status: publish` or omitted `status`) across `pages`, `posts`, and configured `postTypes`, excluding `draft`, `pending`, `private`, `future`, and trashed entries from direct URLs, navigation, Pagefind search, `sitemap.xml`, `feed.xml` / `<folder>/feed.xml`, aliases, and unique linked assets (inline images, `featuredImage`, `seo.image`, and downloadable files referenced only by excluded entries). `--include-drafts` includes all non-trash entries for preview only and cannot be deployed.
-- `gutendocs preview`: checks the build manifest's input inventory, auto-builds when output is missing, stale, or in another mode, and serves the static output over HTTP (zero WordPress when fresh), staying running until stopped (pass `--no-open` for headless/agent runs). Honors `siteUrl` subpath, serves HTML redirect stubs and real HTTP `404` responses, warns on `--include-drafts`, and binds `0.0.0.0` by default (use `--host 127.0.0.1` for local-only draft preview).
-- `gutendocs deploy`: builds once by default (unless `--skip-build`) and performs a full fresh replacement of the dedicated destination directory for a configured target or direct local folder path (such as `gutendocs deploy ../site`), removing previously published pages and their unique assets from that managed destination. `--dry-run` previews planned changes and builds first unless `--skip-build` is passed. `--skip-build` requires an existing non-draft `.gutendocs/build-manifest.json`, verifies hashes on existing public output without WordPress, and rejects `--include-drafts` builds. `--no-delete` (on `folder` and `rsync` targets only; rejected on `command` targets) overwrites matching files while retaining destination-only files (such as `.htaccess`) with a stale-files warning. `--delete` is retired and rejected before transfer. Default replacement cleans only the managed dedicated destination; it cannot remove copies from `--no-delete` targets, external `command` targets unless the external publisher replaces the destination, browser or CDN caches, or independently hosted or third-party copies.
-- `-q` / `--quiet`: `edit`, `build`, `preview`, `deploy`, and `update-wordpress` write progress milestones to `stderr` and reserve `stdout` for summaries; `-q`/`--quiet` suppresses progress while keeping warnings, errors, exit codes, and `stdout`. `init` and `check` do not accept `-q`/`--quiet`.
+- `gutendocs build`: sole static export command. Runs the same validation as `gutendocs check` once (stopping before WordPress on errors) and exports static HTML to the first matching destination: `--output <folder>` (also `--output=<folder>`) for one run without changing `gutendocs.json` or touching `dist/` / `paths.output`, otherwise `paths.output` in `gutendocs.json`, otherwise `dist/`. Both `paths.output` and `--output` accept a project subdirectory or an external dedicated folder (such as `../site` or an absolute path), while protecting project/home/filesystem roots, `.git/`, `.gutendocs/`, symlinks, source directories, and unrelated files from cleanup. Normal builds include only published entries (explicit `status: publish` or omitted `status`) across `pages`, `posts`, and configured `postTypes`, excluding `draft`, `pending`, `private`, `future`, and trashed entries from direct URLs, navigation, Pagefind search, `sitemap.xml`, `feed.xml` / `<folder>/feed.xml`, aliases, and unique linked assets (inline images, `featuredImage`, `seo.image`, and downloadable files referenced only by excluded entries). `--include-drafts` includes all non-trash entries for local inspection only - never publish a draft build.
+- `gutendocs deploy` is removed: export with `gutendocs build` (using `paths.output` or `--output <folder>`) and transfer the output folder with `rsync` or your host uploader.
+- `-q` / `--quiet`: `edit`, `build`, `preview`, and `update-wordpress` write progress milestones to `stderr` and reserve `stdout` for summaries; `-q`/`--quiet` suppresses progress while keeping warnings, errors, exit codes, and `stdout`. `init` and `check` do not accept `-q`/`--quiet`.
 
 ### Installing, updating, and removing the CLI
 
@@ -132,7 +131,7 @@ Minimal config:
 }
 ```
 
-Full config showing optional paths, custom post types, SEO defaults, discovery settings, and a deploy target:
+Full config showing optional paths, custom post types, SEO defaults, and discovery settings:
 
 ```json
 {
@@ -163,23 +162,19 @@ Full config showing optional paths, custom post types, SEO defaults, discovery s
   "sitemap": true,
   "robots": {
     "rules": ["User-agent: *", "Allow: /"]
-  },
-  "deploy": {
-    "default": { "plugin": "folder", "options": { "path": "../site" } }
   }
 }
 ```
 
-- `version` must be `1` and `title` nonblank. Unknown top-level keys and duplicate JSON keys at any depth are rejected.
+- `version` must be `1` and `title` nonblank. Unknown top-level keys (including removed `"deploy"`) and duplicate JSON keys at any depth are rejected.
 - `siteUrl` (optional): absolute `http://` or `https://` URL with optional subpath (normalized with a trailing `/`). Rejects credentials, queries, fragments, backslashes, dot segments, and loopback hosts (`localhost`, `127.x`, `::1`, `0.0.0.0`). Omit for local-only builds.
 - `wordpress`: `"latest"` (default) or exact stable release such as `"6.8"` or `"6.8.1"`.
 - `theme`: lowercase slug for a project theme under `paths.themes` or an installed stock WordPress theme (such as `"twentytwentyfive"`). Default: `"gutendocs"`. Project `themes/<slug>/style.css` takes precedence over bundled or stock themes.
-- `paths`: `docs`, `plugins`, `themes`, `blocks`, and `output` as relative forward-slash directories inside the project root without `..`, `.`, symlinks, collisions, or overlaps with `.git/`, `.gutendocs/`, or `output`.
+- `paths`: input paths (`docs`, `plugins`, `themes`, `blocks`) must be relative forward-slash directories inside the project root without `..`, `.`, symlinks, collisions, or overlaps with `.git/`, `.gutendocs/`, or `output`. `output` (default `dist`) also accepts parent traversal (such as `../site`) or an absolute path to an external dedicated folder, while rejecting symlinks, project/home/filesystem roots, `.git/`, `.gutendocs/`, and overlaps with input folders.
 - `staticFiles` (optional): array of flat portable filenames in project-root `static/` copied to site root on build (rejects dotfiles, paths, reserved outputs, `.md`, `.php`, and secrets).
 - `postTypes`: maps custom docs folder slugs to `{ "type", "label", "hierarchical" }` (`type` is 1-20 lowercase letters/digits/`_`/`-`, not a reserved core type; `hierarchical` defaults to `false`). Built-in `pages`, `page`, `posts`, and `post` cannot be redefined.
 - `defaults`: sets site-wide overrides for `seo` (`title`, `description`, `noindex`, `image`) and `feed` (boolean); entry-only fields (`title`, `order`, `parent`, `status`, `featuredImage`, `aliases`) are rejected. Inheritance resolves leaf by leaf: built-in fallback (`seo.title` -> entry `title`; `seo.noindex` -> `false`; `feed` -> `true` for `posts`, `false` elsewhere) -> `defaults` -> entry frontmatter. Config `seo.image` resolves relative to `paths.docs`. `contentTypes` metadata inheritance is retired; use `defaults` or per-document frontmatter instead (`postTypes` remains for registering custom content folders).
 - `sitemap` (default `true`): controls `sitemap.xml` when `siteUrl` is set. `robots`: defaults to `["User-agent: *", "Allow: /"]`, `false` disables `robots.txt`, or `{ "rules": [...] }` with single-line strings and no manual `Sitemap:` lines.
-- `deploy`: maps target slugs to `{ "plugin", "options" }` (`"folder"`, `"rsync"`, or `"command"`).
 
 ## Frontmatter
 
@@ -219,7 +214,7 @@ Follow the steps below.
 - `title` (optional): nonblank string. When omitted, Gutendocs infers title from the first top-level `# H1` heading, then from the filename (`Home` for `docs/pages/index.md`, folder name for other `index.md`, or filename stem). The effective title renders once as `<h1>` (an inferred H1 is not duplicated in the body); when `title` is set in frontmatter, start body headings at `##`.
 - `order` (optional, default `0`): signed integer. Siblings sort by `order`, then stem.
 - `parent` (optional): same-type stem without `.md` (include `/index` for folder index pages, such as `parent: guide/index`). Omitting `parent` in a subfolder infers the nearest ancestor `<folder>/index` and falls back to root `index` (as do root siblings under `docs/pages/`), so use `parent: null` for a top-level entry even inside a subfolder without an `index.md`. Missing parents and cycles fail validation. `parent` affects navigation only, never URLs.
-- `status` (optional, default `publish`): `publish`, `draft`, `private`, `pending`, or `future` (scheduled) across `pages`, `posts`, and configured `postTypes`. Omitting `status` defaults to `publish`. Normal `gutendocs build` and `gutendocs deploy` include only `publish` entries and exclude `draft`, `pending`, `private`, `future`, and trashed entries from direct URLs, navigation, Pagefind search, `sitemap.xml`, `feed.xml` / `<folder>/feed.xml`, aliases, and unique linked assets. Local **View** shows all five non-trash statuses without building or deploying; `--include-drafts` includes all non-trash entries for local preview only. Changing status in Gutenberg updates only the `.md` file and never triggers `build` or `deploy`.
+- `status` (optional, default `publish`): `publish`, `draft`, `private`, `pending`, or `future` (scheduled) across `pages`, `posts`, and configured `postTypes`. Omitting `status` defaults to `publish`. Normal `gutendocs build` includes only `publish` entries and excludes `draft`, `pending`, `private`, `future`, and trashed entries from direct URLs, navigation, Pagefind search, `sitemap.xml`, `feed.xml` / `<folder>/feed.xml`, aliases, and unique linked assets. Local WordPress **View**, Gutenberg **Preview**, and `gutendocs preview` show all five non-trash statuses without building; `gutendocs build --include-drafts` includes all non-trash entries for local inspection only. Changing status in Gutenberg updates only the `.md` file and never triggers `gutendocs build`.
 - `date` (optional): ISO-8601 date or timestamp synced bidirectionally with WordPress `post_date` / `post_date_gmt` (changes made in Gutenberg's publish date picker write back to frontmatter). Each file's modification time (`mtime`) populates WordPress `post_modified` / `post_modified_gmt`.
 - Custom frontmatter keys: any non-reserved top-level frontmatter key syncs bidirectionally with WordPress `wp_postmeta` (all non-underscore meta keys plus registered plugin post meta, excluding WordPress/Gutendocs internal keys).
 - `seo` (optional): overrides for `seo.title`, `seo.description` (single-line plain text, no HTML), `seo.noindex` (boolean), and `seo.image` (relative local image path inside `docs/`).
@@ -469,36 +464,6 @@ User themes (`themes/<slug>/` or stock WordPress core themes) may contain PHP; o
 
 Place each plugin in `plugins/<slug>/` with one top-level PHP file declaring `Plugin Name:` within the first `8192` bytes (`Requires Plugins:` sets activation order). Editor plugins run in `gutendocs edit` without leaking into `dist/`; build-time plugins (shortcodes, dynamic blocks, content/block filters, local CSS/JS) render into static HTML. Plugins can read frontmatter-backed custom and registered post meta, and updates saved on a post write back to Markdown frontmatter automatically. Static output has no PHP runtime or database: links, forms, or assets pointing to `/wp-admin/`, `admin-ajax.php`, `/wp-json/`, `?rest_route=`, `wp-login.php`, `xmlrpc.php`, `wp-comments-post.php`, or external `<form action="https://...">` fail build validation. Commit repository files as source of truth; database-only plugin state (`wp_options`, widgets) stays local to `.gutendocs/`.
 
-### Deploy targets
-
-Deploy to a local folder path directly without `gutendocs.json` (any argument equal to `.`, `..`, `~`, absolute, starting with `./`, `../`, `~/`, or containing `/` or `\`). Deployment performs a full fresh replacement of the dedicated destination directory by default; pass `--no-delete` to overwrite matching files while retaining destination-only files (such as `.htaccess`) with a stale-files warning:
-
-```sh
-gutendocs deploy ../site
-```
-
-Or configure named targets under `deploy` in `gutendocs.json`:
-
-- `folder`: `{ "plugin": "folder", "options": { "path": "../site", "exclude": [...] } }` (`path` outside project root and `paths.output`).
-- `rsync`: `{ "plugin": "rsync", "options": { "host": "docs.example.com", "path": "/var/www/docs", "user": "deploy", "port": 22, "exclude": [...] } }` (`path` starts with `/` or `~/`, no spaces or `..`; requires `rsync` and SSH).
-- `command`: spawns an external publisher once (`shell: false`, cwd set to verified build output):
-
-```json
-{
-  "deploy": {
-    "publish": {
-      "plugin": "command",
-      "options": { "command": "my-publisher", "args": ["--site", "docs"] }
-    }
-  }
-}
-```
-
-- Resolution: plain `gutendocs deploy` uses `default` if present, or infers a sole `folder` or `rsync` target; multiple targets without `default` require an explicit target name. `command` targets never run implicitly, always require `gutendocs deploy <name>`, reject `--no-delete`, and never run during `edit`, `check`, `build`, or `preview`.
-- Removal limit: default full-copy replacement removes previously published pages and their unique assets only from the managed dedicated destination (leaving siblings outside it untouched). It cannot remove copies from `--no-delete` targets, external `command` targets unless the external publisher replaces the destination, browser or CDN caches, or independently hosted or third-party copies.
-- Security: never put deletion options or plaintext credentials in `gutendocs.json`; pass `--no-delete` on the CLI when destination-only files must be retained, and supply credentials via SSH agent, key files, or environment variables.
-- Retired options: `--delete`, built-in `sftp`, custom `deploy-plugins/` adapters, and host-specific redirect generation (`htaccess`, `_redirects`) are removed. Remove `--delete` (full replacement is now the default, or pass `--no-delete` on `folder`/`rsync` targets), migrate SFTP to `rsync` or a named `command` target, migrate custom adapters to a named `command` target, and manage Apache `.htaccess` or `_redirects` separately on your host (portable HTML redirects via `aliases` remain built in).
-
 ## Pitfalls
 
 - Do not invent CLI flags, config keys, frontmatter keys, directive slugs, block names, or undocumented product claims; verify from project files or omit.
@@ -506,7 +471,7 @@ Or configure named targets under `deploy` in `gutendocs.json`:
 - Do not edit unrelated files to fix pre-existing check or build errors during a scoped task; report the file, line, and error instead.
 - Do not edit or delete a Markdown file while a writer has unsaved edits in `gutendocs edit`, or leave partial or broken YAML on disk.
 - Do not silently rewrite unrelated files after a page rename or move unless asked; `aliases` preserves published URLs only, not relative `.md` links or `parent` keys.
-- Do not run a live `gutendocs deploy` when asked to prepare, check, or verify a release; stop at `--dry-run`.
+- Do not upload or publish built output externally (for example with `rsync` or a host uploader) unless expressly asked; stop after `gutendocs build` when asked to prepare or verify a build, and never publish output built with `--include-drafts`.
 - Do not write database IDs, inherited `gutendocs.json` defaults, loopback/session/absolute URLs, external runtime assets, `core/block`, `core/navigation` with `ref`, or MDX/JSX into Markdown.
 - Do not create `llms.txt`, `llms-full.txt`, or `.md` output twins in the build output; static HTML is the only output.
 - Do not edit or commit `dist/` (or `paths.output`) or `.gutendocs/`.
@@ -516,4 +481,4 @@ Or configure named targets under `deploy` in `gutendocs.json`:
 
 - Only the requested files changed, with untouched Markdown, Gutenberg markup, and unrelated YAML preserved.
 - `gutendocs check` passes with zero errors introduced by your edits (and `gutendocs build` passes when rendered HTML, dynamic anchors, search, or assets are affected).
-- Any release check stopped at `gutendocs deploy [target|path] --dry-run --skip-build` unless live publishing was expressly requested.
+- Any release check stopped after `gutendocs build` unless live external publishing was expressly requested.

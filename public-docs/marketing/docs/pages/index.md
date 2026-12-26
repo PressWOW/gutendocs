@@ -20,9 +20,9 @@ Create a project folder.
 :::
 ```
 
-A developer or coding agent changes one line in the same file to `Create an empty project folder.` After a check and a build, the preview shows both changes on the same page.
+A developer or coding agent changes one line in the same file to `Create an empty project folder.` `gutendocs preview` shows both changes on the local site, and `gutendocs build` exports them to static HTML.
 
-[Getting started](https://docs.gutendocs.com/getting-started/) gives the steps for the first change in Gutenberg. [Your first build](https://docs.gutendocs.com/getting-started/first-build/) gives the check, build, and preview steps, including the second change in a text editor or with a coding agent.
+[Getting started](https://docs.gutendocs.com/getting-started/) gives the steps for the first change in Gutenberg. [Your first build](https://docs.gutendocs.com/getting-started/first-build/) gives the check, build, and local preview steps, including the second change in a text editor or with a coding agent.
 
 ![Diagram with three stacked boxes: a writer in the Gutenberg editor at the top, the shared Markdown file in the middle, and a developer or AI agent in a text editor at the bottom. Both sides edit the same file.](workflow.svg)
 

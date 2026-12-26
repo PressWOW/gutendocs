@@ -325,7 +325,7 @@ function buildResult(diagnostics, documentCount, rootDir, { graph = null, blockR
 
 export async function checkProject(
   config,
-  { discoverBlocksFn = discoverBlocks, roundTripVerifier = verifyDocumentRoundTrip, skipRoundTrip = false } = {},
+  { discoverBlocksFn = discoverBlocks, roundTripVerifier = verifyDocumentRoundTrip } = {},
 ) {
   const rootDir = config?.projectRoot ?? process.cwd();
   const diagnostics = [];
@@ -399,15 +399,13 @@ export async function checkProject(
 
   for (const { doc, docFile } of orderedDocs) {
     if (!doc?.parsedDocument || blockedFiles.has(docFile)) continue;
-    if (!skipRoundTrip) {
-      diagnostics.push(
-        ...roundTripVerifier(doc.parsedDocument, {
-          file: docFile,
-          parseDocument: content.parseDocument,
-          serializeDocument: content.serializeDocument,
-        }),
-      );
-    }
+    diagnostics.push(
+      ...roundTripVerifier(doc.parsedDocument, {
+        file: docFile,
+        parseDocument: content.parseDocument,
+        serializeDocument: content.serializeDocument,
+      }),
+    );
 
     const blockDiags = [];
     validateLocalMappedBlocks(doc.parsedDocument, {
