@@ -42,7 +42,7 @@ import {
   stemToSlug,
   validateStem,
 } from '../content/index.js';
-import { isPlainObject } from '../content/registry.js';
+import { isPlainObject, parseFrontmatterDateToMysqlGmt } from '../content/registry.js';
 import { planReorder, validateParent } from './page-ordering.js';
 
 export { DocumentStoreError, scanProjectDocuments, sha256Hex };
@@ -445,7 +445,22 @@ export function projectPostContentMediaUrls(postContent, { docsDir, docAbsPath }
   );
 }
 
+function formatMtimeGmt(mtimeMs) {
+  const ms = Number(mtimeMs);
+  return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19).replace('T', ' ') : null;
+}
+
+function statModifiedGmt(absPath) {
+  if (!absPath) return null;
+  try {
+    return formatMtimeGmt(statSync(absPath).mtimeMs);
+  } catch {
+    return null;
+  }
+}
+
 export function projectDocumentForBridge(doc, { docsDir, rawPostContent = doc.postContent, docAbsPath = doc.absPath }) {
+  const modifiedGmt = doc.modifiedGmt !== undefined ? doc.modifiedGmt : statModifiedGmt(docAbsPath);
   return {
     key: doc.key,
     folder: doc.folder,
@@ -458,6 +473,9 @@ export function projectDocumentForBridge(doc, { docsDir, rawPostContent = doc.po
     parentKey: doc.parentKey ?? null,
     baseHash: doc.baseHash,
     metadata: doc.metadata,
+    dateGmt: parseFrontmatterDateToMysqlGmt(doc.metadata?.date),
+    modifiedGmt: modifiedGmt ?? null,
+    customMeta: doc.customMeta ?? doc.parsedDocument?.customMeta ?? {},
     overrides: doc.overrides ?? {},
     inherited: doc.inherited ?? {},
     effective: doc.effective ?? {},
@@ -485,7 +503,7 @@ function readFileSettledSync(filePath) {
   const sig = statSignature(st2);
   return statSignature(st1) !== sig
     ? { settling: true, buffer: null }
-    : { settling: false, buffer: buf, statSig: sig };
+    : { settling: false, buffer: buf, statSig: sig, mtimeMs: Number(st2.mtimeMs) };
 }
 
 function formatIsoStamp() {
@@ -831,7 +849,7 @@ export class DocumentStore {
     return { parentStem: null, parentKey: null };
   }
 
-  _parseSingleDocument(resolved, buffer, currentHash, { keepFolderStats = false } = {}) {
+  _parseSingleDocument(resolved, buffer, currentHash, { keepFolderStats = false, mtimeMs = null } = {}) {
     let parsed;
     try {
       parsed = content.parseDocument(buffer, {
@@ -871,12 +889,15 @@ export class DocumentStore {
 
     const prev = this.byKey.get(resolved.key);
     const { parentStem, parentKey } = this._inferParentKey(resolved, parsed.metadata);
+    const modifiedGmt = mtimeMs != null ? formatMtimeGmt(mtimeMs) : statModifiedGmt(resolved.absPath);
     const doc = {
       ...resolved,
       parentStem,
       parentKey,
       postId: prev?.postId ?? null,
       baseHash: currentHash,
+      modifiedGmt,
+      customMeta: parsed.customMeta ?? {},
       buffer,
       parsedDocument: parsed,
       postContent: parsed.postContent,
@@ -923,6 +944,7 @@ export class DocumentStore {
     let currentHash;
     let settledBuffer = null;
     let settledSig = sig;
+    let settledMtimeMs = Number(contained.stat.mtimeMs);
     if (cached?._statSig === sig) {
       currentHash = cached.baseHash;
     } else {
@@ -932,6 +954,7 @@ export class DocumentStore {
       }
       settledBuffer = settled.buffer;
       settledSig = settled.statSig;
+      settledMtimeMs = settled.mtimeMs;
       currentHash = sha256Hex(settledBuffer);
       if (cached && cached.baseHash === currentHash) cached._statSig = settledSig;
     }
@@ -953,7 +976,7 @@ export class DocumentStore {
     // Parse only this single open document (no project-wide scan for a single open page)
     let liveDoc = cached && cached.baseHash === currentHash ? cached : null;
     if (!liveDoc) {
-      const parsedSingle = this._parseSingleDocument(resolved, settledBuffer, currentHash);
+      const parsedSingle = this._parseSingleDocument(resolved, settledBuffer, currentHash, { mtimeMs: settledMtimeMs });
       if (parsedSingle.error) {
         return {
           status: 'invalid',
@@ -1099,6 +1122,16 @@ export class DocumentStore {
     if (Object.prototype.hasOwnProperty.call(incomingMetadata, 'footnotes')) {
       const existingFn = typeof authored.footnotes === 'string' ? authored.footnotes : null;
       applyNormalizedFootnotesPatch(patch, incomingMetadata.footnotes, existingFn);
+    }
+
+    if (Object.prototype.hasOwnProperty.call(incomingMetadata, 'date')) {
+      if (typeof incomingMetadata.date === 'string' && incomingMetadata.date.length > 0) {
+        if (incomingMetadata.date !== authored.date) patch.date = incomingMetadata.date;
+      } else if (incomingMetadata.date === null) {
+        if (authored.date !== undefined) patch.date = undefined;
+      } else if (incomingMetadata.date !== undefined && incomingMetadata.date !== '') {
+        patch.date = incomingMetadata.date;
+      }
     }
 
     if (hasOverrides && isPlainObject(overrides)) {
@@ -1261,6 +1294,8 @@ export class DocumentStore {
     overrides = undefined,
     hasFeaturedImage = false,
     featuredImage = undefined,
+    hasCustomMeta = false,
+    customMeta = null,
   }) {
     return this.enqueue(async () => {
       let src;
@@ -1312,7 +1347,9 @@ export class DocumentStore {
         });
         let nextBuffer;
         try {
-          nextBuffer = content.serializeDocument(seedParsed, { postContent: cleanContent, metadata: patch });
+          const serializeOpts = { postContent: cleanContent, metadata: patch };
+          if (hasCustomMeta && isPlainObject(customMeta)) serializeOpts.customMeta = customMeta;
+          nextBuffer = content.serializeDocument(seedParsed, serializeOpts);
         } catch (err) {
           return { status: 'invalid', currentHash: null, message: err?.message || 'Failed to serialize Markdown.' };
         }
@@ -1430,7 +1467,9 @@ export class DocumentStore {
 
       let nextBuffer;
       try {
-        nextBuffer = content.serializeDocument(diskParsed, { postContent: cleanContent, metadata: patch });
+        const serializeOpts = { postContent: cleanContent, metadata: patch };
+        if (hasCustomMeta && isPlainObject(customMeta)) serializeOpts.customMeta = customMeta;
+        nextBuffer = content.serializeDocument(diskParsed, serializeOpts);
       } catch (err) {
         return { status: 'invalid', currentHash: diskHash, message: err?.message || 'Failed to serialize Markdown.' };
       }

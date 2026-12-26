@@ -16,6 +16,9 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Added
 
+- Set `date` in frontmatter to control WordPress publish dates (`post_date` / `post_date_gmt`), and edit publish dates in Gutenberg to save them back to frontmatter.
+- Each Markdown file's modification time now populates WordPress `post_modified` / `post_modified_gmt` during editing and static builds.
+- Custom frontmatter keys sync bidirectionally with WordPress post meta (including registered plugin post meta), letting WordPress plugins read frontmatter values and write custom fields back to Markdown on save.
 - Run `gutendocs update-wordpress` to check wordpress.org for the latest stable WordPress release and install it into your local WordPress cache (or project-local storage when configured).
 - Set `"wordpressStorage": "project"` in `gutendocs.json` to keep a separate WordPress installation inside `.gutendocs/wordpress/` instead of reusing the default shared user cache (`~/.cache/gutendocs/wordpress/`).
 - Set `"buildWorkers"` in `gutendocs.json` (`1`–`16`, default `4`) to configure how many WordPress Playground workers render pages concurrently during `gutendocs build`.

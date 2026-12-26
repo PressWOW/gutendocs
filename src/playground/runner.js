@@ -384,6 +384,8 @@ function createEditIpcHandler(store, config, mode) {
         overrides: p.overrides,
         hasFeaturedImage: Object.prototype.hasOwnProperty.call(p, 'featuredImage'),
         featuredImage: p.featuredImage,
+        hasCustomMeta: Object.prototype.hasOwnProperty.call(p, 'customMeta'),
+        customMeta: p.customMeta,
       }),
     delete: (env) => store.delete({ key: env.key, baseHash: env.baseHash ?? null }),
     media: (env, p) =>

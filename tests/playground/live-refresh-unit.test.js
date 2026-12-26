@@ -9,6 +9,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -18,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { validateConfig } from '../../src/config/index.js';
 import {
   DocumentStore,
+  projectDocumentForBridge,
   projectPostContentMediaUrls,
   rewriteSrcsetUrls,
   sha256Hex,
@@ -701,5 +703,124 @@ test('DocumentStore.check() uses stat-signature fast path while detecting media 
     const cMissing = await store.check({ key: 'pages/fast', baseHash: cEdited.currentHash });
     assert.equal(cMissing.status, 'missing');
     assert.equal(cMissing.retired, true);
+  });
+});
+
+test('date, modifiedGmt, and customMeta round-trip through DocumentStore.save(), check(), and projectDocumentForBridge()', async () => {
+  await withTempProject(async (_dir, cfg) => {
+    const mdPath = path.join(cfg.paths.docs, 'pages', 'post.md');
+    const initialSource = [
+      '---',
+      'title: Launch Post',
+      'date: 2026-05-01T14:30:00+02:00',
+      "author: 'Steffi' # keep author",
+      'rating: 5',
+      '---',
+      '',
+      'Hello world.',
+      '',
+    ].join('\n');
+    writeFileSync(mdPath, initialSource, 'utf8');
+    const fixedTime = new Date('2026-08-10T09:15:30Z');
+    utimesSync(mdPath, fixedTime, fixedTime);
+
+    const store = new DocumentStore({ config: cfg });
+    store.initialize();
+    const doc = store.byKey.get('pages/post');
+    assert.equal(doc.metadata.date, '2026-05-01T14:30:00+02:00');
+    assert.equal(doc.modifiedGmt, '2026-08-10 09:15:30');
+    assert.deepEqual(doc.customMeta, { author: 'Steffi', rating: 5 });
+
+    const bridged = projectDocumentForBridge(doc, { docsDir: cfg.paths.docs });
+    assert.equal(bridged.dateGmt, '2026-05-01 12:30:00');
+    assert.equal(bridged.modifiedGmt, '2026-08-10 09:15:30');
+    assert.deepEqual(bridged.customMeta, { author: 'Steffi', rating: 5 });
+
+    // 1. Save omitting date and hasCustomMeta preserves both byte-for-byte
+    const bodySave = await store.save({
+      key: 'pages/post',
+      baseHash: doc.baseHash,
+      metadata: { title: 'Launch Post', status: 'publish', order: 0 },
+      postContent: doc.postContent.replace('Hello', 'Updated'),
+    });
+    assert.equal(bodySave.status, 'ok');
+    assert.equal(bodySave.document.dateGmt, '2026-05-01 12:30:00');
+    assert.deepEqual(bodySave.document.customMeta, { author: 'Steffi', rating: 5 });
+    assert.match(readFileSync(mdPath, 'utf8'), /author: 'Steffi' # keep author/);
+    assert.match(readFileSync(mdPath, 'utf8'), /date: 2026-05-01T14:30:00\+02:00/);
+
+    // 2. Save updating date and customMeta (keep author untouched, update rating, add tags)
+    const metaSave = await store.save({
+      key: 'pages/post',
+      baseHash: bodySave.currentHash,
+      metadata: { title: 'Launch Post', date: '2026-06-20' },
+      postContent: bodySave.postContent,
+      hasCustomMeta: true,
+      customMeta: { author: 'Steffi', rating: 4, tags: ['release', 'v2'] },
+    });
+    assert.equal(metaSave.status, 'ok');
+    assert.equal(metaSave.document.dateGmt, '2026-06-20 00:00:00');
+    assert.deepEqual(metaSave.document.customMeta, { author: 'Steffi', rating: 4, tags: ['release', 'v2'] });
+    assert.match(metaSave.document.modifiedGmt, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    const afterMetaText = readFileSync(mdPath, 'utf8');
+    assert.match(afterMetaText, /author: 'Steffi' # keep author/);
+    assert.match(afterMetaText, /date: 2026-06-20/);
+    assert.match(afterMetaText, /rating: 4/);
+
+    // 3. Invalid date fails cleanly without modifying file
+    const badDate = await store.save({
+      key: 'pages/post',
+      baseHash: metaSave.currentHash,
+      metadata: { title: 'Launch Post', date: '2026-02-30' },
+      postContent: metaSave.postContent,
+    });
+    assert.equal(badDate.status, 'invalid');
+    assert.equal(readFileSync(mdPath, 'utf8'), afterMetaText);
+
+    // 4. Clearing date via null and removing a customMeta key
+    const clearSave = await store.save({
+      key: 'pages/post',
+      baseHash: metaSave.currentHash,
+      metadata: { title: 'Launch Post', date: null },
+      postContent: metaSave.postContent,
+      hasCustomMeta: true,
+      customMeta: { author: 'Steffi' },
+    });
+    assert.equal(clearSave.status, 'ok');
+    assert.equal(clearSave.document.dateGmt, null);
+    assert.deepEqual(clearSave.document.customMeta, { author: 'Steffi' });
+    assert.doesNotMatch(readFileSync(mdPath, 'utf8'), /^date:/m);
+
+    // 5. External mtime + frontmatter update reflected by single-page check()
+    const extTime = new Date('2026-11-05T16:45:00Z');
+    writeFileSync(
+      mdPath,
+      '---\ntitle: External Edit\ndate: 2026-11-01\nsource: agent\n---\n\nExternal body.\n',
+      'utf8',
+    );
+    utimesSync(mdPath, extTime, extTime);
+    const checked = await store.check({
+      key: 'pages/post',
+      baseHash: clearSave.currentHash,
+      includeDocumentOnChange: true,
+    });
+    assert.equal(checked.status, 'conflict');
+    assert.equal(checked.document.dateGmt, '2026-11-01 00:00:00');
+    assert.equal(checked.document.modifiedGmt, '2026-11-05 16:45:00');
+    assert.deepEqual(checked.document.customMeta, { source: 'agent' });
+
+    // 6. Create new document with date and customMeta
+    const created = await store.save({
+      key: 'pages/fresh-dated',
+      baseHash: null,
+      metadata: { title: 'Fresh Dated', date: '2026-12-01T08:00:00Z' },
+      postContent: '<!-- wp:paragraph --><p>Created.</p><!-- /wp:paragraph -->',
+      hasCustomMeta: true,
+      customMeta: { category_slug: 'news', featured: true },
+    });
+    assert.equal(created.status, 'ok');
+    assert.equal(created.document.dateGmt, '2026-12-01 08:00:00');
+    assert.deepEqual(created.document.customMeta, { category_slug: 'news', featured: true });
+    assert.match(created.document.modifiedGmt, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   });
 });

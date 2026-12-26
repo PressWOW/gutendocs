@@ -272,11 +272,12 @@ function gutendocs_adjust_rest_prepared_post_dates( $prepared_post, WP_REST_Requ
 		$cutoff
 	);
 
+	$raw_date       = $request->has_param( 'date' ) ? $request->get_param( 'date' ) : null;
+	$raw_date_gmt   = $request->has_param( 'date_gmt' ) ? $request->get_param( 'date_gmt' ) : null;
+	$has_date_param = ( is_string( $raw_date ) && '' !== trim( $raw_date ) )
+		|| ( is_string( $raw_date_gmt ) && '' !== trim( $raw_date_gmt ) );
+
 	if ( 'future' === $requested_status ) {
-		$raw_date                 = $request->has_param( 'date' ) ? $request->get_param( 'date' ) : null;
-		$raw_date_gmt             = $request->has_param( 'date_gmt' ) ? $request->get_param( 'date_gmt' ) : null;
-		$has_date_param           = ( is_string( $raw_date ) && '' !== trim( $raw_date ) )
-			|| ( is_string( $raw_date_gmt ) && '' !== trim( $raw_date_gmt ) );
 		$existing_has_future_date = $existing instanceof WP_Post && gutendocs_is_future_mysql_date(
 			(string) $existing->post_date_gmt,
 			(string) $existing->post_date,
@@ -287,6 +288,9 @@ function gutendocs_adjust_rest_prepared_post_dates( $prepared_post, WP_REST_Requ
 			$prepared_post->post_date     = get_date_from_gmt( $future_gmt );
 			$prepared_post->post_date_gmt = $future_gmt;
 			$prepared_post->edit_date     = true;
+			if ( isset( $GLOBALS['gutendocs_pending_rest_write'] ) && is_array( $GLOBALS['gutendocs_pending_rest_write'] ) ) {
+				$GLOBALS['gutendocs_pending_rest_write']['auto_date_adjusted'] = true;
+			}
 		}
 		return;
 	}
@@ -294,12 +298,16 @@ function gutendocs_adjust_rest_prepared_post_dates( $prepared_post, WP_REST_Requ
 	if (
 		in_array( $requested_status, array( 'publish', 'draft', 'pending', 'private' ), true ) &&
 		! $has_explicit_future_date &&
+		! $has_date_param &&
 		$existing instanceof WP_Post &&
 		gutendocs_post_has_future_date( $existing )
 	) {
 		$prepared_post->post_date     = current_time( 'mysql' );
 		$prepared_post->post_date_gmt = current_time( 'mysql', true );
 		$prepared_post->edit_date     = true;
+		if ( isset( $GLOBALS['gutendocs_pending_rest_write'] ) && is_array( $GLOBALS['gutendocs_pending_rest_write'] ) ) {
+			$GLOBALS['gutendocs_pending_rest_write']['auto_date_adjusted'] = true;
+		}
 	}
 }
 

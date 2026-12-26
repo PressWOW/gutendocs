@@ -393,3 +393,249 @@ test('DocumentStore saves overrides + featuredImage, clears without deleting ass
     assert.equal(readFileSync(path.join(guidesDir, 'nested', 'install.md'), 'utf8'), movedText);
   });
 });
+
+test('PHP bridge syncs customMeta bidirectionally with wp_postmeta and filters syncable keys', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    class WP_Post {
+      public $ID, $post_type, $post_name, $post_title, $post_content, $post_status, $menu_order = 0, $post_parent = 0, $post_date = '', $post_date_gmt = '';
+      public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+    }
+    class WP_REST_Request {
+      private $params;
+      public function __construct($params = array()) { $this->params = $params; }
+      public function get_route() { return '/wp/v2/guides/42'; }
+      public function get_param($k) { return $this->params[$k] ?? null; }
+      public function has_param($k) { return array_key_exists($k, $this->params); }
+    }
+
+    $GLOBALS['__post_meta'] = array();
+    $GLOBALS['__posts'] = array(
+      42 => new WP_Post(array(
+        'ID' => 42,
+        'post_type' => 'guide',
+        'post_name' => 'install',
+        'post_title' => 'Install',
+        'post_content' => '<p>Body</p>',
+        'post_status' => 'publish',
+        'post_date' => '2026-01-10 12:00:00',
+        'post_date_gmt' => '2026-01-10 12:00:00',
+      )),
+    );
+    $GLOBALS['__ipc_calls'] = array();
+    $GLOBALS['__registered_meta_keys'] = array(
+      '' => array(
+        '_global_plugin_flag' => array('type' => 'boolean', 'single' => true),
+      ),
+      'guide' => array(
+        '_plugin_rating' => array('type' => 'integer', 'single' => true),
+        '_plugin_featured' => array('type' => 'boolean', 'single' => true),
+        '_plugin_hidden' => array('type' => 'boolean', 'single' => true),
+        '_plugin_score' => array('type' => 'number', 'single' => true),
+        '_plugin_tags' => array('type' => 'array', 'single' => true),
+      ),
+    );
+
+    function gutendocs_bridge_config() {
+      return array(
+        'mode' => 'edit',
+        'contentTypes' => array(
+          array('folder' => 'guides', 'type' => 'guide', 'hierarchical' => true),
+        ),
+      );
+    }
+    function gutendocs_bridge_mode() { return 'edit'; }
+    function gutendocs_is_importing() { return !empty($GLOBALS['gutendocs_importing']); }
+    function gutendocs_valid_document_statuses() { return array('publish', 'draft', 'private', 'pending', 'future'); }
+    function gutendocs_normalize_post_status($s) { return is_string($s) && $s !== '' ? $s : 'publish'; }
+    function get_registered_meta_keys($object_type, $object_subtype = '') {
+      if ($object_type !== 'post') return array();
+      return $GLOBALS['__registered_meta_keys'][$object_subtype] ?? array();
+    }
+    function maybe_serialize($data) { return (is_array($data) || is_object($data)) ? serialize($data) : $data; }
+    function maybe_unserialize($data) {
+      if (is_string($data) && preg_match('/^(?:a|O|s|i|d|b|N):/', trim($data))) {
+        $u = @unserialize(trim($data), array('allowed_classes' => false));
+        if ($u !== false || trim($data) === 'b:0;') return $u;
+      }
+      return $data;
+    }
+    function wp_json_encode($v) { return json_encode($v); }
+    function wp_slash($v) {
+      if (is_array($v)) return array_map('wp_slash', $v);
+      return is_string($v) ? addslashes($v) : $v;
+    }
+    function wp_unslash($v) {
+      if (is_array($v)) return array_map('wp_unslash', $v);
+      return is_string($v) ? stripslashes($v) : $v;
+    }
+    function update_post_meta($id, $k, $v) {
+      $val = wp_unslash($v);
+      $stored = maybe_serialize($val);
+      if (is_bool($stored)) $stored = $stored ? '1' : '';
+      $GLOBALS['__post_meta'][$id][$k] = array((string) $stored);
+      return true;
+    }
+    function get_post_meta($id, $k = '', $single = false) {
+      if ($k === '') return $GLOBALS['__post_meta'][$id] ?? array();
+      if (!isset($GLOBALS['__post_meta'][$id][$k])) return $single ? '' : array();
+      $vals = $GLOBALS['__post_meta'][$id][$k];
+      return $single ? maybe_unserialize($vals[0]) : array_map('maybe_unserialize', $vals);
+    }
+    function delete_post_meta($id, $k) { unset($GLOBALS['__post_meta'][$id][$k]); return true; }
+    function get_post_thumbnail_id($id) { return 0; }
+    function set_post_thumbnail($id, $t) { return true; }
+    function delete_post_thumbnail($id) { return true; }
+    function get_post($id) { return $GLOBALS['__posts'][$id] ?? null; }
+    function wp_is_post_revision($id) { return false; }
+    function wp_is_post_autosave($id) { return false; }
+    function is_post_type_hierarchical($pt) { return true; }
+    function sanitize_title($s) { return strtolower(preg_replace('/[^a-z0-9-]+/i', '-', trim($s))); }
+    function kses_remove_filters() {}
+    function kses_init_filters() {}
+    function wp_update_post($arr) { return (int) $arr['ID']; }
+    function gutendocs_ipc_request($op, $key, $hash, $payload, $timeout) {
+      $GLOBALS['__ipc_calls'][] = array('op' => $op, 'key' => $key, 'payload' => $payload);
+      return array('status' => 'ok', 'key' => $key, 'currentHash' => str_repeat('c', 64), 'document' => array('metadata' => $payload['metadata'], 'postContent' => $payload['postContent'] ?? ''));
+    }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'sync.php'))};
+
+    // 1. Key filter rules
+    $syncableChecks = array(
+      'nonUnderscore' => gutendocs_is_syncable_custom_meta_key('author_bio', 'guide'),
+      'registeredSubtype' => gutendocs_is_syncable_custom_meta_key('_plugin_rating', 'guide'),
+      'registeredGlobal' => gutendocs_is_syncable_custom_meta_key('_global_plugin_flag', 'guide'),
+      'unregisteredUnderscore' => gutendocs_is_syncable_custom_meta_key('_private_cache', 'guide'),
+      'empty' => gutendocs_is_syncable_custom_meta_key('', 'guide'),
+      'reservedTitle' => gutendocs_is_syncable_custom_meta_key('title', 'guide'),
+      'reservedOrder' => gutendocs_is_syncable_custom_meta_key('order', 'guide'),
+      'reservedStatus' => gutendocs_is_syncable_custom_meta_key('status', 'guide'),
+      'reservedParent' => gutendocs_is_syncable_custom_meta_key('parent', 'guide'),
+      'reservedFeatured' => gutendocs_is_syncable_custom_meta_key('featuredImage', 'guide'),
+      'reservedDate' => gutendocs_is_syncable_custom_meta_key('date', 'guide'),
+      'reservedSeo' => gutendocs_is_syncable_custom_meta_key('seo', 'guide'),
+      'reservedFeed' => gutendocs_is_syncable_custom_meta_key('feed', 'guide'),
+      'reservedAliases' => gutendocs_is_syncable_custom_meta_key('aliases', 'guide'),
+      'reservedFootnotes' => gutendocs_is_syncable_custom_meta_key('footnotes', 'guide'),
+      'noiseGutendocs' => gutendocs_is_syncable_custom_meta_key('_gutendocs_key', 'guide'),
+      'noiseEditLock' => gutendocs_is_syncable_custom_meta_key('_edit_lock', 'guide'),
+      'noiseWpTemplate' => gutendocs_is_syncable_custom_meta_key('_wp_page_template', 'guide'),
+      'noiseOembed' => gutendocs_is_syncable_custom_meta_key('_oembed_1234', 'guide'),
+      'noiseThumb' => gutendocs_is_syncable_custom_meta_key('_thumbnail_id', 'guide'),
+      'noisePingme' => gutendocs_is_syncable_custom_meta_key('_pingme', 'guide'),
+      'noiseEncloseme' => gutendocs_is_syncable_custom_meta_key('_encloseme', 'guide'),
+      'noiseEnclosure' => gutendocs_is_syncable_custom_meta_key('_enclosure', 'guide'),
+      'noiseTrackbackme' => gutendocs_is_syncable_custom_meta_key('_trackbackme', 'guide'),
+    );
+
+    // 2. Frontmatter customMeta -> wp_postmeta projection (including slashing + skipping blocked keys)
+    $doc1 = array(
+      'key' => 'guides/install',
+      'route' => '/guides/install/',
+      'baseHash' => str_repeat('a', 64),
+      'dateGmt' => '2026-01-10 12:00:00',
+      'metadata' => array('title' => 'Install', 'status' => 'publish', 'order' => 0),
+      'customMeta' => array(
+        'win_path' => 'C:\\\\docs\\\\guide',
+        'reviewers' => array('alice', 'bob\\\\jr'),
+        'unregistered_int' => 10,
+        'unregistered_bool' => true,
+        '_frontmatter_private' => 'keep-me',
+        'stale_field' => 'to-be-removed',
+        'title' => 'blocked-reserved',
+        '_edit_lock' => 'blocked-noise',
+        '_gutendocs_key' => 'blocked-gd',
+      ),
+    );
+    gutendocs_apply_document_metadata_projection(42, $doc1);
+    $afterProj1 = array(
+      'winPath' => get_post_meta(42, 'win_path', true),
+      'reviewers' => get_post_meta(42, 'reviewers', true),
+      'privateFm' => get_post_meta(42, '_frontmatter_private', true),
+      'staleField' => get_post_meta(42, 'stale_field', true),
+      'trackedKeys' => get_post_meta(42, '_gutendocs_custom_meta_keys', true),
+      'hasBlockedTitle' => isset($GLOBALS['__post_meta'][42]['title']),
+      'hasBlockedEditLock' => isset($GLOBALS['__post_meta'][42]['_edit_lock']),
+      'gdKeyIntact' => get_post_meta(42, '_gutendocs_key', true),
+    );
+
+    // 3. Removing stale_field from frontmatter deletes it from wp_postmeta via _gutendocs_custom_meta_keys
+    $doc2 = $doc1;
+    unset($doc2['customMeta']['stale_field']);
+    gutendocs_apply_document_metadata_projection(42, $doc2);
+    $afterProj2 = array(
+      'staleFieldDeleted' => !isset($GLOBALS['__post_meta'][42]['stale_field']),
+      'winPathKept' => get_post_meta(42, 'win_path', true),
+      'trackedKeys' => get_post_meta(42, '_gutendocs_custom_meta_keys', true),
+    );
+
+    // 4. Plugin writes registered typed meta + noise meta -> IPC save payload includes typed customMeta & excludes noise
+    update_post_meta(42, '_plugin_rating', 5);
+    update_post_meta(42, '_plugin_featured', true);
+    update_post_meta(42, '_plugin_hidden', false);
+    update_post_meta(42, '_plugin_score', 9.5);
+    update_post_meta(42, '_plugin_tags', array('php', 'wp'));
+    update_post_meta(42, '_global_plugin_flag', true);
+    update_post_meta(42, 'plain_custom', 'hello');
+    update_post_meta(42, '_edit_lock', '123:1');
+    update_post_meta(42, '_wp_page_template', 'default');
+    update_post_meta(42, '_unregistered_noise', 'skip-me');
+
+    gutendocs_persist_post_save($GLOBALS['__posts'][42], array('base_hash' => str_repeat('a', 64)));
+    $saveCall = end($GLOBALS['__ipc_calls']);
+    $trackedAfterSave = get_post_meta(42, '_gutendocs_custom_meta_keys', true);
+
+    echo json_encode(array(
+      'syncableChecks' => $syncableChecks,
+      'afterProj1' => $afterProj1,
+      'afterProj2' => $afterProj2,
+      'savedCustomMeta' => $saveCall['payload']['customMeta'],
+      'trackedAfterSave' => $trackedAfterSave,
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+
+  assert.equal(out.syncableChecks.nonUnderscore, true);
+  assert.equal(out.syncableChecks.registeredSubtype, true);
+  assert.equal(out.syncableChecks.registeredGlobal, true);
+  for (const [k, v] of Object.entries(out.syncableChecks)) {
+    if (!['nonUnderscore', 'registeredSubtype', 'registeredGlobal'].includes(k)) {
+      assert.equal(v, false, `expected ${k} to be rejected by gutendocs_is_syncable_custom_meta_key`);
+    }
+  }
+
+  assert.equal(out.afterProj1.winPath, 'C:\\docs\\guide');
+  assert.deepEqual(out.afterProj1.reviewers, ['alice', 'bob\\jr']);
+  assert.equal(out.afterProj1.privateFm, 'keep-me');
+  assert.equal(out.afterProj1.staleField, 'to-be-removed');
+  assert.deepEqual(out.afterProj1.trackedKeys, ['win_path', 'reviewers', 'unregistered_int', 'unregistered_bool', '_frontmatter_private', 'stale_field']);
+  assert.equal(out.afterProj1.hasBlockedTitle, false);
+  assert.equal(out.afterProj1.hasBlockedEditLock, false);
+  assert.equal(out.afterProj1.gdKeyIntact, 'guides/install');
+
+  assert.equal(out.afterProj2.staleFieldDeleted, true);
+  assert.equal(out.afterProj2.winPathKept, 'C:\\docs\\guide');
+  assert.deepEqual(out.afterProj2.trackedKeys, ['win_path', 'reviewers', 'unregistered_int', 'unregistered_bool', '_frontmatter_private']);
+
+  assert.deepEqual(out.savedCustomMeta, {
+    win_path: 'C:\\docs\\guide',
+    reviewers: ['alice', 'bob\\jr'],
+    unregistered_int: 10,
+    unregistered_bool: true,
+    _frontmatter_private: 'keep-me',
+    _plugin_rating: 5,
+    _plugin_featured: true,
+    _plugin_hidden: false,
+    _plugin_score: 9.5,
+    _plugin_tags: ['php', 'wp'],
+    _global_plugin_flag: true,
+    plain_custom: 'hello',
+  });
+  assert.ok(out.trackedAfterSave.includes('_plugin_rating'));
+  assert.ok(out.trackedAfterSave.includes('plain_custom'));
+  assert.equal(out.trackedAfterSave.includes('_edit_lock'), false);
+  assert.equal(out.trackedAfterSave.includes('_unregistered_noise'), false);
+});

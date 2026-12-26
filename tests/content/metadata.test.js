@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  parseDocument,
-  serializeDocument,
-  validateTree,
+  DEFAULT_METADATA_REGISTRY,
   documentIdentity,
   normalizeSlug,
   normalizeStem,
+  parseDocument,
+  parseFrontmatterDateToMysqlGmt,
+  patchMetadata,
+  RESERVED_FRONTMATTER_KEYS,
+  serializeDocument,
+  validateFrontmatterDate,
+  validateTree,
 } from '../../src/content/index.js';
 
 const path = 'docs/pages/a.md';
@@ -312,4 +317,220 @@ test('intentional empty seo.description and seo.title overrides preserve "" and 
   assert.ok(itemBlock.length > 0);
   assert.doesNotMatch(itemBlock, /Default site description/);
   assert.doesNotMatch(itemBlock, /<description>/);
+});
+
+test('date frontmatter field validates ISO-8601 dates/datetimes, converts to UTC MySQL datetime, and stays optional', () => {
+  const field = DEFAULT_METADATA_REGISTRY.get('date');
+  assert.ok(field);
+  assert.equal(field.type, 'string');
+  assert.deepEqual(field.scopes, ['entry']);
+  assert.deepEqual(field.binding, { kind: 'native', key: 'date' });
+  assert.equal(field.required, undefined);
+  assert.equal(field.defaultValue, undefined);
+
+  // Valid formats and UTC conversion
+  const validCases = [
+    ['2026-05-01', '2026-05-01 00:00:00'],
+    ['2024-02-29', '2024-02-29 00:00:00'],
+    ['2026-05-01T14:30:45', '2026-05-01 14:30:45'],
+    ['2026-05-01T14:30:45Z', '2026-05-01 14:30:45'],
+    ['2026-05-01T14:30:45.123Z', '2026-05-01 14:30:45'],
+    ['2026-05-01T14:30:00+02:00', '2026-05-01 12:30:00'],
+    ['2026-05-01T01:00:00+03:00', '2026-04-30 22:00:00'],
+    ['2026-05-01T23:30:00-02:00', '2026-05-02 01:30:00'],
+    ['2026-05-01 09:15:30', '2026-05-01 09:15:30'],
+  ];
+  for (const [input, expectedGmt] of validCases) {
+    assert.equal(validateFrontmatterDate(input), input);
+    assert.equal(parseFrontmatterDateToMysqlGmt(input), expectedGmt);
+    const parsed = parse(`title: Dated\ndate: ${input.includes(':') ? JSON.stringify(input) : input}`);
+    assert.equal(parsed.metadata.date, input);
+    assert.equal(parsed.authored.date, input);
+    assert.equal(Object.hasOwn(parsed.customMeta, 'date'), false);
+  }
+
+  // Unquoted ISO datetime in YAML parses as string and validates
+  const unquoted = parse('title: Unquoted\ndate: 2026-05-01T10:20:30Z');
+  assert.equal(unquoted.metadata.date, '2026-05-01T10:20:30Z');
+
+  // Invalid dates throw SyntaxError and parseFrontmatterDateToMysqlGmt returns null
+  const invalidCases = [
+    '',
+    'not-a-date',
+    '2026-02-30',
+    '2025-02-29',
+    '2026-13-01',
+    '2026-04-31',
+    '2026-05-01T24:00:00Z',
+    '2026-05-01T10:60:00Z',
+    '2026-05-01T10:00:00+25:00',
+    ' 2026-05-01 ',
+    null,
+    undefined,
+    12345,
+  ];
+  for (const bad of invalidCases) {
+    assert.equal(parseFrontmatterDateToMysqlGmt(bad), null, `expected null for ${String(bad)}`);
+    assert.throws(() => validateFrontmatterDate(bad), SyntaxError);
+  }
+  assert.throws(() => parse('title: Bad\ndate: 2026-02-30'), SyntaxError);
+  assert.throws(() => parse('title: Bad\ndate: not-a-date'), SyntaxError);
+
+  // Optional: omitted date stays absent on parse and serialize; can be added, updated, and removed
+  const undated = parse('title: Undated');
+  assert.equal(Object.hasOwn(undated.metadata, 'date'), false);
+  assert.strictEqual(serializeDocument(undated), undated.buffer);
+  const withDate = serializeDocument(undated, { metadata: { date: '2026-05-01' } });
+  assert.equal(withDate.toString(), '---\ntitle: Undated\ndate: 2026-05-01\n---\nBody');
+  const docWithDate = parseDocument(withDate, { path });
+  assert.strictEqual(serializeDocument(docWithDate, { metadata: { title: 'Undated' } }), docWithDate.buffer);
+  const removedDate = serializeDocument(docWithDate, { metadata: { date: undefined } });
+  assert.equal(removedDate.toString(), '---\ntitle: Undated\n---\nBody');
+});
+
+test('customMeta extracts arbitrary top-level YAML keys and patches add/update/delete byte-preservingly while keeping comments and untouched keys', () => {
+  assert.deepEqual(
+    [...RESERVED_FRONTMATTER_KEYS].sort(),
+    ['aliases', 'date', 'featuredImage', 'feed', 'footnotes', 'order', 'parent', 'seo', 'status', 'title'],
+  );
+
+  const source = [
+    '\uFEFF---',
+    '# Top comment',
+    'title: Custom Meta Doc',
+    'seo:',
+    '  title: SEO Title',
+    '  nested_opaque: keep-me # nested opaque comment',
+    "author: 'Steffi' # keep author comment",
+    'rating: 5 # keep rating comment',
+    'tags: # keep tags comment',
+    '  - docs # first tag',
+    '  - wp',
+    'meta: {team: docs, rev: 2} # keep flow comment',
+    'obsolete: drop-me # keep obsolete comment',
+    '---',
+    '',
+    'Body text.',
+    '',
+  ].join('\r\n');
+
+  const doc = parseDocument(Buffer.from(source), { path });
+  assert.deepEqual(doc.customMeta, {
+    author: 'Steffi',
+    rating: 5,
+    tags: ['docs', 'wp'],
+    meta: { team: 'docs', rev: 2 },
+    obsolete: 'drop-me',
+  });
+  // JSON-safe (no BigInts leaked)
+  assert.doesNotThrow(() => JSON.stringify(doc.customMeta));
+
+  // Without customMeta option, all custom keys stay byte-for-byte identical
+  assert.strictEqual(serializeDocument(doc), doc.buffer);
+  const titleOnly = serializeDocument(doc, { metadata: { title: 'Renamed' } });
+  assert.equal(titleOnly.toString(), source.replace('title: Custom Meta Doc', 'title: Renamed'));
+
+  // Passing identical customMeta is a strict Buffer no-op
+  assert.strictEqual(
+    serializeDocument(doc, { customMeta: structuredClone(doc.customMeta) }),
+    doc.buffer,
+  );
+
+  // Add, update (scalar, array, nested object, flow map), delete, and ignore reserved/empty keys in one patch
+  const patched = serializeDocument(doc, {
+    customMeta: {
+      title: 'Ignored reserved key',
+      seo: { title: 'Ignored reserved container' },
+      '': 'Ignored empty key',
+      author: 'Steffi', // untouched -> single quotes and comment stay byte-for-byte
+      rating: 4.5, // scalar update
+      tags: ['docs', 'wordpress', 'static'], // block seq update
+      meta: { team: 'core', rev: 3 }, // flow map update
+      obsolete: undefined, // removed, comment survives
+      added_flag: true,
+      added_obj: { title: 'Nested reserved name ok', items: [1, 'two', null] },
+    },
+  });
+  const text = patched.toString();
+
+  // BOM, CRLF, untouched key, nested opaque key, and ALL comments survive
+  assert.ok(text.startsWith('\uFEFF---\r\n'));
+  assert.ok(text.includes('# Top comment\r\n'));
+  assert.ok(text.includes('  nested_opaque: keep-me # nested opaque comment\r\n'));
+  assert.ok(text.includes("author: 'Steffi' # keep author comment\r\n"));
+  assert.ok(text.includes('rating: 4.5 # keep rating comment\r\n'));
+  assert.ok(text.includes('# keep tags comment\r\n'));
+  assert.ok(text.includes('# first tag\r\n'));
+  assert.ok(text.includes('meta: {"team":"core","rev":3} # keep flow comment\r\n'));
+  assert.ok(text.includes('# keep obsolete comment\r\n'));
+  assert.ok(!text.includes('obsolete:'));
+
+  const reparsed = parseDocument(patched, { path });
+  assert.equal(reparsed.metadata.title, 'Custom Meta Doc');
+  assert.equal(reparsed.authored.seo.title, 'SEO Title');
+  assert.deepEqual(reparsed.customMeta, {
+    author: 'Steffi',
+    rating: 4.5,
+    tags: ['docs', 'wordpress', 'static'],
+    meta: { team: 'core', rev: 3 },
+    added_flag: true,
+    added_obj: { title: 'Nested reserved name ok', items: [1, 'two', null] },
+  });
+
+  // Removing every custom key leaves registered metadata intact
+  const cleared = serializeDocument(reparsed, { customMeta: {} });
+  const reparsedCleared = parseDocument(cleared, { path });
+  assert.deepEqual(reparsedCleared.customMeta, {});
+  assert.equal(reparsedCleared.metadata.title, 'Custom Meta Doc');
+  assert.ok(cleared.toString().includes('# Top comment'));
+  assert.ok(cleared.toString().includes('# keep author comment'));
+
+  // Flow root frontmatter supports customMeta add/update/delete cleanly
+  const flowDoc = parse("{title: Hi, author: 'Steffi', drop: 1}");
+  const flowPatched = serializeDocument(flowDoc, {
+    customMeta: { author: 'Alex', extra: [1, 2] },
+  });
+  assert.equal(flowPatched.toString(), "---\n{title: Hi, author: 'Alex', extra: [1,2]}\n---\nBody");
+  assert.deepEqual(parseDocument(flowPatched, { path }).customMeta, { author: 'Alex', extra: [1, 2] });
+});
+
+test('customMeta synthesizes minimal frontmatter when absent and handles empty frontmatter blocks', () => {
+  const noFm = parseDocument(Buffer.from('# Plain Heading\n\nBody.\n'), { path: 'docs/pages/plain.md' });
+  assert.deepEqual(noFm.customMeta, {});
+
+  // Empty customMeta on absent frontmatter adds NO frontmatter
+  assert.strictEqual(serializeDocument(noFm, { customMeta: {} }), noFm.buffer);
+  assert.strictEqual(serializeDocument(noFm, { customMeta: { title: 'Ignored' } }), noFm.buffer);
+
+  // Adding customMeta synthesizes minimal frontmatter without adding title
+  const synthesized = serializeDocument(noFm, {
+    customMeta: { author: 'Steffi', tags: ['guide', 'intro'], config: { draft_note: 'v1' } },
+  });
+  assert.equal(
+    synthesized.toString(),
+    [
+      '---',
+      'author: Steffi',
+      'tags:',
+      '  - guide',
+      '  - intro',
+      'config:',
+      '  draft_note: v1',
+      '---',
+      '',
+      '# Plain Heading',
+      '',
+      'Body.',
+      '',
+    ].join('\n'),
+  );
+  const reparsed = parseDocument(synthesized, { path: 'docs/pages/plain.md' });
+  assert.equal(reparsed.titleOrigin, 'h1');
+  assert.equal(reparsed.metadata.title, 'Plain Heading');
+  assert.deepEqual(reparsed.customMeta, { author: 'Steffi', tags: ['guide', 'intro'], config: { draft_note: 'v1' } });
+
+  // Empty frontmatter block (`---\n---`) accepts customMeta via patchMetadata directly
+  const emptyFm = parseDocument(Buffer.from('---\n---\n\nBody.\n'), { path });
+  const front = patchMetadata(emptyFm, {}, { badge: 'beta' });
+  assert.equal(front, '---\nbadge: beta\n---\n');
 });

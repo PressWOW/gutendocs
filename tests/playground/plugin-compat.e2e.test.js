@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -16,7 +16,24 @@ test(
     const dir = mkdtempSync(path.join(os.tmpdir(), 'gd50-plug-compat-'));
     try {
       mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
-      writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\n[gd_demo_shortcode]\n');
+      const homePath = path.join(dir, 'docs', 'pages', 'index.md');
+      writeFileSync(
+        homePath,
+        [
+          '---',
+          'title: Home',
+          'date: "2025-05-01T12:30:00Z"',
+          '_gd_badge: silver # preserve comment',
+          'gd_score: 7',
+          'custom_note: keep-me',
+          '---',
+          '',
+          '[gd_demo_shortcode]',
+          '',
+        ].join('\n'),
+      );
+      const fixedMtime = new Date('2026-01-15T08:45:00Z');
+      utimesSync(homePath, fixedMtime, fixedMtime);
 
       // Base plugin + dependent plugin with native admin menu page & shortcode
       mkdirSync(path.join(dir, 'plugins', 'gd-base'), { recursive: true });
@@ -33,6 +50,20 @@ test(
  */
 add_shortcode('gd_demo_shortcode', function () {
   return defined('GD_BASE_LOADED') ? '<div class="gd-plug-ok">PLUGIN_RENDERED</div>' : 'MISSING_BASE';
+});
+add_action('init', function () {
+  register_post_meta('page', '_gd_badge', array(
+    'type' => 'string',
+    'single' => true,
+    'show_in_rest' => true,
+    'auth_callback' => '__return_true',
+  ));
+  register_post_meta('page', 'gd_score', array(
+    'type' => 'integer',
+    'single' => true,
+    'show_in_rest' => true,
+    'auth_callback' => '__return_true',
+  ));
 });
 add_action('admin_menu', function () {
   add_menu_page('GD Plugin Screen', 'GD Plugin', 'manage_options', 'gd-plugin-screen', function () {
@@ -57,6 +88,55 @@ add_action('admin_menu', function () {
         const screenRes = await fetch(`${edit.session.playgroundOrigin}/wp-admin/admin.php?page=gd-plugin-screen`);
         assert.equal(screenRes.status, 200);
         assert.match(await screenRes.text(), /GD_NATIVE_PLUGIN_SCREEN/);
+
+        // Frontmatter date, mtime -> post_modified_gmt, and registered plugin post meta round-trip
+        const adminRes = await fetch(`${edit.session.playgroundOrigin}/wp-admin/post-new.php?post_type=page`);
+        assert.equal(adminRes.status, 200);
+        const cookieHeader = (adminRes.headers.getSetCookie?.() || [])
+          .map((c) => c.split(';')[0])
+          .join('; ');
+        const adminHtml = await adminRes.text();
+        const nonceMatch = adminHtml.match(/wpApiSettings\s*=\s*\{[^}]*"nonce":"([^"]+)"/)
+          || adminHtml.match(/createNonceMiddleware\(\s*"([^"]+)"/);
+        assert.ok(nonceMatch, 'Expected WP REST nonce in editor HTML');
+        const authHeaders = {
+          'x-wp-nonce': nonceMatch[1],
+          ...(cookieHeader ? { cookie: cookieHeader } : {}),
+        };
+
+        const listRes = await fetch(`${edit.session.playgroundOrigin}/wp-json/wp/v2/pages?context=edit`, {
+          headers: authHeaders,
+        });
+        assert.equal(listRes.status, 200);
+        const pages = await listRes.json();
+        const home = pages.find((entry) => entry.title?.raw === 'Home');
+        assert.ok(home, 'Expected Home page in WP REST response');
+        assert.equal(home.date_gmt, '2025-05-01T12:30:00');
+        assert.equal(home.modified_gmt, '2026-01-15T08:45:00');
+        assert.equal(home.meta._gd_badge, 'silver');
+        assert.equal(home.meta.gd_score, 7);
+
+        const saveRes = await fetch(`${edit.session.playgroundOrigin}/wp-json/wp/v2/pages/${home.id}`, {
+          method: 'POST',
+          headers: {
+            ...authHeaders,
+            'content-type': 'application/json',
+            'x-gutendocs-base-hash': home.gutendocs.baseHash,
+          },
+          body: JSON.stringify({
+            date_gmt: '2025-06-10T14:00:00',
+            meta: { _gd_badge: 'gold', gd_score: 42 },
+          }),
+        });
+        assert.equal(saveRes.status, 200);
+        const savedMd = readFileSync(homePath, 'utf8');
+        assert.match(savedMd, /^date: "2025-06-10T14:00:00Z"$/m);
+        assert.match(savedMd, /^_gd_badge: gold # preserve comment$/m);
+        assert.match(savedMd, /^gd_score: 42$/m);
+        assert.match(savedMd, /^custom_note: keep-me$/m);
+        assert.doesNotMatch(savedMd, /^footnotes:/m);
+        assert.doesNotMatch(savedMd, /^_gutendocs_/m);
+        assert.doesNotMatch(savedMd, /^modified/m);
       } finally {
         await edit.stop();
       }

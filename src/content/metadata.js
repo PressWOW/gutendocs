@@ -1,20 +1,74 @@
 import path from 'node:path';
-import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument as parseYamlDocument, visit } from 'yaml';
+import { isDeepStrictEqual } from 'node:util';
+import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument as parseYamlDocument, stringify as stringifyYaml, visit } from 'yaml';
 import { ConfigError, getReservedOutputPaths, resolveMetadataAsset } from '../config/index.js';
 import {
   buildRegistryTrie, createDiagnostic, createMetadataRegistry, dedupeDiagnostics,
   DEFAULT_METADATA_REGISTRY, deleteNestedLeaf, exportBootstrapMetadataSchema, fail,
   getNestedLeaf, hasOwn, isPlainObject, normalizeAliasRoute, normalizeSlug,
-  normalizeStem, selectOverrides, setNestedLeaf, sortDiagnostics,
-  validateLocalImagePathSyntax, validateSeoText,
+  normalizeStem, parseFrontmatterDateToMysqlGmt, selectOverrides, setNestedLeaf, sortDiagnostics,
+  UNSAFE_PROPERTY_NAMES, validateFrontmatterDate, validateLocalImagePathSyntax, validateSeoText,
 } from './registry.js';
 
 export {
   createMetadataRegistry, DEFAULT_METADATA_REGISTRY, exportBootstrapMetadataSchema,
-  fail, normalizeAliasRoute, normalizeSlug, normalizeStem, selectOverrides,
+  fail, normalizeAliasRoute, normalizeSlug, normalizeStem, parseFrontmatterDateToMysqlGmt,
+  selectOverrides, validateFrontmatterDate,
 };
 
+export const RESERVED_FRONTMATTER_KEYS = Object.freeze(
+  new Set([...DEFAULT_METADATA_REGISTRY.keys()].map((p) => p.split('.')[0])),
+);
+
 const cloneLeaf = (v) => (Array.isArray(v) ? [...v] : v);
+
+function normalizeCustomValue(val) {
+  if (typeof val === 'bigint') {
+    const num = Number(val);
+    return Number.isSafeInteger(num) ? num : val.toString();
+  }
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (Array.isArray(val)) return val.map((item) => (item === undefined ? null : normalizeCustomValue(item)));
+  if (isPlainObject(val)) {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v === undefined || UNSAFE_PROPERTY_NAMES.has(k)) continue;
+      Object.defineProperty(out, k, {
+        value: normalizeCustomValue(v),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  }
+  return val;
+}
+
+export function sanitizeCustomMeta(input, registry = DEFAULT_METADATA_REGISTRY) {
+  const trie = buildRegistryTrie(registry);
+  const out = {};
+  if (!isPlainObject(input)) return out;
+  for (const [k, v] of Object.entries(input)) {
+    if (
+      typeof k !== 'string' ||
+      k.length === 0 ||
+      v === undefined ||
+      RESERVED_FRONTMATTER_KEYS.has(k) ||
+      trie.children.has(k) ||
+      UNSAFE_PROPERTY_NAMES.has(k)
+    ) {
+      continue;
+    }
+    Object.defineProperty(out, k, {
+      value: normalizeCustomValue(v),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
 
 function lookupLocation(map, key, fallbackLine = 2) {
   if (!map) return { line: fallbackLine, column: 1 };
@@ -392,6 +446,8 @@ function fatalHeader(diagnostics, { end = 0, insert = 0, registry, hasFrontmatte
     hasFrontmatter,
     metadata: {},
     authored: {},
+    customMeta: {},
+    customFields: {},
     lines: {},
     locations: {},
     fields: {},
@@ -422,6 +478,8 @@ export function frontmatter(source, filePath, { registry = DEFAULT_METADATA_REGI
       fatal: false,
       fields: {},
       containers: {},
+      customMeta: {},
+      customFields: {},
       lines: {},
       locations: {},
       metadata: { order: 0, status: 'publish' },
@@ -477,6 +535,8 @@ export function frontmatter(source, filePath, { registry = DEFAULT_METADATA_REGI
       hasFrontmatter: true,
       metadata: { status: 'publish', order: 0 },
       authored: {},
+      customMeta: {},
+      customFields: {},
       lines: {},
       locations: {},
       fields: {},
@@ -520,6 +580,8 @@ export function frontmatter(source, filePath, { registry = DEFAULT_METADATA_REGI
   const locations = {};
   const fields = {};
   const containers = {};
+  const customMeta = {};
+  const customFields = {};
   const rawInput = {};
   const structuralDiagnostics = [...syntaxDiagnostics];
 
@@ -543,6 +605,33 @@ export function frontmatter(source, filePath, { registry = DEFAULT_METADATA_REGI
       const child = trieNode.children.get(seg);
       if (!child) {
         opaqueCount += 1;
+        if (prefix === '' && !RESERVED_FRONTMATTER_KEYS.has(seg) && !UNSAFE_PROPERTY_NAMES.has(seg)) {
+          const valRange = value?.range ?? [key.range[1], key.range[1], key.range[1]];
+          const pairComments = [];
+          collectAstCommentsFromPair(pair, pairComments, false);
+          const rawVal = value && typeof value.toJS === 'function' ? value.toJS(yamlDoc) : value?.value ?? null;
+          Object.defineProperty(customMeta, seg, {
+            value: normalizeCustomValue(rawVal),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+          Object.defineProperty(customFields, seg, {
+            value: {
+              kind: isMap(value) ? 'map' : isSeq(value) ? 'seq' : 'scalar',
+              key: start + key.range[0],
+              keyEnd: start + key.range[1],
+              start: start + valRange[0],
+              end: start + valRange[1],
+              type: isScalar(value) ? value.type : undefined,
+              astComments: pairComments,
+              flow: Boolean(value?.flow),
+            },
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
         continue;
       }
 
@@ -711,7 +800,7 @@ export function frontmatter(source, filePath, { registry = DEFAULT_METADATA_REGI
     : validAuthored;
 
   return {
-    hasFrontmatter: true, metadata, authored, lines, locations, fields, containers,
+    hasFrontmatter: true, metadata, authored, customMeta, customFields, lines, locations, fields, containers,
     diagnostics: allDiagnostics, start, closeStart: match.index, end: close.lastIndex,
     insert: yamlDoc.contents.flow ? start + yamlDoc.contents.range[1] - 1 : match.index,
     flow: Boolean(yamlDoc.contents.flow),
@@ -1034,7 +1123,40 @@ function shouldWriteField(field, next, existingField, prev) {
   return true;
 }
 
-function verifyFrontmatterIntegrity(doc, patchedHeaderSource, nextAuthored, registry) {
+const isCustomScalar = (v) => v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+
+function formatCustomBlockEntry(keyRaw, value, baseIndent, eol) {
+  if (isCustomScalar(value)) {
+    const valText = typeof value === 'number' && !Number.isFinite(value) ? 'null' : scalar(value, null, false);
+    return `${baseIndent}${keyRaw}: ${valText}${eol}`;
+  }
+  const raw = stringifyYaml(value, { lineWidth: 0, aliasDuplicateObjects: false }).replace(/\r?\n$/, '');
+  if (raw === '[]' || raw === '{}') return `${baseIndent}${keyRaw}: ${raw}${eol}`;
+  const indented = raw
+    .split('\n')
+    .map((line) => (line.length > 0 ? `${baseIndent}  ${line}` : ''))
+    .join(eol);
+  return `${baseIndent}${keyRaw}:${eol}${indented}${eol}`;
+}
+
+function formatCustomFlowValue(value, scalarType = null) {
+  if (isCustomScalar(value)) {
+    return typeof value === 'number' && !Number.isFinite(value) ? 'null' : scalar(value, scalarType, true);
+  }
+  return JSON.stringify(value);
+}
+
+function buildCustomBlockUpdatePatch(source, field, value, eol) {
+  const start = findLineStart(source, field.key);
+  const stop = source[field.end - 1] === '\n' ? field.end : findLineEnd(source, field.end);
+  const indent = source.slice(start, field.key);
+  const keyRaw = source.slice(field.key, field.keyEnd);
+  const comments = Array.isArray(field.astComments) ? field.astComments : [];
+  const preservedComments = comments.map((c) => `${indent}${c}${eol}`).join('');
+  return { start, end: stop, text: formatCustomBlockEntry(keyRaw, value, indent, eol) + preservedComments };
+}
+
+function verifyFrontmatterIntegrity(doc, patchedHeaderSource, nextAuthored, registry, nextCustomMeta) {
   const reparsed = frontmatter(patchedHeaderSource + '\n', doc.path ?? '<document>', { registry });
   const prevAuthored = doc.authored ?? {};
   for (const field of registry.values()) {
@@ -1048,8 +1170,21 @@ function verifyFrontmatterIntegrity(doc, patchedHeaderSource, nextAuthored, regi
       fail(doc.path ?? '<document>', 1, `Frontmatter patch verification mismatch for "${field.path}"`);
     }
   }
-  if (doc.header._opaque) {
-    const ser = (v) => JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? `bigint:${x}` : x));
+  const ser = (v) => JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? `bigint:${x}` : x));
+  if (isPlainObject(nextCustomMeta)) {
+    const expectedCustom = sanitizeCustomMeta(nextCustomMeta, registry);
+    if (!isDeepStrictEqual(reparsed.customMeta ?? {}, expectedCustom)) {
+      fail(doc.path ?? '<document>', 1, 'Frontmatter patch verification mismatch for custom frontmatter');
+    }
+    if (doc.header._opaque) {
+      for (const [k, v] of Object.entries(doc.header._opaque)) {
+        if (!k.includes('.')) continue;
+        if (ser(reparsed._opaque?.[k]) !== ser(v)) {
+          fail(doc.path ?? '<document>', 1, 'Frontmatter patch aborted: unknown YAML keys would be modified or lost');
+        }
+      }
+    }
+  } else if (doc.header._opaque) {
     if (ser(reparsed._opaque) !== ser(doc.header._opaque)) {
       fail(doc.path ?? '<document>', 1, 'Frontmatter patch aborted: unknown YAML keys would be modified or lost');
     }
@@ -1063,10 +1198,12 @@ function verifyFrontmatterIntegrity(doc, patchedHeaderSource, nextAuthored, regi
   }
 }
 
-export function patchMetadata(doc, nextAuthored) {
+export function patchMetadata(doc, nextAuthored, nextCustomMeta = undefined) {
   const { source, header, eol } = doc;
   const registry = header.registry ?? DEFAULT_METADATA_REGISTRY;
   const currentAuthored = doc.authored ?? header.authored ?? {};
+  const hasCustomPatch = isPlainObject(nextCustomMeta);
+  const expectedCustom = hasCustomPatch ? sanitizeCustomMeta(nextCustomMeta, registry) : null;
 
   // Absent frontmatter: synthesize a minimal YAML block ONLY when at least one key needs to be written
   if (header.hasFrontmatter === false) {
@@ -1076,12 +1213,15 @@ export function patchMetadata(doc, nextAuthored) {
       if (!shouldWriteField(field, next, null, { found: false })) continue;
       additions.push({ relPath: field.path, value: next.value, isSeq: field.type === 'string[]' });
     }
-    if (additions.length === 0) return '';
-    const yamlBody = formatBlockAdditionTree(buildAdditionTree(additions), '', eol);
+    const customAdditions = expectedCustom ? Object.entries(expectedCustom) : [];
+    if (additions.length === 0 && customAdditions.length === 0) return '';
+    const yamlBody =
+      formatBlockAdditionTree(buildAdditionTree(additions), '', eol) +
+      customAdditions.map(([k, v]) => formatCustomBlockEntry(scalar(k, null, false), v, '', eol)).join('');
     const afterText = source.slice(header.end).replace(/^\uFEFF/, '');
     const sep = afterText.length > 0 && !/^\r?\n/.test(afterText) ? eol : '';
     const synthesized = `---${eol}${yamlBody}---${eol}${sep}`;
-    verifyFrontmatterIntegrity(doc, synthesized, nextAuthored, registry);
+    verifyFrontmatterIntegrity(doc, synthesized, nextAuthored, registry, nextCustomMeta);
     return synthesized;
   }
 
@@ -1118,7 +1258,36 @@ export function patchMetadata(doc, nextAuthored) {
     else addedLeaves.push({ fieldPath: fp, value: next.value, isSeq: field.type === 'string[]' });
   }
 
-  if (containersToPrune.size === 0 && removedLeaves.size === 0 && updatedLeaves.size === 0 && addedLeaves.length === 0) {
+  const removedCustomKeys = new Set();
+  const updatedCustomKeys = new Map();
+  const addedCustomKeys = [];
+  if (hasCustomPatch) {
+    const currentCustom = header.customMeta ?? {};
+    const customFields = header.customFields ?? {};
+    for (const k of Object.keys(customFields)) {
+      if (!hasOwn(expectedCustom, k)) removedCustomKeys.add(k);
+    }
+    for (const [k, val] of Object.entries(expectedCustom)) {
+      const existing = customFields[k];
+      if (existing) {
+        if (!hasOwn(currentCustom, k) || !isDeepStrictEqual(currentCustom[k], val)) {
+          updatedCustomKeys.set(k, { field: existing, value: val });
+        }
+      } else {
+        addedCustomKeys.push([k, val]);
+      }
+    }
+  }
+
+  if (
+    containersToPrune.size === 0 &&
+    removedLeaves.size === 0 &&
+    updatedLeaves.size === 0 &&
+    addedLeaves.length === 0 &&
+    removedCustomKeys.size === 0 &&
+    updatedCustomKeys.size === 0 &&
+    addedCustomKeys.length === 0
+  ) {
     return source.slice(0, header.end);
   }
 
@@ -1158,7 +1327,7 @@ export function patchMetadata(doc, nextAuthored) {
     const preservedComments = [...flowMap.mapComments];
     for (const item of flowMap.items) {
       const fp = item.fullPath;
-      if (fp && (containersToPrune.has(fp) || removedLeaves.has(fp))) {
+      if (fp && (containersToPrune.has(fp) || removedLeaves.has(fp) || (containerPath === null && removedCustomKeys.has(fp)))) {
         preservedComments.push(...item.astComments);
         continue;
       }
@@ -1172,10 +1341,21 @@ export function patchMetadata(doc, nextAuthored) {
         entries.push(`${keyRaw}: ${upd.isSeq ? buildSequenceUpdatePatch(source, upd.field, upd.value, eol, true).text : scalar(upd.value, upd.field.type, true)}`);
         continue;
       }
+      if (fp && containerPath === null && updatedCustomKeys.has(fp)) {
+        const upd = updatedCustomKeys.get(fp);
+        const keyRaw = source.slice(item.start, item.keyEnd);
+        entries.push(`${keyRaw}: ${formatCustomFlowValue(upd.value, upd.field.type)}`);
+        continue;
+      }
       entries.push(source.slice(item.start, item.end));
     }
     const anchoredAdditions = additionsByAnchor.get(containerPath);
     if (anchoredAdditions?.length) entries.push(...formatFlowAdditionEntries(buildAdditionTree(anchoredAdditions)));
+    if (containerPath === null && addedCustomKeys.length > 0) {
+      for (const [k, v] of addedCustomKeys) {
+        entries.push(`${scalar(k, null, true)}: ${formatCustomFlowValue(v, null)}`);
+      }
+    }
     if (preservedComments.length > 0) {
       const indent = lineIndentAt(source, flowMap.start);
       return `{${eol}${preservedComments.map((c) => `${indent}  ${c}${eol}`).join('')}${entries.map((e) => `${indent}  ${e},${eol}`).join('')}${indent}}`;
@@ -1207,6 +1387,10 @@ export function patchMetadata(doc, nextAuthored) {
         patches.push(buildBlockRemovalPatch(source, ef.key, ef.end, eol, ef.astComments));
       }
     }
+    for (const k of removedCustomKeys) {
+      const cf = header.customFields[k];
+      patches.push(buildBlockRemovalPatch(source, cf.key, cf.end, eol, cf.astComments));
+    }
     for (const [fp, upd] of updatedLeaves.entries()) {
       if (isInsideAny(fp, topModifiedFlow, true)) continue;
       if (upd.isSeq) {
@@ -1215,6 +1399,19 @@ export function patchMetadata(doc, nextAuthored) {
         else patches.push(sp);
       } else {
         patches.push(buildScalarUpdatePatch(source, upd.field, upd.value, eol, false));
+      }
+    }
+    for (const [, upd] of updatedCustomKeys.entries()) {
+      if (upd.field.kind === 'scalar' && isCustomScalar(upd.value)) {
+        patches.push(buildScalarUpdatePatch(source, upd.field, upd.value, eol, false));
+      } else if (
+        upd.field.flow &&
+        !isCustomScalar(upd.value) &&
+        extractCommentsFromSlice(source.slice(upd.field.start, upd.field.end)).length === 0
+      ) {
+        patches.push({ start: upd.field.start, end: upd.field.end, text: formatCustomFlowValue(upd.value, null) });
+      } else {
+        patches.push(buildCustomBlockUpdatePatch(source, upd.field, upd.value, eol));
       }
     }
     const orderedAnchors = [...additionsByAnchor.entries()].sort(([a], [b]) =>
@@ -1230,12 +1427,18 @@ export function patchMetadata(doc, nextAuthored) {
         patches.push({ start: header.insert, end: header.insert, text: formatBlockAdditionTree(tree, '', eol) });
       }
     }
+    if (addedCustomKeys.length > 0) {
+      const text = addedCustomKeys
+        .map(([k, v]) => formatCustomBlockEntry(scalar(k, null, false), v, '', eol))
+        .join('');
+      patches.push({ start: header.insert, end: header.insert, text });
+    }
   }
 
   if (patches.length === 0) return source.slice(0, header.end);
   const indexed = patches.map((p, idx) => ({ ...p, idx })).sort((a, b) => b.start - a.start || b.idx - a.idx);
   let result = source.slice(0, header.end);
   for (const { start, end, text } of indexed) result = result.slice(0, start) + text + result.slice(end);
-  verifyFrontmatterIntegrity(doc, result, nextAuthored, registry);
+  verifyFrontmatterIntegrity(doc, result, nextAuthored, registry, nextCustomMeta);
   return result;
 }

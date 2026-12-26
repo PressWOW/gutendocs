@@ -2436,3 +2436,400 @@ test('bootstrap activate skips activate_plugin() for already-active plugins', ()
     rmSync(fakeWp, { recursive: true, force: true });
   }
 });
+
+test('dateGmt, modifiedGmt, and customMeta sync across bridge date helper, raw PDO batch import, WP fallback, reconcile, and editor saves', () => {
+  const ipcDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-date-meta-bridge-'));
+  try {
+    // Part A: real gutendocs_apply_status_date_fields from gutendocs-bridge.php
+    const bridgeDateScript = `
+      define('ABSPATH', '/tmp/');
+      define('GUTENDOCS_IPC_CONFIG_PATH', '/tmp/nonexistent-gutendocs-date-meta.json');
+      class WP_Post {
+        public $ID, $post_status, $post_date, $post_date_gmt;
+        public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+      }
+      function add_action() {}
+      function add_filter() {}
+      function get_date_from_gmt($gmt) {
+        $ts = strtotime($gmt . ' UTC');
+        return false !== $ts ? gmdate('Y-m-d H:i:s', $ts + 3600) : $gmt;
+      }
+      function get_gmt_from_date($local) { return $local; }
+      function current_time($type, $gmt = false) { return $gmt ? '2026-12-26 12:00:00' : '2026-12-26 13:00:00'; }
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'gutendocs-bridge.php'))};
+
+      $arrAuthored = array();
+      gutendocs_apply_status_date_fields($arrAuthored, 'publish', null, null, '2024-07-04 10:15:00');
+      $arrFutureFallback = array();
+      gutendocs_apply_status_date_fields($arrFutureFallback, 'future', null, '2027-12-26 12:00:00', null);
+      echo json_encode(array('arrAuthored' => $arrAuthored, 'arrFutureFallback' => $arrFutureFallback));
+    `;
+    const bridgeDates = JSON.parse(execFileSync('php', ['-r', bridgeDateScript], { encoding: 'utf8' }));
+    assert.deepEqual(bridgeDates.arrAuthored, {
+      post_date: '2024-07-04 11:15:00',
+      post_date_gmt: '2024-07-04 10:15:00',
+      edit_date: true,
+    });
+    assert.deepEqual(bridgeDates.arrFutureFallback, {
+      post_date: '2027-12-26 13:00:00',
+      post_date_gmt: '2027-12-26 12:00:00',
+      edit_date: true,
+    });
+
+    // Part B: raw PDO batch import, WP fallback import, reconcile, and editor saves
+    const phpScript = `
+      define('ABSPATH', '/tmp/');
+
+      class WP_Post {
+        public $ID, $post_type, $post_status, $post_name, $post_title, $menu_order = 0, $post_parent = 0, $post_content = '', $post_date = '', $post_date_gmt = '', $post_modified = '', $post_modified_gmt = '', $comment_status = 'closed', $ping_status = 'closed', $guid = '';
+        public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+      }
+      class WP_REST_Request {
+        private $params;
+        public function __construct($params = array()) { $this->params = $params; }
+        public function get_route() { return '/wp/v2/posts/201'; }
+        public function has_param($k) { return array_key_exists($k, $this->params); }
+        public function get_param($k) { return $this->params[$k] ?? null; }
+      }
+      class WP_Rewrite {
+        public function set_permalink_structure($s) {}
+        public function flush_rules($h = false) {}
+      }
+
+      // Lightweight in-memory PDO subclass so raw PDO batch tests run even when host CLI php lacks pdo_sqlite
+      class FakePdo extends PDO {
+        public $posts = array();
+        public $postmeta = array();
+        private $inTx = false;
+        public function __construct() {}
+        public function inTransaction(): bool { return $this->inTx; }
+        public function exec(string $statement): int|false {
+          if (stripos($statement, 'BEGIN') === 0) $this->inTx = true;
+          elseif (stripos($statement, 'COMMIT') === 0 || stripos($statement, 'ROLLBACK') === 0) $this->inTx = false;
+          return 0;
+        }
+        public function prepare(string $query, array $options = array()): PDOStatement|false {
+          return new class($this, $query) extends PDOStatement {
+            private $pdo, $sql, $last = false;
+            public function __construct($pdo, $sql) { $this->pdo = $pdo; $this->sql = $sql; }
+            public function execute(?array $params = null): bool { $this->last = $this->pdo->runSql($this->sql, $params ?? array()); return true; }
+            public function fetchColumn(int $column = 0): mixed { return $this->last; }
+          };
+        }
+        public function runSql(string $sql, array $params) {
+          if (0 === strpos($sql, 'INSERT OR REPLACE INTO wp_posts')) {
+            $id = (int) $params[0];
+            $this->posts[$id] = array(
+              'post_date' => $params[2],
+              'post_date_gmt' => $params[3],
+              'post_content' => $params[4],
+              'post_title' => $params[5],
+              'post_status' => $params[6],
+              'post_name' => $params[9],
+              'post_modified' => $params[10],
+              'post_modified_gmt' => $params[11],
+            );
+            return true;
+          }
+          if (0 === strpos($sql, 'SELECT meta_value FROM wp_postmeta')) {
+            $id = (int) $params[0];
+            return $this->postmeta[$id]['_gutendocs_custom_meta_keys'] ?? false;
+          }
+          if (0 === strpos($sql, 'DELETE FROM wp_postmeta WHERE post_id = ? AND meta_key IN (')) {
+            $id = (int) $params[0];
+            if (preg_match_all("/'([^']+)'/", $sql, $m)) {
+              foreach ($m[1] as $k) unset($this->postmeta[$id][$k]);
+            }
+            return true;
+          }
+          if (0 === strpos($sql, 'DELETE FROM wp_postmeta WHERE post_id = ? AND meta_key = ?')) {
+            unset($this->postmeta[(int) $params[0]][(string) $params[1]]);
+            return true;
+          }
+          if (0 === strpos($sql, 'INSERT INTO wp_postmeta')) {
+            $this->postmeta[(int) $params[0]][(string) $params[1]] = (string) $params[2];
+            return true;
+          }
+          return false;
+        }
+      }
+      $pdo = new FakePdo();
+
+      $GLOBALS['__wpdb_updates'] = array();
+      $GLOBALS['wpdb'] = new class {
+        public $posts = 'wp_posts';
+        public $postmeta = 'wp_postmeta';
+        public function update($table, $data, $where) {
+          $GLOBALS['__wpdb_updates'][] = array('table' => $table, 'data' => $data, 'where' => $where);
+          $id = (int) ($where['ID'] ?? 0);
+          if ($table === 'wp_posts' && isset($GLOBALS['__posts'][$id])) {
+            foreach ($data as $k => $v) { $GLOBALS['__posts'][$id]->$k = $v; }
+          }
+          return 1;
+        }
+      };
+      $GLOBALS['wp_rewrite'] = new WP_Rewrite();
+      $GLOBALS['__posts'] = array();
+      $GLOBALS['__meta'] = array();
+      $GLOBALS['__options'] = array();
+      $GLOBALS['__ipc_calls'] = array();
+      $GLOBALS['__cfg'] = array(
+        'mode' => 'edit',
+        'ipcDir' => ${JSON.stringify(ipcDir)},
+        'theme' => 'gutendocs',
+        'title' => 'Blog',
+        'contentTypes' => array(
+          array('folder' => 'posts', 'type' => 'post', 'hierarchical' => false),
+          array('folder' => 'pages', 'type' => 'page', 'hierarchical' => true),
+        ),
+      );
+
+      function add_action() {}
+      function add_filter() {}
+      function gutendocs_bridge_config() { return $GLOBALS['__cfg']; }
+      function gutendocs_bridge_mode() { return 'edit'; }
+      function gutendocs_is_importing() { return !empty($GLOBALS['gutendocs_importing']); }
+      function gutendocs_valid_document_statuses() { return array('publish', 'draft', 'private', 'pending', 'future'); }
+      function gutendocs_normalize_post_status($s) { return in_array($s, gutendocs_valid_document_statuses(), true) ? $s : 'publish'; }
+      function gutendocs_is_future_mysql_date($gmt, $local = '', $cutoff = null) {
+        $c = $cutoff ?? time();
+        $ts = '' !== trim($gmt) && '0000-00-00 00:00:00' !== trim($gmt) ? strtotime(trim($gmt) . ' UTC') : false;
+        return false !== $ts && $ts > $c;
+      }
+      function gutendocs_post_has_future_date(WP_Post $p) { return 'future' === $p->post_status || gutendocs_is_future_mysql_date((string) $p->post_date_gmt, (string) $p->post_date); }
+      function gutendocs_apply_status_date_fields(array &$postarr, string $post_status, ?WP_Post $existing = null, ?string $future_date_gmt = null, ?string $explicit_date_gmt = null): void {
+        $authored = gutendocs_normalize_mysql_datetime($explicit_date_gmt);
+        if (null !== $authored) {
+          $postarr['post_date'] = get_date_from_gmt($authored);
+          $postarr['post_date_gmt'] = $authored;
+          $postarr['edit_date'] = true;
+          return;
+        }
+        if ('future' === $post_status) {
+          $fg = $future_date_gmt ?? gmdate('Y-m-d H:i:s', time() + 31536000);
+          $postarr['post_date'] = get_date_from_gmt($fg);
+          $postarr['post_date_gmt'] = $fg;
+          $postarr['edit_date'] = true;
+        }
+      }
+      function gutendocs_find_local_admin_id() { return 1; }
+      function get_current_user_id() { return 1; }
+      function wp_set_current_user($id) {}
+      function kses_remove_filters() {}
+      function kses_init_filters() {}
+      function get_stylesheet() { return 'gutendocs'; }
+      function get_template() { return 'gutendocs'; }
+      function get_bloginfo($k) { return '7.2'; }
+      function home_url($p = '') { return 'http://127.0.0.1:4123' . $p; }
+      function get_date_from_gmt($gmt) {
+        $ts = strtotime($gmt . ' UTC');
+        return false !== $ts ? gmdate('Y-m-d H:i:s', $ts + 3600) : $gmt;
+      }
+      function get_gmt_from_date($local) {
+        $ts = strtotime($local . ' UTC');
+        return false !== $ts ? gmdate('Y-m-d H:i:s', $ts - 3600) : $local;
+      }
+      function current_time($type, $gmt = false) { return $gmt ? '2026-12-26 12:00:00' : '2026-12-26 13:00:00'; }
+      function get_option($k, $d = false) { return array_key_exists($k, $GLOBALS['__options']) ? $GLOBALS['__options'][$k] : $d; }
+      function update_option($k, $v, $a = null) { $GLOBALS['__options'][$k] = $v; return true; }
+      function delete_option($k) { unset($GLOBALS['__options'][$k]); return true; }
+      function get_posts($args) { return array_values($GLOBALS['__posts']); }
+      function get_post($id) { return $GLOBALS['__posts'][(int) $id] ?? null; }
+      function get_post_meta($id, $k = '', $single = false) {
+        if ($k === '') return $GLOBALS['__meta'][(int) $id] ?? array();
+        if (!isset($GLOBALS['__meta'][(int) $id][$k])) return $single ? '' : array();
+        $v = $GLOBALS['__meta'][(int) $id][$k];
+        return $single ? $v[0] : $v;
+      }
+      function update_post_meta($id, $k, $v) { $GLOBALS['__meta'][(int) $id][$k] = array($v); return true; }
+      function delete_post_meta($id, $k) { unset($GLOBALS['__meta'][(int) $id][$k]); return true; }
+      function get_post_thumbnail_id($id) { return 0; }
+      function set_post_thumbnail($id, $t) { return true; }
+      function delete_post_thumbnail($id) { return true; }
+      function wp_slash($v) { return $v; }
+      function is_wp_error($v) { return false; }
+      function wp_json_encode($v) { return json_encode($v); }
+      function wp_is_post_revision($id) { return false; }
+      function wp_is_post_autosave($id) { return false; }
+      function is_post_type_hierarchical($t) { return $t === 'page'; }
+      function sanitize_title($s) { return strtolower(preg_replace('/[^a-z0-9-]+/i', '-', trim($s))); }
+      function wp_insert_post($arr, $err = false) {
+        $id = (int) ($arr['import_id'] ?? $arr['ID'] ?? 201);
+        $arr['ID'] = $id;
+        $arr['post_modified'] = current_time('mysql');
+        $arr['post_modified_gmt'] = current_time('mysql', true);
+        $GLOBALS['__posts'][$id] = new WP_Post($arr);
+        return $id;
+      }
+      function wp_update_post($arr, $err = false) {
+        $id = (int) $arr['ID'];
+        foreach ($arr as $k => $v) $GLOBALS['__posts'][$id]->$k = $v;
+        $GLOBALS['__posts'][$id]->post_modified = current_time('mysql');
+        $GLOBALS['__posts'][$id]->post_modified_gmt = current_time('mysql', true);
+        return $id;
+      }
+      function gutendocs_ipc_request($op, $key, $hash, $payload, $timeout) {
+        $GLOBALS['__ipc_calls'][] = array('op' => $op, 'key' => $key, 'payload' => $payload);
+        return array('status' => 'ok', 'key' => $key, 'currentHash' => str_repeat('d', 64), 'document' => array('metadata' => $payload['metadata'], 'postContent' => $payload['postContent'] ?? ''));
+      }
+
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'reconcile.php'))};
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'sync.php'))};
+
+      // 1. Raw PDO batch upsert writes dateGmt, modifiedGmt, _gutendocs_date_gmt, and customMeta, then removes deleted customMeta on update
+      $pdoDoc1 = array(
+        'key' => 'posts/launch',
+        'wpType' => 'post',
+        'postId' => 301,
+        'slug' => 'launch',
+        'route' => '/posts/launch/',
+        'baseHash' => 'h1',
+        'dateGmt' => '2025-05-01 08:30:00',
+        'modifiedGmt' => '2025-06-02 09:45:00',
+        'metadata' => array('title' => 'Launch', 'status' => 'publish', 'order' => 0),
+        'customMeta' => array('subtitle' => 'Day one', 'old_key' => 'drop-later', '_edit_lock' => 'blocked'),
+      );
+      $digest1 = gutendocs_bootstrap_doc_digest($pdoDoc1, 'Launch', 'publish', 0, 0, '<p>Go</p>', false, false);
+      $pdoOk1 = gutendocs_bootstrap_raw_pdo_upsert_batch($pdo, array(array(
+        'post_id' => 301, 'wp_type' => 'post', 'post_status' => 'publish', 'existing' => null,
+        'doc' => $pdoDoc1, 'post_content' => '<p>Go</p>', 'post_title' => 'Launch', 'slug' => 'launch',
+        'post_parent' => 0, 'menu_order' => 0, 'digest' => $digest1,
+      )), 1, '2027-12-26 12:00:00');
+
+      $pdoRow1 = array_intersect_key($pdo->posts[301] ?? array(), array_flip(array('post_date', 'post_date_gmt', 'post_modified', 'post_modified_gmt')));
+      $pdoMeta1 = $pdo->postmeta[301] ?? array();
+
+      // Second raw PDO batch removes old_key and updates modifiedGmt
+      $pdoDoc2 = $pdoDoc1;
+      unset($pdoDoc2['customMeta']['old_key']);
+      $pdoDoc2['modifiedGmt'] = '2025-07-03 11:00:00';
+      $digest2 = gutendocs_bootstrap_doc_digest($pdoDoc2, 'Launch', 'publish', 0, 0, '<p>Go</p>', false, false);
+      $pdoOk2 = gutendocs_bootstrap_raw_pdo_upsert_batch($pdo, array(array(
+        'post_id' => 301, 'wp_type' => 'post', 'post_status' => 'publish', 'existing' => null,
+        'doc' => $pdoDoc2, 'post_content' => '<p>Go</p>', 'post_title' => 'Launch', 'slug' => 'launch',
+        'post_parent' => 0, 'menu_order' => 0, 'digest' => $digest2,
+      )), 1, '2027-12-26 12:00:00');
+      $pdoRow2 = array_intersect_key($pdo->posts[301] ?? array(), array_flip(array('post_modified', 'post_modified_gmt')));
+      $pdoMeta2 = $pdo->postmeta[301] ?? array();
+
+      // Digest changes when dateGmt, modifiedGmt, or customMeta changes
+      $dDateDiff = gutendocs_bootstrap_doc_digest(array_merge($pdoDoc1, array('dateGmt' => '2025-05-02 08:30:00')), 'Launch', 'publish', 0, 0, '<p>Go</p>', false, false);
+      $dModDiff = gutendocs_bootstrap_doc_digest(array_merge($pdoDoc1, array('modifiedGmt' => '2025-06-03 09:45:00')), 'Launch', 'publish', 0, 0, '<p>Go</p>', false, false);
+      $dMetaDiff = gutendocs_bootstrap_doc_digest(array_merge($pdoDoc1, array('customMeta' => array('subtitle' => 'Day two'))), 'Launch', 'publish', 0, 0, '<p>Go</p>', false, false);
+
+      // 2. Reconcile applies dateGmt + modifiedGmt via $wpdb->update + _gutendocs_date_gmt, and detects modifiedGmt change
+      $map = array();
+      $recDoc = array(
+        'key' => 'posts/release',
+        'wpType' => 'post',
+        'slug' => 'release',
+        'route' => '/posts/release/',
+        'baseHash' => str_repeat('a', 64),
+        'dateGmt' => '2025-09-10 14:00:00',
+        'modifiedGmt' => '2025-09-12 16:30:00',
+        'metadata' => array('title' => 'Release', 'status' => 'publish', 'order' => 0),
+        'postContent' => '<p>Notes</p>',
+      );
+      $recRes1 = gutendocs_upsert_projected_document($recDoc, $map);
+      $pid = $recRes1['post_id'];
+      $recPost1 = array(
+        'post_date' => $GLOBALS['__posts'][$pid]->post_date,
+        'post_date_gmt' => $GLOBALS['__posts'][$pid]->post_date_gmt,
+        'post_modified' => $GLOBALS['__posts'][$pid]->post_modified,
+        'post_modified_gmt' => $GLOBALS['__posts'][$pid]->post_modified_gmt,
+        'storedDateGmt' => get_post_meta($pid, '_gutendocs_date_gmt', true),
+      );
+      $recSame = gutendocs_upsert_projected_document($recDoc, $map);
+      $recTouched = gutendocs_upsert_projected_document(array_merge($recDoc, array('modifiedGmt' => '2025-09-15 18:00:00')), $map);
+      $recModAfterTouch = $GLOBALS['__posts'][$pid]->post_modified_gmt;
+
+      // 3. Editor saves: unchanged date omits metadata.date; edited date sends ISO-8601 UTC and updates _gutendocs_date_gmt; auto future placeholder omits metadata.date
+      gutendocs_begin_pending_rest_write(array('post_id' => $pid, 'post_type' => 'post', 'base_hash' => str_repeat('a', 64)));
+      gutendocs_on_rest_after_insert($GLOBALS['__posts'][$pid], new WP_REST_Request(array('title' => 'Release')), false);
+      $saveUnchanged = end($GLOBALS['__ipc_calls']);
+
+      $GLOBALS['__posts'][$pid]->post_date_gmt = '2026-03-15 14:45:00';
+      $GLOBALS['__posts'][$pid]->post_date = get_date_from_gmt('2026-03-15 14:45:00');
+      gutendocs_begin_pending_rest_write(array('post_id' => $pid, 'post_type' => 'post', 'base_hash' => str_repeat('d', 64)));
+      gutendocs_on_rest_after_insert($GLOBALS['__posts'][$pid], new WP_REST_Request(array('date_gmt' => '2026-03-15T14:45:00')), false);
+      $saveEditedDate = end($GLOBALS['__ipc_calls']);
+      $dateMetaAfterEdit = get_post_meta($pid, '_gutendocs_date_gmt', true);
+
+      // Auto-adjusted placeholder future date must NOT leak metadata.date
+      $prepFuture = (object) array('post_status' => 'future');
+      gutendocs_begin_pending_rest_write(array('post_id' => $pid, 'post_type' => 'post', 'base_hash' => str_repeat('d', 64)));
+      gutendocs_adjust_rest_prepared_post_dates($prepFuture, new WP_REST_Request(array('status' => 'future')), $GLOBALS['__posts'][$pid]);
+      $GLOBALS['__posts'][$pid]->post_status = 'future';
+      $GLOBALS['__posts'][$pid]->post_date_gmt = $prepFuture->post_date_gmt;
+      $GLOBALS['__posts'][$pid]->post_date = $prepFuture->post_date;
+      gutendocs_on_rest_after_insert($GLOBALS['__posts'][$pid], new WP_REST_Request(array('status' => 'future')), false);
+      $saveAutoFuture = end($GLOBALS['__ipc_calls']);
+
+      echo json_encode(array(
+        'pdoOk1' => $pdoOk1,
+        'pdoRow1' => $pdoRow1,
+        'pdoMeta1' => $pdoMeta1,
+        'pdoOk2' => $pdoOk2,
+        'pdoRow2' => $pdoRow2,
+        'pdoMeta2HasOldKey' => array_key_exists('old_key', $pdoMeta2),
+        'pdoMeta2Subtitle' => $pdoMeta2['subtitle'] ?? null,
+        'digestDiffs' => array(
+          'date' => $digest1 !== $dDateDiff,
+          'mod' => $digest1 !== $dModDiff,
+          'customMeta' => $digest1 !== $dMetaDiff,
+        ),
+        'recPost1' => $recPost1,
+        'recSameSkipped' => $recSame['skipped'],
+        'recTouchedSkipped' => $recTouched['skipped'],
+        'recModAfterTouch' => $recModAfterTouch,
+        'saveUnchangedHasDate' => array_key_exists('date', $saveUnchanged['payload']['metadata']),
+        'saveEditedDateVal' => $saveEditedDate['payload']['metadata']['date'] ?? null,
+        'dateMetaAfterEdit' => $dateMetaAfterEdit,
+        'saveAutoFutureHasDate' => array_key_exists('date', $saveAutoFuture['payload']['metadata']),
+      ));
+    `;
+    const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+
+    assert.equal(out.pdoOk1, true);
+    assert.deepEqual(out.pdoRow1, {
+      post_date: '2025-05-01 09:30:00',
+      post_date_gmt: '2025-05-01 08:30:00',
+      post_modified: '2025-06-02 10:45:00',
+      post_modified_gmt: '2025-06-02 09:45:00',
+    });
+    assert.equal(out.pdoMeta1._gutendocs_date_gmt, '2025-05-01 08:30:00');
+    assert.equal(out.pdoMeta1.subtitle, 'Day one');
+    assert.equal(out.pdoMeta1.old_key, 'drop-later');
+    assert.equal(out.pdoMeta1._edit_lock, undefined);
+
+    assert.equal(out.pdoOk2, true);
+    assert.deepEqual(out.pdoRow2, {
+      post_modified: '2025-07-03 12:00:00',
+      post_modified_gmt: '2025-07-03 11:00:00',
+    });
+    assert.equal(out.pdoMeta2HasOldKey, false);
+    assert.equal(out.pdoMeta2Subtitle, 'Day one');
+
+    assert.deepEqual(out.digestDiffs, { date: true, mod: true, customMeta: true });
+
+    assert.deepEqual(out.recPost1, {
+      post_date: '2025-09-10 15:00:00',
+      post_date_gmt: '2025-09-10 14:00:00',
+      post_modified: '2025-09-12 17:30:00',
+      post_modified_gmt: '2025-09-12 16:30:00',
+      storedDateGmt: '2025-09-10 14:00:00',
+    });
+    assert.equal(out.recSameSkipped, true);
+    assert.equal(out.recTouchedSkipped, false);
+    assert.equal(out.recModAfterTouch, '2025-09-15 18:00:00');
+
+    assert.equal(out.saveUnchangedHasDate, false);
+    assert.equal(out.saveEditedDateVal, '2026-03-15T14:45:00Z');
+    assert.equal(out.dateMetaAfterEdit, '2026-03-15 14:45:00');
+    assert.equal(out.saveAutoFutureHasDate, false);
+  } finally {
+    rmSync(ipcDir, { recursive: true, force: true });
+  }
+});

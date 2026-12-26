@@ -322,6 +322,274 @@ function gutendocs_get_confirmed_snapshot( int $post_id ): array {
 	);
 }
 
+function gutendocs_normalize_mysql_datetime( $raw ): ?string {
+	if ( ! is_string( $raw ) ) {
+		return null;
+	}
+	$trimmed = trim( $raw );
+	if ( '' === $trimmed || '0000-00-00 00:00:00' === $trimmed ) {
+		return null;
+	}
+	return 1 === preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $trimmed ) ? $trimmed : null;
+}
+
+function gutendocs_apply_post_modified_gmt( int $post_id, ?string $modified_gmt ): void {
+	$clean_gmt = gutendocs_normalize_mysql_datetime( $modified_gmt );
+	if ( $post_id <= 0 || null === $clean_gmt ) {
+		return;
+	}
+	$local = function_exists( 'get_date_from_gmt' ) ? (string) get_date_from_gmt( $clean_gmt ) : $clean_gmt;
+	global $wpdb;
+	if ( isset( $wpdb ) && is_object( $wpdb ) && isset( $wpdb->posts ) && method_exists( $wpdb, 'update' ) ) {
+		$wpdb->update(
+			$wpdb->posts,
+			array(
+				'post_modified'     => $local,
+				'post_modified_gmt' => $clean_gmt,
+			),
+			array( 'ID' => $post_id ),
+			array( '%s', '%s' ),
+			array( '%d' )
+		);
+		if ( function_exists( 'clean_post_cache' ) ) {
+			clean_post_cache( $post_id );
+		}
+	}
+}
+
+function gutendocs_is_blocked_custom_meta_key( string $key ): bool {
+	if ( '' === $key || '' === trim( $key ) ) {
+		return true;
+	}
+	static $reserved = array(
+		'title'         => true,
+		'order'         => true,
+		'status'        => true,
+		'parent'        => true,
+		'featuredImage' => true,
+		'date'          => true,
+		'seo'           => true,
+		'feed'          => true,
+		'aliases'       => true,
+		'footnotes'     => true,
+		'_thumbnail_id' => true,
+		'_pingme'       => true,
+		'_encloseme'    => true,
+		'_enclosure'    => true,
+		'_trackbackme'  => true,
+	);
+	if ( isset( $reserved[ $key ] ) ) {
+		return true;
+	}
+	foreach ( array( '_gutendocs_', '_edit_', '_wp_', '_oembed_' ) as $prefix ) {
+		if ( 0 === strpos( $key, $prefix ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function gutendocs_registered_post_meta_schema( string $key, string $post_type = '' ): ?array {
+	if ( ! function_exists( 'get_registered_meta_keys' ) ) {
+		return null;
+	}
+	if ( '' !== $post_type ) {
+		$typed = get_registered_meta_keys( 'post', $post_type );
+		if ( is_array( $typed ) && isset( $typed[ $key ] ) && is_array( $typed[ $key ] ) ) {
+			return $typed[ $key ];
+		}
+	}
+	$global = get_registered_meta_keys( 'post', '' );
+	if ( is_array( $global ) && isset( $global[ $key ] ) && is_array( $global[ $key ] ) ) {
+		return $global[ $key ];
+	}
+	return null;
+}
+
+function gutendocs_is_syncable_custom_meta_key( string $key, string $post_type = '' ): bool {
+	if ( gutendocs_is_blocked_custom_meta_key( $key ) ) {
+		return false;
+	}
+	if ( '_' !== $key[0] ) {
+		return true;
+	}
+	return null !== gutendocs_registered_post_meta_schema( $key, $post_type );
+}
+
+function gutendocs_maybe_unserialize( $value ) {
+	if ( function_exists( 'maybe_unserialize' ) ) {
+		return maybe_unserialize( $value );
+	}
+	if ( is_string( $value ) && '' !== $value ) {
+		$trimmed = trim( $value );
+		if ( 'b:0;' === $trimmed ) {
+			return false;
+		}
+		if ( 1 === preg_match( '/^(?:a|O|s|i|d|b|N):/', $trimmed ) ) {
+			$decoded = @unserialize( $trimmed, array( 'allowed_classes' => false ) );
+			if ( false !== $decoded ) {
+				return $decoded;
+			}
+		}
+	}
+	return $value;
+}
+
+function gutendocs_slash_meta_value( $value ) {
+	if ( ! function_exists( 'wp_slash' ) ) {
+		return $value;
+	}
+	if ( is_string( $value ) ) {
+		return wp_slash( $value );
+	}
+	if ( is_array( $value ) ) {
+		$slashed = array();
+		foreach ( $value as $k => $v ) {
+			$slashed[ $k ] = gutendocs_slash_meta_value( $v );
+		}
+		return $slashed;
+	}
+	return $value;
+}
+
+function gutendocs_cast_custom_meta_value( $value, ?array $schema, ?string $fallback_type = null ) {
+	$type = ( is_array( $schema ) && isset( $schema['type'] ) && is_string( $schema['type'] ) )
+		? $schema['type']
+		: $fallback_type;
+	if ( null === $type ) {
+		return $value;
+	}
+	$strict_fallback = ( null === $schema );
+	switch ( $type ) {
+		case 'boolean':
+			if ( is_bool( $value ) ) {
+				return $value;
+			}
+			if ( is_string( $value ) ) {
+				$lower = strtolower( trim( $value ) );
+				if ( '' === $lower || '0' === $lower || 'false' === $lower ) {
+					return false;
+				}
+				if ( '1' === $lower || 'true' === $lower ) {
+					return true;
+				}
+			}
+			return $strict_fallback ? $value : (bool) $value;
+		case 'integer':
+			if ( is_int( $value ) ) {
+				return $value;
+			}
+			if ( $strict_fallback ) {
+				return is_string( $value ) && 1 === preg_match( '/^-?\d+$/', trim( $value ) ) ? (int) trim( $value ) : $value;
+			}
+			return is_numeric( $value ) ? (int) $value : $value;
+		case 'number':
+			return is_numeric( $value ) ? (float) $value : $value;
+		default:
+			return $value;
+	}
+}
+
+function gutendocs_collect_custom_meta_scalar_types( array $custom_meta ): array {
+	$types = array();
+	foreach ( $custom_meta as $key => $val ) {
+		if ( ! is_string( $key ) ) {
+			continue;
+		}
+		if ( is_bool( $val ) ) {
+			$types[ $key ] = 'boolean';
+		} elseif ( is_int( $val ) ) {
+			$types[ $key ] = 'integer';
+		} elseif ( is_float( $val ) ) {
+			$types[ $key ] = 'number';
+		}
+	}
+	return $types;
+}
+
+function gutendocs_apply_custom_meta_projection( int $post_id, array $doc_data ): void {
+	if ( ! array_key_exists( 'customMeta', $doc_data ) ) {
+		return;
+	}
+	$raw_prev  = get_post_meta( $post_id, '_gutendocs_custom_meta_keys', true );
+	$prev_keys = is_array( $raw_prev ) ? array_values( array_filter( $raw_prev, 'is_string' ) ) : array();
+	$incoming  = is_array( $doc_data['customMeta'] ) ? $doc_data['customMeta'] : array();
+
+	$written = array();
+	foreach ( $incoming as $key => $val ) {
+		if ( ! is_string( $key ) || gutendocs_is_blocked_custom_meta_key( $key ) ) {
+			continue;
+		}
+		if ( null === $val ) {
+			delete_post_meta( $post_id, $key );
+			continue;
+		}
+		update_post_meta( $post_id, $key, gutendocs_slash_meta_value( $val ) );
+		$written[ $key ] = $val;
+	}
+
+	foreach ( $prev_keys as $old_key ) {
+		if ( ! array_key_exists( $old_key, $written ) && ! gutendocs_is_blocked_custom_meta_key( $old_key ) ) {
+			delete_post_meta( $post_id, $old_key );
+		}
+	}
+
+	$written_keys = array_keys( $written );
+	if ( empty( $written_keys ) ) {
+		delete_post_meta( $post_id, '_gutendocs_custom_meta_keys' );
+		delete_post_meta( $post_id, '_gutendocs_custom_meta_types' );
+	} else {
+		update_post_meta( $post_id, '_gutendocs_custom_meta_keys', $written_keys );
+		$scalar_types = gutendocs_collect_custom_meta_scalar_types( $written );
+		if ( empty( $scalar_types ) ) {
+			delete_post_meta( $post_id, '_gutendocs_custom_meta_types' );
+		} else {
+			update_post_meta( $post_id, '_gutendocs_custom_meta_types', $scalar_types );
+		}
+	}
+}
+
+function gutendocs_collect_post_custom_meta( int $post_id, string $post_type ): ?array {
+	if ( $post_id <= 0 || ! function_exists( 'get_post_meta' ) ) {
+		return null;
+	}
+	$all_meta = get_post_meta( $post_id, '', false );
+	if ( ! is_array( $all_meta ) ) {
+		return null;
+	}
+	$raw_prev     = get_post_meta( $post_id, '_gutendocs_custom_meta_keys', true );
+	$prev_keys    = is_array( $raw_prev ) ? array_values( array_filter( $raw_prev, 'is_string' ) ) : array();
+	$prev_map     = array_flip( $prev_keys );
+	$raw_types    = get_post_meta( $post_id, '_gutendocs_custom_meta_types', true );
+	$origin_types = is_array( $raw_types ) ? $raw_types : array();
+
+	$custom_meta = array();
+	foreach ( $all_meta as $key => $raw_vals ) {
+		if ( ! is_string( $key ) || gutendocs_is_blocked_custom_meta_key( $key ) ) {
+			continue;
+		}
+		if ( ! isset( $prev_map[ $key ] ) && ! gutendocs_is_syncable_custom_meta_key( $key, $post_type ) ) {
+			continue;
+		}
+		$schema        = gutendocs_registered_post_meta_schema( $key, $post_type );
+		$fallback_type = isset( $origin_types[ $key ] ) && is_string( $origin_types[ $key ] ) ? $origin_types[ $key ] : null;
+		$vals          = is_array( $raw_vals ) ? array_values( $raw_vals ) : array( $raw_vals );
+		if ( empty( $vals ) ) {
+			continue;
+		}
+		$is_multi = count( $vals ) > 1 || ( is_array( $schema ) && array_key_exists( 'single', $schema ) && false === $schema['single'] );
+		if ( $is_multi ) {
+			$custom_meta[ $key ] = array_map(
+				static fn( $item ) => gutendocs_cast_custom_meta_value( gutendocs_maybe_unserialize( $item ), $schema, $fallback_type ),
+				$vals
+			);
+		} else {
+			$custom_meta[ $key ] = gutendocs_cast_custom_meta_value( gutendocs_maybe_unserialize( $vals[0] ), $schema, $fallback_type );
+		}
+	}
+	return $custom_meta;
+}
+
 /**
  * Single metadata projection path (Cut 5) shared by import, live refresh, and save ack.
  */
@@ -344,6 +612,19 @@ function gutendocs_apply_document_metadata_projection( int $post_id, array $doc_
 			delete_post_meta( $post_id, 'footnotes' );
 		}
 	}
+
+	$projected_date_gmt = gutendocs_normalize_mysql_datetime( $doc_data['dateGmt'] ?? null );
+	if ( null === $projected_date_gmt && function_exists( 'get_post' ) ) {
+		$current_post = get_post( $post_id );
+		if ( $current_post instanceof WP_Post && isset( $current_post->post_date_gmt ) ) {
+			$projected_date_gmt = gutendocs_normalize_mysql_datetime( $current_post->post_date_gmt );
+		}
+	}
+	if ( null !== $projected_date_gmt ) {
+		update_post_meta( $post_id, '_gutendocs_date_gmt', $projected_date_gmt );
+	}
+
+	gutendocs_apply_custom_meta_projection( $post_id, $doc_data );
 
 	$snapshot = gutendocs_extract_snapshot_from_doc( $doc_data );
 	if ( empty( $snapshot['overrides'] ) ) {
@@ -560,7 +841,32 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 		$metadata['footnotes'] = is_string( $options['footnotes'] ?? null ) ? $options['footnotes'] : '';
 	}
 
-	$payload = array( 'newKey' => $new_key, 'metadata' => $metadata, 'postContent' => (string) $post->post_content );
+	$cur_date_gmt  = gutendocs_normalize_mysql_datetime( isset( $post->post_date_gmt ) ? $post->post_date_gmt : null );
+	$prev_date_gmt = gutendocs_normalize_mysql_datetime( get_post_meta( $post_id, '_gutendocs_date_gmt', true ) );
+	$date_changed  = false;
+	if ( null !== $cur_date_gmt && empty( $options['auto_date_adjusted'] ) ) {
+		if ( ! empty( $options['has_explicit_date'] ) ) {
+			$date_changed = ( null === $prev_date_gmt || $cur_date_gmt !== $prev_date_gmt );
+		} elseif ( ! $is_create && null !== $prev_date_gmt && $cur_date_gmt !== $prev_date_gmt ) {
+			$date_changed = true;
+		}
+	}
+	if ( $date_changed ) {
+		$ts = strtotime( $cur_date_gmt . ' UTC' );
+		if ( false !== $ts ) {
+			$metadata['date'] = gmdate( 'Y-m-d\TH:i:s\Z', $ts );
+		}
+	}
+
+	$custom_meta = gutendocs_collect_post_custom_meta( $post_id, $post->post_type );
+	$payload     = array(
+		'newKey'      => $new_key,
+		'metadata'    => $metadata,
+		'postContent' => (string) $post->post_content,
+	);
+	if ( is_array( $custom_meta ) ) {
+		$payload['customMeta'] = empty( $custom_meta ) ? (object) array() : $custom_meta;
+	}
 	if ( ! empty( $options['has_overrides'] ) ) {
 		$payload['overrides'] = $options['overrides'];
 	}
@@ -587,7 +893,7 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 		);
 
 		gutendocs_with_importing(
-			static function () use ( $post, $post_id, $final_content, $final_slug, $proj_doc ): void {
+			static function () use ( $post, $post_id, $final_content, $final_slug, $proj_doc, $cur_date_gmt, $custom_meta ): void {
 				$upd = array();
 				if ( $final_content !== (string) $post->post_content ) {
 					$upd['post_content'] = $final_content;
@@ -600,6 +906,28 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 					wp_update_post( wp_slash( $upd ) );
 				}
 				gutendocs_apply_document_metadata_projection( $post_id, $proj_doc );
+				if ( isset( $proj_doc['modifiedGmt'] ) && is_string( $proj_doc['modifiedGmt'] ) ) {
+					gutendocs_apply_post_modified_gmt( $post_id, $proj_doc['modifiedGmt'] );
+				}
+				$ack_date_gmt = gutendocs_normalize_mysql_datetime( $proj_doc['dateGmt'] ?? null ) ?? $cur_date_gmt;
+				if ( null !== $ack_date_gmt ) {
+					update_post_meta( $post_id, '_gutendocs_date_gmt', $ack_date_gmt );
+				}
+				if ( ! array_key_exists( 'customMeta', $proj_doc ) && is_array( $custom_meta ) ) {
+					$custom_keys = array_keys( $custom_meta );
+					if ( empty( $custom_keys ) ) {
+						delete_post_meta( $post_id, '_gutendocs_custom_meta_keys' );
+						delete_post_meta( $post_id, '_gutendocs_custom_meta_types' );
+					} else {
+						update_post_meta( $post_id, '_gutendocs_custom_meta_keys', $custom_keys );
+						$scalar_types = gutendocs_collect_custom_meta_scalar_types( $custom_meta );
+						if ( empty( $scalar_types ) ) {
+							delete_post_meta( $post_id, '_gutendocs_custom_meta_types' );
+						} else {
+							update_post_meta( $post_id, '_gutendocs_custom_meta_types', $scalar_types );
+						}
+					}
+				}
 			},
 			true
 		);
@@ -640,11 +968,17 @@ function gutendocs_on_rest_after_insert( WP_Post $post, WP_REST_Request $request
 		return;
 	}
 
-	$options = array(
-		'base_hash'      => $pending['base_hash'] ?? null,
-		'prev_slug'      => (string) ( $pending['prev_slug'] ?? '' ),
-		'prev_parent'    => $pending['prev_parent'] ?? null,
-		'requested_slug' => $pending['requested_slug'] ?? null,
+	$raw_date     = $request->has_param( 'date' ) ? $request->get_param( 'date' ) : null;
+	$raw_date_gmt = $request->has_param( 'date_gmt' ) ? $request->get_param( 'date_gmt' ) : null;
+	$has_date     = ( is_string( $raw_date ) && '' !== trim( $raw_date ) )
+		|| ( is_string( $raw_date_gmt ) && '' !== trim( $raw_date_gmt ) );
+	$options      = array(
+		'base_hash'          => $pending['base_hash'] ?? null,
+		'prev_slug'          => (string) ( $pending['prev_slug'] ?? '' ),
+		'prev_parent'        => $pending['prev_parent'] ?? null,
+		'requested_slug'     => $pending['requested_slug'] ?? null,
+		'has_explicit_date'  => $has_date,
+		'auto_date_adjusted' => ! empty( $pending['auto_date_adjusted'] ),
 	);
 
 	$meta = $request->get_param( 'meta' );

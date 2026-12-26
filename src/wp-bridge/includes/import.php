@@ -849,38 +849,62 @@ function gutendocs_bootstrap_raw_pdo_upsert_batch(
 			. 'post_type, post_mime_type, comment_count) '
 			. "VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, '', ?, '', '', ?, ?, '', ?, ?, ?, ?, '', 0)"
 		);
-		$del_meta_stmt = $raw_pdo->prepare(
+		$sel_prev_custom_stmt = $raw_pdo->prepare(
+			"SELECT meta_value FROM {$postmeta_table} WHERE post_id = ? AND meta_key = '_gutendocs_custom_meta_keys' LIMIT 1"
+		);
+		$del_meta_stmt        = $raw_pdo->prepare(
 			"DELETE FROM {$postmeta_table} WHERE post_id = ? AND meta_key IN ("
 			. "'_gutendocs_deleted','_gutendocs_retired_reason','_gutendocs_key','_gutendocs_route',"
 			. "'_gutendocs_base_hash','_gutendocs_metadata','footnotes','_gutendocs_overrides',"
-			. "'_gutendocs_snapshot','_gutendocs_bootstrap_digest')"
+			. "'_gutendocs_snapshot','_gutendocs_bootstrap_digest','_gutendocs_date_gmt',"
+			. "'_gutendocs_custom_meta_keys','_gutendocs_custom_meta_types')"
 		);
-		$ins_meta_stmt = $raw_pdo->prepare(
+		$del_single_meta_stmt = $raw_pdo->prepare(
+			"DELETE FROM {$postmeta_table} WHERE post_id = ? AND meta_key = ?"
+		);
+		$ins_meta_stmt        = $raw_pdo->prepare(
 			"INSERT INTO {$postmeta_table} (post_id, meta_key, meta_value) VALUES (?, ?, ?)"
 		);
-		$ins_cat_stmt = $default_cat_tt_id > 0
+		$ins_cat_stmt         = $default_cat_tt_id > 0
 			? $raw_pdo->prepare( "INSERT OR IGNORE INTO {$term_rel_table} (object_id, term_taxonomy_id, term_order) VALUES (?, ?, 0)" )
 			: null;
 		$wrote_post_type_post = false;
 		$has_default_comments = function_exists( 'get_default_comment_status' );
 
 		foreach ( $pending_writes as $item ) {
-			$post_id     = (int) $item['post_id'];
-			$wp_type     = (string) $item['wp_type'];
-			$post_status = (string) $item['post_status'];
-			$existing    = $item['existing'];
-			$same_type   = $existing instanceof WP_Post && $existing->post_type === $wp_type;
-			$doc         = $item['doc'];
+			$post_id      = (int) $item['post_id'];
+			$wp_type      = (string) $item['wp_type'];
+			$post_status  = (string) $item['post_status'];
+			$existing     = $item['existing'];
+			$same_type    = $existing instanceof WP_Post && $existing->post_type === $wp_type;
+			$doc          = $item['doc'];
+			$doc_date_gmt = function_exists( 'gutendocs_normalize_mysql_datetime' )
+				? gutendocs_normalize_mysql_datetime( $doc['dateGmt'] ?? null )
+				: null;
+			$doc_mod_gmt  = function_exists( 'gutendocs_normalize_mysql_datetime' )
+				? gutendocs_normalize_mysql_datetime( $doc['modifiedGmt'] ?? null )
+				: null;
 
-			if ( 'future' === $post_status ) {
+			if ( null !== $doc_date_gmt ) {
+				$post_date     = function_exists( 'get_date_from_gmt' ) ? (string) get_date_from_gmt( $doc_date_gmt ) : $doc_date_gmt;
+				$post_date_gmt = $doc_date_gmt;
+			} elseif ( 'future' === $post_status ) {
 				$post_date     = $future_local;
 				$post_date_gmt = $future_date;
 			} elseif ( $same_type && ! gutendocs_post_has_future_date( $existing ) && ! empty( $existing->post_date ) && '0000-00-00 00:00:00' !== $existing->post_date ) {
 				$post_date     = (string) $existing->post_date;
-				$post_date_gmt = ! empty( $existing->post_date_gmt ) ? (string) $existing->post_date_gmt : $now_gmt;
+				$post_date_gmt = ! empty( $existing->post_date_gmt ) && '0000-00-00 00:00:00' !== $existing->post_date_gmt ? (string) $existing->post_date_gmt : $now_gmt;
 			} else {
 				$post_date     = $now;
 				$post_date_gmt = $now_gmt;
+			}
+
+			if ( null !== $doc_mod_gmt ) {
+				$post_modified     = function_exists( 'get_date_from_gmt' ) ? (string) get_date_from_gmt( $doc_mod_gmt ) : $doc_mod_gmt;
+				$post_modified_gmt = $doc_mod_gmt;
+			} else {
+				$post_modified     = $now;
+				$post_modified_gmt = $now_gmt;
 			}
 
 			$fallback_open  = 'post' === $wp_type ? 'open' : 'closed';
@@ -898,16 +922,25 @@ function gutendocs_bootstrap_raw_pdo_upsert_batch(
 				array(
 					$post_id, $admin_id, $post_date, $post_date_gmt, (string) $item['post_content'],
 					(string) $item['post_title'], $post_status, $comment_status, $ping_status,
-					(string) $item['slug'], $now, $now_gmt, (int) $item['post_parent'], $guid,
+					(string) $item['slug'], $post_modified, $post_modified_gmt, (int) $item['post_parent'], $guid,
 					(int) $item['menu_order'], $wp_type,
 				)
 			);
+
+			$sel_prev_custom_stmt->execute( array( $post_id ) );
+			$raw_prev_custom  = $sel_prev_custom_stmt->fetchColumn();
+			$prev_custom      = is_string( $raw_prev_custom ) && '' !== $raw_prev_custom
+				? ( function_exists( 'gutendocs_maybe_unserialize' ) ? gutendocs_maybe_unserialize( $raw_prev_custom ) : ( function_exists( 'maybe_unserialize' ) ? maybe_unserialize( $raw_prev_custom ) : array() ) )
+				: array();
+			$prev_custom_keys = is_array( $prev_custom ) ? array_values( array_filter( $prev_custom, 'is_string' ) ) : array();
+
 			$del_meta_stmt->execute( array( $post_id ) );
 
 			$snapshot  = gutendocs_extract_snapshot_from_doc( $doc );
 			$meta_rows = array(
 				array( '_gutendocs_snapshot', gutendocs_json_encode( $snapshot ) ),
 				array( '_gutendocs_bootstrap_digest', (string) $item['digest'] ),
+				array( '_gutendocs_date_gmt', $post_date_gmt ),
 			);
 			if ( ! empty( $doc['key'] ) ) {
 				$meta_rows[] = array( '_gutendocs_key', (string) $doc['key'] );
@@ -925,7 +958,52 @@ function gutendocs_bootstrap_raw_pdo_upsert_batch(
 				}
 			}
 			if ( ! empty( $snapshot['overrides'] ) ) {
-				$meta_rows[] = array( '_gutendocs_overrides', maybe_serialize( $snapshot['overrides'] ) );
+				$meta_rows[] = array(
+					'_gutendocs_overrides',
+					function_exists( 'maybe_serialize' ) ? maybe_serialize( $snapshot['overrides'] ) : serialize( $snapshot['overrides'] ),
+				);
+			}
+			if ( array_key_exists( 'customMeta', $doc ) ) {
+				$incoming_custom = is_array( $doc['customMeta'] ) ? $doc['customMeta'] : array();
+				$written_custom  = array();
+				$is_blocked      = static fn( string $k ): bool => function_exists( 'gutendocs_is_blocked_custom_meta_key' )
+					? gutendocs_is_blocked_custom_meta_key( $k )
+					: ( '' === $k || 0 === strpos( $k, '_gutendocs_' ) );
+				foreach ( $incoming_custom as $ck => $cv ) {
+					if ( ! is_string( $ck ) || $is_blocked( $ck ) ) {
+						continue;
+					}
+					$del_single_meta_stmt->execute( array( $post_id, $ck ) );
+					if ( null === $cv ) {
+						continue;
+					}
+					$serialized = function_exists( 'maybe_serialize' )
+						? maybe_serialize( $cv )
+						: ( ( is_array( $cv ) || is_object( $cv ) ) ? serialize( $cv ) : $cv );
+					$meta_rows[]           = array( $ck, is_bool( $serialized ) ? ( $serialized ? '1' : '' ) : (string) $serialized );
+					$written_custom[ $ck ] = $cv;
+				}
+				foreach ( $prev_custom_keys as $old_ck ) {
+					if ( ! array_key_exists( $old_ck, $written_custom ) && ! $is_blocked( $old_ck ) ) {
+						$del_single_meta_stmt->execute( array( $post_id, $old_ck ) );
+					}
+				}
+				if ( ! empty( $written_custom ) ) {
+					$keys_list   = array_keys( $written_custom );
+					$meta_rows[] = array(
+						'_gutendocs_custom_meta_keys',
+						function_exists( 'maybe_serialize' ) ? maybe_serialize( $keys_list ) : serialize( $keys_list ),
+					);
+					$scalar_types = function_exists( 'gutendocs_collect_custom_meta_scalar_types' )
+						? gutendocs_collect_custom_meta_scalar_types( $written_custom )
+						: array();
+					if ( ! empty( $scalar_types ) ) {
+						$meta_rows[] = array(
+							'_gutendocs_custom_meta_types',
+							function_exists( 'maybe_serialize' ) ? maybe_serialize( $scalar_types ) : serialize( $scalar_types ),
+						);
+					}
+				}
 			}
 			foreach ( $meta_rows as $row ) {
 				$ins_meta_stmt->execute( array( $post_id, $row[0], $row[1] ) );
@@ -1022,7 +1100,7 @@ function gutendocs_bootstrap_doc_digest(
 		'sha256',
 		gutendocs_json_encode(
 			array(
-				'schema'        => 1,
+				'schema'        => 2,
 				'key'           => (string) ( $doc['key'] ?? '' ),
 				'wpType'        => (string) ( $doc['wpType'] ?? '' ),
 				'postId'        => (int) ( $doc['postId'] ?? 0 ),
@@ -1034,7 +1112,10 @@ function gutendocs_bootstrap_doc_digest(
 				'postParent'    => $post_parent,
 				'postContent'   => $post_content,
 				'baseHash'      => (string) ( $doc['baseHash'] ?? '' ),
+				'dateGmt'       => isset( $doc['dateGmt'] ) && is_string( $doc['dateGmt'] ) ? $doc['dateGmt'] : null,
+				'modifiedGmt'   => isset( $doc['modifiedGmt'] ) && is_string( $doc['modifiedGmt'] ) ? $doc['modifiedGmt'] : null,
 				'metadata'      => is_array( $doc['metadata'] ?? null ) ? $doc['metadata'] : array(),
+				'customMeta'    => is_array( $doc['customMeta'] ?? null ) ? $doc['customMeta'] : array(),
 				'overrides'     => is_array( $doc['overrides'] ?? null ) ? $doc['overrides'] : array(),
 				'inherited'     => is_array( $doc['inherited'] ?? null ) ? $doc['inherited'] : array(),
 				'effective'     => is_array( $doc['effective'] ?? null ) ? $doc['effective'] : array(),
@@ -1078,6 +1159,18 @@ function gutendocs_bootstrap_post_matches_digest(
 		return false;
 	}
 	if ( 'future' === $post_status && function_exists( 'gutendocs_post_has_future_date' ) && ! gutendocs_post_has_future_date( $existing ) ) {
+		return false;
+	}
+	$doc_date_gmt = function_exists( 'gutendocs_normalize_mysql_datetime' )
+		? gutendocs_normalize_mysql_datetime( $doc['dateGmt'] ?? null )
+		: null;
+	if ( null !== $doc_date_gmt && (string) ( $existing->post_date_gmt ?? '' ) !== $doc_date_gmt ) {
+		return false;
+	}
+	$doc_mod_gmt = function_exists( 'gutendocs_normalize_mysql_datetime' )
+		? gutendocs_normalize_mysql_datetime( $doc['modifiedGmt'] ?? null )
+		: null;
+	if ( null !== $doc_mod_gmt && isset( $existing->post_modified_gmt ) && (string) $existing->post_modified_gmt !== $doc_mod_gmt ) {
 		return false;
 	}
 	$featured = isset( $doc['featuredImage'] ) && is_string( $doc['featuredImage'] ) ? trim( $doc['featuredImage'] ) : '';
@@ -1379,11 +1472,17 @@ function gutendocs_bootstrap_import(): void {
 				}
 			} else {
 				foreach ( $pending_writes as $item ) {
-					$post_id     = (int) $item['post_id'];
-					$wp_type     = (string) $item['wp_type'];
-					$post_status = (string) $item['post_status'];
-					$existing    = $item['existing'];
-					$postarr     = array(
+					$post_id      = (int) $item['post_id'];
+					$wp_type      = (string) $item['wp_type'];
+					$post_status  = (string) $item['post_status'];
+					$existing     = $item['existing'];
+					$doc_date_gmt = function_exists( 'gutendocs_normalize_mysql_datetime' )
+						? gutendocs_normalize_mysql_datetime( $item['doc']['dateGmt'] ?? null )
+						: null;
+					$doc_mod_gmt  = function_exists( 'gutendocs_normalize_mysql_datetime' )
+						? gutendocs_normalize_mysql_datetime( $item['doc']['modifiedGmt'] ?? null )
+						: null;
+					$postarr      = array(
 						'post_type'    => $wp_type,
 						'post_title'   => (string) $item['post_title'],
 						'post_name'    => (string) $item['slug'],
@@ -1395,14 +1494,14 @@ function gutendocs_bootstrap_import(): void {
 					);
 
 					if ( $existing instanceof WP_Post && $existing->post_type === $wp_type ) {
-						gutendocs_apply_status_date_fields( $postarr, $post_status, $existing, $future_date );
+						gutendocs_apply_status_date_fields( $postarr, $post_status, $existing, $future_date, $doc_date_gmt );
 						$postarr['ID'] = $post_id;
 						$written_id    = wp_update_post( wp_slash( $postarr ), true );
 					} else {
 						if ( $existing instanceof WP_Post ) {
 							wp_delete_post( $post_id, true );
 						}
-						gutendocs_apply_status_date_fields( $postarr, $post_status, null, $future_date );
+						gutendocs_apply_status_date_fields( $postarr, $post_status, null, $future_date, $doc_date_gmt );
 						$postarr['import_id'] = $post_id;
 						$written_id           = wp_insert_post( wp_slash( $postarr ), true );
 					}
@@ -1415,6 +1514,9 @@ function gutendocs_bootstrap_import(): void {
 						return;
 					}
 
+					if ( null !== $doc_mod_gmt && function_exists( 'gutendocs_apply_post_modified_gmt' ) ) {
+						gutendocs_apply_post_modified_gmt( $post_id, $doc_mod_gmt );
+					}
 					delete_post_meta( $post_id, '_gutendocs_deleted' );
 					delete_post_meta( $post_id, '_gutendocs_retired_reason' );
 					gutendocs_apply_document_metadata_projection( $post_id, $item['doc'] );

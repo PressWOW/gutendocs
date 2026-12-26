@@ -19,6 +19,7 @@ Every page, post, and custom post type entry starts with YAML frontmatter. `titl
 | `order` | no | integer | `0` | Sort position among siblings (signed integer). Lower numbers come first. |
 | `parent` | no | string or `null` | Nearest enclosing `index` page | Path to the parent page stem without `.md` (for example, `parent: write-pages/index`). Set `parent: null` for a top-level page. Controls navigation only; never changes the page URL. |
 | `status` | no | `"publish"` or `"draft"` | `"publish"` | A normal `gutendocs build` skips drafts. `gutendocs build --include-drafts` adds drafts to the local output only. Drafts stay out of `sitemap.xml` and RSS feeds in every build, including `--include-drafts` builds. |
+| `date` | no | ISO-8601 date/time string | None (file `mtime` supplies WordPress `post_modified`) | Publish date synced bidirectionally with WordPress `post_date` / `post_date_gmt`. Last-modified dates are derived from the Markdown file's filesystem `mtime` and are never written into frontmatter. |
 | `aliases` | no | string[] | `[]` | Old published routes for this entry as distinct site-root-relative paths with leading and trailing `/` (for example, `/getting-started/install/`). Independent of any `siteUrl` subpath. Validated on drafts too, published only when the entry is published. Rejects external URLs, query strings, fragments, dot segments, wildcards, cycles, chains, and collisions. |
 | `seo.title` | no | string | Inherits from `contentTypes`, `defaults`, or `title` | Title for `<title>`, search results, and social cards. |
 | `seo.description` | no | string | Inherits from `contentTypes`, `defaults`, or omitted | Plain-text description for `<meta name="description">` and social cards. |
@@ -71,6 +72,12 @@ built-in fallback -> defaults -> contentTypes[folder] -> entry frontmatter
 - Setting `false` counts as an explicit override, so `feed: false` excludes one entry from a feed-enabled folder and `seo.noindex: false` indexes one entry in a `noindex` folder.
 - Gutendocs writes only explicit overrides into the Markdown file. Inherited values never get copied into frontmatter.
 - Hand-edited YAML stays intact on save: comments, unknown keys, quoting style, and LF or CRLF line endings are preserved byte for byte, and saving touches only changed fields.
+
+## Custom frontmatter and WordPress post meta
+
+Any top-level frontmatter key outside the built-in fields above is projected straight into WordPress `wp_postmeta` on startup and on external file changes. When you save in Gutenberg, all non-internal post meta and any plugin meta registered via `register_post_meta()` (excluding WordPress and Gutendocs core noise such as `_edit_*`, `_wp_*`, `_oembed_*`, `_thumbnail_id`, `_gutendocs_*`, and `footnotes`) writes back to frontmatter automatically.
+
+Because the SQLite database in `gutendocs edit` is a disposable projection of your Markdown files, plugins that store data in registered post meta keep their state in Git alongside your pages and posts.
 
 Site-wide settings (`siteUrl`, `defaults`, `contentTypes`, `sitemap`, `robots`) belong in `gutendocs.json`, not in frontmatter. See [Configuration](../configuration/index.md).
 

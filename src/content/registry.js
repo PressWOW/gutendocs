@@ -371,6 +371,59 @@ export function deleteNestedLeaf(obj, dottedPath) {
   }
 }
 
+const ISO_DATE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:([T ])(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|z|[+-]\d{2}:\d{2})?)?$/;
+
+export function parseFrontmatterDateToMysqlGmt(value) {
+  if (typeof value !== 'string') return null;
+  const m = ISO_DATE_RE.exec(value);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  const cal = new Date(Date.UTC(year, month - 1, day));
+  cal.setUTCFullYear(year);
+  if (cal.getUTCFullYear() !== year || cal.getUTCMonth() !== month - 1 || cal.getUTCDate() !== day) {
+    return null;
+  }
+
+  if (!m[4]) return `${m[1]}-${m[2]}-${m[3]} 00:00:00`;
+
+  const hour = Number(m[5]);
+  const minute = Number(m[6]);
+  const second = Number(m[7]);
+  if (hour > 23 || minute > 59 || second > 59) return null;
+
+  let offsetMinutes = 0;
+  const tz = m[8];
+  if (tz && tz !== 'Z' && tz !== 'z') {
+    const tzHours = Number(tz.slice(1, 3));
+    const tzMins = Number(tz.slice(4, 6));
+    if (tzHours > 23 || tzMins > 59) return null;
+    offsetMinutes = (tz[0] === '+' ? 1 : -1) * (tzHours * 60 + tzMins);
+  }
+
+  const dt = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  dt.setUTCFullYear(year);
+  const utc = new Date(dt.getTime() - offsetMinutes * 60_000);
+  const utcYear = utc.getUTCFullYear();
+  if (!Number.isFinite(utc.getTime()) || utcYear < 0 || utcYear > 9999) return null;
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const pad4 = (n) => String(n).padStart(4, '0');
+  return `${pad4(utcYear)}-${pad2(utc.getUTCMonth() + 1)}-${pad2(utc.getUTCDate())} ${pad2(utc.getUTCHours())}:${pad2(utc.getUTCMinutes())}:${pad2(utc.getUTCSeconds())}`;
+}
+
+export function validateFrontmatterDate(value) {
+  if (typeof value !== 'string' || parseFrontmatterDateToMysqlGmt(value) === null) {
+    throw new SyntaxError(
+      `Invalid date "${value}": expected a valid ISO-8601 date or datetime (for example "2026-05-01" or "2026-05-01T12:00:00Z").`,
+    );
+  }
+  return value;
+}
+
 export function validateFootnotes(value) {
   if (typeof value !== 'string') {
     throw new SyntaxError('Invalid footnotes: expected a JSON array string.');
@@ -423,6 +476,13 @@ const BUILTIN_METADATA_FIELDS = Object.freeze([
     scopes: ['entry'],
     binding: { kind: 'native', key: 'footnotes' },
     validate: validateFootnotes,
+  },
+  {
+    path: 'date',
+    type: 'string',
+    scopes: ['entry'],
+    binding: { kind: 'native', key: 'date' },
+    validate: validateFrontmatterDate,
   },
   {
     path: 'seo.title',

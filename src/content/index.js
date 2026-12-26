@@ -1,8 +1,10 @@
 import { isUtf8 } from 'node:buffer';
+import { statSync } from 'node:fs';
 import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { equivalent, escape, markup, rewrite } from './blocks.js';
-import { DEFAULT_METADATA_REGISTRY, fail, frontmatter, patchMetadata, validateMetadata } from './metadata.js';
+import { DocumentStoreError, scanProjectDocuments as rawScanProjectDocuments, sha256Hex } from './discovery.js';
+import { DEFAULT_METADATA_REGISTRY, fail, frontmatter, patchMetadata, sanitizeCustomMeta, validateMetadata } from './metadata.js';
 import { parseTree } from './mixed.js';
 import { patchBody, visitAligned } from './patch.js';
 import { buildRegistryTrie, deleteNestedLeaf, getNestedLeaf, hasOwn, isPlainObject, setNestedLeaf } from './registry.js';
@@ -10,7 +12,8 @@ import { buildRegistryTrie, deleteNestedLeaf, getNestedLeaf, hasOwn, isPlainObje
 export {
   createMetadataRegistry, DEFAULT_METADATA_REGISTRY, exportBootstrapMetadataSchema,
   extractMetadataAssets, frontmatter, metadataLocation, normalizeAliasRoute,
-  normalizeSlug, normalizeStem, patchMetadata, selectOverrides,
+  normalizeSlug, normalizeStem, parseFrontmatterDateToMysqlGmt, patchMetadata,
+  RESERVED_FRONTMATTER_KEYS, selectOverrides, validateFrontmatterDate,
   validateMetadata, validateMetadataDiagnostics,
 } from './metadata.js';
 export { sortDiagnostics } from './registry.js';
@@ -25,7 +28,26 @@ export {
   resolveHeadingIds, slugifyHeading,
 } from './headings.js';
 export { AliasError, normalizeAlias, validateAliases } from './aliases.js';
-export { DocumentStoreError, scanProjectDocuments, sha256Hex } from './discovery.js';
+export { DocumentStoreError, sha256Hex };
+
+function statModifiedGmt(absPath) {
+  if (!absPath) return null;
+  try {
+    const ms = Number(statSync(absPath).mtimeMs);
+    return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19).replace('T', ' ') : null;
+  } catch {
+    return null;
+  }
+}
+
+export function scanProjectDocuments(config, contentAdapter, options) {
+  const result = rawScanProjectDocuments(config, contentAdapter, options);
+  for (const doc of result.documents) {
+    if (doc.modifiedGmt === undefined) doc.modifiedGmt = statModifiedGmt(doc.absPath);
+    if (doc.customMeta === undefined) doc.customMeta = doc.parsedDocument?.customMeta ?? {};
+  }
+  return result;
+}
 export {
   buildContentGraph, diagnoseRenderedLinks,
   loadContentGraph, parseSrcsetCandidates, validateContentGraph,
@@ -189,7 +211,8 @@ export function parseDocument(buffer, options = {}) {
   let cachedSpans;
   return Object.defineProperty(
     {
-      ...ctx, buffer, header, metadata, authored: header.authored, titleOrigin, titleRange,
+      ...ctx, buffer, header, metadata, authored: header.authored, customMeta: header.customMeta ?? {},
+      titleOrigin, titleRange,
       lines: header.lines, locations: header.locations, tree, urls, postContent,
       diagnostics: header.diagnostics, eol: source.includes('\r\n') ? '\r\n' : '\n',
     },
@@ -294,8 +317,9 @@ function stableAuthoredSnapshot(authored, registry) {
 
 export function serializeDocument(document, options = {}) {
   const { path, source, header, eol } = document;
-  const { postContent = document.postContent, restoreAssetUrl } = options;
+  const { postContent = document.postContent, restoreAssetUrl, customMeta } = options;
   const registry = header.registry ?? DEFAULT_METADATA_REGISTRY;
+  const hasCustomMetaPatch = isPlainObject(customMeta);
 
   let h1TitleNext = null;
   let incomingMeta = options.metadata;
@@ -337,7 +361,7 @@ export function serializeDocument(document, options = {}) {
   const isH1Origin = document.titleOrigin === 'h1';
   const bodyBaseTree = isH1Origin ? { ...document.tree, children: document.tree.children.slice(1) } : document.tree;
   const sameBody = equivalent(bodyBaseTree.children, submitted.children);
-  const front = patchMetadata(document, nextAuthored);
+  const front = patchMetadata(document, nextAuthored, hasCustomMetaPatch ? customMeta : undefined);
   if (sameBody && h1TitleNext === null && front === source.slice(0, header.end)) {
     options.onChecked?.(document);
     return document.buffer;
@@ -408,10 +432,14 @@ export function serializeDocument(document, options = {}) {
   const checkedEditable = checked.titleOrigin === 'h1' ? checked.tree.children.slice(1) : checked.tree.children;
   const expectedAuthored = stableAuthoredSnapshot(nextAuthored, registry);
   const checkedAuthored = stableAuthoredSnapshot(checked.authored, registry);
+  const expectedCustomMeta = hasCustomMetaPatch
+    ? sanitizeCustomMeta(customMeta, registry)
+    : document.customMeta ?? {};
 
   if (
     !isDeepStrictEqual(checked.metadata, expectedMeta) ||
     !isDeepStrictEqual(checkedAuthored, expectedAuthored) ||
+    !isDeepStrictEqual(checked.customMeta ?? {}, expectedCustomMeta) ||
     !equivalent(checkedEditable, expectedChildren)
   ) {
     fail(

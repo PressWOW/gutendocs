@@ -141,12 +141,22 @@ function gutendocs_upsert_projected_document( array $doc, array &$key_to_id_map,
 	$projected_footnotes = ( array_key_exists( 'footnotes', $metadata ) && is_string( $metadata['footnotes'] ) )
 		? $metadata['footnotes']
 		: '';
+	$doc_date_gmt        = function_exists( 'gutendocs_normalize_mysql_datetime' )
+		? gutendocs_normalize_mysql_datetime( $doc['dateGmt'] ?? null )
+		: null;
+	$doc_mod_gmt         = function_exists( 'gutendocs_normalize_mysql_datetime' )
+		? gutendocs_normalize_mysql_datetime( $doc['modifiedGmt'] ?? null )
+		: null;
 	$existing            = $post_id > 0 ? get_post( $post_id ) : null;
 	if ( $post_id > 0 && empty( $options['force'] ) ) {
+		$date_matches = null === $doc_date_gmt || ( isset( $existing->post_date_gmt ) && (string) $existing->post_date_gmt === $doc_date_gmt );
+		$mod_matches  = null === $doc_mod_gmt || ( isset( $existing->post_modified_gmt ) && (string) $existing->post_modified_gmt === $doc_mod_gmt );
 		if (
 			$existing instanceof WP_Post &&
 			(string) get_post_meta( $post_id, '_gutendocs_base_hash', true ) === $base_hash &&
 			(string) get_post_meta( $post_id, 'footnotes', true ) === $projected_footnotes &&
+			$date_matches &&
+			$mod_matches &&
 			$existing->post_title === $post_title &&
 			$existing->post_content === $post_content &&
 			(int) $existing->post_parent === $post_parent &&
@@ -173,7 +183,7 @@ function gutendocs_upsert_projected_document( array $doc, array &$key_to_id_map,
 			'menu_order'   => $menu_order,
 			'post_parent'  => $post_parent,
 		);
-		gutendocs_apply_status_date_fields( $postarr, $post_status, $existing );
+		gutendocs_apply_status_date_fields( $postarr, $post_status, $existing, null, $doc_date_gmt );
 		if ( $created ) {
 			$postarr['post_author'] = get_current_user_id() ?: gutendocs_find_local_admin_id();
 			$result                 = wp_insert_post( wp_slash( $postarr ), true );
@@ -184,7 +194,10 @@ function gutendocs_upsert_projected_document( array $doc, array &$key_to_id_map,
 		if ( is_wp_error( $result ) ) {
 			return array( 'ok' => false, 'error' => $result->get_error_message() );
 		}
-		$post_id    = (int) $result;
+		$post_id = (int) $result;
+		if ( null !== $doc_mod_gmt && function_exists( 'gutendocs_apply_post_modified_gmt' ) ) {
+			gutendocs_apply_post_modified_gmt( $post_id, $doc_mod_gmt );
+		}
 		$projection = gutendocs_apply_document_metadata_projection( $post_id, $doc );
 		if ( 'pages/index' === $key ) {
 			update_option( 'show_on_front', 'page' );

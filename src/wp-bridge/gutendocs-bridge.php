@@ -85,7 +85,22 @@ function gutendocs_post_has_future_date( WP_Post $post ): bool {
 		|| gutendocs_is_future_mysql_date( (string) $post->post_date_gmt, (string) $post->post_date );
 }
 
-function gutendocs_apply_status_date_fields( array &$postarr, string $post_status, ?WP_Post $existing = null, ?string $future_date_gmt = null ): void {
+function gutendocs_apply_status_date_fields(
+	array &$postarr,
+	string $post_status,
+	?WP_Post $existing = null,
+	?string $future_date_gmt = null,
+	?string $explicit_date_gmt = null
+): void {
+	$authored_gmt = function_exists( 'gutendocs_normalize_mysql_datetime' )
+		? gutendocs_normalize_mysql_datetime( $explicit_date_gmt )
+		: ( is_string( $explicit_date_gmt ) && '' !== trim( $explicit_date_gmt ) && '0000-00-00 00:00:00' !== trim( $explicit_date_gmt ) ? trim( $explicit_date_gmt ) : null );
+	if ( null !== $authored_gmt ) {
+		$postarr['post_date']     = get_date_from_gmt( $authored_gmt );
+		$postarr['post_date_gmt'] = $authored_gmt;
+		$postarr['edit_date']     = true;
+		return;
+	}
 	if ( 'future' === $post_status ) {
 		$future_gmt               = $future_date_gmt ?? gmdate( 'Y-m-d H:i:s', time() + 31536000 );
 		$postarr['post_date']     = get_date_from_gmt( $future_gmt );
