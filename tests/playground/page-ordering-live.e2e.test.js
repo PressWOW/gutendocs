@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import * as parse5 from 'parse5';
 import { findElements, getAttr } from '../../src/build/html-utils.js';
@@ -56,6 +57,21 @@ function parseScreenOptionNonce(html) {
     html.match(/id="screenoptionnonce"[^>]*value="([^"]+)"/);
   assert.ok(m, 'must find screenoptionnonce in edit.php HTML');
   return m[1];
+}
+
+function extractInputVal(html, id) {
+  const input = findElements(parse5.parse(html), (n) => n.tagName === 'input' && getAttr(n, 'id') === id)[0];
+  assert.ok(input, `Expected <input id="${id}">`);
+  return getAttr(input, 'value');
+}
+
+function extractPostRowIds(html) {
+  const list = findElements(parse5.parse(html), (n) => getAttr(n, 'id') === 'the-list')[0];
+  assert.ok(list, 'Expected #the-list table body');
+  return findElements(
+    list,
+    (n) => n.tagName === 'tr' && (getAttr(n, 'class') || '').split(/\s+/).includes('iedit') && /^post-\d+$/.test(getAttr(n, 'id') || ''),
+  ).map((n) => getAttr(n, 'id'));
 }
 
 async function setPagesPerPage(origin, cookie, nonce, value) {
@@ -244,6 +260,11 @@ test(
         const postList = await openAdminSession(origin, '/wp-admin/edit.php?post_type=post');
         assert.doesNotMatch(postList.html, /page-ordering\.js/);
         assert.equal(parseOrderAllLink(postList.html), null);
+        assert.equal(extractInputVal(pageList.html, 'edit_page_per_page'), '200');
+        assert.equal(extractInputVal(guideList.html, 'edit_guide_per_page'), '200');
+        assert.equal(extractInputVal(postList.html, 'edit_post_per_page'), '200');
+        const uploadHtml = await (await fetch(`${origin}/wp-admin/upload.php?mode=list`, { headers: { Cookie: pageList.cookie } })).text();
+        assert.equal(extractInputVal(uploadHtml, 'upload_per_page'), '200');
 
         headers = {
           Cookie: pageList.cookie,
@@ -576,6 +597,59 @@ test(
           true,
           'parent: null must persist promoted page at top level across restart',
         );
+        const restartedList = await openAdminSession(restartedOrigin, '/wp-admin/edit.php?post_type=page');
+        assert.equal(extractInputVal(restartedList.html, 'edit_page_per_page'), '20');
+      });
+
+      await t.test('initializes missing reused-DB per-page to 200 and paginates 201 pages consistently with Order all pages', async () => {
+        await edit.stop();
+        edit = null;
+
+        // Simulate a reused pre-GD-54 database without edit_page_per_page saved yet
+        const db = new DatabaseSync(path.join(dir, '.gutendocs', 'wordpress', 'db', 'editor', 'site.sqlite'));
+        let deleted = 0;
+        try {
+          deleted = db.prepare("DELETE FROM wp_usermeta WHERE meta_key IN ('edit_page_per_page', 'wp_edit_page_per_page')").run().changes;
+        } finally {
+          db.close();
+        }
+        assert.ok(deleted >= 1, `Expected to delete edit_page_per_page from wp_usermeta, got ${deleted}`);
+
+        const pagesDir = path.join(dir, 'docs', 'pages');
+        const extraCount = 201 - Object.keys(ids).filter((k) => k.startsWith('pages/')).length;
+        for (let i = 1; i <= extraCount; i += 1) {
+          const num = String(i).padStart(3, '0');
+          writeFileSync(path.join(pagesDir, `p-${num}.md`), `---\ntitle: Page ${num}\norder: ${100 + i}\nparent: null\n---\n\nBody ${num}.\n`);
+        }
+
+        edit = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+        assert.equal(edit.session.installed, false);
+        const origin2 = edit.session.playgroundOrigin;
+
+        const page1 = await openAdminSession(origin2, '/wp-admin/edit.php?post_type=page');
+        const page1Ids = extractPostRowIds(page1.html);
+        assert.equal(page1Ids.length, 200);
+        assert.equal(new Set(page1Ids).size, 200);
+        assert.equal(extractInputVal(page1.html, 'edit_page_per_page'), '200');
+        const order201 = new URL(parseOrderAllLink(page1.html).href, origin2);
+        assert.equal(order201.searchParams.get('gutendocs_order'), '1');
+        assert.equal(extractPostRowIds((await openAdminSession(origin2, `${order201.pathname}${order201.search}`)).html).length, 201);
+
+        const page2Ids = extractPostRowIds((await openAdminSession(origin2, '/wp-admin/edit.php?post_type=page&paged=2')).html);
+        assert.equal(page2Ids.length, 1);
+        assert.equal(new Set(page1Ids).has(page2Ids[0]), false);
+
+        await setPagesPerPage(origin2, page1.cookie, parseScreenOptionNonce(page1.html), 20);
+        const at20 = await openAdminSession(origin2, '/wp-admin/edit.php?post_type=page');
+        assert.equal(extractPostRowIds(at20.html).length, 20);
+        assert.equal(extractInputVal(at20.html, 'edit_page_per_page'), '20');
+
+        await setPagesPerPage(origin2, at20.cookie, parseScreenOptionNonce(at20.html), 200);
+        rmSync(path.join(pagesDir, `p-${String(extraCount).padStart(3, '0')}.md`));
+        const at200 = await openAdminSession(origin2, '/wp-admin/edit.php?post_type=page');
+        assert.equal(extractPostRowIds(at200.html).length, 200);
+        assert.equal(extractInputVal(at200.html, 'edit_page_per_page'), '200');
+        assert.equal(new URL(parseOrderAllLink(at200.html).href, origin2).searchParams.get('gutendocs_order'), null);
       });
     } finally {
       if (edit) await edit.stop().catch(() => {});

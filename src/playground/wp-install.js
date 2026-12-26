@@ -306,6 +306,13 @@ function ensureBridgeLayout(coreDir) {
   }
 }
 
+export function removeBundledCorePlugins(coreDir) {
+  const pluginsDir = path.join(coreDir, 'wp-content', 'plugins');
+  for (const name of ['hello.php', 'akismet']) {
+    rmSync(path.join(pluginsDir, name), { recursive: true, force: true });
+  }
+}
+
 export function findFreeLoopbackPort(host = '127.0.0.1') {
   return new Promise((resolve, reject) => {
     const s = net.createServer();
@@ -624,6 +631,7 @@ rename('/gutendocs-ipc/.install-ready.tmp', '/gutendocs-ipc/install-ready.json')
 
     cleanInstalledWpConfig(stagingCore);
     ensureBridgeLayout(stagingCore);
+    removeBundledCorePlugins(stagingCore);
     rmSync(path.join(stagingCore, 'wp-content', 'debug.log'), { force: true });
 
     const oldCoreBackup = path.join(layout.installDir, `.old-core-${randomBytes(4).toString('hex')}`);

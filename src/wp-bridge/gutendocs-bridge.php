@@ -302,11 +302,52 @@ function gutendocs_enqueue_inline_assets(): void {
 	}
 }
 
+const GUTENDOCS_HIDDEN_ADMIN_MENUS = array(
+	'users.php'           => array(),
+	'tools.php'           => array( 'theme-editor.php', 'plugin-editor.php' ),
+	'edit-comments.php'   => array(),
+	'options-general.php' => array(),
+);
+
+function gutendocs_capture_core_admin_submenus(): void {
+	global $submenu;
+	$captured = array();
+	foreach ( array_keys( GUTENDOCS_HIDDEN_ADMIN_MENUS ) as $parent ) {
+		$items               = ( is_array( $submenu ) && is_array( $submenu[ $parent ] ?? null ) )
+			? $submenu[ $parent ]
+			: array();
+		$captured[ $parent ] = array_values( array_filter( array_column( $items, 2 ), 'is_string' ) );
+	}
+	$GLOBALS['gutendocs_core_admin_submenus'] = $captured;
+}
+
+function gutendocs_cleanup_admin_menu(): void {
+	global $submenu;
+	$captured = is_array( $GLOBALS['gutendocs_core_admin_submenus'] ?? null )
+		? $GLOBALS['gutendocs_core_admin_submenus']
+		: array();
+
+	foreach ( GUTENDOCS_HIDDEN_ADMIN_MENUS as $parent => $extra_slugs ) {
+		$parent_captured = is_array( $captured[ $parent ] ?? null ) ? $captured[ $parent ] : array();
+		foreach ( array_unique( array_merge( $parent_captured, $extra_slugs ) ) as $slug ) {
+			if ( is_string( $slug ) && '' !== $slug ) {
+				remove_submenu_page( $parent, $slug );
+			}
+		}
+		if ( empty( $submenu[ $parent ] ) ) {
+			remove_menu_page( $parent );
+		}
+	}
+}
+
 gutendocs_register_auth_hooks();
 gutendocs_register_document_metadata_hooks();
 add_action( 'enqueue_block_assets', 'gutendocs_enqueue_inline_assets', 20 );
 
 if ( 'edit' === gutendocs_bridge_mode() ) {
+	add_action( 'admin_menu', 'gutendocs_capture_core_admin_submenus', PHP_INT_MIN );
+	add_action( 'admin_menu', 'gutendocs_cleanup_admin_menu', PHP_INT_MAX );
+
 	// Never let WP cron promote a scheduled (future) Markdown entry automatically.
 	remove_action( 'publish_future_post', 'check_and_publish_future_post' );
 	add_filter(

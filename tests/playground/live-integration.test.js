@@ -11,6 +11,7 @@ import { runEditCommand, runPreviewCommand } from '../../src/cli/commands/edit.j
 import { loadConfig } from '../../src/config/index.js';
 import * as content from '../../src/content/index.js';
 import { startPlaygroundSession } from '../../src/playground/runner.js';
+import { extractThemesPhpSlugs } from '../helpers/compat-fixtures.js';
 
 const SKIP_LIVE = process.env.GUTENDOCS_SKIP_LIVE_PLAYGROUND === '1';
 const CLI_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'cli', 'index.js');
@@ -47,6 +48,14 @@ function extractCookieHeader(res) {
   return cookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
 }
 
+async function assertCleanExtensions(origin, cookieHeader) {
+  const headers = { Cookie: cookieHeader };
+  const pluginsHtml = await (await fetch(`${origin}/wp-admin/plugins.php`, { redirect: 'manual', headers })).text();
+  assert.doesNotMatch(pluginsHtml, /data-plugin="(?:hello\.php|akismet\/)/i);
+  const themesHtml = await (await fetch(`${origin}/wp-admin/themes.php`, { redirect: 'manual', headers })).text();
+  assert.deepEqual(extractThemesPhpSlugs(themesHtml), ['gutendocs']);
+}
+
 test(
   'Project-local WP lifecycle: empty-folder edit, direct Pages/View, all statuses, direct media, simultaneous build, warm vs clean build parity, and recovery',
   { skip: SKIP_LIVE, timeout: 360_000 },
@@ -76,6 +85,16 @@ test(
         assert.ok(pagesHtml.includes('id="the-list"'));
         const cookieHeader = extractCookieHeader(pagesRes);
         assert.ok(cookieHeader.includes('wordpress_logged_in_'), 'native WP auth cookie must be issued');
+
+        // GD-54: fresh install omits bundled plugins from core while preserving stock themes in core
+        const corePluginsDir = path.join(sharedCacheDir, installedWpVer, 'core', 'wp-content', 'plugins');
+        assert.equal(existsSync(path.join(corePluginsDir, 'hello.php')), false);
+        assert.equal(existsSync(path.join(corePluginsDir, 'akismet')), false);
+        assert.equal(existsSync(path.join(sharedCacheDir, installedWpVer, 'core', 'wp-content', 'themes', 'twentytwentyfive', 'style.css')), true);
+        for (const id of ['menu-users', 'menu-tools', 'menu-comments', 'menu-settings']) {
+          assert.equal(pagesHtml.includes(`id="${id}"`), false, `${id} must be hidden by default`);
+        }
+        await assertCleanExtensions(edit1.session.playgroundOrigin, cookieHeader);
 
         // Native REST nonce security preserved (unauthenticated context=edit rejected)
         const unauthRest = await fetch(`${edit1.session.playgroundOrigin}/wp-json/wp/v2/pages?context=edit`, { redirect: 'manual' });
@@ -172,6 +191,12 @@ test(
 
       await t.test('restarted edit reuses port, renders unpublished statuses and native search, and shares session with preview', async () => {
       // Row 3: Restart edit -> 0 installs, port reused, active-theme View shows publish/draft/private/pending/future, excludes trashed!
+      // Seed dummy bundled core plugins before restart to verify reused-install isolation keeps plugins.php and themes.php clean.
+      const coreHello = path.join(sharedCacheDir, installedWpVer, 'core', 'wp-content', 'plugins', 'hello.php');
+      const coreAkismetDir = path.join(sharedCacheDir, installedWpVer, 'core', 'wp-content', 'plugins', 'akismet');
+      mkdirSync(coreAkismetDir, { recursive: true });
+      writeFileSync(coreHello, '<?php /* Plugin Name: Hello Dolly */');
+      writeFileSync(path.join(coreAkismetDir, 'akismet.php'), '<?php /* Plugin Name: Akismet */');
       const edit2 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
       try {
         assert.equal(edit2.session.installed, false, 'second edit must reuse project-local WP core');
@@ -197,6 +222,13 @@ test(
         const edCookies = extractCookieHeader(edPage);
         const nonceMatch = edHtml.match(/wpApiSettings\s*=\s*\{[^}]*"nonce"\s*:\s*"([^"]+)"/) || edHtml.match(/createNonceMiddleware\(\s*"([^"]+)"\s*\)/);
         assert.ok(nonceMatch);
+        await assertCleanExtensions(edit2.session.playgroundOrigin, edCookies);
+        assert.equal(
+          (await fetch(`${edit2.session.playgroundOrigin}/wp-json/wp/v2/settings`, {
+            headers: { Cookie: edCookies, 'X-WP-Nonce': nonceMatch[1] },
+          })).status,
+          200,
+        );
         const delRes = await fetch(`${edit2.session.playgroundOrigin}/wp-json/wp/v2/pages/${trashId}`, {
           method: 'DELETE',
           headers: { Cookie: edCookies, 'X-WP-Nonce': nonceMatch[1] },
@@ -343,6 +375,8 @@ test(
         assert.equal(existsSync(path.join(dir, '.gutendocs', 'build-manifest.json')), false, 'local View must not write build-manifest.json');
       } finally {
         await edit2.stop();
+        rmSync(coreHello, { force: true });
+        rmSync(coreAkismetDir, { recursive: true, force: true });
       }
       });
 

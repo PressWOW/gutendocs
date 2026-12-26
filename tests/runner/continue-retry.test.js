@@ -51,11 +51,21 @@ function readLogLines(filePath) {
     .filter(Boolean);
 }
 
+function cleanRunnerEnv(extraEnv = {}) {
+  const env = { ...process.env };
+  delete env.GUTENDOCS_TEST_CONCURRENCY;
+  delete env.GUTENDOCS_TIER1_CONCURRENCY;
+  delete env.GUTENDOCS_TIER2_CONCURRENCY;
+  delete env.GUTENDOCS_TIER3_CONCURRENCY;
+  delete env.GUTENDOCS_HEAVY_CONCURRENCY;
+  return { ...env, ...extraEnv };
+}
+
 function runRunner(args, { cwd = REPO_ROOT, env = {} } = {}) {
   return spawnSync(process.execPath, [RUNNER_PATH, ...args], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, ...env },
+    env: cleanRunnerEnv(env),
   });
 }
 
@@ -478,13 +488,12 @@ test('deliberate SIGINT cancellation kills active child process group and report
   await withTempDir('gutendocs-sigint-', async (dir) => {
     const runnerTmp = path.join(dir, 'runner-tmp');
     mkdirSync(runnerTmp, { recursive: true });
-    const env = {
-      ...process.env,
+    const env = cleanRunnerEnv({
       GUTENDOCS_RUN_STORE_DIR: path.join(dir, 'runs'),
       TMPDIR: runnerTmp,
       TMP: runnerTmp,
       TEMP: runnerTmp,
-    };
+    });
     const pidFile = path.join(dir, 'active.pid');
     const secondMarker = path.join(dir, 'second.ran');
     const timingPath = path.join(dir, 'timing.json');

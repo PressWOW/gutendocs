@@ -13,6 +13,7 @@ import {
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import * as parse5 from 'parse5';
 import sharp from 'sharp';
 import { isValidExactWordPressVersion } from '../../src/config/index.js';
 import { findElements, getAttr } from '../../src/build/html-utils.js';
@@ -1457,4 +1458,20 @@ register_activation_hook( __FILE__, function () {
   }
 
   throw new Error(`Unknown failureKind: ${failureKind}`);
+}
+
+export function extractThemesPhpSlugs(html) {
+  const ast = parse5.parse(html);
+  const domSlugs = [...new Set(
+    findElements(
+      ast,
+      (n) => (getAttr(n, 'class') || '').split(/\s+/).includes('theme-name') && (getAttr(n, 'id') || '').endsWith('-name'),
+    ).map((el) => getAttr(el, 'id').slice(0, -'-name'.length)),
+  )].sort();
+  const settingsMatch = html.match(/var\s+_wpThemeSettings\s*=\s*(\{[\s\S]*?\});/);
+  assert.ok(settingsMatch, 'Expected _wpThemeSettings on themes.php');
+  const parsed = JSON.parse(settingsMatch[1]);
+  const jsonSlugs = [...new Set((parsed?.themes || []).map((t) => t?.id).filter(Boolean))].sort();
+  assert.deepEqual(domSlugs, jsonSlugs, 'themes.php DOM cards must match _wpThemeSettings');
+  return domSlugs;
 }

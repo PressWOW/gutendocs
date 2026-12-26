@@ -603,6 +603,25 @@ function gutendocs_managed_post_types(): array {
 	return empty( $result ) ? array( 'page', 'post' ) : array_values( array_unique( $result ) );
 }
 
+function gutendocs_default_admin_per_page_options(): array {
+	$options = array( 'upload_per_page', 'plugins_per_page' );
+	foreach ( gutendocs_managed_post_types() as $type ) {
+		$options[] = 'edit_' . $type . '_per_page';
+	}
+	return $options;
+}
+
+function gutendocs_init_default_admin_per_page( int $admin_id ): void {
+	if ( $admin_id <= 0 || ! function_exists( 'get_user_option' ) || ! function_exists( 'update_user_meta' ) ) {
+		return;
+	}
+	foreach ( gutendocs_default_admin_per_page_options() as $option ) {
+		if ( false === get_user_option( $option, $admin_id ) ) {
+			update_user_meta( $admin_id, $option, 200 );
+		}
+	}
+}
+
 function gutendocs_folder_for_post_type( string $post_type ): ?string {
 	$config = gutendocs_bridge_config();
 	foreach ( (array) ( $config['contentTypes'] ?? array() ) as $ct ) {
@@ -1551,6 +1570,10 @@ function gutendocs_bootstrap_import(): void {
 			gutendocs_update_option_if_changed( 'site_logo', $logo_att_id );
 		} elseif ( false !== get_option( 'site_logo', false ) ) {
 			delete_option( 'site_logo' );
+		}
+
+		if ( 'edit' === gutendocs_bridge_mode() ) {
+			gutendocs_init_default_admin_per_page( $admin_id );
 		}
 
 		$rewrite_sig = hash(

@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import * as parse5 from 'parse5';
+import { findElements, getAttr } from '../../src/build/html-utils.js';
 import { runEditCommand } from '../../src/cli/commands/edit.js';
 import { loadConfig } from '../../src/config/index.js';
 import { startPlaygroundSession } from '../../src/playground/runner.js';
@@ -10,7 +12,7 @@ import { startPlaygroundSession } from '../../src/playground/runner.js';
 const SKIP_LIVE = process.env.GUTENDOCS_SKIP_LIVE_PLAYGROUND === '1';
 
 test(
-  'Plugins activate in Requires Plugins order, expose native admin screens without admin-cleanup, and fail cleanly on broken plugins',
+  'Plugins activate in Requires Plugins order, keep top-level and submenu admin screens under menu cleanup, hide bundled plugins, and fail cleanly on broken plugins',
   { skip: SKIP_LIVE, timeout: 150_000 },
   async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'gd50-plug-compat-'));
@@ -69,6 +71,18 @@ add_action('admin_menu', function () {
   add_menu_page('GD Plugin Screen', 'GD Plugin', 'manage_options', 'gd-plugin-screen', function () {
     echo '<div class="wrap"><h1>GD_NATIVE_PLUGIN_SCREEN</h1></div>';
   });
+  add_options_page('GD Options', 'GD Options', 'manage_options', 'gd-plugin-options', function () {
+    echo '<div class="wrap"><h1>GD_PLUGIN_OPTIONS_SCREEN</h1></div>';
+  });
+  add_management_page('GD Tools', 'GD Tools', 'manage_options', 'gd-plugin-tools', function () {
+    echo '<div class="wrap"><h1>GD_PLUGIN_TOOLS_SCREEN</h1></div>';
+  });
+  add_users_page('GD Users', 'GD Users', 'manage_options', 'gd-plugin-users', function () {
+    echo '<div class="wrap"><h1>GD_PLUGIN_USERS_SCREEN</h1></div>';
+  });
+  add_comments_page('GD Comments', 'GD Comments', 'manage_options', 'gd-plugin-comments', function () {
+    echo '<div class="wrap"><h1>GD_PLUGIN_COMMENTS_SCREEN</h1></div>';
+  });
 });
 `,
       );
@@ -84,10 +98,60 @@ add_action('admin_menu', function () {
         assert.equal(viewRes.status, 200);
         assert.match(await viewRes.text(), /PLUGIN_RENDERED/);
 
-        // Arch #9: Native plugin admin screen deep link works directly (no admin-cleanup stripping menus)
+        // Arch #9 & GD-54: Native top-level plugin menu and Settings/Tools submenus stay reachable while core submenus and unused parents are hidden
         const screenRes = await fetch(`${edit.session.playgroundOrigin}/wp-admin/admin.php?page=gd-plugin-screen`);
         assert.equal(screenRes.status, 200);
         assert.match(await screenRes.text(), /GD_NATIVE_PLUGIN_SCREEN/);
+
+        const optionsRes = await fetch(`${edit.session.playgroundOrigin}/wp-admin/options-general.php?page=gd-plugin-options`, { redirect: 'manual' });
+        assert.equal(optionsRes.status, 200);
+        const optionsHtml = await optionsRes.text();
+        assert.match(optionsHtml, /GD_PLUGIN_OPTIONS_SCREEN/);
+        const optionsAst = parse5.parse(optionsHtml);
+        const adminMenu = findElements(optionsAst, (n) => getAttr(n, 'id') === 'adminmenu')[0];
+        assert.ok(adminMenu, 'Expected #adminmenu on options screen');
+        const inspectParentMenu = (menuId) => {
+          const item = findElements(adminMenu, (n) => getAttr(n, 'id') === menuId)[0];
+          assert.ok(item, `Expected #${menuId} to remain visible when plugin registers a submenu`);
+          const anchors = findElements(item, (n) => n.tagName === 'a' && Boolean(getAttr(n, 'href')));
+          const topAnchor = anchors.find((a) => (getAttr(a, 'class') || '').split(/\s+/).includes('menu-top'));
+          assert.ok(topAnchor, `Expected top-level link inside #${menuId}`);
+          const subHrefs = anchors
+            .filter((a) => a !== topAnchor)
+            .map((a) => getAttr(a, 'href'));
+          return { topHref: getAttr(topAnchor, 'href'), subHrefs };
+        };
+        const wpAdminBase = `${edit.session.playgroundOrigin}/wp-admin/`;
+        for (const [menuId, pageSlug, marker] of [
+          ['menu-settings', 'gd-plugin-options', /GD_PLUGIN_OPTIONS_SCREEN/],
+          ['menu-tools', 'gd-plugin-tools', /GD_PLUGIN_TOOLS_SCREEN/],
+          ['menu-users', 'gd-plugin-users', /GD_PLUGIN_USERS_SCREEN/],
+          ['menu-comments', 'gd-plugin-comments', /GD_PLUGIN_COMMENTS_SCREEN/],
+        ]) {
+          const { topHref, subHrefs } = inspectParentMenu(menuId);
+          assert.equal(subHrefs.length, 1, `Expected only plugin submenu under #${menuId}, got ${JSON.stringify(subHrefs)}`);
+          assert.equal(new URL(topHref, wpAdminBase).searchParams.get('page'), pageSlug, `Unexpected top link for #${menuId}: ${topHref}`);
+          assert.equal(new URL(subHrefs[0], wpAdminBase).searchParams.get('page'), pageSlug, `Unexpected submenu link for #${menuId}: ${subHrefs[0]}`);
+          for (const href of new Set([topHref, ...subHrefs])) {
+            const linkRes = await fetch(new URL(href, wpAdminBase).href, { redirect: 'manual' });
+            assert.equal(linkRes.status, 200, `Rendered sidebar link ${href} for #${menuId} expected HTTP 200, got ${linkRes.status}`);
+            assert.match(await linkRes.text(), marker, `Rendered sidebar link ${href} for #${menuId} missing expected plugin screen`);
+          }
+        }
+        assert.equal(findElements(adminMenu, (n) => getAttr(n, 'id') === 'toplevel_page_gd-plugin-screen').length, 1);
+
+        const pluginsRes = await fetch(`${edit.session.playgroundOrigin}/wp-admin/plugins.php`, { redirect: 'manual' });
+        assert.equal(pluginsRes.status, 200);
+        const pluginsAst = parse5.parse(await pluginsRes.text());
+        const pluginList = findElements(pluginsAst, (n) => getAttr(n, 'id') === 'the-list')[0];
+        assert.ok(pluginList, 'Expected #the-list on plugins.php');
+        const pluginFiles = [...new Set(
+          findElements(pluginList, (n) => n.tagName === 'tr' && Boolean(getAttr(n, 'data-plugin')) && !(getAttr(n, 'class') || '').includes('plugin-update-tr'))
+            .map((tr) => getAttr(tr, 'data-plugin')),
+        )].sort();
+        assert.deepEqual(pluginFiles, ['gd-base/gd-base.php', 'gd-child/gd-child.php']);
+        const pluginsPerPageInput = findElements(pluginsAst, (n) => n.tagName === 'input' && getAttr(n, 'id') === 'plugins_per_page')[0];
+        assert.equal(getAttr(pluginsPerPageInput, 'value'), '200');
 
         // Frontmatter date, mtime -> post_modified_gmt, and registered plugin post meta round-trip
         const adminRes = await fetch(`${edit.session.playgroundOrigin}/wp-admin/post-new.php?post_type=page`);

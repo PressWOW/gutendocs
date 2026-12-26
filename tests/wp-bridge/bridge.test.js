@@ -1859,9 +1859,10 @@ test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears s
       $GLOBALS['__cfg'] = array('mode' => 'edit', 'ipcDir' => ${JSON.stringify(ipcDir)}, 'theme' => 'gutendocs', 'title' => 'Docs', 'tagline' => 'Tagline v1', 'logo' => 'pages/assets/brand.png', 'documents' => array());
       $GLOBALS['__attachments'] = array();
       $GLOBALS['__post_meta'] = array();
+      $GLOBALS['__user_meta'] = array();
 
       function gutendocs_bridge_config() { return $GLOBALS['__cfg']; }
-      function gutendocs_bridge_mode() { return 'edit'; }
+      function gutendocs_bridge_mode() { return $GLOBALS['__cfg']['mode']; }
       function gutendocs_find_local_admin_id() { return 1; }
       function get_current_user_id() { return 1; }
       function wp_set_current_user($id) {}
@@ -1873,6 +1874,8 @@ test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears s
       function get_option($k, $d = false) { return array_key_exists($k, $GLOBALS['__options']) ? $GLOBALS['__options'][$k] : $d; }
       function update_option($k, $v, $a = null) { $GLOBALS['__options'][$k] = $v; return true; }
       function delete_option($k) { unset($GLOBALS['__options'][$k]); return true; }
+      function get_user_option($k, $uid = 0) { return $GLOBALS['__user_meta'][(int) $uid][$k] ?? false; }
+      function update_user_meta($uid, $k, $v) { $GLOBALS['__user_meta'][(int) $uid][$k] = $v; return true; }
       function get_posts($args) { return array(); }
       function home_url($p = '') { return 'http://127.0.0.1:41999' . $p; }
       function sanitize_text_field($s) { return trim((string) $s); }
@@ -1889,22 +1892,26 @@ test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears s
       require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
       require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
 
-      // 1. Configured tagline + logo restored
+      // 1. Configured tagline + logo restored; edit mode initializes per-page defaults to 200
       gutendocs_bootstrap_import();
       $run1 = array(
         'desc' => get_option('blogdescription'),
         'logo' => get_option('site_logo'),
+        'perPage' => $GLOBALS['__user_meta'][1] ?? array(),
         'status' => json_decode(file_get_contents(${JSON.stringify(ipcDir)} . '/bootstrap-status.json'), true),
       );
 
-      // 2. Unconfigured tagline + logo deletes stale site_logo option and resets blogdescription
+      // 2. Unconfigured tagline + logo deletes stale site_logo option and resets blogdescription; build mode skips per-page defaults
       @unlink(${JSON.stringify(ipcDir)} . '/bootstrap-status.json');
+      $GLOBALS['__cfg']['mode'] = 'build';
       $GLOBALS['__cfg']['tagline'] = '';
       $GLOBALS['__cfg']['logo'] = null;
+      $GLOBALS['__user_meta'] = array();
       gutendocs_bootstrap_import();
       $run2 = array(
         'desc' => get_option('blogdescription'),
         'logoExists' => false !== get_option('site_logo', false),
+        'perPage' => (object) ($GLOBALS['__user_meta'][1] ?? array()),
       );
 
       // 3. Invalid/unresolvable configured logo fails bootstrap cleanly
@@ -1918,9 +1925,16 @@ test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears s
     const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
     assert.equal(out.run1.desc, 'Tagline v1');
     assert.equal(out.run1.logo, 600);
+    assert.deepEqual(out.run1.perPage, {
+      upload_per_page: 200,
+      plugins_per_page: 200,
+      edit_page_per_page: 200,
+      edit_post_per_page: 200,
+    });
     assert.equal(out.run1.status.ok, true);
     assert.equal(out.run2.desc, '');
     assert.equal(out.run2.logoExists, false);
+    assert.deepEqual(out.run2.perPage, {});
     assert.equal(out.run3.ok, false);
     assert.match(out.run3.error, /site logo/i);
   } finally {
@@ -2308,7 +2322,7 @@ test('bootstrap import skips unchanged posts via _gutendocs_bootstrap_digest and
       );
 
       function gutendocs_bridge_config() { return $GLOBALS['__cfg']; }
-      function gutendocs_bridge_mode() { return 'edit'; }
+      function gutendocs_bridge_mode() { return $GLOBALS['__cfg']['mode']; }
       function gutendocs_find_local_admin_id() { return 1; }
       function get_current_user_id() { return 1; }
       function wp_set_current_user($id) {}

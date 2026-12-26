@@ -8,7 +8,11 @@ import { BuildError, resolveSearchResultUrl, runBuild } from '../../src/build/in
 import { findElements, getAttr, getTextContent, hasAttr } from '../../src/build/html-utils.js';
 import { loadConfig } from '../../src/config/index.js';
 import * as content from '../../src/content/index.js';
-import { scanProjectDocuments, startPlaygroundSession } from '../../src/playground/index.js';
+import {
+  resolveWordPressStorageLayout,
+  scanProjectDocuments,
+  startPlaygroundSession,
+} from '../../src/playground/index.js';
 import {
   assertHtmlAssetLink,
   assertPopulatedGutendocsSlots,
@@ -16,6 +20,7 @@ import {
   collectCookieJar,
   createBufferStream,
   createReusableBuildSession,
+  extractThemesPhpSlugs,
   formatCookieHeader,
   queryBuiltPagefind,
   withTempDir,
@@ -156,6 +161,35 @@ test(
         assert.equal(homeEditRes.status, 200);
         const homeEdit = await homeEditRes.json();
         assert.ok(homeEdit.featured_media > 0, 'Expected Featured Image attachment on pages/index');
+
+        const themesRes = await fetch(`${origin}/wp-admin/themes.php`, {
+          redirect: 'manual',
+          headers: { Cookie: formatCookieHeader(cookieJar) },
+        });
+        assert.equal(themesRes.status, 200);
+        assert.deepEqual(extractThemesPhpSlugs(await themesRes.text()), ['gutendocs', 'twentytwentyfive']);
+
+        const sharedLayout = resolveWordPressStorageLayout(dir, {
+          storage: config.wordpressStorage ?? 'shared',
+          wpVersion: session.wordpressVersion,
+        });
+        const sharedHeaderPath = path.join(sharedLayout.coreDir, 'wp-content', 'themes', 'twentytwentyfive', 'parts', 'header.html');
+        const sharedHeaderBefore = readFileSync(sharedHeaderPath, 'utf8');
+        const themeSaveRes = await fetch(`${origin}/wp-json/wp/v2/template-parts`, {
+          method: 'POST',
+          headers: { ...authHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            slug: 'header',
+            title: 'Header',
+            status: 'publish',
+            area: 'header',
+            content: `${sharedHeaderBefore}\n<!-- wp:paragraph {"className":"gd54-stock-save"} -->\n<p class="gd54-stock-save">GD54_STOCK_HEADER</p>\n<!-- /wp:paragraph -->`,
+          }),
+        });
+        assert.ok(themeSaveRes.status === 200 || themeSaveRes.status === 201, `template-part save failed: ${themeSaveRes.status}`);
+        assert.equal(existsSync(path.join(dir, 'themes', 'twentytwentyfive', 'style.css')), true);
+        assert.match(readFileSync(path.join(dir, 'themes', 'twentytwentyfive', 'parts', 'header.html'), 'utf8'), /GD54_STOCK_HEADER/);
+        assert.equal(readFileSync(sharedHeaderPath, 'utf8'), sharedHeaderBefore, 'shared cache stock theme must stay untouched');
 
         const saveRes = await fetch(`${origin}/wp-json/wp/v2/pages/${homeId}`, {
           method: 'POST',
@@ -303,6 +337,22 @@ test(
         resolveSearchResultUrl(subSearch.items[0].url, `${subSearch.base}guide/`, '../'),
         `${subSearch.base}guide/`,
       );
+
+      // GD-54: a default project on the exact same shared cache still sees zero stock themes
+      await withTempDir('gd54-default-cache-', async (defaultDir) => {
+        writeConfig(defaultDir, { theme: 'gutendocs' });
+        await writeDocsFixture(defaultDir, { includePosts: false, includeFeaturedImage: false });
+        const defaultSession = await startDirectEditSession(loadConfig(defaultDir));
+        try {
+          assert.equal(defaultSession.installed, false);
+          assert.equal(defaultSession.wordpressVersion, sessionVersion);
+          const defThemesRes = await fetch(`${defaultSession.playgroundOrigin}/wp-admin/themes.php`, { redirect: 'manual' });
+          assert.equal(defThemesRes.status, 200);
+          assert.deepEqual(extractThemesPhpSlugs(await defThemesRes.text()), ['gutendocs']);
+        } finally {
+          await defaultSession.stop().catch(() => {});
+        }
+      });
     });
   },
 );
@@ -532,6 +582,12 @@ test(
           cookieHeader,
         );
         assert.ok(parentCss, 'Expected stock parent twentytwentyfive stylesheet to return HTTP 200');
+        const childThemesRes = await fetch(`${origin}/wp-admin/themes.php`, {
+          redirect: 'manual',
+          headers: { Cookie: cookieHeader },
+        });
+        assert.equal(childThemesRes.status, 200);
+        assert.deepEqual(extractThemesPhpSlugs(await childThemesRes.text()), ['gutendocs', 'ttf-child', 'twentytwentyfive']);
       } finally {
         if (session) await session.stop().catch(() => {});
       }

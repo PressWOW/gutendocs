@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import net from 'node:net';
@@ -28,7 +29,7 @@ import { exportBootstrapMetadataSchema } from '../content/metadata.js';
 import { DocumentStore, projectDocumentForBridge } from './documents.js';
 import { FileIpcServer, IPC_PROTOCOL_VERSION } from './ipc.js';
 import { isTailscaleIp, normalizeIp } from './loopback-guard.js';
-import { discoverPlugins, discoverThemes } from './plugins.js';
+import { discoverPlugins, discoverThemes, readThemeTemplate } from './plugins.js';
 import {
   acquireFileLock,
   ensureModeDatabase,
@@ -256,20 +257,41 @@ export function buildExtensionMounts({
 
   // Isolate themes/ and plugins/ per session so mounting project extensions never
   // creates empty mountpoint directories inside a shared read-only WordPress coreDir.
+  // Mount only stock core themes that are actually selected or referenced as a parent Template.
   const overrideThemeSlugs = new Set(themeDiscovery.themes.map((t) => t.slug.toLowerCase()));
   const stockThemeMounts = [];
   if (coreDir) {
-    const coreThemesDir = path.join(coreDir, 'wp-content', 'themes');
-    if (existsSync(coreThemesDir)) {
-      for (const entry of readdirSync(coreThemesDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        if (overrideThemeSlugs.has(entry.name.toLowerCase())) continue;
-        const themeDir = path.join(coreThemesDir, entry.name);
-        if (!existsSync(path.join(themeDir, 'style.css'))) continue;
-        stockThemeMounts.push({
-          hostDir: themeDir,
-          vfsDir: `/wordpress/wp-content/themes/${entry.name}`,
-        });
+    const candidateSlugs = [
+      themeDiscovery.activeTheme?.slug,
+      ...themeDiscovery.themes.map((t) => readThemeTemplate(t.dirPath)),
+    ].filter((slug) => slug && !overrideThemeSlugs.has(slug.toLowerCase()));
+
+    if (candidateSlugs.length > 0) {
+      const coreThemesDir = path.join(coreDir, 'wp-content', 'themes');
+      const coreDirNames = statSync(coreThemesDir, { throwIfNoEntry: false })?.isDirectory()
+        ? new Set(
+            readdirSync(coreThemesDir, { withFileTypes: true })
+              .filter((e) => !e.name.startsWith('.') && e.isDirectory())
+              .map((e) => e.name),
+          )
+        : null;
+
+      const mounted = new Set();
+      for (let i = 0; coreDirNames && i < candidateSlugs.length; i += 1) {
+        const slug = candidateSlugs[i];
+        if (mounted.has(slug) || overrideThemeSlugs.has(slug.toLowerCase()) || !coreDirNames.has(slug)) {
+          continue;
+        }
+        const themeDir = path.join(coreThemesDir, slug);
+        if (!statSync(path.join(themeDir, 'style.css'), { throwIfNoEntry: false })?.isFile()) {
+          continue;
+        }
+        mounted.add(slug);
+        stockThemeMounts.push({ hostDir: themeDir, vfsDir: `/wordpress/wp-content/themes/${slug}` });
+        const parent = readThemeTemplate(themeDir);
+        if (parent) {
+          candidateSlugs.push(parent);
+        }
       }
     }
   }
@@ -595,6 +617,7 @@ export async function startPlaygroundSession({
         initialDocuments: resolvedDocs,
         parseOptions,
         bundledThemeDir,
+        coreThemesDir: path.join(layout.coreDir, 'wp-content', 'themes'),
       });
       store.initialize();
       bridgeDocuments = store.projectBootstrapDocumentsForEdit();
@@ -683,7 +706,7 @@ export async function startPlaygroundSession({
       plugins.length === 0 &&
       Boolean(activeThemeDir) &&
       !existsSync(path.join(activeThemeDir, 'functions.php')) &&
-      !/^\s*Template\s*:/mi.test(readFileSync(path.join(activeThemeDir, 'style.css'), 'utf8'));
+      !readThemeTemplate(activeThemeDir);
     const runPhp = (code) => ({ step: 'runPHP', code: `<?php\nrequire_once '/wordpress/wp-load.php';\n${code}\n` });
     const blueprintSteps = singleBootstrap
       ? [runPhp('gutendocs_bootstrap_activate();\ngutendocs_bootstrap_import();')]

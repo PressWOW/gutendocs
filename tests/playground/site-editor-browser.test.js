@@ -400,6 +400,15 @@ test(
           `document.readyState === 'complete' && window.location.pathname.endsWith('/wp-admin/themes.php') && Boolean(document.querySelector('#menu-appearance.wp-menu-open')) && Boolean(document.querySelector('#menu-appearance a[href="site-editor.php"]'))`,
           30_000,
         );
+        await editorPage.waitFor(
+          'themes cards rendered',
+          `document.querySelectorAll('.themes .theme[data-slug]').length > 0`,
+          20_000,
+        );
+        const visibleThemeSlugs = await editorPage.evaluate(() =>
+          Array.from(document.querySelectorAll('.themes .theme[data-slug]')).map((el) => el.getAttribute('data-slug')),
+        );
+        assert.deepEqual(visibleThemeSlugs, ['gutendocs']);
         const editorMenuText = await editorPage.evaluate(
           () => (document.querySelector('#menu-appearance a[href="site-editor.php"]')?.textContent || '').trim(),
         );

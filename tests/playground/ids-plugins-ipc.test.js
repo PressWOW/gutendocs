@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -59,6 +60,8 @@ import {
   isTailscaleIp,
   resolveContainedMediaFile,
 } from '../../src/playground/loopback-guard.js';
+import { readThemeTemplate } from '../../src/playground/plugins.js';
+import { removeBundledCorePlugins } from '../../src/playground/wp-install.js';
 
 function withTempDir(fn) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-pg-unit-'));
@@ -534,7 +537,7 @@ test('shared WordPress storage layout isolates core from projects, rejects symli
     const db2 = ensureModeDatabase(layoutA73, 'edit', { wpVersion: '7.3' });
     assert.ok(readFileSync(db2.dbPath).subarray(0, 19).toString('utf8') === 'SQLite format 3\0v73');
 
-    // buildExtensionMounts isolates themes/ and plugins/ and mounts stock themes from coreDir
+    // buildExtensionMounts isolates themes/ and plugins/ and omits stock themes by default
     const coreThemes = path.join(layoutA.coreDir, 'wp-content', 'themes');
     mkdirSync(path.join(coreThemes, 'twentytwentyfive'), { recursive: true });
     writeFileSync(path.join(coreThemes, 'twentytwentyfive', 'style.css'), '/* Theme Name: 2025 */');
@@ -553,8 +556,76 @@ test('shared WordPress storage layout isolates core from projects, rejects symli
     });
     assert.ok(mounts.some((m) => m.vfsDir === '/wordpress/wp-content/themes'));
     assert.ok(mounts.some((m) => m.vfsDir === '/wordpress/wp-content/plugins'));
-    assert.ok(mounts.some((m) => m.vfsDir === '/wordpress/wp-content/themes/twentytwentyfive'));
+    assert.equal(mounts.some((m) => m.vfsDir === '/wordpress/wp-content/themes/twentytwentyfive'), false);
     assert.equal(mounts.some((m) => m.vfsDir === '/wordpress/wp-content/themes/empty-stale-dir'), false);
+  });
+});
+
+test('GD-54: stock theme isolation, Template/override/security guards, user plugin collision, and bundled plugin removal', async () => {
+  await withTempDir((dir) => {
+    const write = (rel, body) => {
+      const full = path.join(dir, rel);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, body);
+      return path.dirname(full);
+    };
+    const bundled = write('bundled/style.css', '/*\r\nTheme Name: Gutendocs\r\n*/\r\n');
+    const projectThemes = path.join(dir, 'themes');
+    const coreDir = path.join(dir, 'core');
+    const coreThemes = path.join(coreDir, 'wp-content', 'themes');
+    const corePlugins = path.join(coreDir, 'wp-content', 'plugins');
+    write('core/wp-content/themes/twentytwentyfive/style.css', '/* Theme Name: 2025 */\n');
+    write('core/wp-content/themes/cycle-a/style.css', '/*\nTheme Name: Cycle A\nTemplate: cycle-b\n*/\n');
+    write('core/wp-content/themes/cycle-b/style.css', '/*\nTheme Name: Cycle B\nTemplate: cycle-a\n*/\n');
+    const outsideTheme = write('outside/style.css', '/* Theme Name: Outside */\n');
+    symlinkSync(outsideTheme, path.join(coreThemes, 'symlink-theme'));
+    write('core/wp-content/plugins/hello.php', '<?php /* Hello */');
+    write('core/wp-content/plugins/akismet/akismet.php', '<?php /* Core Akismet */');
+    write('core/wp-content/plugins/index.php', '<?php // Silence');
+    const myPlug = write('plugins/my-plug/my-plug.php', '<?php /* My Plug */');
+    const userAkismet = write('plugins/akismet/akismet.php', '<?php /* User Akismet */');
+
+    const childDir = write('themes/my-child/style.css', '/*\r\nTheme Name: My Child\r\nTemplate:   twentytwentyfive  \r\n*/\r\n');
+    assert.equal(readThemeTemplate(childDir), 'twentytwentyfive');
+    assert.equal(readThemeTemplate(bundled), null);
+    assert.equal(readThemeTemplate(path.join(dir, 'missing')), null);
+    rmSync(childDir, { recursive: true, force: true });
+
+    const mount = (selectedTheme, stageName, plugins = []) =>
+      buildExtensionMounts({
+        bridgeDir: path.join(dir, 'bridge'),
+        themeDiscovery: discoverThemes({ projectThemesDir: projectThemes, bundledThemeDir: bundled, selectedTheme }),
+        plugins,
+        blocks: [],
+        stageDir: path.join(dir, stageName),
+        coreDir,
+      });
+    const themeVfs = (list) => list.filter((m) => m.vfsDir.startsWith('/wordpress/wp-content/themes/')).map((m) => m.vfsDir).sort();
+
+    // User plugins (even named "akismet") mount from project dir; staged plugins/ stays clean; stock themes opt-in only
+    const defaultMounts = mount('gutendocs', 's1', [{ slug: 'my-plug', dirPath: myPlug }, { slug: 'akismet', dirPath: userAkismet }]);
+    assert.deepEqual(readdirSync(defaultMounts.find((m) => m.vfsDir === '/wordpress/wp-content/plugins').hostDir), ['index.php']);
+    assert.equal(defaultMounts.find((m) => m.vfsDir === '/wordpress/wp-content/plugins/akismet')?.hostDir, userAkismet);
+    assert.deepEqual(themeVfs(defaultMounts), ['/wordpress/wp-content/themes/gutendocs']);
+    assert.deepEqual(themeVfs(mount('twentytwentyfive', 's2')), ['/wordpress/wp-content/themes/gutendocs', '/wordpress/wp-content/themes/twentytwentyfive']);
+    assert.deepEqual(themeVfs(mount('cycle-a', 's3')), ['/wordpress/wp-content/themes/cycle-a', '/wordpress/wp-content/themes/cycle-b', '/wordpress/wp-content/themes/gutendocs']);
+
+    // Child theme mounts declared stock parent; local override wins; traversal & symlink themes rejected
+    write('themes/my-child/style.css', '/*\nTheme Name: My Child\nTemplate: twentytwentyfive\n*/\n');
+    assert.deepEqual(themeVfs(mount('my-child', 's4')), ['/wordpress/wp-content/themes/gutendocs', '/wordpress/wp-content/themes/my-child', '/wordpress/wp-content/themes/twentytwentyfive']);
+    const overrideTtf = write('themes/twentytwentyfive/style.css', '/* Theme Name: Override */\n');
+    assert.deepEqual(mount('my-child', 's5').filter((m) => m.vfsDir === '/wordpress/wp-content/themes/twentytwentyfive').map((m) => m.hostDir), [overrideTtf]);
+    write('themes/bad-child/style.css', '/*\nTheme Name: Bad\nTemplate: ../outside\n*/\n');
+    assert.equal(mount('bad-child', 's6').some((m) => m.hostDir === outsideTheme), false);
+    assert.equal(mount('symlink-theme', 's7').some((m) => m.hostDir === outsideTheme || m.vfsDir.endsWith('/symlink-theme')), false);
+
+    // removeBundledCorePlugins removes hello.php and akismet/ idempotently while keeping index.php and stock themes
+    removeBundledCorePlugins(coreDir);
+    removeBundledCorePlugins(coreDir);
+    assert.equal(existsSync(path.join(corePlugins, 'hello.php')), false);
+    assert.equal(existsSync(path.join(corePlugins, 'akismet')), false);
+    assert.equal(existsSync(path.join(corePlugins, 'index.php')), true);
+    assert.equal(existsSync(path.join(coreThemes, 'twentytwentyfive', 'style.css')), true);
   });
 });
 

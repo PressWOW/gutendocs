@@ -120,12 +120,61 @@ test(
         // 1. Direct Pages URL opens cleanly with native admin menu (zero login screen)
         await page.navigate(env.pagesUrl);
         await page.waitFor(
-          'Pages table and admin menu visible',
-          `Boolean(document.querySelector('#the-list a.row-title')) && Boolean(document.querySelector('#adminmenu'))`,
+          'Pages table, admin menu, and Screen Options toggle ready',
+          `document.readyState === 'complete'
+            && Boolean(document.querySelector('#the-list a.row-title'))
+            && Boolean(document.querySelector('#adminmenu'))
+            && Boolean(window.screenMeta?.toggles?.length)`,
           30_000,
         );
         const currentUrl = await page.evaluate(() => window.location.href);
         assert.ok(!currentUrl.includes('wp-login.php'), 'must not redirect to wp-login.php');
+
+        // GD-54: Hidden default admin menus absent, authoring menus visible, and Screen Options defaults to 200 and persists 25
+        const menuState = await page.evaluate(() => {
+          const menu = document.querySelector('#adminmenu');
+          const hidden = ['#menu-users', '#menu-tools', '#menu-comments', '#menu-settings'].filter((sel) =>
+            Boolean(menu?.querySelector(sel)),
+          );
+          const missing = ['#menu-dashboard', '#menu-pages', '#menu-posts', '#menu-media', '#menu-appearance', '#menu-plugins'].filter((sel) => {
+            const el = menu?.querySelector(sel);
+            return !el || el.getBoundingClientRect().height <= 0;
+          });
+          return { hidden, missing };
+        });
+        assert.deepEqual(menuState, { hidden: [], missing: [] });
+
+        await clickVisibleElement(page, '#show-settings-link', { label: 'Screen Options toggle' });
+        await page.waitFor(
+          'Screen Options per-page input visible',
+          `(() => {
+            const toggle = document.querySelector('#show-settings-link');
+            const wrap = document.querySelector('#screen-options-wrap');
+            const el = document.querySelector('#edit_page_per_page');
+            return toggle?.getAttribute('aria-expanded') === 'true'
+              && Boolean(wrap && !wrap.classList.contains('hidden'))
+              && !window.jQuery?.('#screen-options-wrap').is(':animated')
+              && Boolean(el && el.getBoundingClientRect().height > 0);
+          })()`,
+          10_000,
+        );
+        assert.equal(await page.evaluate(() => document.querySelector('#edit_page_per_page')?.value), '200');
+        await page.evaluate(() => {
+          const el = document.querySelector('#edit_page_per_page');
+          el.value = '25';
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          window.__gd54BeforeScreenOptionsReload = true;
+        });
+        await clickVisibleElement(page, '#screen-options-apply', { label: 'Screen Options Apply button' });
+        await page.waitFor(
+          'Pages list reloaded with saved Screen Options value 25',
+          `window.__gd54BeforeScreenOptionsReload !== true
+            && document.readyState === 'complete'
+            && Boolean(document.querySelector('#the-list a.row-title'))
+            && document.querySelector('#edit_page_per_page')?.value === '25'`,
+          45_000,
+        );
 
         // 2. Click the real starter page row link on Pages list to open Gutenberg
         await clickVisibleElement(page, '#the-list a.row-title', { label: 'starter page row link' });

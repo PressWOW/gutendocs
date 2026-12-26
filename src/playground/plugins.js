@@ -11,16 +11,25 @@ import path from 'node:path';
 import { compareUtf8Bytes } from './ids.js';
 
 const PLUGIN_HEADER_MAX_BYTES = 8192;
+const WP_HEADER_RE = {
+  pluginName: /^[ \t/*#@]*Plugin Name:[ \t]*(.+)$/mi,
+  requiresPlugins: /^[ \t/*#@]*Requires Plugins:[ \t]*(.+)$/mi,
+  version: /^[ \t/*#@]*Version:[ \t]*(.+)$/mi,
+  template: /^[ \t/*#@]*Template:[ \t]*(.+)$/mi,
+};
 
 function isRegularFile(filePath) {
-  if (!existsSync(filePath)) {
-    return false;
-  }
   try {
-    return statSync(filePath).isFile();
+    return Boolean(statSync(filePath, { throwIfNoEntry: false })?.isFile());
   } catch {
     return false;
   }
+}
+
+function extractWpHeader(head, regex) {
+  const match = head.match(regex);
+  const value = match ? match[1].replace(/\s*\*\/.*$/, '').trim() : '';
+  return value || null;
 }
 
 function readFileHeadBytes(filePath, maxBytes = PLUGIN_HEADER_MAX_BYTES) {
@@ -66,25 +75,44 @@ export function parsePluginHeaders(phpContent) {
         'utf8',
       ).subarray(0, PLUGIN_HEADER_MAX_BYTES);
   const head = rawBuf.toString('utf8').replace(/\r\n?/g, '\n');
-  const nameMatch = head.match(/^[ \t/*#@]*Plugin Name:[ \t]*(.+)$/mi);
-  const pluginName = nameMatch ? nameMatch[1].replace(/\s*\*\/.*$/, '').trim() : null;
+  const pluginName = extractWpHeader(head, WP_HEADER_RE.pluginName);
   if (!pluginName) {
     return { pluginName: null, requiresPlugins: [], version: null };
   }
 
-  const reqMatch = head.match(/^[ \t/*#@]*Requires Plugins:[ \t]*(.*)$/mi);
-  const requiresPlugins = reqMatch
-    ? reqMatch[1]
-        .replace(/\s*\*\/.*$/, '')
+  const rawRequires = extractWpHeader(head, WP_HEADER_RE.requiresPlugins);
+  const requiresPlugins = rawRequires
+    ? rawRequires
         .split(',')
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean)
     : [];
 
-  const verMatch = head.match(/^[ \t/*#@]*Version:[ \t]*(.+)$/mi);
-  const version = verMatch ? verMatch[1].replace(/\s*\*\/.*$/, '').trim() : null;
+  return {
+    pluginName,
+    requiresPlugins,
+    version: extractWpHeader(head, WP_HEADER_RE.version),
+  };
+}
 
-  return { pluginName, requiresPlugins, version };
+/**
+ * Parse the WordPress `Template:` parent-theme header from the first 8 KiB of a theme's `style.css`.
+ *
+ * @param {string | null | undefined} dirPath
+ * @returns {string | null}
+ */
+export function readThemeTemplate(dirPath) {
+  if (!dirPath) {
+    return null;
+  }
+  const stylePath = path.join(dirPath, 'style.css');
+  if (!isRegularFile(stylePath)) {
+    return null;
+  }
+  const head = readFileHeadBytes(stylePath, PLUGIN_HEADER_MAX_BYTES)
+    .toString('utf8')
+    .replace(/\r\n?/g, '\n');
+  return extractWpHeader(head, WP_HEADER_RE.template);
 }
 
 /**
