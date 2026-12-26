@@ -19,7 +19,7 @@ Writers edit pages visually in Gutenberg, the WordPress block editor. Developers
 
 ## Install the CLI before you use the skill
 
-Install Gutendocs first, then run `gutendocs --version`. [Getting started](../getting-started/index.md) has the install command and prerequisites, and [CLI reference](../getting-started/cli-reference.md) has pin, rollback, and recovery steps.
+Install Gutendocs first, then run `gutendocs --version`. [Getting started](../getting-started/index.md) has the install command and prerequisites, and [CLI reference](../getting-started/cli-reference.md) has update and uninstall steps.
 
 ## Does your agent load the skill?
 

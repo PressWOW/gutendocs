@@ -18,9 +18,10 @@ Check these four causes first:
 - **Incompatible Node.js and npm versions**: Gutendocs requires Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair (for example, npm 12.2.x excludes Node.js 25). Run `node -v` and `npm -v`. If only Bun is installed, install Node.js first.
 - **npm 12 `EALLOWGIT` error**: When installing directly with npm, pass `--allow-git=root` on that command (`npm install -g --allow-git=root github:PressWOW/gutendocs`). Do not change global npm `allow-git` or `allow-scripts` settings.
 - **Git HTTPS rewrite**: If your Git config rewrites HTTPS URLs to SSH, the public install cannot use anonymous HTTPS. List the setting with the key in lowercase, as Git prints it: `git config --list | grep -i insteadof`. To fix it for the install, remove the entry that rewrites the Gutendocs address: run `git config --global --get-regexp 'url\..*\.insteadof'` to see the full key, then `git config --global --unset <full-key>` for that key. If you need the rewrite for other work, add it back after the install.
-- **Unwritable global npm prefix or stale shell `PATH`**: Do not use `sudo`. Configure a user-local npm prefix (the website installer can guide you through this with consent), then open a new terminal window and run `gutendocs --version` there.
+- **Unwritable global npm prefix or stale shell `PATH`**: Do not use `sudo`. Configure a user-local npm prefix. The installer prints the manual steps and does not change your configuration itself. Then open a new terminal window and run `gutendocs --version` there.
+- **Install fails**: The installer reports the error and provides no rollback. Fix the cause and run the same install command again.
 
-For interrupted installs, rollback to a recorded SHA, and platform limits, see [CLI reference](../getting-started/cli-reference.md#install-upgrade-and-source-fallback).
+For install, update, and uninstall steps, see [CLI reference](../getting-started/cli-reference.md#install-upgrade-and-source-fallback).
 
 ## "Launch token has already been used"
 

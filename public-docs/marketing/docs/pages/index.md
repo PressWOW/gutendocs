@@ -28,35 +28,17 @@ A developer or coding agent changes one line in the same file to `Create an empt
 
 ## Install
 
-The install command downloads and runs a first-party script that installs the current public source from GitHub `main` (not a stable npm release yet).
+Gutendocs is not a stable npm release yet. The installer installs the current public source from GitHub `main`.
 
-:::install-option {"slug":"macos","title":"macOS"}
-Requires Node.js `>=24.18.0`, npm `>=11.16.0`, and Git.
+You need Node.js `>=24.18.0`, npm `>=11.16.0`, and Git.
 
-```sh title="bash / zsh"
+```sh title="macOS and Linux"
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-[View script](https://gutendocs.com/install.sh) or [inspect before running](https://docs.gutendocs.com/getting-started/#macos-and-linux).
-:::
+On Windows, install Node.js, npm, and Git for Windows first, then use the manual setup. See [Windows steps](https://docs.gutendocs.com/getting-started/#windows).
 
-:::install-option {"slug":"linux","title":"Linux"}
-Requires Node.js `>=24.18.0`, npm `>=11.16.0`, and Git.
-
-```sh title="bash / zsh"
-curl -fsSL https://gutendocs.com/install.sh | bash
-```
-
-[View script](https://gutendocs.com/install.sh) or [inspect before running](https://docs.gutendocs.com/getting-started/#macos-and-linux).
-:::
-
-:::install-option {"slug":"windows","title":"Windows"}
-On Windows, install Node.js, npm, and Git for Windows first, then install with the direct npm command.
-
-See [Windows steps](https://docs.gutendocs.com/getting-started/#windows) for the manual setup steps.
-:::
-
-Need direct npm install, inspection steps, or full compatibility details? See [Getting started](https://docs.gutendocs.com/getting-started/) and the [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/).
+See [Getting started](https://docs.gutendocs.com/getting-started/) for the full guide and the [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/) for the direct npm install, update, and uninstall commands.
 
 If you already have an editor link, you do not need to install anything; see [Edit in Gutenberg](https://docs.gutendocs.com/write-pages/edit-in-gutenberg/#if-you-only-have-a-browser).
 

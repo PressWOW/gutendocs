@@ -220,8 +220,12 @@ test('assertCleanBuiltHtmlAndLinks verifies cross-page #fragment targets', () =>
   }
 });
 
-test('README and public docs obey unpublished-npm, security-setting, deploy-leak, and ticket-ID invariants', () => {
+const PS_ONE_LINER_RE =
+  /\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[\s\S]{0,160}(?:\||`|\n|\)\s*)\s*(?:iex|Invoke-Expression)\b|\b(?:iex|Invoke-Expression)\b[\s\S]{0,160}\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString)\b|install\.ps1[\s\S]{0,80}\|\s*(?:iex|pwsh|powershell)/i;
+
+test('README, skill, and public docs obey unpublished-npm, Windows gate, security-setting, deploy-leak, and ticket-ID invariants', () => {
   const readmePath = path.join(repoRoot, 'README.md');
+  const skillPath = path.join(repoRoot, 'skills', 'gutendocs', 'SKILL.md');
   const changelog = readFileSync(
     path.join(SITES[1].root, 'docs', 'pages', 'changelog', 'index.md'),
     'utf8',
@@ -232,7 +236,7 @@ test('README and public docs obey unpublished-npm, security-setting, deploy-leak
     'changelog must not leak internal ticket IDs',
   );
 
-  const mdFiles = [readmePath, ...SITES.flatMap((site) => listFiles(site.root, '.md'))];
+  const mdFiles = [readmePath, skillPath, ...SITES.flatMap((site) => listFiles(site.root, '.md'))];
   for (const file of mdFiles) {
     const content = readFileSync(file, 'utf8');
     assert.doesNotMatch(
@@ -244,6 +248,16 @@ test('README and public docs obey unpublished-npm, security-setting, deploy-leak
       content,
       /\bnpm\s+config\s+set\b/i,
       `${file}: must not recommend changing global npm security settings`,
+    );
+    assert.doesNotMatch(
+      content,
+      PS_ONE_LINER_RE,
+      `${file}: must not advertise an unverified PowerShell one-liner`,
+    );
+    assert.doesNotMatch(
+      content,
+      /-(?:executionpolicy|ep|ex|exec)[\s:]+['"]?(?:bypass|unrestricted)/i,
+      `${file}: must not recommend execution-policy bypass`,
     );
     assert.doesNotMatch(
       content,
@@ -271,6 +285,40 @@ test('README and public docs obey unpublished-npm, security-setting, deploy-leak
     }
   }
 });
+
+function collectDefinedThemeVars(themeJson) {
+  const toKebab = (str) =>
+    String(str)
+      .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
+      .replace(/([0-9])([a-zA-Z])/g, '$1-$2')
+      .replace(/([a-zA-Z])([0-9])/g, '$1-$2')
+      .replace(/[^a-zA-Z0-9-]+/g, '-')
+      .toLowerCase();
+  const definedVars = new Set();
+  for (const [entries, prefix] of [
+    [themeJson.settings?.color?.palette, '--wp--preset--color--'],
+    [themeJson.settings?.typography?.fontFamilies, '--wp--preset--font-family--'],
+    [themeJson.settings?.typography?.fontSizes, '--wp--preset--font-size--'],
+    [themeJson.settings?.spacing?.spacingSizes, '--wp--preset--spacing--'],
+  ]) {
+    for (const entry of entries ?? []) {
+      definedVars.add(`${prefix}${toKebab(entry.slug)}`);
+    }
+  }
+  const walkCustom = (obj, prefix) => {
+    for (const [key, value] of Object.entries(obj ?? {})) {
+      const next = [...prefix, toKebab(key)];
+      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        walkCustom(value, next);
+      } else {
+        definedVars.add(`--wp--custom--${next.join('--')}`);
+      }
+    }
+  };
+  walkCustom(themeJson.settings?.custom, []);
+  return definedVars;
+}
 
 test('marketing: site-local zero-PHP landing theme is valid, synced, accessible, and free of docs chrome', () => {
   const marketing = SITES[0];
@@ -344,36 +392,7 @@ test('marketing: site-local zero-PHP landing theme is valid, synced, accessible,
     'landing theme.json styles.css must not contain > child combinators for WP_Theme_JSON safety',
   );
 
-  const toKebab = (str) =>
-    String(str)
-      .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
-      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
-      .replace(/[^a-zA-Z0-9-]+/g, '-')
-      .toLowerCase();
-  const definedVars = new Set();
-  for (const entry of themeJson.settings?.color?.palette ?? []) {
-    definedVars.add(`--wp--preset--color--${toKebab(entry.slug)}`);
-  }
-  for (const entry of themeJson.settings?.typography?.fontFamilies ?? []) {
-    definedVars.add(`--wp--preset--font-family--${toKebab(entry.slug)}`);
-  }
-  for (const entry of themeJson.settings?.typography?.fontSizes ?? []) {
-    definedVars.add(`--wp--preset--font-size--${toKebab(entry.slug)}`);
-  }
-  for (const entry of themeJson.settings?.spacing?.spacingSizes ?? []) {
-    definedVars.add(`--wp--preset--spacing--${toKebab(entry.slug)}`);
-  }
-  const walkCustom = (obj, prefix) => {
-    for (const [key, value] of Object.entries(obj ?? {})) {
-      const next = [...prefix, toKebab(key)];
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        walkCustom(value, next);
-      } else {
-        definedVars.add(`--wp--custom--${next.join('--')}`);
-      }
-    }
-  };
-  walkCustom(themeJson.settings?.custom, []);
+  const definedVars = collectDefinedThemeVars(themeJson);
 
   const referencedVars = new Set([
     ...(themeJsonRaw.match(/--wp--(?:preset|custom)--[a-z0-9-]+/g) ?? []),
@@ -498,37 +517,7 @@ test('marketing: shared built-in block assets exist and resolve landing theme to
   const landingThemeJson = JSON.parse(
     readFileSync(path.join(marketing.root, 'themes', 'landing', 'theme.json'), 'utf8'),
   );
-  const wpToKebabCase = (input) =>
-    String(input)
-      .replace(/([a-z])([A-Z])/g, '$1-$2')
-      .replace(/([0-9])([a-zA-Z])/g, '$1-$2')
-      .replace(/([a-zA-Z])([0-9])/g, '$1-$2')
-      .replace(/[_\s]+/g, '-')
-      .toLowerCase();
-  const definedVars = new Set();
-  for (const entry of landingThemeJson.settings?.color?.palette ?? []) {
-    definedVars.add(`--wp--preset--color--${wpToKebabCase(entry.slug)}`);
-  }
-  for (const entry of landingThemeJson.settings?.typography?.fontFamilies ?? []) {
-    definedVars.add(`--wp--preset--font-family--${wpToKebabCase(entry.slug)}`);
-  }
-  for (const entry of landingThemeJson.settings?.typography?.fontSizes ?? []) {
-    definedVars.add(`--wp--preset--font-size--${wpToKebabCase(entry.slug)}`);
-  }
-  for (const entry of landingThemeJson.settings?.spacing?.spacingSizes ?? []) {
-    definedVars.add(`--wp--preset--spacing--${wpToKebabCase(entry.slug)}`);
-  }
-  const walkCustom = (obj, prefix) => {
-    for (const [key, value] of Object.entries(obj ?? {})) {
-      const next = [...prefix, wpToKebabCase(key)];
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        walkCustom(value, next);
-      } else {
-        definedVars.add(`--wp--custom--${next.join('--')}`);
-      }
-    }
-  };
-  walkCustom(landingThemeJson.settings?.custom, []);
+  const definedVars = collectDefinedThemeVars(landingThemeJson);
 
   for (const blockName of usedBuiltinBlocks) {
     const slug = blockName.slice('gutendocs/'.length);

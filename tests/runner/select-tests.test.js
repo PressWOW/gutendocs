@@ -83,7 +83,6 @@ const POST_SPLIT_TESTS = [
   'tests/installer/delivery.test.js',
   'tests/installer/install-ps1.test.js',
   'tests/installer/install-sh.test.js',
-  'tests/installer/website-ui.test.js',
   'tests/playground/core-blocks-browser.test.js',
   'tests/playground/editor-browser.test.js',
   'tests/playground/gd14-live-e2e.test.js',
@@ -158,8 +157,8 @@ function makeBufStream() {
 
 test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
-  assert.equal(post.all.length, 71);
-  assert.equal(post.tier1.length, 45);
+  assert.equal(post.all.length, 70);
+  assert.equal(post.tier1.length, 44);
   assert.equal(post.tier2.length, 16);
   assert.equal(post.tier3.length, 10);
   assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
@@ -212,7 +211,7 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   const full = selectTests({ mode: 'full', allTests: POST_SPLIT_TESTS, importGraph: g });
   const sel = selectTests({ mode: 'select', changedFiles: ['AGENTS.md'], allTests: POST_SPLIT_TESTS, importGraph: g });
 
-  assert.equal(fast.tier1.length, 45);
+  assert.equal(fast.tier1.length, 44);
   assert.deepEqual(fast.tier2, []);
   assert.deepEqual(fast.tier3, []);
   assert.deepEqual(tier1.selected, fast.selected);
@@ -223,7 +222,7 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   assert.deepEqual(tier3.tier1, []);
   assert.deepEqual(tier3.tier2, []);
   assert.equal(tier3.tier3.length, 10);
-  assert.equal(full.selected.length, 71);
+  assert.equal(full.selected.length, 70);
   assert.equal(sel.mode, 'select');
   assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
   assert.deepEqual(sel.tier2, []);
@@ -257,7 +256,6 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(readmeSel.tier1, [
     'tests/baseline.test.js',
     'tests/hygiene.test.js',
-    'tests/installer/website-ui.test.js',
     'tests/playground/ids-plugins-ipc.test.js',
     'tests/public-docs/sites.test.js',
   ]);
@@ -281,7 +279,6 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/baseline.test.js',
     'tests/cli/check.test.js',
     'tests/hygiene.test.js',
-    'tests/installer/website-ui.test.js',
     'tests/public-docs/sites.test.js',
   ]);
   assert.deepEqual(mkt.tier2, ['tests/public-docs/marketing-build.e2e.test.js']);
@@ -292,7 +289,6 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.ok(docs.tier1.includes('tests/public-docs/sites.test.js'));
   assert.ok(docs.tier1.includes('tests/cli/check.test.js'));
   assert.ok(docs.tier1.includes('tests/skill/skill.test.js'));
-  assert.ok(docs.tier1.includes('tests/installer/website-ui.test.js'));
   assert.deepEqual(docs.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
   assert.deepEqual(docs.tier3, []);
 
@@ -381,7 +377,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   // CLI index / progress
   for (const p of ['src/cli/index.js', 'src/cli/progress.js']) {
     const r = sel([p]);
-    assert.equal(r.tier1.length, 45);
+    assert.equal(r.tier1.length, 44);
     assert.deepEqual(r.tier2, [
       'tests/public-docs/docs-build.e2e.test.js',
       'tests/playground/live-integration.test.js',
@@ -699,7 +695,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
 
   const contentCore = sel(['src/content/markdown.js']);
   assert.equal(contentCore.mode, 'select');
-  assert.equal(contentCore.tier1.length, 45);
+  assert.equal(contentCore.tier1.length, 44);
   assert.ok(!contentCore.tier2.includes('tests/theme/theme-live.e2e.test.js'));
   assert.equal(contentCore.tier2.length, TIER2_LPT_ORDER.length - 1);
   assert.equal(contentCore.tier3.length, TIER3_LPT_ORDER.length);
@@ -1932,12 +1928,11 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   assert.equal(sel(badRenameParsed).mode, 'full');
 });
 
-test('selectTests classifies tests/installer as Tier 1 and routes GD-42 installer paths accurately', () => {
+test('selectTests classifies tests/installer as Tier 1 and routes installer paths accurately', () => {
   const installerTests = [
     'tests/installer/delivery.test.js',
     'tests/installer/install-ps1.test.js',
     'tests/installer/install-sh.test.js',
-    'tests/installer/website-ui.test.js',
   ];
   const classified = classifyTests(POST_SPLIT_TESTS);
   for (const t of installerTests) {
@@ -1978,7 +1973,6 @@ test('selectTests classifies tests/installer as Tier 1 and routes GD-42 installe
         'tests/baseline.test.js',
         'tests/hygiene.test.js',
         'tests/installer/install-ps1.test.js',
-        'tests/installer/website-ui.test.js',
         'tests/public-docs/sites.test.js',
       ],
       p,

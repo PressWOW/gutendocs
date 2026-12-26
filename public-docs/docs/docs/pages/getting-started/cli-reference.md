@@ -19,7 +19,7 @@ Use a compatible Node.js and npm pair. For example, npm 12.2.3 works with Node.j
 
 If only Bun is installed, install Node.js first. Gutendocs uses WordPress Playground and PHP-WASM, which require Node.js `>=24.18.0`. Bun alone cannot run this install.
 
-If the global npm prefix is not writable, use a user-local prefix in your home directory instead of `sudo`. The installer lists the proposed prefix, npm user config, and shell profile or user `Path` changes, explains how to undo them, and asks for your consent before changing them. After that setup, open a new terminal window and run `gutendocs --version` there.
+If the global npm prefix is not writable, use a user-local prefix in your home directory instead of `sudo`. The installer prints the manual steps for that setup and does not change your npm or shell configuration itself. After that setup, open a new terminal window and run `gutendocs --version` there.
 
 ### Windows
 
@@ -29,25 +29,15 @@ On Windows, install Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair
 
 Gutendocs is not published as a stable npm package yet. All Gutendocs-owned work is dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`).
 
-The website command downloads and runs a first-party install script. The script installs the current GitHub `main` snapshot. It does not install a stable npm release.
-
 On macOS and Linux, in `bash` or `zsh` (the script runs Bash), run:
 
 ```sh title="install.sh"
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-[View script](https://gutendocs.com/install.sh)
+The installer checks the prerequisites and the npm prefix, then runs npm directly to install the current GitHub `main` snapshot. It does not install a stable npm release. If the prefix is not writable, it prints the manual steps for a user-local prefix. It leaves unrelated launchers untouched.
 
-To inspect the script before you run it, download it once in an empty directory and run that same file. Do not fetch it again between review and execution:
-
-```sh title="inspect-install.sh"
-curl -fsS -o install.sh https://gutendocs.com/install.sh
-less install.sh
-bash ./install.sh
-```
-
-The direct npm fallback installs the same public source without the website script:
+The direct npm install gives you the same public source without the website script:
 
 ```sh title="install-direct.sh"
 npm install -g --allow-git=root github:PressWOW/gutendocs
@@ -61,7 +51,7 @@ On npm 12, the install blocks install scripts for `ssh2` and the optional `cpu-f
 
 If your Git config rewrites HTTPS URLs to SSH, the anonymous HTTPS install can fail. For the fix steps, see [Troubleshooting](../help/troubleshooting.md).
 
-Record the installed version before you upgrade or roll back:
+Check the installed revision:
 
 ```sh title="version.sh"
 gutendocs --version
@@ -69,35 +59,18 @@ gutendocs --version
 
 `gutendocs --version` and `gutendocs -v` print one line. A standalone public GitHub install prints `0.0.0 (github PressWOW/gutendocs#<sha>)` with the installed public commit. A CLI linked to a local checkout prints `0.0.0 (checkout <sha>)`. A packaged release prints its version, for example `1.0.0`.
 
-### Pin, rerun, update, and rollback
+### Update and uninstall
 
-To pin the website installer to a recorded public commit, export the full 40-character SHA before you run it:
-
-```sh title="pin-install.sh"
-export GUTENDOCS_COMMIT=<40-hex-sha>
-curl -fsSL https://gutendocs.com/install.sh | bash
-```
-
-For the direct npm fallback, add the same SHA to the source:
-
-```sh title="pin-or-rollback.sh"
-npm install -g --allow-git=root "github:PressWOW/gutendocs#<sha>"
-```
-
-Replace `<sha>` and `<40-hex-sha>` with the full SHA that `gutendocs --version` printed for the install you want. The installer rejects a value that is not a full 40-character SHA.
-
-Running the installer again for the same SHA is a safe rerun. It verifies the installed CLI and leaves the working install in place. If the SHA differs, stop any running Gutendocs session first. The installer shows the old and new SHA and asks for explicit consent before it replaces the install, and it keeps the previous working version until the new install verifies. For an unattended replacement, export `GUTENDOCS_REPLACE_SHA=<old-40-hex-sha>` with the verified old SHA. Without that match, the unattended run stops.
-
-Upgrade to the current `main` snapshot by running the website installer or the direct npm install again, then check the version in a new terminal window:
+To update to the current `main` snapshot, run the same install command again, then check the version in a new terminal window:
 
 ```sh title="upgrade.sh"
-npm install -g --allow-git=root github:PressWOW/gutendocs
+curl -fsSL https://gutendocs.com/install.sh | bash
 gutendocs --version
 ```
 
-Roll back by exporting the saved public SHA as `GUTENDOCS_COMMIT` and running the website installer again, or by running the pinned direct npm command above. After any install, update, or rollback, the verified receipt is `0.0.0 (github PressWOW/gutendocs#<sha>)` and the next step is `gutendocs init my-docs`.
+You can also repeat the direct npm install. A repeat install changes only the CLI. It does not modify project files or a customized `.agents/skills/gutendocs/SKILL.md`.
 
-If a download or install is interrupted, do not assume the install succeeded. Run `gutendocs --version` in a new terminal window. If it prints the previous SHA, the previous install still works and you can retry. If the command is missing or prints a different SHA, reinstall the recorded SHA with the pin commands above before you continue.
+If an install fails, the installer reports the error and Gutendocs provides no rollback. Fix the cause and run the same install command again.
 
 Uninstall Gutendocs with:
 
@@ -105,7 +78,7 @@ Uninstall Gutendocs with:
 npm uninstall -g @presswow/gutendocs
 ```
 
-For a clean reinstall, uninstall first and then run the install command again. Upgrading, rolling back, uninstalling, and reinstalling change only the CLI installation. They do not modify project files or a customized `.agents/skills/gutendocs/SKILL.md`.
+For a clean reinstall, uninstall first and then run the install command again. Updating, uninstalling, and reinstalling change only the CLI installation.
 
 ### Source checkout fallback for contributors
 

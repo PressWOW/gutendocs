@@ -19,11 +19,11 @@ On macOS and Linux, in `bash` or `zsh`, run:
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-The command downloads and runs a first-party install script for the current GitHub `main` snapshot. [View the script](https://gutendocs.com/install.sh) before you run it. If you do not want to run the script, the same source installs with `npm install -g --allow-git=root github:PressWOW/gutendocs`.
+The installer checks the prerequisites, then runs npm directly to install the current GitHub `main` snapshot. If an install fails, it reports the error so you can run the same command again. The same source also installs directly with `npm install -g --allow-git=root github:PressWOW/gutendocs`.
 
 Check the install with `gutendocs --version`. A standalone public install prints `0.0.0 (github PressWOW/gutendocs#<sha>)`. On Windows, install the prerequisites manually first, then use the direct npm install.
 
-[Getting started](https://docs.gutendocs.com/getting-started/) has the full install guide and prerequisites. The [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/) has inspect-before-run, pin, rollback, update, and removal steps, and the source checkout install for contributors.
+[Getting started](https://docs.gutendocs.com/getting-started/) has the full install guide and prerequisites. The [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/) has update and uninstall steps, and the source checkout install for contributors. To update, run the same install command again. Uninstall with `npm uninstall -g @presswow/gutendocs`.
 
 ## Quick start
 

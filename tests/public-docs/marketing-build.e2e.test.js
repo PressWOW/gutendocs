@@ -16,7 +16,6 @@ import {
 import {
   assertCleanBuiltHtmlAndLinks,
   assertPageHeadSeo,
-  collectPageCss,
   createBufferStream,
   createNodeShim,
   createSmokePeerStubServer,
@@ -30,6 +29,7 @@ import {
   sha256File,
   SITES,
   socialImageAssetRe,
+  textContent,
 } from './helpers.js';
 
 const PS_ONE_LINER_RE =
@@ -163,65 +163,40 @@ test(
         assert.equal(sha256File(distScript), sha256File(srcScript), `dist/${scriptName} must match static source SHA-256 byte-for-byte`);
       }
 
-      // Home install-option structure, safety gate, and local asset bundling
+      // Home install command uses bundled gutendocs/code (install-option removed)
       const homeAbsPath = path.join(distDir, 'index.html');
       const homeHtml = htmlByAbsPath.get(homeAbsPath);
       const homeAst = astByAbsPath.get(homeAbsPath);
       assert.equal(typeof homeHtml, 'string', 'marketing home HTML must be present');
       assert.ok(homeAst, 'marketing home AST must be present');
-      const installSections = findElements(
-        homeAst,
-        (n) => n.tagName === 'section' && hasClass(n, 'gd-install-option'),
-      );
-      assert.ok(installSections.length >= 1, 'marketing home must render gd-install-option sections');
-      for (const section of installSections) {
-        for (const el of [section, ...findElements(section, () => true)]) {
-          assert.equal(hasAttr(el, 'hidden'), false, `static dist/index.html must not set hidden on <${el.tagName}>`);
-          assert.notEqual(
-            getAttr(el, 'aria-hidden'),
-            'true',
-            `static dist/index.html must not set aria-hidden="true" on <${el.tagName}>`,
-          );
-        }
-      }
       assert.equal(
-        PS_ONE_LINER_RE.test(homeHtml),
-        false,
-        'dist/index.html must not advertise an unverified PowerShell one-liner',
+        findElements(homeAst, (n) => hasClass(n, 'gd-install-option')).length,
+        0,
+        'marketing home must not render removed gd-install-option sections',
       );
-      for (let i = 1; i < installSections.length; i += 1) {
-        const prev = installSections[i - 1];
-        const curr = installSections[i];
-        assert.equal(curr.parentNode, prev.parentNode, 'install-option sections must share the same parentNode');
-        const siblings = prev.parentNode.childNodes;
-        const a = siblings.indexOf(prev);
-        const b = siblings.indexOf(curr);
-        assert.ok(a >= 0 && b > a, 'install-option sections must appear in DOM sibling order');
-        const intermediateElements = siblings.slice(a + 1, b).filter((n) => Boolean(n.tagName));
-        assert.deepEqual(
-          intermediateElements.map((n) => n.tagName),
-          [],
-          'install-option sections must have zero intermediate element nodes between them',
-        );
-      }
-
-      const homeCss = collectPageCss(distDir, 'index.html', homeAst);
-      assert.match(homeCss, /\.gd-install-tabs__list\b/, 'dist/index.html CSS must include install-option tablist styles');
-      assert.match(homeCss, /\.gd-install-option\[hidden\]\s*\{[^}]*display:\s*none/s, 'dist/index.html CSS must hide inactive install-option panels');
+      const codeBlocks = findElements(homeAst, (n) => hasAttr(n, 'data-gd-code'));
+      assert.ok(codeBlocks.length >= 1, 'marketing home must render bundled gutendocs/code blocks');
+      const installCodeBlock = codeBlocks.find(
+        (block) =>
+          textContent(block).includes('curl -fsSL https://gutendocs.com/install.sh | bash') &&
+          findElements(block, (n) => hasAttr(n, 'data-gd-copy')).length >= 1,
+      );
+      assert.ok(
+        installCodeBlock,
+        'marketing home must render the install.sh command inside a copyable gutendocs/code block',
+      );
       const localHomeScripts = findElements(homeAst, (n) => n.tagName === 'script' && hasAttr(n, 'src'))
         .map((n) => getAttr(n, 'src'))
         .filter((src) => src && !/^https?:/i.test(src));
-      const hasInstallViewScript = localHomeScripts.some((src) => {
+      const hasCodeViewScript = localHomeScripts.some((src) => {
         const scriptPath = path.resolve(distDir, src);
         const relFromDist = path.relative(distDir, scriptPath).split(path.sep).join('/');
-        if (!/^assets\/[^/]+\.js$/.test(relFromDist) || !existsSync(scriptPath)) return false;
-        const js = readFileSync(scriptPath, 'utf8');
-        return js.includes('data-gd-install-tablist') && js.includes('gd-install-tab-');
+        return /^assets\/view-[0-9a-f]+\.js$/.test(relFromDist) && existsSync(scriptPath);
       });
       assert.equal(
-        hasInstallViewScript,
+        hasCodeViewScript,
         true,
-        'install-option/view.js must ship in dist/assets/ and be linked from dist/index.html',
+        'bundled gutendocs/code view.js (assets/view-*.js) must ship in dist/assets/ and be linked from dist/index.html',
       );
 
       // Docs chrome is absent on every marketing page
@@ -234,8 +209,15 @@ test(
       // Per-page SEO head, landing chrome, skip link, and Pagefind body across all built pages
       for (const pageMeta of publishedPages) {
         const relPage = pageMeta.outputRelPath;
-        const ast = astByAbsPath.get(path.join(distDir, ...relPage.split('/')));
+        const pageAbsPath = path.join(distDir, ...relPage.split('/'));
+        const pageHtml = htmlByAbsPath.get(pageAbsPath);
+        const ast = astByAbsPath.get(pageAbsPath);
         assert.ok(ast, `${relPage}: parsed AST must be present`);
+        assert.equal(
+          PS_ONE_LINER_RE.test(pageHtml || ''),
+          false,
+          `${relPage}: must not advertise an unverified PowerShell one-liner`,
+        );
         assertPageHeadSeo({
           ast,
           distDir,
@@ -324,7 +306,7 @@ test(
         'marketing Pagefind fragment directory must contain only the HTML pages',
       );
       assert.ok(
-        readFileSync(path.join(SITES[0].root, 'static', 'install.sh'), 'utf8').includes('extract_json_top_sha'),
+        readFileSync(path.join(SITES[0].root, 'static', 'install.sh'), 'utf8').includes('mktemp'),
         'expected negative Pagefind probe token in install.sh',
       );
       assert.ok(
@@ -334,7 +316,7 @@ test(
 
       const search = await queryBuiltPagefind(distDir, [
         'Gutendocs',
-        'extract_json_top_sha',
+        'mktemp',
         'PSSecurityException',
       ]);
       assert.ok(
@@ -342,7 +324,7 @@ test(
         'Pagefind search for "Gutendocs" must return marketing hits',
       );
       assert.deepEqual(
-        search.extract_json_top_sha,
+        search.mktemp,
         [],
         'Pagefind must not index install.sh contents',
       );

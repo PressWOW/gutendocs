@@ -21,23 +21,13 @@ You need Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair (for examp
 
 ### macOS and Linux
 
-The website installer downloads a first-party install script and runs it. The script installs the current GitHub `main` snapshot from [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs). The command downloads and runs code from that address, so open the script first if you want to read it before running it.
-
 In `bash` or `zsh` (the script runs Bash), run:
 
 ```sh title="install.sh"
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-[View script](https://gutendocs.com/install.sh)
-
-To inspect the script before you run it, use one download in an empty directory. Do not download it again between reading and running it:
-
-```sh title="inspect-install.sh"
-curl -fsS -o install.sh https://gutendocs.com/install.sh
-less install.sh
-bash ./install.sh
-```
+The installer checks the prerequisites, then runs npm directly to install the current GitHub `main` snapshot from [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs). If the global npm prefix is not writable, it prints the steps for a user-local prefix and does not change your npm or shell configuration itself. It leaves unrelated launchers untouched. If the install fails, it reports the error. Fix the cause and run the same command again.
 
 ### Direct npm install
 
@@ -60,7 +50,7 @@ gutendocs --version
 gutendocs --help
 ```
 
-A website or direct install prints `0.0.0 (github PressWOW/gutendocs#<sha>)`. Record `<sha>` before updating or rolling back. For pinning a commit, unattended replacement, rollback, uninstall, or recovering an interrupted install, see [CLI reference](cli-reference.md#pin-rerun-update-and-rollback).
+A website or direct install prints `0.0.0 (github PressWOW/gutendocs#<sha>)`. To update, run the same install command again. Existing projects and a customized `.agents/skills/gutendocs/SKILL.md` stay untouched. For update and uninstall steps, see [CLI reference](cli-reference.md#install-upgrade-and-source-fallback).
 
 ## Create a project
 
@@ -123,4 +113,4 @@ To add a page or post, use **Pages -> Add Page** or **Posts -> Add Post** in Gut
 
 - Check, build, and preview the starter project in [Your first build](first-build.md).
 - Learn the visual editor and browser-only link workflow in [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md).
-- Look up server flags, draft builds, and install recovery in [CLI reference](cli-reference.md) and site settings in [Configuration](../configuration/index.md).
+- Look up server flags and draft builds in [CLI reference](cli-reference.md) and site settings in [Configuration](../configuration/index.md).

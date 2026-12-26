@@ -99,7 +99,7 @@ gutendocs update-wordpress [-q|--quiet]
 
 ### Installing, updating, and removing the CLI
 
-Gutendocs is not published as a stable npm package yet. The website installer downloads and executes a first-party script for the current GitHub `main` snapshot from `PressWOW/gutendocs`; state this clearly before running it.
+`@presswow/gutendocs` is not published on npm yet. Both commands install the current public GitHub `main` snapshot from `PressWOW/gutendocs` (the website installer runs the first-party script from `gutendocs.com`).
 
 Prerequisites: Node.js `>=24.18.0`, compatible npm `>=11.16.0` (for example npm 12.2.x excludes Node.js 25), Git on `PATH` with anonymous HTTPS access, and a user-writable global npm prefix on `PATH`. No PHP, database, or WordPress install is needed. On Bun-only hosts, install Node.js first. Never use `sudo`, and ask before editing user npm config or shell profiles.
 
@@ -107,16 +107,15 @@ Prerequisites: Node.js `>=24.18.0`, compatible npm `>=11.16.0` (for example npm 
 # macOS and Linux (bash or zsh)
 curl -fsSL https://gutendocs.com/install.sh | bash
 
-# Inspect first without refetching
-curl -fsS -o install.sh https://gutendocs.com/install.sh && less install.sh && bash ./install.sh
-
-# Direct npm fallback (same public main snapshot)
+# Direct npm install (same public main snapshot)
 npm install -g --allow-git=root github:PressWOW/gutendocs
 ```
 
-`--allow-git=root` applies only to that command; never weaken global npm `allow-git` or `allow-scripts`. On Windows, install Node.js, compatible npm, and Git for Windows manually, add the global npm prefix to user `Path`, and use the direct npm command without weakening PowerShell execution policy.
+`--allow-git=root` applies only to that command; never weaken global npm `allow-git` or `allow-scripts`. On Windows, set up manually: install Node.js, compatible npm, and Git for Windows, add the global npm prefix to user `Path`, and run the direct npm command without weakening PowerShell execution policy.
 
-Verify in a fresh terminal with `gutendocs --version` (`0.0.0 (github PressWOW/gutendocs#<sha>)` or `0.0.0 (checkout <sha>)`) and `gutendocs --help`. Pin or roll back with a 40-hex SHA via `GUTENDOCS_COMMIT=<sha>` (plus `GUTENDOCS_REPLACE_SHA=<old-sha>` for unattended replacement) or `npm install -g --allow-git=root "github:PressWOW/gutendocs#<sha>"`. Update by rerunning the installer or direct npm command after stopping active sessions; unmodified `.agents/skills/gutendocs/SKILL.md` refreshes automatically on project setup or `gutendocs edit`. Remove with `npm uninstall -g @presswow/gutendocs` (existing projects stay untouched).
+- Verify: in a fresh terminal, run `gutendocs --version` (`0.0.0 (github PressWOW/gutendocs#<sha>)` for GitHub installs, or `0.0.0 (checkout <sha>)` in a Git checkout) and `gutendocs --help`.
+- Update or reinstall: stop active sessions and rerun the same install command. npm installs directly with no automatic or manual rollback; on failure, report the error and retry with the same command. Existing projects and customized `.agents/skills/gutendocs/SKILL.md` files stay untouched (unmodified bundled skills refresh automatically on `gutendocs init` or `gutendocs edit`).
+- Uninstall: run `npm uninstall -g @presswow/gutendocs` (existing projects stay untouched).
 
 ## Configuration: gutendocs.json
 

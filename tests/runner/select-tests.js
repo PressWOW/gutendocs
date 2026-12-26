@@ -1033,9 +1033,6 @@ function matchManifestRule(file) {
       reason: `Root public/legal file (${file})`,
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-        if (file === 'README.md') {
-          addFastTarget(selected, classified, 'tests/installer/website-ui.test.js');
-        }
         addResolved(selected, classified.allSet, ['tests/playground/ids-plugins-ipc.test.js']);
       },
     };
@@ -1050,7 +1047,6 @@ function matchManifestRule(file) {
         addFastTarget(selected, classified, 'tests/installer/install-sh.test.js');
         addFastTarget(selected, classified, 'tests/installer/install-ps1.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
-        addFastTarget(selected, classified, 'tests/installer/website-ui.test.js');
         addFastTarget(selected, classified, 'tests/cli/distribution.test.js');
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addResolved(selected, classified.allSet, [
@@ -1065,7 +1061,6 @@ function matchManifestRule(file) {
       reason: `Marketing site content (${file})`,
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-        addFastTarget(selected, classified, 'tests/installer/website-ui.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
         addResolved(selected, classified.allSet, [
           'tests/cli/check.test.js',
@@ -1081,7 +1076,6 @@ function matchManifestRule(file) {
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addFastTarget(selected, classified, 'tests/skill/skill.test.js');
-        addFastTarget(selected, classified, 'tests/installer/website-ui.test.js');
         addResolved(selected, classified.allSet, [
           'tests/cli/check.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
@@ -1096,7 +1090,6 @@ function matchManifestRule(file) {
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/skill/skill.test.js');
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-        addFastTarget(selected, classified, 'tests/installer/website-ui.test.js');
         addResolved(selected, classified.allSet, [
           'tests/cli/cli.test.js',
           'tests/skill/skill-build.e2e.test.js',
@@ -1339,7 +1332,6 @@ function matchManifestRule(file) {
             'tests/blocks/editor-blocks-browser.test.js',
             'tests/blocks/code-copy-browser.test.js',
             'tests/blocks/custom-block-browser.e2e.test.js',
-            'tests/installer/website-ui.test.js',
           ]);
         },
       };
@@ -1372,10 +1364,7 @@ function matchManifestRule(file) {
             if (blockSlug === 'code') {
               addFastTarget(selected, classified, 'tests/build/unit.test.js');
               addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-              addResolved(selected, classified.allSet, [
-                'tests/blocks/code-copy-browser.test.js',
-                'tests/installer/website-ui.test.js',
-              ]);
+              addResolved(selected, classified.allSet, ['tests/blocks/code-copy-browser.test.js']);
             }
             addResolved(selected, classified.allSet, ['tests/public-docs/docs-build.e2e.test.js', 'tests/blocks/editor-blocks-browser.test.js']);
           },
