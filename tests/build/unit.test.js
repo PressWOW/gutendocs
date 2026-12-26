@@ -3054,3 +3054,345 @@ test('AssetPipeline and runBuild report exact status for excluded draft, pending
     }
   });
 });
+
+test('GD-45: renderSearchSlotHtml({ native: true }) reuses dialog shell with native GET form and client.js handles native search + edit-only ToC/heading IDs/hash scroll without affecting static builds', () => {
+  // 1. Default static markup is byte-identical to { native: false } and keeps static placeholder
+  const defaultHtml = renderSearchSlotHtml();
+  assert.equal(defaultHtml, renderSearchSlotHtml({ native: false }));
+  assert.match(defaultHtml, /placeholder="Search documentation\.\.\."/);
+
+  // 2. Native search slot markup reuses trigger + dialog shell, uses GET form to "/", short placeholder, includes submit + Close, omits results
+  const nativeHtml = renderSearchSlotHtml({ native: true });
+  const frag = parse5.parseFragment(nativeHtml);
+  const trigger = findElements(frag, (n) => n.tagName === 'button' && hasAttr(n, 'data-gutendocs-search-trigger'))[0];
+  assert.ok(trigger, 'native search keeps trigger button');
+  const dialog = findElements(frag, (n) => n.tagName === 'dialog' && getAttr(n, 'id') === 'gd-search-dialog')[0];
+  assert.ok(dialog, 'native search reuses #gd-search-dialog');
+  const form = findElements(dialog, (n) => n.tagName === 'form' && (getAttr(n, 'class') ?? '').includes('gd-search-controls'))[0];
+  assert.ok(form, 'native search renders form.gd-search-controls');
+  assert.equal(getAttr(form, 'method'), 'get');
+  assert.equal(getAttr(form, 'action'), '/');
+  const input = findElements(form, (n) => n.tagName === 'input' && getAttr(n, 'name') === 's')[0];
+  assert.ok(input && hasAttr(input, 'autofocus'), 'native search input has name="s" and autofocus');
+  assert.equal(getAttr(input, 'placeholder'), 'Search docs...');
+  assert.equal(getAttr(input, 'aria-label'), 'Search documentation');
+  const submit = findElements(form, (n) => n.tagName === 'button' && getAttr(n, 'type') === 'submit')[0];
+  assert.ok(submit, 'native search includes visible submit button');
+  const close = findElements(form, (n) => n.tagName === 'button' && getAttr(n, 'type') === 'button' && (getAttr(n, 'class') ?? '').includes('gd-search-close'))[0];
+  assert.ok(close, 'native search keeps type="button" Close button');
+  assert.equal(findElements(dialog, (n) => (getAttr(n, 'class') ?? '').includes('gd-search-results')).length, 0);
+
+  // 3. Shared client.js in native + local-frontend mode
+  function createMockDom({ localFrontend = true, includeSearch = true, hash = '', withHeadings = true, archiveMode = false } = {}) {
+    function createEl(tag, attrs = {}) {
+      const listeners = new Map();
+      const el = {
+        tagName: tag.toUpperCase(),
+        nodeType: 1,
+        attrs: { ...attrs },
+        children: [],
+        get childNodes() {
+          return this.children;
+        },
+        parentNode: null,
+        isConnected: true,
+        className: attrs.class || '',
+        value: '',
+        open: false,
+        scrolledCount: 0,
+        lastScrollOpts: null,
+        _textContent: '',
+        get textContent() {
+          if (this._textContent) return this._textContent;
+          return this.children.map((c) => c.textContent || c.nodeValue || '').join('');
+        },
+        set textContent(v) {
+          this._textContent = String(v);
+          this.children = [];
+        },
+        set innerHTML(_v) {
+          throw new Error('innerHTML must NEVER be used in client script');
+        },
+        getAttribute(k) {
+          return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+        },
+        setAttribute(k, v) {
+          this.attrs[k] = String(v);
+          if (k === 'class') this.className = String(v);
+        },
+        removeAttribute(k) {
+          delete this.attrs[k];
+        },
+        hasAttribute(k) {
+          return Object.prototype.hasOwnProperty.call(this.attrs, k);
+        },
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        dispatch(type, event = {}) {
+          let defaultPrevented = false;
+          const ev = {
+            target: this,
+            preventDefault() {
+              defaultPrevented = true;
+            },
+            get defaultPrevented() {
+              return defaultPrevented;
+            },
+            ...event,
+          };
+          for (const fn of listeners.get(type) ?? []) fn(ev);
+          return ev;
+        },
+        appendChild(child) {
+          if (child && typeof child === 'object') {
+            child.parentNode = this;
+          }
+          this.children.push(child);
+          return child;
+        },
+        focus() {
+          mockDoc.activeElement = this;
+        },
+        select() {},
+        scrollIntoView(opts) {
+          this.scrolledCount += 1;
+          this.lastScrollOpts = opts ?? null;
+        },
+        querySelector(sel) {
+          const all = this.querySelectorAll(sel);
+          return all[0] ?? null;
+        },
+        querySelectorAll(sel) {
+          const matches = [];
+          const selectors = sel.split(',').map((s) => s.trim());
+          const visit = (node) => {
+            for (const child of node.children ?? []) {
+              if (!child || child.nodeType !== 1) continue;
+              const hit = selectors.some((s) => {
+                if (s === 'h2' || s === 'h3' || s === 'h4') return child.tagName === s.toUpperCase();
+                if (s === '.gd-heading-anchor') return String(child.className).split(/\s+/).includes('gd-heading-anchor');
+                if (s === '.gd-search-input') return String(child.className).split(/\s+/).includes('gd-search-input');
+                if (s === '.gd-search-submit' || s === 'button[type="submit"]') return child.tagName === 'BUTTON' && child.getAttribute('type') === 'submit';
+                if (s === '.gd-search-close') return String(child.className).split(/\s+/).includes('gd-search-close');
+                if (s === '.gd-search-results') return String(child.className).split(/\s+/).includes('gd-search-results');
+                if (s === 'form.gd-search-controls') return child.tagName === 'FORM' && String(child.className).split(/\s+/).includes('gd-search-controls');
+                if (s === 'kbd') return child.tagName === 'KBD';
+                if (s === '[id]') return child.hasAttribute('id');
+                if (s === 'a[name]') return child.tagName === 'A' && child.hasAttribute('name');
+                if (s === '[data-gutendocs="toc"]') return child.getAttribute('data-gutendocs') === 'toc';
+                if (s === '.gd-prose') return String(child.className).split(/\s+/).includes('gd-prose');
+                if (s === '.gd-layout--archive') return String(child.className).split(/\s+/).includes('gd-layout--archive');
+                if (s === '.gd-archive-list') return String(child.className).split(/\s+/).includes('gd-archive-list');
+                if (s === 'article') return child.tagName === 'ARTICLE';
+                if (s === 'a.gd-search-result-link[href]') return false;
+                return false;
+              });
+              if (hit) matches.push(child);
+              visit(child);
+            }
+          };
+          visit(this);
+          return matches;
+        },
+      };
+      if (tag === 'dialog') {
+        el.showModal = function showModal() {
+          this.open = true;
+        };
+        el.close = function close() {
+          this.open = false;
+          this.dispatch('close');
+        };
+      }
+      return el;
+    }
+
+    const root = createEl('body', archiveMode ? { class: 'search search-results' } : {});
+    const reservedMain = createEl('main', { id: 'gd-main-content' });
+    const reservedNamed = createEl('a', { name: 'named-spot' });
+    const prose = createEl('div', { class: archiveMode ? 'gd-layout--archive' : 'gd-prose gd-heading-anchors' });
+    const archiveArticle = createEl('article', { class: 'gd-archive-item' });
+    const hCafe = createEl('h2');
+    hCafe.appendChild({ nodeType: 3, nodeName: '#text', nodeValue: 'Café Setup' });
+    const hSetup = createEl('h2');
+    hSetup.appendChild({ nodeType: 3, nodeName: '#text', nodeValue: 'Setup' });
+    const hExplicitSetup = createEl('h2', { id: 'setup' });
+    hExplicitSetup.appendChild({ nodeType: 3, nodeName: '#text', nodeValue: 'Explicit Setup' });
+    const hCollision = createEl('h3', { id: 'named-spot' });
+    hCollision.appendChild({ nodeType: 3, nodeName: '#text', nodeValue: 'Named Spot' });
+    const linkWrapper = createEl('a', { href: '/card/' });
+    const hInsideLink = createEl('h4');
+    hInsideLink.appendChild({ nodeType: 3, nodeName: '#text', nodeValue: 'Linked Heading' });
+    linkWrapper.appendChild(hInsideLink);
+
+    if (archiveMode) {
+      archiveArticle.appendChild(hCafe);
+      prose.appendChild(archiveArticle);
+    } else if (withHeadings) {
+      prose.appendChild(hCafe);
+      prose.appendChild(hSetup);
+      prose.appendChild(hExplicitSetup);
+      prose.appendChild(hCollision);
+      prose.appendChild(linkWrapper);
+    }
+    reservedMain.appendChild(reservedNamed);
+    reservedMain.appendChild(prose);
+    root.appendChild(reservedMain);
+
+    const tocNav = createEl('nav', { class: 'gd-toc-nav', 'data-gutendocs': 'toc', hidden: '' });
+    if (!archiveMode) {
+      root.appendChild(tocNav);
+    }
+
+    const triggerEl = createEl('button', { 'data-gutendocs-search-trigger': '' });
+    triggerEl.appendChild(createEl('kbd'));
+    const dialogEl = createEl('dialog', { id: 'gd-search-dialog', 'data-gutendocs-search-modal': '' });
+    const formEl = createEl('form', { class: 'gd-search-controls', method: 'get', action: '/' });
+    const inputEl = createEl('input', { type: 'search', name: 's', class: 'gd-search-input' });
+    inputEl.form = formEl;
+    const submitEl = createEl('button', { type: 'submit', class: 'gd-search-submit' });
+    const closeEl = createEl('button', { type: 'button', class: 'gd-search-close' });
+    formEl.appendChild(inputEl);
+    formEl.appendChild(submitEl);
+    formEl.appendChild(closeEl);
+    dialogEl.appendChild(formEl);
+
+    const docListeners = new Map();
+    const mockDoc = {
+      body: root,
+      documentElement: createEl('html'),
+      currentScript: {
+        getAttribute(k) {
+          if (k === 'data-gutendocs-root') return './';
+          if (k === 'data-gutendocs-local-frontend') return localFrontend ? '1' : null;
+          return null;
+        },
+      },
+      activeElement: triggerEl,
+      querySelector(sel) {
+        if (sel === '[data-gutendocs-search-trigger]') return includeSearch ? triggerEl : null;
+        if (sel === '[data-gutendocs-search-modal]') return includeSearch ? dialogEl : null;
+        if (sel === '[data-gutendocs-toggle="sidebar"]') return null;
+        return root.querySelector(sel);
+      },
+      querySelectorAll(sel) {
+        return root.querySelectorAll(sel);
+      },
+      getElementById() {
+        return null;
+      },
+      createElement(tag) {
+        return createEl(tag);
+      },
+      createTextNode(text) {
+        return { nodeType: 3, nodeName: '#text', nodeValue: String(text), textContent: String(text) };
+      },
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      dispatch(type, event = {}) {
+        let defaultPrevented = false;
+        const ev = {
+          preventDefault() {
+            defaultPrevented = true;
+          },
+          get defaultPrevented() {
+            return defaultPrevented;
+          },
+          ...event,
+        };
+        for (const fn of docListeners.get(type) ?? []) fn(ev);
+        return ev;
+      },
+    };
+
+    let importCalls = 0;
+    const testableSource = buildClientScriptSource().replace('import(entryUrl)', '__mockImport(entryUrl)');
+    const ctx = vm.createContext({
+      URL,
+      Set,
+      navigator: { platform: 'Linux' },
+      window: { location: { href: `http://127.0.0.1:4123/page/${hash}`, hash } },
+      document: mockDoc,
+      __mockImport: async () => {
+        importCalls += 1;
+        return {};
+      },
+    });
+    vm.runInContext(testableSource, ctx);
+
+    return {
+      mockDoc,
+      hCafe,
+      hSetup,
+      hExplicitSetup,
+      hCollision,
+      hInsideLink,
+      tocNav,
+      triggerEl,
+      dialogEl,
+      inputEl,
+      submitEl,
+      closeEl,
+      getImportCalls: () => importCalls,
+    };
+  }
+
+  // Static build (no data-gutendocs-local-frontend): never runs local heading/ToC enhancement
+  const staticRun = createMockDom({ localFrontend: false, hash: '#cafe-setup' });
+  assert.equal(staticRun.hCafe.getAttribute('id'), null);
+  assert.equal(staticRun.tocNav.children.length, 0);
+  assert.equal(staticRun.hCafe.scrolledCount, 0);
+
+  // Edit mode without search trigger/dialog STILL runs local heading/ToC + hash scroll before search early return
+  const noSearchLocal = createMockDom({ localFrontend: true, includeSearch: false, hash: '#cafe-setup' });
+  assert.equal(noSearchLocal.hCafe.getAttribute('id'), 'cafe-setup');
+  assert.equal(noSearchLocal.hExplicitSetup.getAttribute('id'), 'setup');
+  assert.equal(noSearchLocal.hSetup.getAttribute('id'), 'setup-2');
+  assert.equal(noSearchLocal.hCollision.getAttribute('id'), 'named-spot-2');
+  assert.equal(noSearchLocal.hInsideLink.getAttribute('id'), 'linked-heading');
+  assert.equal(noSearchLocal.hCafe.querySelectorAll('.gd-heading-anchor').length, 1);
+  assert.equal(noSearchLocal.hInsideLink.querySelectorAll('.gd-heading-anchor').length, 0, 'must not append anchor inside <a>');
+  assert.equal(noSearchLocal.tocNav.hasAttribute('hidden'), false);
+  assert.equal(noSearchLocal.tocNav.children[0].className, 'gd-toc-title');
+  assert.equal(noSearchLocal.tocNav.children[0].textContent, 'On this page');
+  assert.equal(noSearchLocal.hCafe.scrolledCount, 1, 'matching newly assigned hash heading must scroll into view');
+  assert.deepEqual({ ...noSearchLocal.hCafe.lastScrollOpts }, { behavior: 'instant', block: 'start' });
+
+  // Edit mode on search/archive pages without ToC slot does not stamp IDs on archive list items
+  const archiveLocal = createMockDom({ localFrontend: true, archiveMode: true });
+  assert.equal(archiveLocal.hCafe.getAttribute('id'), null);
+
+  // Edit mode with no headings keeps ToC empty and hidden
+  const emptyLocal = createMockDom({ localFrontend: true, withHeadings: false });
+  assert.equal(emptyLocal.tocNav.children.length, 0);
+  assert.equal(emptyLocal.tocNav.hasAttribute('hidden'), true);
+
+  // Native search modal: zero Pagefind import on open/input, Tab cycles input -> submit -> close -> input, Escape restores focus
+  const nativeRun = createMockDom({ localFrontend: true, includeSearch: true });
+  nativeRun.triggerEl.focus();
+  nativeRun.triggerEl.dispatch('click');
+  assert.equal(nativeRun.dialogEl.open, true);
+  assert.equal(nativeRun.mockDoc.activeElement, nativeRun.inputEl);
+  assert.equal(nativeRun.getImportCalls(), 0, 'native search must not preload Pagefind');
+
+  nativeRun.inputEl.value = 'draft phrase';
+  nativeRun.inputEl.dispatch('input');
+  assert.equal(nativeRun.getImportCalls(), 0, 'native search must skip live Pagefind input listener');
+
+  nativeRun.mockDoc.dispatch('keydown', { key: 'Tab' });
+  assert.equal(nativeRun.mockDoc.activeElement, nativeRun.submitEl);
+  nativeRun.mockDoc.dispatch('keydown', { key: 'Tab' });
+  assert.equal(nativeRun.mockDoc.activeElement, nativeRun.closeEl);
+  nativeRun.mockDoc.dispatch('keydown', { key: 'Tab' });
+  assert.equal(nativeRun.mockDoc.activeElement, nativeRun.inputEl);
+  nativeRun.mockDoc.dispatch('keydown', { key: 'Tab', shiftKey: true });
+  assert.equal(nativeRun.mockDoc.activeElement, nativeRun.closeEl);
+
+  nativeRun.mockDoc.dispatch('keydown', { key: 'Escape' });
+  assert.equal(nativeRun.dialogEl.open, false);
+  assert.equal(nativeRun.mockDoc.activeElement, nativeRun.triggerEl);
+});

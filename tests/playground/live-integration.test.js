@@ -63,12 +63,45 @@ test(
         const rawMd = await fetch(`${edit1.session.playgroundOrigin}/wp-content/gutendocs-media/pages/index.md`);
         assert.equal(rawMd.status, 403);
 
-        // Seed all non-published statuses (draft, private, pending, future) + a page to trash + recovery file
-        writeFileSync(path.join(dir, 'docs', 'pages', 'draft-note.md'), '---\ntitle: Draft Note\nstatus: draft\n---\n\nDRAFT_ONLY_BODY.\n');
-        writeFileSync(path.join(dir, 'docs', 'pages', 'private-note.md'), '---\ntitle: Private Note\nstatus: private\n---\n\nPRIVATE_ONLY_BODY.\n');
-        writeFileSync(path.join(dir, 'docs', 'pages', 'pending-note.md'), '---\ntitle: Pending Note\nstatus: pending\n---\n\nPENDING_ONLY_BODY.\n');
-        writeFileSync(path.join(dir, 'docs', 'pages', 'sched-note.md'), '---\ntitle: Scheduled Note\nstatus: future\n---\n\nFUTURE_ONLY_BODY.\n');
+        // Seed all non-published statuses (draft, private, pending, future) + a page to trash + posts + recovery file
+        writeFileSync(
+          path.join(dir, 'docs', 'pages', 'draft-note.md'),
+          [
+            '---',
+            'title: Draft Note',
+            'status: draft',
+            'order: 2',
+            '---',
+            '',
+            'DRAFT_ONLY_BODY.',
+            '',
+            '## Draft Sec',
+            '',
+            '- [Private Page](./private-note.md#priv-sec)',
+            '- [Private Post](../posts/priv-post.md#post-sec)',
+            '',
+          ].join('\n'),
+        );
+        writeFileSync(
+          path.join(dir, 'docs', 'pages', 'private-note.md'),
+          '---\ntitle: Private Note\nstatus: private\norder: 3\n---\n\nPRIVATE_ONLY_BODY.\n\n## Priv Sec\n\nPrivate details.\n',
+        );
+        writeFileSync(
+          path.join(dir, 'docs', 'pages', 'pending-note.md'),
+          '---\ntitle: Pending Note\nstatus: pending\norder: 4\n---\n\nPENDING_ONLY_BODY.\n',
+        );
+        writeFileSync(
+          path.join(dir, 'docs', 'pages', 'sched-note.md'),
+          '---\ntitle: Scheduled Note\nstatus: future\norder: 5\n---\n\nFUTURE_ONLY_BODY.\n',
+        );
         writeFileSync(path.join(dir, 'docs', 'pages', 'trash-me.md'), '---\ntitle: Trash Me\n---\n\nTRASH_BODY.\n');
+        mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
+        writeFileSync(path.join(dir, 'docs', 'posts', 'pub-post.md'), '---\ntitle: Pub Post\n---\n\nPUB_POST_BODY.\n');
+        writeFileSync(path.join(dir, 'docs', 'posts', 'draft-post.md'), '---\ntitle: Draft Post\nstatus: draft\n---\n\nDRAFT_POST_BODY.\n');
+        writeFileSync(
+          path.join(dir, 'docs', 'posts', 'priv-post.md'),
+          '---\ntitle: Private Post\nstatus: private\n---\n\nPRIV_POST_BODY.\n\n## Post Sec\n\n[Draft Page](../pages/draft-note.md#draft-sec)\n',
+        );
         mkdirSync(path.join(dir, '.gutendocs', 'recovery'), { recursive: true });
         writeFileSync(path.join(dir, '.gutendocs', 'recovery', 'keep.md'), '---\ntitle: Recovery Draft\nstatus: draft\n---\n\nKEEP_RECOVERY.\n');
 
@@ -130,6 +163,107 @@ test(
         });
         assert.equal(delRes.status, 200);
         assert.equal((await fetch(`${edit2.session.playgroundOrigin}/trash-me/`)).status, 404, 'trashed page must be excluded from local View');
+
+        // GD-45: Seed a real empty auto-draft page in SQLite and verify local View navigation, links, search, and exclusions
+        const newPageRes = await fetch(`${edit2.session.playgroundOrigin}/wp-admin/post-new.php?post_type=page`, {
+          headers: { Cookie: edCookies },
+        });
+        assert.equal(newPageRes.status, 200);
+        const newPageHtml = await newPageRes.text();
+        const autoDraftMatch =
+          newPageHtml.match(/<input[^>]*\bid=["']post_ID["'][^>]*\bvalue=["'](\d+)["']/i) ||
+          newPageHtml.match(/<input[^>]*\bname=["']post_ID["'][^>]*\bvalue=["'](\d+)["']/i);
+        assert.ok(autoDraftMatch, 'must extract auto-draft post_ID from post-new.php');
+        const autoDraftId = autoDraftMatch[1];
+
+        const authHeaders = { Cookie: edCookies };
+        const homeRes = await fetch(`${edit2.session.playgroundOrigin}/`, { headers: authHeaders });
+        assert.equal(homeRes.status, 200);
+        const homeHtml = await homeRes.text();
+        const sidebarHtml = homeHtml.match(/<aside\b[^>]*\bid=["']gd-sidebar["'][^>]*>[\s\S]*?<\/aside>/i)?.[0] || '';
+        for (const expectedRoute of ['/draft-note/', '/private-note/', '/pending-note/', '/sched-note/']) {
+          assert.ok(sidebarHtml.includes(expectedRoute), `local View #gd-sidebar must include ${expectedRoute}`);
+        }
+        assert.doesNotMatch(sidebarHtml, /trash-me|Auto Draft/i, 'sidebar must exclude trashed and auto-draft pages');
+        assert.match(homeHtml, /<form class="gd-search-controls" method="get" action="\/">/);
+        assert.match(homeHtml, /data-gutendocs-search-trigger/);
+        assert.match(homeHtml, /data-gutendocs-local-frontend="1"/);
+
+        // Relative .md#fragment links rewritten for display only; page prev-next spans unpublished pages
+        const draftRes = await fetch(`${edit2.session.playgroundOrigin}/draft-note/`, { headers: authHeaders });
+        assert.equal(draftRes.status, 200);
+        const draftHtml = await draftRes.text();
+        assert.match(draftHtml, /href="[^"]*\/private-note\/#priv-sec"/, 'relative page .md#fragment must rewrite for display');
+        assert.match(draftHtml, /href="[^"]*\/posts\/priv-post\/#post-sec"/, 'relative post .md#fragment must rewrite for display');
+        const draftDisk = readFileSync(path.join(dir, 'docs', 'pages', 'draft-note.md'), 'utf8');
+        assert.ok(draftDisk.includes('./private-note.md#priv-sec'), 'disk Markdown link must remain untouched');
+        assert.ok(draftDisk.includes('../posts/priv-post.md#post-sec'), 'disk Markdown post link must remain untouched');
+        const pagePrevNext = draftHtml.match(/<nav\b[^>]*data-gutendocs=["']prev-next["'][^>]*>[\s\S]*?<\/nav>/i)?.[0] || '';
+        assert.match(pagePrevNext, /rel="prev"/, 'page prev-next must include rel=prev');
+        assert.match(pagePrevNext, /rel="next"[^>]*href="[^"]*\/private-note\/"/, 'page prev-next must link to adjacent unpublished page');
+
+        // Post core/post-navigation-link spans unpublished posts
+        const pubPostHtml = await (await fetch(`${edit2.session.playgroundOrigin}/posts/pub-post/`, { headers: authHeaders })).text();
+        const privPostHtml = await (await fetch(`${edit2.session.playgroundOrigin}/posts/priv-post/`, { headers: authHeaders })).text();
+        const pubPostPrevNext = pubPostHtml.match(/<nav\b[^>]*class=["'][^"']*gd-prev-next[^"']*["'][^>]*>[\s\S]*?<\/nav>/i)?.[0] || '';
+        const privPostPrevNext = privPostHtml.match(/<nav\b[^>]*class=["'][^"']*gd-prev-next[^"']*["'][^>]*>[\s\S]*?<\/nav>/i)?.[0] || '';
+        assert.match(
+          `${pubPostPrevNext}\n${privPostPrevNext}`,
+          /\/posts\/(draft-post|priv-post)\//,
+          'post prev-next must include adjacent unpublished post routes',
+        );
+
+        // Fresh unvisited disk edits appear immediately in native /?s= search without building
+        writeFileSync(
+          path.join(dir, 'docs', 'pages', 'draft-note.md'),
+          `${draftDisk.trimEnd()}\n\nLIVE_DISK_SEARCH_PAGE_45\n`,
+          'utf8',
+        );
+        const privPostPath = path.join(dir, 'docs', 'posts', 'priv-post.md');
+        writeFileSync(
+          privPostPath,
+          `${readFileSync(privPostPath, 'utf8').trimEnd()}\n\nLIVE_DISK_SEARCH_POST_45\n`,
+          'utf8',
+        );
+
+        const sPageRes = await fetch(`${edit2.session.playgroundOrigin}/?s=LIVE_DISK_SEARCH_PAGE_45`, { headers: authHeaders });
+        assert.equal(sPageRes.status, 200);
+        const sPageHtml = await sPageRes.text();
+        assert.match(sPageHtml, /Search results for “LIVE_DISK_SEARCH_PAGE_45”/);
+        assert.match(sPageHtml, /href="[^"]*\/draft-note\/"/);
+
+        const sPostRes = await fetch(`${edit2.session.playgroundOrigin}/?s=LIVE_DISK_SEARCH_POST_45`, { headers: authHeaders });
+        assert.equal(sPostRes.status, 200);
+        const sPostHtml = await sPostRes.text();
+        assert.match(sPostHtml, /href="[^"]*\/posts\/priv-post\/"/);
+
+        for (const [emptyTerm, label] of [
+          ['ZZZ_NO_MATCH_GD45', 'empty search'],
+          ['TRASH_BODY', 'trashed content search'],
+          ['Auto+Draft', 'auto-draft search'],
+        ]) {
+          const emptyRes = await fetch(`${edit2.session.playgroundOrigin}/?s=${emptyTerm}`, { headers: authHeaders });
+          assert.equal(emptyRes.status, 200, label);
+          const emptyHtml = await emptyRes.text();
+          assert.match(emptyHtml, /No matching documents found\./, `${label} must render search empty state`);
+          assert.doesNotMatch(emptyHtml, /No documents published yet\./, `${label} must not show archive empty state`);
+        }
+
+        // Direct ID URLs for trash and empty auto-draft return 404 even with logged-in admin cookie
+        assert.equal(
+          (await fetch(`${edit2.session.playgroundOrigin}/?page_id=${trashId}`, { headers: authHeaders })).status,
+          404,
+          'trashed page_id must return 404 for logged-in admin',
+        );
+        assert.equal(
+          (await fetch(`${edit2.session.playgroundOrigin}/?page_id=${autoDraftId}`, { headers: authHeaders })).status,
+          404,
+          'empty auto-draft page_id must return 404 for logged-in admin',
+        );
+
+        // Local View makes zero writes to dist/ or build-manifest.json
+        assert.equal(existsSync(path.join(dir, 'dist')), false, 'local View must not create dist/');
+        assert.equal(existsSync(path.join(dir, '.gutendocs', 'build-manifest.json')), false, 'local View must not write build-manifest.json');
       } finally {
         await edit2.stop();
       }

@@ -132,6 +132,7 @@ const WP_BRIDGE_NARROW_PHP = new Set([
   'src/wp-bridge/includes/auth.php',
   'src/wp-bridge/includes/document-metadata.php',
   'src/wp-bridge/includes/ipc.php',
+  'src/wp-bridge/includes/local-frontend.php',
   'src/wp-bridge/includes/page-ordering.php',
   'src/wp-bridge/includes/reconcile.php',
   'src/wp-bridge/includes/site-editor.php',
@@ -1332,6 +1333,8 @@ function matchManifestRule(file) {
           addResolved(selected, classified.allSet, [
             'tests/build/unit.test.js',
             'tests/build/redirects.test.js',
+            'tests/playground/live-integration.test.js',
+            'tests/playground/editor-browser.test.js',
             'tests/theme/theme-live.e2e.test.js',
             'tests/public-docs/docs-build.e2e.test.js',
             'tests/blocks/editor-blocks-browser.test.js',
@@ -1524,7 +1527,7 @@ function matchManifestRule(file) {
   if (file === 'src/build/client.js') {
     return {
       kind: 'ruled',
-      reason: `Static client runtime (${file})`,
+      reason: `Shared static/local client runtime (${file})`,
       isolatedFromRevs: true,
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/build/unit.test.js');
@@ -1534,6 +1537,8 @@ function matchManifestRule(file) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addResolved(selected, classified.allSet, [
           'tests/build/e2e.test.js',
+          'tests/playground/live-integration.test.js',
+          'tests/playground/editor-browser.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
           'tests/blocks/code-copy-browser.test.js',
@@ -1671,6 +1676,12 @@ function matchManifestRule(file) {
           ...THEME_COMPAT_TESTS,
           'tests/playground/plugin-compat.e2e.test.js',
         ]);
+        if (file === 'src/build/html-utils.js') {
+          addResolved(selected, classified.allSet, [
+            'tests/playground/live-integration.test.js',
+            'tests/playground/editor-browser.test.js',
+          ]);
+        }
         addProgressCliTests(selected, classified.allSet);
       },
     };

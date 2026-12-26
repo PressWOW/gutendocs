@@ -11,6 +11,7 @@ import test from 'node:test';
 import {
   cloneFixtureRepo,
   hasInternalBinScripts,
+  offlineGitEnv,
   REPO_ROOT,
   runPool,
   withTempDirAsync,
@@ -139,13 +140,7 @@ function git(cwd, args) {
   return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Test',
-      GIT_AUTHOR_EMAIL: 'test@example.invalid',
-      GIT_COMMITTER_NAME: 'Test',
-      GIT_COMMITTER_EMAIL: 'test@example.invalid',
-    },
+    env: offlineGitEnv(),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
@@ -424,10 +419,12 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.ok(theme.tier1.includes('tests/theme/theme.test.js'));
   assert.deepEqual(theme.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
+    'tests/playground/live-integration.test.js',
     'tests/theme/theme-live.e2e.test.js',
   ]);
   assert.deepEqual(theme.tier3, [
     'tests/blocks/editor-blocks-browser.test.js',
+    'tests/playground/editor-browser.test.js',
     'tests/blocks/code-copy-browser.test.js',
   ]);
 
@@ -1645,10 +1642,12 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   assert.equal(gd39.mode, 'select');
   assert.deepEqual(gd39.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
+    'tests/playground/live-integration.test.js',
     'tests/theme/theme-live.e2e.test.js',
   ]);
   assert.deepEqual(gd39.tier3, [
     'tests/blocks/editor-blocks-browser.test.js',
+    'tests/playground/editor-browser.test.js',
     'tests/blocks/code-copy-browser.test.js',
   ]);
 
@@ -1683,10 +1682,12 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     assert.equal(mergedSel.escalated, false);
     assert.deepEqual(mergedSel.tier2, [
       'tests/public-docs/docs-build.e2e.test.js',
+      'tests/playground/live-integration.test.js',
       'tests/theme/theme-live.e2e.test.js',
     ]);
     assert.deepEqual(mergedSel.tier3, [
       'tests/blocks/editor-blocks-browser.test.js',
+      'tests/playground/editor-browser.test.js',
       'tests/blocks/code-copy-browser.test.js',
     ]);
   });
@@ -1743,16 +1744,19 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
       themePath === 'src/theme/templates/page.html'
         ? [
           'tests/public-docs/docs-build.e2e.test.js',
+          'tests/playground/live-integration.test.js',
           'tests/build/hierarchy-order.e2e.test.js',
           'tests/theme/theme-live.e2e.test.js',
         ]
         : [
           'tests/public-docs/docs-build.e2e.test.js',
+          'tests/playground/live-integration.test.js',
           'tests/theme/theme-live.e2e.test.js',
         ];
     assert.deepEqual(r.tier2, expectedThemeTier2, themePath);
     assert.deepEqual(r.tier3, [
       'tests/blocks/editor-blocks-browser.test.js',
+      'tests/playground/editor-browser.test.js',
       'tests/blocks/code-copy-browser.test.js',
     ], themePath);
   }
@@ -1862,17 +1866,34 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     assert.equal(r.escalated, true, unknownBlockPath);
   }
 
-  // 9. Static client runtime (src/build/client.js)
+  // 9. Shared static/local client runtime (src/build/client.js)
   const clientSel = sel(['src/build/client.js']);
   assert.equal(clientSel.mode, 'select');
   assert.deepEqual(clientSel.tier2, [
     'tests/theme/theme-compat-classic.e2e.test.js',
     'tests/theme/theme-compat-block.e2e.test.js',
     'tests/public-docs/docs-build.e2e.test.js',
+    'tests/playground/live-integration.test.js',
     'tests/build/e2e.test.js',
     'tests/public-docs/marketing-build.e2e.test.js',
   ]);
-  assert.deepEqual(clientSel.tier3, ['tests/blocks/code-copy-browser.test.js']);
+  assert.deepEqual(clientSel.tier3, [
+    'tests/playground/editor-browser.test.js',
+    'tests/blocks/code-copy-browser.test.js',
+  ]);
+
+  // 9b. GD-45 local-frontend.php & html-utils.js stay narrow and select local View writer tests
+  const localFrontendSel = sel(['src/wp-bridge/includes/local-frontend.php']);
+  assert.equal(localFrontendSel.mode, 'select');
+  assert.equal(localFrontendSel.escalated, false);
+  assert.ok(localFrontendSel.tier1.includes('tests/wp-bridge/bridge.test.js'));
+  assert.ok(localFrontendSel.tier2.includes('tests/playground/live-integration.test.js'));
+  assert.ok(localFrontendSel.tier3.includes('tests/playground/editor-browser.test.js'));
+
+  const htmlUtilsSel = sel(['src/build/html-utils.js']);
+  assert.equal(htmlUtilsSel.mode, 'select');
+  assert.ok(htmlUtilsSel.tier2.includes('tests/playground/live-integration.test.js'));
+  assert.ok(htmlUtilsSel.tier3.includes('tests/playground/editor-browser.test.js'));
 
   // 10. Changed tests run themselves; renames and deletions union safely; unknown rename escalates
   for (const selfTest of ['tests/blocks/code-copy-browser.test.js', 'tests/build/blocks-theme.e2e.test.js']) {
@@ -1887,6 +1908,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   assert.equal(renameSel.mode, 'select');
   assert.deepEqual(renameSel.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
+    'tests/playground/live-integration.test.js',
     'tests/theme/theme-live.e2e.test.js',
   ]);
   assert.deepEqual(renameSel.tier3, [

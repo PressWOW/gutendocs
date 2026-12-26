@@ -1417,3 +1417,339 @@ test('GD-49: theme.json CSS merge follows native WP 7.2 semantics without duplic
   assert.equal(out.nonCssOnlyBlock, '& { font-weight: 600; }');
   assert.equal(out.blockEditedCss, '& { font-weight: 700; }');
 });
+
+test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped core/page-list, display-only .md#fragment links, page prev-next hierarchy, adjacent post WHERE, and client enqueue', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    class WP {
+      public $request = '';
+      public $query_vars = array();
+      public function __construct($req = '', $qv = array()) { $this->request = $req; $this->query_vars = $qv; }
+    }
+    class WP_Query {
+      public $vars = array();
+      private $main = true;
+      private $search = false;
+      public function __construct($main = true, $search = false) { $this->main = $main; $this->search = $search; }
+      public function is_main_query() { return $this->main; }
+      public function is_search() { return $this->search; }
+      public function get($k) { return $this->vars[$k] ?? ''; }
+      public function set($k, $v) { $this->vars[$k] = $v; }
+    }
+    class WP_Post {
+      public $ID, $post_type, $post_title, $post_parent = 0, $menu_order = 0, $post_status = 'publish';
+      public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+    }
+    class WP_HTML_Tag_Processor {
+      private $html;
+      private $matches = array();
+      private $idx = -1;
+      private $replacements = array();
+      public function __construct($html) {
+        $this->html = $html;
+        preg_match_all('/<a\\b[^>]*>/i', $html, $m, PREG_OFFSET_CAPTURE);
+        $this->matches = $m[0] ?? array();
+      }
+      public function next_tag($tag) {
+        if (strtoupper($tag) !== 'A') return false;
+        $this->idx += 1;
+        return $this->idx < count($this->matches);
+      }
+      public function get_attribute($name) {
+        $tag = $this->matches[$this->idx][0];
+        if (preg_match('/\\b' . preg_quote($name, '/') . '\\s*=\\s*"([^"]*)"/i', $tag, $m)) {
+          return html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        }
+        return null;
+      }
+      public function set_attribute($name, $value) {
+        $tag = $this->matches[$this->idx][0];
+        $escaped = htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
+        $updated = preg_replace('/(\\b' . preg_quote($name, '/') . '\\s*=\\s*")[^"]*(")/i', '$1' . addcslashes($escaped, '\\\\$') . '$2', $tag, 1);
+        $this->replacements[$this->idx] = $updated;
+      }
+      public function get_updated_html() {
+        $out = $this->html;
+        for ($i = count($this->matches) - 1; $i >= 0; $i--) {
+          if (!isset($this->replacements[$i])) continue;
+          $offset = $this->matches[$i][1];
+          $len = strlen($this->matches[$i][0]);
+          $out = substr($out, 0, $offset) . $this->replacements[$i] . substr($out, $offset + $len);
+        }
+        return $out;
+      }
+    }
+
+    $GLOBALS['__is_admin'] = false;
+    $GLOBALS['__is_search'] = false;
+    $GLOBALS['__is_singular'] = false;
+    $GLOBALS['__singular_type'] = 'page';
+    $GLOBALS['__queried_id'] = 10;
+    $GLOBALS['__search_query'] = '';
+    $GLOBALS['__reconciled'] = array();
+    $GLOBALS['__enqueued'] = array();
+    $GLOBALS['__filters'] = array();
+    $GLOBALS['__posts'] = array(
+      10 => new WP_Post(array('ID' => 10, 'post_type' => 'page', 'post_title' => 'Home', 'menu_order' => 0, 'post_parent' => 0, 'post_status' => 'publish')),
+      11 => new WP_Post(array('ID' => 11, 'post_type' => 'page', 'post_title' => 'Draft Page', 'menu_order' => 1, 'post_parent' => 10, 'post_status' => 'draft')),
+      12 => new WP_Post(array('ID' => 12, 'post_type' => 'page', 'post_title' => 'Future Page', 'menu_order' => 2, 'post_parent' => 0, 'post_status' => 'future')),
+      20 => new WP_Post(array('ID' => 20, 'post_type' => 'post', 'post_title' => 'Private Post', 'post_status' => 'private')),
+      30 => new WP_Post(array('ID' => 30, 'post_type' => 'guide', 'post_title' => 'Pending Guide', 'post_status' => 'pending')),
+    );
+    $GLOBALS['__meta'] = array(
+      10 => array('_gutendocs_key' => 'pages/index', '_gutendocs_route' => '/'),
+      11 => array('_gutendocs_key' => 'pages/draft-page', '_gutendocs_route' => '/draft-page/'),
+      12 => array('_gutendocs_key' => 'pages/future-page', '_gutendocs_route' => '/future-page/'),
+      20 => array('_gutendocs_key' => 'posts/private-post', '_gutendocs_route' => '/posts/private-post/'),
+      30 => array('_gutendocs_key' => 'guides/pending-guide', '_gutendocs_route' => '/guides/pending-guide/'),
+    );
+    $GLOBALS['wpdb'] = new class {
+      public function prepare($query, ...$args) {
+        $i = 0;
+        return preg_replace_callback('/%s/', static function () use (&$i, $args) {
+          return "'" . addslashes((string) $args[$i++]) . "'";
+        }, $query);
+      }
+    };
+
+    function is_admin() { return $GLOBALS['__is_admin']; }
+    function is_search() { return $GLOBALS['__is_search']; }
+    function is_singular($t = '') { return $GLOBALS['__is_singular'] && ('' === $t || $t === $GLOBALS['__singular_type']); }
+    function get_queried_object_id() { return $GLOBALS['__queried_id']; }
+    function get_search_query($escaped = true) { return $escaped ? htmlspecialchars($GLOBALS['__search_query'], ENT_QUOTES, 'UTF-8') : $GLOBALS['__search_query']; }
+    function gutendocs_is_importing() { return false; }
+    function gutendocs_managed_post_types() { return array('page', 'post', 'guide'); }
+    function gutendocs_valid_document_statuses() { return array('publish', 'draft', 'private', 'pending', 'future'); }
+    function gutendocs_is_reconcilable_frontend_request(WP $wp) { return !is_admin(); }
+    function gutendocs_reconcile_post_type_from_disk($type) { $GLOBALS['__reconciled'][] = $type; }
+    function gutendocs_bridge_config() {
+      return array(
+        'localFrontend' => array(
+          'searchHtml' => '<button data-gutendocs-search-trigger></button><dialog id="gd-search-dialog"><form class="gd-search-controls" method="get" action="/"></form></dialog>',
+          'client' => '../sneaky/gutendocs-client-abc123456789.js',
+        ),
+      );
+    }
+    function content_url($p = '') { return 'http://127.0.0.1:4123/wp-content/' . ltrim($p, '/'); }
+    function wp_enqueue_script($h, $src, $deps, $ver, $args) { $GLOBALS['__enqueued'][$h] = compact('src', 'deps', 'ver', 'args'); }
+    function add_filter($tag, $cb, $prio = 10, $args = 1) { $GLOBALS['__filters'][$tag][] = $cb; }
+    function remove_filter($tag, $cb, $prio = 10) {
+      $GLOBALS['__filters'][$tag] = array_values(array_filter($GLOBALS['__filters'][$tag] ?? array(), static fn($c) => $c !== $cb));
+    }
+    function get_post($id = null) { return $GLOBALS['__posts'][(int) ($id ?? $GLOBALS['__queried_id'])] ?? null; }
+    function get_post_type($id) { return $GLOBALS['__posts'][(int) $id]->post_type ?? false; }
+    function get_post_meta($id, $k, $s = true) { return $GLOBALS['__meta'][(int) $id][$k] ?? ''; }
+    function get_permalink($post) {
+      $id = $post instanceof WP_Post ? (int) $post->ID : (int) $post;
+      $route = $GLOBALS['__meta'][$id]['_gutendocs_route'] ?? '';
+      return '' !== $route ? 'http://127.0.0.1:4123' . $route : '';
+    }
+    function esc_url($u) { return $u; }
+    function esc_html($s) { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
+    function get_pages($args) { return array($GLOBALS['__posts'][12], $GLOBALS['__posts'][10], $GLOBALS['__posts'][11]); }
+    function gutendocs_active_key_to_id_map() {
+      return array(
+        'pages/index' => 10,
+        'pages/draft-page' => 11,
+        'pages/future-page' => 12,
+        'posts/private-post' => 20,
+        'guides/pending-guide' => 30,
+      );
+    }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'local-frontend.php'))};
+
+    // 1. parse_request search reconcile
+    $handledSearch = gutendocs_local_frontend_handle_parse_request(new WP('', array('s' => 'hello')));
+    $handledNormal = gutendocs_local_frontend_handle_parse_request(new WP('draft-page', array()));
+
+    // 2. pre_get_posts for search
+    $searchQuery = new WP_Query(true, true);
+    gutendocs_local_frontend_pre_get_posts($searchQuery);
+
+    // 3. Client enqueue + attributes
+    gutendocs_local_frontend_enqueue_client();
+    $scriptAttrs = gutendocs_local_frontend_script_attributes(array('id' => 'gutendocs-local-frontend-client-js', 'src' => 'x'));
+    $otherAttrs = gutendocs_local_frontend_script_attributes(array('id' => 'other-js', 'src' => 'y'));
+
+    // 4. Header search slot filled once + page prev-next filled hierarchically (Home -> Draft Page -> Future Page)
+    $searchSlotFirst = gutendocs_local_frontend_filter_html_block('<div class="gd-search-slot" data-gutendocs="search" data-pagefind-ignore></div>');
+    $searchSlotSecond = gutendocs_local_frontend_filter_html_block('<div class="gd-search-slot" data-gutendocs="search" data-pagefind-ignore></div>');
+    $GLOBALS['__is_singular'] = true;
+    $GLOBALS['__singular_type'] = 'page';
+    $GLOBALS['__queried_id'] = 11;
+    $prevNextMid = gutendocs_local_frontend_filter_html_block('<nav class="gd-prev-next" data-gutendocs="prev-next"></nav>');
+
+    // 5. Search heading and no-results
+    $GLOBALS['__is_search'] = true;
+    $GLOBALS['__search_query'] = 'a < b & "c"';
+    $searchHeadingWithQuery = gutendocs_local_frontend_filter_search_heading(
+      '<h1 class="wp-block-heading gd-archive-title">Documentation</h1>',
+      array('attrs' => array('level' => 1, 'className' => 'gd-archive-title'))
+    );
+    $searchHeadingPrefixOnly = gutendocs_local_frontend_filter_search_heading(
+      '<h1 class="wp-block-heading gd-archive-title-other">Documentation</h1>',
+      array('attrs' => array('level' => 1, 'className' => 'gd-archive-title-other'))
+    );
+    $GLOBALS['__search_query'] = '   ';
+    $searchHeadingEmpty = gutendocs_local_frontend_filter_search_heading(
+      '<h1 class="wp-block-heading gd-archive-title">Documentation</h1>',
+      array('attrs' => array('level' => 1, 'className' => 'gd-archive-title'))
+    );
+    $searchNoResults = gutendocs_local_frontend_filter_search_no_results('<p class="gd-empty-state">No documents published yet.</p>');
+    $GLOBALS['__is_search'] = false;
+
+    // 6. Scoped core/page-list via register_block_type_args (nested-safe + exception-safe + admin-skipped + ID tiebreaker)
+    $filtersInsideOuter = array();
+    $filtersInsideInner = array();
+    $filtersAfterInner = array();
+    $wrappedInner = gutendocs_local_frontend_wrap_page_list_block_args(
+      array('render_callback' => static function () use (&$filtersInsideInner) {
+        $filtersInsideInner = $GLOBALS['__filters']['get_pages_query_args'] ?? array();
+        return '<ul><li>Inner</li></ul>';
+      }),
+      'core/page-list'
+    );
+    $wrappedOuter = gutendocs_local_frontend_wrap_page_list_block_args(
+      array('render_callback' => static function () use ($wrappedInner, &$filtersInsideOuter, &$filtersAfterInner) {
+        $filtersInsideOuter = $GLOBALS['__filters']['get_pages_query_args'] ?? array();
+        $wrappedInner['render_callback'](array(), '', null);
+        $filtersAfterInner = $GLOBALS['__filters']['get_pages_query_args'] ?? array();
+        return '<ul><li>Outer</li></ul>';
+      }),
+      'core/page-list'
+    );
+    $wrappedOuter['render_callback'](array(), '', null);
+    $filtersAfterOuter = $GLOBALS['__filters']['get_pages_query_args'] ?? array();
+
+    $wrappedThrowing = gutendocs_local_frontend_wrap_page_list_block_args(
+      array('render_callback' => static function () {
+        throw new RuntimeException('boom');
+      }),
+      'core/page-list'
+    );
+    $threw = false;
+    try {
+      $wrappedThrowing['render_callback'](array(), '', null);
+    } catch (RuntimeException $e) {
+      $threw = true;
+    }
+    $filtersAfterThrow = $GLOBALS['__filters']['get_pages_query_args'] ?? array();
+    $pageListQueryArgs = gutendocs_local_frontend_filter_page_list_query_args(array('orderby' => array('menu_order' => 'ASC', 'post_title' => 'ASC')), array());
+
+    // 7. Relative .md#fragment rewriting on render_block_core/post-content
+    $postBlock = (object) array('context' => array('postId' => 10));
+    $rawContent = '<p>'
+      . '<a href="./draft-page.md">Draft</a> '
+      . '<a href="../posts/private-post.md#sec-2">Private</a> '
+      . '<a href="../guides/pending-guide.md?foo=1#top">Guide</a> '
+      . '<a href="../../escape.md">Escape</a> '
+      . '<a href="/pages/draft-page.md">RootRel</a> '
+      . '<a href="%2fpages/draft-page.md">EncodedRootRel</a> '
+      . '<a href="https://example.com/foo.md">External</a> '
+      . '<a href="#local-only">Hash</a> '
+      . '<a href="./bad%5cpath.md">Backslash</a> '
+      . '<a href="./null%00byte.md">Null</a>'
+      . '</p>';
+    $rewrittenContent = gutendocs_local_frontend_rewrite_post_content_md_links($rawContent, array(), $postBlock);
+
+    // 8. Adjacent post WHERE expansion for managed singulars (both logged-out and logged-in SQL forms)
+    $GLOBALS['__singular_type'] = 'post';
+    $GLOBALS['__queried_id'] = 20;
+    $origWhere = "WHERE p.post_date < '2026-12-26 00:00:00' AND p.post_type = 'post' AND p.post_status = 'publish'";
+    $nextWhere = gutendocs_local_frontend_adjacent_post_where($origWhere, false, '', 'category', $GLOBALS['__posts'][20]);
+    $loggedInWhere = "WHERE p.post_date > '2026-12-26 00:00:00' AND p.post_type = 'post' AND ( p.post_status = 'publish' OR p.post_status = 'private' )";
+    $nextWhereLoggedIn = gutendocs_local_frontend_adjacent_post_where($loggedInWhere, false, '', 'category', $GLOBALS['__posts'][20]);
+
+    echo json_encode(array(
+      'handledSearch' => $handledSearch,
+      'handledNormal' => $handledNormal,
+      'reconciled' => $GLOBALS['__reconciled'],
+      'searchQueryVars' => $searchQuery->vars,
+      'enqueued' => $GLOBALS['__enqueued'],
+      'scriptAttrs' => $scriptAttrs,
+      'otherAttrs' => $otherAttrs,
+      'searchSlotFirst' => $searchSlotFirst,
+      'searchSlotSecond' => $searchSlotSecond,
+      'prevNextMid' => $prevNextMid,
+      'searchHeadingWithQuery' => $searchHeadingWithQuery,
+      'searchHeadingPrefixOnly' => $searchHeadingPrefixOnly,
+      'searchHeadingEmpty' => $searchHeadingEmpty,
+      'searchNoResults' => $searchNoResults,
+      'filtersInsideOuter' => $filtersInsideOuter,
+      'filtersInsideInner' => $filtersInsideInner,
+      'filtersAfterInner' => $filtersAfterInner,
+      'filtersAfterOuter' => $filtersAfterOuter,
+      'threw' => $threw,
+      'filtersAfterThrow' => $filtersAfterThrow,
+      'pageListQueryArgs' => $pageListQueryArgs,
+      'rewrittenContent' => $rewrittenContent,
+      'nextWhere' => $nextWhere,
+      'nextWhereLoggedIn' => $nextWhereLoggedIn,
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+
+  assert.equal(out.handledSearch, true);
+  assert.equal(out.handledNormal, false);
+  assert.deepEqual(out.reconciled, ['page', 'post', 'guide']);
+
+  assert.deepEqual(out.searchQueryVars.post_type, ['page', 'post', 'guide']);
+  assert.deepEqual(out.searchQueryVars.post_status, ['publish', 'draft', 'private', 'pending', 'future']);
+  assert.equal(out.searchQueryVars.meta_query[0].key, '_gutendocs_key');
+
+  assert.equal(
+    out.enqueued['gutendocs-local-frontend-client'].src,
+    'http://127.0.0.1:4123/wp-content/gutendocs-client/gutendocs-client-abc123456789.js',
+  );
+  assert.deepEqual(out.enqueued['gutendocs-local-frontend-client'].args, { in_footer: true, strategy: 'defer' });
+  assert.equal(out.scriptAttrs['data-gutendocs-local-frontend'], '1');
+  assert.equal(out.otherAttrs['data-gutendocs-local-frontend'], undefined);
+
+  assert.match(out.searchSlotFirst, /<form class="gd-search-controls" method="get" action="\/">/);
+  assert.equal(out.searchSlotSecond, '<div class="gd-search-slot" data-gutendocs="search" data-pagefind-ignore></div>');
+  assert.equal(
+    out.prevNextMid,
+    '<nav class="gd-prev-next" data-gutendocs="prev-next"><a rel="prev" href="http://127.0.0.1:4123/">Home</a><a rel="next" href="http://127.0.0.1:4123/future-page/">Future Page</a></nav>',
+  );
+
+  assert.equal(
+    out.searchHeadingWithQuery,
+    '<h1 class="wp-block-heading gd-archive-title">Search results for “a &lt; b &amp; &quot;c&quot;”</h1>',
+  );
+  assert.equal(
+    out.searchHeadingPrefixOnly,
+    '<h1 class="wp-block-heading gd-archive-title-other">Documentation</h1>',
+  );
+  assert.equal(out.searchHeadingEmpty, '<h1 class="wp-block-heading gd-archive-title">Search</h1>');
+  assert.equal(out.searchNoResults, '<p class="gd-empty-state">No matching documents found.</p>');
+
+  assert.deepEqual(out.filtersInsideOuter, ['gutendocs_local_frontend_filter_page_list_query_args']);
+  assert.deepEqual(out.filtersInsideInner, ['gutendocs_local_frontend_filter_page_list_query_args']);
+  assert.deepEqual(out.filtersAfterInner, ['gutendocs_local_frontend_filter_page_list_query_args']);
+  assert.deepEqual(out.filtersAfterOuter, []);
+  assert.equal(out.threw, true);
+  assert.deepEqual(out.filtersAfterThrow, []);
+  assert.deepEqual(out.pageListQueryArgs.post_status, ['publish', 'draft', 'private', 'pending', 'future']);
+  assert.deepEqual(out.pageListQueryArgs.orderby, { menu_order: 'ASC', post_title: 'ASC', ID: 'ASC' });
+
+  assert.match(out.rewrittenContent, /href="http:\/\/127\.0\.0\.1:4123\/draft-page\/"/);
+  assert.match(out.rewrittenContent, /href="http:\/\/127\.0\.0\.1:4123\/posts\/private-post\/#sec-2"/);
+  assert.match(out.rewrittenContent, /href="http:\/\/127\.0\.0\.1:4123\/guides\/pending-guide\/#top"/);
+  assert.match(out.rewrittenContent, /href="\.\.\/\.\.\/escape\.md"/);
+  assert.match(out.rewrittenContent, /href="\/pages\/draft-page\.md"/);
+  assert.match(out.rewrittenContent, /href="%2fpages\/draft-page\.md"/);
+  assert.match(out.rewrittenContent, /href="https:\/\/example\.com\/foo\.md"/);
+  assert.match(out.rewrittenContent, /href="#local-only"/);
+  assert.match(out.rewrittenContent, /href="\.\/bad%5cpath\.md"/);
+  assert.match(out.rewrittenContent, /href="\.\/null%00byte\.md"/);
+
+  assert.equal(
+    out.nextWhere,
+    "WHERE p.post_date < '2026-12-26 00:00:00' AND p.post_type = 'post' AND p.post_status IN ('publish', 'draft', 'private', 'pending', 'future')",
+  );
+  assert.equal(
+    out.nextWhereLoggedIn,
+    "WHERE p.post_date > '2026-12-26 00:00:00' AND p.post_type = 'post' AND p.post_status IN ('publish', 'draft', 'private', 'pending', 'future')",
+  );
+});

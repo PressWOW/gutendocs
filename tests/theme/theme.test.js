@@ -221,6 +221,24 @@ test('style.css defines valid WordPress headers, zero-specificity prose fallback
   // Core accessibility, empty-slot collapse, global-styles non-override, and zero-external-asset guards
   assert.match(css, /:focus-visible\b/);
   assert.match(css, /\[data-gutendocs\]:empty/);
+  const prevNextRule = css.match(/\n\.gd-prev-next\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(prevNextRule, /\bdisplay:\s*flex;/);
+  assert.match(prevNextRule, /\bflex-wrap:\s*wrap;/);
+  assert.match(prevNextRule, /\bjustify-content:\s*space-between;/);
+  assert.match(prevNextRule, /\balign-items:\s*center;/);
+  assert.match(prevNextRule, /\bgap:\s*1rem;/);
+  assert.doesNotMatch(css, /\.gd-prev-next\[data-gutendocs[^\]]*\]\s*\{[^}]*\bdisplay:\s*flex/i, 'must not override [data-gutendocs]:empty specificity');
+
+  // Sidebar core/navigation + core/page-list submenus stay expanded in vertical tree flow without dropdown chevrons
+  const submenuRule = css.match(/\.gd-sidebar-nav \.wp-block-navigation__submenu-container\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(submenuRule, /\bposition:\s*static;/);
+  assert.match(submenuRule, /\bvisibility:\s*visible;/);
+  assert.match(submenuRule, /\bopacity:\s*1;/);
+  assert.match(submenuRule, /\bheight:\s*auto;/);
+  assert.match(submenuRule, /\boverflow:\s*visible;/);
+  assert.match(css, /\.gd-sidebar-nav \.wp-block-navigation-item\.has-child\s*\{[^}]*\bflex-direction:\s*column;/);
+  assert.match(css, /\.gd-sidebar-nav \.wp-block-navigation-submenu__toggle,[\s\S]*?\.gd-sidebar-nav \.wp-block-navigation__submenu-icon\s*\{[^}]*\bdisplay:\s*none;/);
+
   const bodyRule = css.match(/\nbody\s*\{([^}]*)\}/)?.[1] ?? '';
   assert.doesNotMatch(bodyRule, /background-color|font-family|font-size|\bcolor:/);
   assert.doesNotMatch(css, /@import\s+url\(/i);

@@ -19,6 +19,8 @@ import {
   discoverBlocks as discoverBlockRegistry,
   stageLightweightBlocks,
 } from '../blocks/index.js';
+import { emitClientScript } from '../build/client.js';
+import { renderSearchSlotHtml } from '../build/html-utils.js';
 import { getContentTypes } from '../config/index.js';
 import * as content from '../content/index.js';
 import { exportBootstrapMetadataSchema } from '../content/metadata.js';
@@ -600,6 +602,17 @@ export async function startPlaygroundSession({
       }));
     }
 
+    let localFrontend = null;
+    let clientAssetsDir = null;
+    if (mode === 'edit') {
+      const clientAsset = emitClientScript(sessionDir);
+      clientAssetsDir = path.join(sessionDir, 'assets');
+      localFrontend = {
+        searchHtml: renderSearchSlotHtml({ native: true }),
+        client: path.basename(clientAsset.relPath),
+      };
+    }
+
     const bridgeConfig = {
       protocolVersion: IPC_PROTOCOL_VERSION,
       sessionId,
@@ -613,6 +626,7 @@ export async function startPlaygroundSession({
       ipcDir: '/gutendocs-ipc',
       blocksDir: '/wordpress/wp-content/mu-plugins/gutendocs-blocks',
       mediaBasePath: '/wp-content/gutendocs-media',
+      ...(localFrontend ? { localFrontend } : {}),
       metadataFields: exportBootstrapMetadataSchema(),
       contentTypes: getContentTypes(config).map((ct) => ({
         folder: ct.folder,
@@ -676,6 +690,12 @@ export async function startPlaygroundSession({
       blocks,
       stageDir,
     });
+    if (clientAssetsDir) {
+      extensionMounts.push({
+        hostDir: clientAssetsDir,
+        vfsDir: '/wordpress/wp-content/gutendocs-client',
+      });
+    }
     const workerCount = mode === 'build' && workers > 1 ? workers : 1;
     const args = [
       '--import', LOOPBACK_GUARD_URL,

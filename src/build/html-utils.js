@@ -122,17 +122,28 @@ export function relativeFileHref(fromOutputRelPath, toAssetRelPath) {
   return path.posix.relative(path.posix.dirname(fromOutputRelPath), toAssetRelPath) || path.posix.basename(toAssetRelPath);
 }
 
-export function renderSearchSlotHtml() {
+export function renderSearchSlotHtml({ native = false } = {}) {
+  const body = native
+    ? [
+        '<form class="gd-search-controls" method="get" action="/">',
+        '<input type="search" name="s" class="gd-search-input" placeholder="Search docs..." aria-label="Search documentation" autocomplete="off" autofocus>',
+        '<button type="submit" class="gd-search-submit">Search</button>',
+        '<button type="button" class="gd-search-close" aria-label="Close search">Close</button>',
+        '</form>',
+      ]
+    : [
+        '<div class="gd-search-controls">',
+        '<input type="search" class="gd-search-input" placeholder="Search documentation..." aria-label="Search documentation" autocomplete="off" autofocus>',
+        '<button type="button" class="gd-search-close" aria-label="Close search">Close</button>',
+        '</div>',
+        '<div class="gd-search-results" role="region" aria-label="Search results" aria-live="polite"></div>',
+      ];
   return [
     '<button type="button" class="gd-search-trigger" aria-haspopup="dialog" aria-controls="gd-search-dialog" data-gutendocs-search-trigger>',
     '<span>Search docs</span><kbd>⌘K</kbd>',
     '</button>',
     '<dialog id="gd-search-dialog" class="gd-search-dialog" aria-label="Search documentation" data-gutendocs-search-modal>',
-    '<div class="gd-search-controls">',
-    '<input type="search" class="gd-search-input" placeholder="Search documentation..." aria-label="Search documentation" autocomplete="off" autofocus>',
-    '<button type="button" class="gd-search-close" aria-label="Close search">Close</button>',
-    '</div>',
-    '<div class="gd-search-results" role="region" aria-label="Search results" aria-live="polite"></div>',
+    ...body,
     '</dialog>',
   ].join('');
 }

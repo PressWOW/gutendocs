@@ -173,6 +173,14 @@ add_action(
 		}
 		$is_edit = 'edit' === gutendocs_bridge_mode();
 
+		if (
+			$is_edit &&
+			function_exists( 'gutendocs_local_frontend_handle_parse_request' ) &&
+			gutendocs_local_frontend_handle_parse_request( $wp )
+		) {
+			return;
+		}
+
 		if ( '' === $wp->request ) {
 			if ( ! $is_edit || ! gutendocs_is_reconcilable_frontend_request( $wp ) ) {
 				return;
@@ -252,18 +260,6 @@ gutendocs_register_auth_hooks();
 gutendocs_register_document_metadata_hooks();
 
 if ( 'edit' === gutendocs_bridge_mode() ) {
-	// Native local View: include saved publish/draft/private/pending/future entries in frontend main query (exclude trash).
-	add_action(
-		'pre_get_posts',
-		static function ( WP_Query $query ): void {
-			if ( is_admin() || ! $query->is_main_query() ) {
-				return;
-			}
-			$query->set( 'post_status', gutendocs_valid_document_statuses() );
-		},
-		10
-	);
-
 	// Never let WP cron promote a scheduled (future) Markdown entry automatically.
 	remove_action( 'publish_future_post', 'check_and_publish_future_post' );
 	add_filter(
@@ -282,7 +278,9 @@ if ( 'edit' === gutendocs_bridge_mode() ) {
 	require_once GUTENDOCS_BRIDGE_DIR . '/includes/sync.php';
 	require_once GUTENDOCS_BRIDGE_DIR . '/includes/page-ordering.php';
 	require_once GUTENDOCS_BRIDGE_DIR . '/includes/site-editor.php';
+	require_once GUTENDOCS_BRIDGE_DIR . '/includes/local-frontend.php';
 	gutendocs_register_sync_hooks();
 	gutendocs_register_page_ordering_hooks();
 	gutendocs_register_site_editor_hooks();
+	gutendocs_register_local_frontend_hooks();
 }
