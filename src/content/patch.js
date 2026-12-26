@@ -1,4 +1,5 @@
 import { equivalent, markup, opening, shape, stable } from './blocks.js';
+import { CANONICAL_TOOLTIP_RE, projectTooltipMarkers } from './inline.js';
 import { directiveOpening, propose } from './inverse.js';
 import { parseTree } from './mixed.js';
 
@@ -74,21 +75,9 @@ export function visitAligned(before, sourceTree, after, callback) {
   walk(before, sourceTree, after);
 }
 
-// Keep Markdown spelling (escapes, emphasis, fences, etc.) for a local text edit.
-function spliceText(source, before, after, markdown) {
-  // Match the source spelling of text entities. Leave literal entity syntax
-  // alone when it was present in the Markdown, including inside code.
-  if (markdown && !/&(?:lt|gt|amp);/.test(source)) {
-    const entities = [
-      ['&lt;', '<'],
-      ['&gt;', '>'],
-      ['&amp;', '&'],
-    ];
-    for (const [encoded, literal] of entities) {
-      before = before.replaceAll(encoded, literal);
-      after = after.replaceAll(encoded, literal);
-    }
-  }
+const HTML_GUARD_RE = /<\/?[a-z]|&(?:#\d+|[a-z]+);/i;
+
+function diffSlice(before, after) {
   let left = 0,
     right = 0;
   while (left < before.length && before[left] === after[left]) left++;
@@ -97,10 +86,28 @@ function spliceText(source, before, after, markdown) {
     before.at(-1 - right) === after.at(-1 - right)
   )
     right++;
-  const removed = before.slice(left, before.length - right);
-  const inserted = after.slice(left, after.length - right);
+  return { left, right, removed: before.slice(left, before.length - right), inserted: after.slice(left, after.length - right) };
+}
+
+// Keep Markdown spelling (escapes, emphasis, fences, etc.) for a local text edit.
+function spliceText(source, rawBefore, rawAfter, markdown, inTable = false) {
+  // Match the source spelling of text entities. Leave literal entity syntax
+  // alone when it was present in the Markdown, including inside code.
+  const unescape =
+    markdown && !/&(?:lt|gt|amp);/.test(source)
+      ? (value) => value.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+      : (value) => value;
+  const before = markdown ? projectTooltipMarkers(rawBefore, inTable, unescape) : rawBefore;
+  const after = markdown ? projectTooltipMarkers(rawAfter, inTable, unescape) : rawAfter;
+  const { left, right, removed, inserted } = diffSlice(before, after);
   // New formatting should use Markdown instead of embedding editor HTML.
-  if (markdown && /<\/?[a-z]|&(?:#\d+|[a-z]+);/i.test(inserted)) return;
+  if (markdown && HTML_GUARD_RE.test(inserted)) {
+    const plain = diffSlice(
+      unescape(rawBefore.replace(CANONICAL_TOOLTIP_RE, '')),
+      unescape(rawAfter.replace(CANONICAL_TOOLTIP_RE, '')),
+    );
+    if (HTML_GUARD_RE.test(plain.inserted)) return;
+  }
   // At either edge of a formatted span only one side of the HTML text
   // exists verbatim in Markdown. Expand the context independently.
   for (let size = 0; size <= Math.min(64, Math.max(left, right)); size++) {
@@ -116,8 +123,15 @@ function spliceText(source, before, after, markdown) {
     for (const [prefix, suffix] of contexts) {
       const old = before.slice(left - prefix, before.length - right + suffix);
       if (!old) continue;
-      const index = source.indexOf(old);
-      if (index < 0 || index !== source.lastIndexOf(old)) continue;
+      let index = source.indexOf(old);
+      if (index < 0) continue;
+      if (index !== source.lastIndexOf(old)) {
+        const open = /^<(?:p|h[1-6]|li)\b[^>]*>/.exec(before)?.[0];
+        if (!open || left - prefix !== open.length) continue;
+        const atx = open.startsWith('<h') ? (/^[ \t]{0,3}#{1,6}[ \t]+/.exec(source)?.[0].length ?? 0) : 0;
+        if (!source.startsWith(old, atx)) continue;
+        index = atx;
+      }
       const start = index + prefix;
       if (markdown && inserted.startsWith('>') && !source.slice(0, start).trim()) return;
       return source.slice(0, start) + inserted + source.slice(start + removed.length);
@@ -202,7 +216,13 @@ export function patchBody(doc, submitted) {
         candidate += source.slice(cursor, old.end);
         if (item) candidate = itemBody(candidate);
         if (sameAttrs && shape(old) !== shape(node)) {
-          candidate = spliceText(candidate, old.parts.join(''), node.parts.join(''), old.kind === 'markdown');
+          candidate = spliceText(
+            candidate,
+            old.parts.join(''),
+            node.parts.join(''),
+            old.kind === 'markdown',
+            old.name === 'core/table',
+          );
         }
         if (item && candidate !== undefined) return candidate;
         if (verifies(candidate, node)) return candidate;

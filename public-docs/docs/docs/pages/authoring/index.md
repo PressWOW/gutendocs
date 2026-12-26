@@ -103,6 +103,24 @@ Gutendocs keeps untouched source byte for byte when it saves, so handwritten fil
 
 A synced pattern (`core/block`) with a `ref` and a navigation block (`core/navigation`) with a `ref` are not supported when Gutendocs saves a page from Gutenberg, because both point to content stored outside the Markdown file. Remove the `ref` or replace the block before you save.
 
+## Inline tooltips
+
+Use `:tooltip[...]` to add a short note beside a term without breaking the sentence:
+
+```md title="tooltips.md"
+Upload the contents of `dist/` :tooltip[Upload the files inside the folder, including index.html.]{icon=help}
+```
+
+Set `icon` to `info`, `help`, `warning`, or `tip`. Omit `{icon=...}` to use the default `info` icon. The tooltip text is plain text on one line. Characters that look like Markdown, links, or HTML inside the brackets are shown as literal plain text.
+
+Escape characters that would end or alter the tooltip:
+
+- Write `\]` for a literal `]` and `\\` for a literal backslash in the text.
+- In a table cell, write `\|` for a literal pipe.
+- Write `\:tooltip[Plain text]` when the syntax itself should stay as literal text.
+
+Tooltips work in paragraphs, headings, lists, blockquotes, and table cells. Gutendocs skips them in code spans and code blocks, raw HTML, images, and links, so a tooltip never sits inside a link. Unknown icons and incomplete forms stay as literal text.
+
 ## Links and images
 
 Link between pages with relative `.md` paths, exactly as the files sit on disk:

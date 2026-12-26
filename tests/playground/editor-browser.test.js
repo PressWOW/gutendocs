@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { runBuild } from '../../src/build/index.js';
+import { loadConfig } from '../../src/config/index.js';
+import {
+  queryBuiltPagefind,
+  serveStaticDirectory,
+  writeStandardBlockTheme,
+} from '../helpers/compat-fixtures.js';
 import {
   assertCleanBrowserSession,
   clickVisibleElement,
@@ -10,6 +17,37 @@ import {
   SCENARIO_TIMEOUT_MS,
   typeIntoFirstParagraph,
 } from './gd29-helpers.js';
+
+const sendKey = async (p, key, code, virtualKeyCode, modifiers = 0, text = undefined) => {
+  const down = {
+    type: 'keyDown',
+    key,
+    code,
+    windowsVirtualKeyCode: virtualKeyCode,
+    nativeVirtualKeyCode: virtualKeyCode,
+    modifiers,
+  };
+  if (text !== undefined) {
+    down.text = text;
+    down.unmodifiedText = text;
+  }
+  await p.raw.send('Input.dispatchKeyEvent', down);
+  await p.raw.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key,
+    code,
+    windowsVirtualKeyCode: virtualKeyCode,
+    nativeVirtualKeyCode: virtualKeyCode,
+    modifiers,
+  });
+};
+
+const touchTap = async (p, x, y) => {
+  await p.raw.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  await p.raw.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test(
   'Browser journey: empty-folder edit opens direct Pages without login, types and saves via real UI buttons to Markdown, and opens native View',
@@ -163,30 +201,6 @@ test(
             '---\ntitle: Private Note\nstatus: private\n---\n\n## Private Notes\n\nPrivate post body.\n\n[Draft Section](../pages/draft-guide.md#draft-section)\n',
             'utf8',
           );
-
-          const sendKey = async (p, key, code, virtualKeyCode, modifiers = 0, text = undefined) => {
-            const down = {
-              type: 'keyDown',
-              key,
-              code,
-              windowsVirtualKeyCode: virtualKeyCode,
-              nativeVirtualKeyCode: virtualKeyCode,
-              modifiers,
-            };
-            if (text !== undefined) {
-              down.text = text;
-              down.unmodifiedText = text;
-            }
-            await p.raw.send('Input.dispatchKeyEvent', down);
-            await p.raw.send('Input.dispatchKeyEvent', {
-              type: 'keyUp',
-              key,
-              code,
-              windowsVirtualKeyCode: virtualKeyCode,
-              nativeVirtualKeyCode: virtualKeyCode,
-              modifiers,
-            });
-          };
 
           // Reconcile newly written files across managed post types via a native search request
           await targetViewPage.raw.send('Emulation.setDeviceMetricsOverride', {
@@ -577,3 +591,436 @@ test(
     }
   },
 );
+
+const XSS_TIP = '<img src=x onerror="window.__gd52Xss=1"> <script>alert(1)</script>';
+const EDGE_TIP = 'Long left-edge tooltip text that clamps cleanly inside the mobile viewport';
+
+async function setEditorSelection(page, { matchText, selectMatch = false, insideSelector = null, atEnd = false }) {
+  await page.waitFor(
+    `paragraph containing "${matchText}" mounted in editor canvas`,
+    `(() => {
+      const blocks = window.wp?.data?.select('core/block-editor')?.getBlocks?.() || [];
+      const doc = document.querySelector('iframe[name="editor-canvas"]')?.contentDocument || document;
+      const needle = ${JSON.stringify(matchText)};
+      const childSel = ${JSON.stringify(insideSelector)};
+      return blocks.some((b) => {
+        if (b.name !== 'core/paragraph') return false;
+        const el = doc.querySelector('[data-block="' + b.clientId + '"]');
+        return Boolean(el && (!childSel || el.querySelector(childSel)) && el.textContent.includes(needle));
+      });
+    })()`,
+    20_000,
+  );
+  const pt = await page.evaluate(({ needle, childSel }) => {
+    const iframe = document.querySelector('iframe[name="editor-canvas"]');
+    const doc = iframe?.contentDocument || document;
+    const off = iframe ? iframe.getBoundingClientRect() : { left: 0, top: 0 };
+    const block = window.wp.data.select('core/block-editor').getBlocks().find((b) => {
+      const el = b.name === 'core/paragraph' && doc.querySelector(`[data-block="${b.clientId}"]`);
+      return Boolean(el && (!childSel || el.querySelector(childSel)) && el.textContent.includes(needle));
+    });
+    if (!block) return null;
+    window.wp.data.dispatch('core/block-editor').selectBlock(block.clientId);
+    const el = doc.querySelector(`[data-block="${block.clientId}"]`);
+    const target = childSel ? el.querySelector(childSel) : el;
+    target.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const r = target.getBoundingClientRect();
+    return { clientId: block.clientId, x: off.left + r.left + r.width / 2, y: off.top + r.top + r.height / 2 };
+  }, { args: [{ needle: matchText, childSel: insideSelector }] });
+  assert.ok(pt, `Expected paragraph containing "${matchText}"`);
+  await page.raw.mouseClick(pt.x, pt.y);
+  const ok = await page.evaluate(({ clientId, needle, shouldSelect, childSel, collapseEnd }) => {
+    const doc = document.querySelector('iframe[name="editor-canvas"]')?.contentDocument || document;
+    const el = doc.querySelector(`[data-block="${clientId}"]`);
+    const ed = el.matches('[contenteditable="true"]') ? el : el.querySelector('[contenteditable="true"]') || el;
+    ed.focus();
+    const walker = doc.createTreeWalker(childSel ? el.querySelector(childSel) : ed, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walker.nextNode()); ) {
+      const i = (n.nodeValue || '').indexOf(needle);
+      if (i === -1) continue;
+      const range = doc.createRange();
+      const pos = collapseEnd ? i + needle.length : i + Math.min(1, needle.length);
+      range.setStart(n, shouldSelect ? i : pos);
+      range.setEnd(n, shouldSelect ? i + needle.length : pos);
+      const sel = doc.defaultView.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      doc.dispatchEvent(new Event('selectionchange'));
+      return true;
+    }
+    return false;
+  }, { args: [{ clientId: pt.clientId, needle: matchText, shouldSelect: selectMatch, childSel: insideSelector, collapseEnd: atEnd }] });
+  assert.equal(ok, true, `Failed to place selection on "${matchText}"`);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+}
+
+async function useTooltipToolbar(page, { click = false } = {}) {
+  const barSel = '.block-editor-block-toolbar button, [aria-label="Block tools"] button';
+  const menuSel = '[role="menuitem"], .components-dropdown-menu__menu button';
+  await page.waitFor('block toolbar', `Boolean(document.querySelector('.block-editor-block-toolbar, [aria-label="Block tools"]'))`, 5_000);
+  const find = (sel) => page.evaluate((s) => {
+    const btns = Array.from(document.querySelectorAll(s)).filter((b) => b.getBoundingClientRect().width > 0);
+    const tip = btns.find((b) => /tooltip/i.test(`${b.getAttribute('aria-label') || ''} ${b.textContent || ''}`));
+    const el = tip || btns.find((b) => /^more$/i.test((b.getAttribute('aria-label') || b.textContent || '').trim()));
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { isTip: Boolean(tip), x: r.left + r.width / 2, y: r.top + r.height / 2, disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true') };
+  }, { args: [sel] });
+  let hit = await find(barSel);
+  const openedMenu = Boolean(hit && !hit.isTip);
+  const moreHit = openedMenu ? hit : null;
+  const hasTipMenuItem = `Array.from(document.querySelectorAll(${JSON.stringify(menuSel)})).some((n) => n.getBoundingClientRect().width > 0 && /tooltip/i.test((n.getAttribute('aria-label') || '') + ' ' + (n.textContent || '')))`;
+  if (openedMenu) {
+    await page.raw.mouseClick(moreHit.x, moreHit.y);
+    await page.waitFor('More menu', hasTipMenuItem, 5_000);
+    hit = await find(menuSel);
+  }
+  assert.ok(hit?.isTip, 'Expected Tooltip toolbar button');
+  if (click) {
+    assert.equal(hit.disabled, false, 'Tooltip button must be enabled');
+    await page.raw.mouseClick(hit.x, hit.y);
+    await page.waitFor('tooltip popover', `Boolean(document.querySelector('.gd-tooltip-popover'))`, 10_000);
+  } else if (openedMenu) {
+    await page.raw.mouseClick(moreHit.x, moreHit.y);
+    await page.waitFor('More menu closed', `!${hasTipMenuItem}`, 5_000);
+  }
+  return { disabled: hit.disabled };
+}
+
+async function useTooltipPopover(page, { text = null, icon = null, action = null } = {}) {
+  if (text !== null) {
+    await clickVisibleElement(page, '.gd-tooltip-popover input[type="text"]', { label: 'tooltip input' });
+    await page.evaluate(() => document.querySelector('.gd-tooltip-popover input[type="text"]')?.select());
+    await sendKey(page, 'Backspace', 'Backspace', 8);
+    if (text) await page.raw.send('Input.insertText', { text });
+  }
+  if (icon !== null) {
+    const ok = await page.evaluate((val) => {
+      const sel = document.querySelector('.gd-tooltip-popover select');
+      if (!sel) return false;
+      sel.focus();
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, val);
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }, { args: [icon] });
+    assert.equal(ok, true, `Expected icon select for ${icon}`);
+  }
+  if (action) {
+    const sel = action === 'apply' ? '.gd-tooltip-popover button[type="submit"]' : '.gd-tooltip-popover button.is-destructive';
+    await clickVisibleElement(page, sel, { label: action });
+    await page.waitFor(`popover closed (${action})`, `!document.querySelector('.gd-tooltip-popover')`, 5_000);
+  }
+}
+
+async function clickCanvasTooltip(page, tipText) {
+  const pt = await page.evaluate((encoded) => {
+    const iframe = document.querySelector('iframe[name="editor-canvas"]');
+    const doc = iframe?.contentDocument || document;
+    const off = iframe ? iframe.getBoundingClientRect() : { left: 0, top: 0 };
+    const el = Array.from(doc.querySelectorAll('span.gd-tooltip')).find((n) => n.getAttribute('data-gd-tip') === encoded);
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const r = el.getBoundingClientRect();
+    return { x: off.left + r.left + r.width / 2, y: off.top + r.top + r.height / 2 };
+  }, { args: [encodeURIComponent(tipText)] });
+  assert.ok(pt, `Expected canvas tooltip "${tipText}"`);
+  await page.raw.mouseClick(pt.x, pt.y);
+  await page.waitFor('tooltip popover opened', `Boolean(document.querySelector('.gd-tooltip-popover'))`, 10_000);
+}
+
+const getPopoverState = (page) => page.evaluate(() => {
+  const pop = document.querySelector('.gd-tooltip-popover');
+  const apply = pop?.querySelector('button[type="submit"]');
+  return pop && {
+    text: pop.querySelector('input[type="text"]')?.value ?? '',
+    icon: pop.querySelector('select')?.value ?? null,
+    hasRemove: Boolean(pop.querySelector('button.is-destructive')),
+    applyDisabled: Boolean(apply?.disabled || apply?.getAttribute('aria-disabled') === 'true'),
+  };
+});
+
+const bubbleVis = (id) => `Boolean(document.getElementById(${JSON.stringify(id)}) && !document.getElementById(${JSON.stringify(id)}).hidden)`;
+
+async function verifySurfaceSmoke(page, { origin, label, expectToc, checkToggle = false }) {
+  const assets = () => page.evaluate(() => {
+    const js = Array.from(document.querySelectorAll('script[src]')).find((el) => /(?:^|\/)tooltip-view(?:-[a-f0-9]+)?\.js/i.test(el.getAttribute('src') || ''));
+    return {
+      markers: document.querySelectorAll('.gd-tooltip').length,
+      css: Array.from(document.querySelectorAll('link[rel="stylesheet"]')).some((el) => /(?:^|\/)inline(?:-[a-f0-9]+)?\.css/i.test(el.getAttribute('href') || '')),
+      js: Boolean(js),
+      deferred: Boolean(js?.defer || js?.hasAttribute('defer')),
+    };
+  });
+  await page.navigate(`${origin}/plain/`);
+  await page.waitFor(`${label}: plain`, `document.readyState === 'complete' && document.body.innerText.includes('no tooltips')`, 20_000);
+  assert.deepEqual(await assets(), { markers: 0, css: false, js: false, deferred: false }, `${label}: plain page assets`);
+
+  await page.navigate(`${origin}/`);
+  await page.waitFor(`${label}: triggers`, `document.querySelectorAll('button.gd-tooltip[aria-describedby]').length >= 6`, 20_000);
+  assert.deepEqual(await assets(), { markers: 6, css: true, js: true, deferred: true }, `${label}: tooltip assets`);
+  const audit = await page.evaluate(({ xss, checkToc }) => {
+    const ids = new Set();
+    let bad = 0;
+    let xssMatch = false;
+    for (const btn of document.querySelectorAll('button[type="button"].gd-tooltip')) {
+      const id = btn.getAttribute('aria-describedby') || '';
+      const tip = id && document.getElementById(id);
+      const invalid = !id || ids.has(id) || !tip || tip.getAttribute('role') !== 'tooltip' || !tip.hidden
+        || !btn.hasAttribute('data-pagefind-ignore') || !tip.hasAttribute('data-pagefind-ignore')
+        || btn.textContent !== '' || !(btn.getAttribute('aria-label') || '').trim() || tip.closest('h1,h2,h3,h4,h5,h6');
+      if (invalid) bad += 1;
+      ids.add(id);
+      if (tip?.textContent === xss && !tip.querySelector('*')) xssMatch = true;
+    }
+    const h2 = document.getElementById('overview');
+    const tocA = document.querySelector('[data-gutendocs="toc"] a[href="#overview"]');
+    return {
+      bad,
+      xssMatch,
+      xssRan: window.__gd52Xss !== undefined,
+      headingOk: Boolean(h2 && !h2.textContent.includes('HiddenHeadingTip')),
+      tocOk: !checkToc || Boolean(tocA && !tocA.textContent.includes('HiddenHeadingTip')),
+    };
+  }, { args: [{ xss: XSS_TIP, checkToc: expectToc }] });
+  assert.deepEqual(audit, { bad: 0, xssMatch: true, xssRan: false, headingOk: true, tocOk: true }, `${label}: DOM/XSS/heading audit`);
+  if (checkToggle) {
+    const id = await page.evaluate(() => document.querySelector('button.gd-tooltip')?.getAttribute('aria-describedby'));
+    await clickVisibleElement(page, 'button.gd-tooltip', { label: `${label} trigger` });
+    await page.waitFor(`${label}: toggle open`, bubbleVis(id), 5_000);
+    await sendKey(page, 'Escape', 'Escape', 27);
+    await page.waitFor(`${label}: toggle close`, `!${bubbleVis(id)}`, 5_000);
+  }
+}
+
+test('Browser journey: inline tooltips in Gutenberg, View, bundled dist/, and bare custom theme', { skip: GD29_SKIP_REASON, timeout: 240_000 }, async (t) => {
+  const seedPages = {
+    'pages/plain.md': '---\ntitle: Plain Page\norder: 2\n---\n\nPlain page with no tooltips.\n',
+    'pages/index.md': [
+      '---', 'title: Tooltip Demo', 'order: 1', '---', '',
+      '## Overview :tooltip[HiddenHeadingTip]{icon=help}', '',
+      'CursorHere end. SelectedTerm here.', '',
+      'First :tooltip[Alpha tip] and second :tooltip[Beta tip]{icon=warning} done.', '',
+      `Edge :tooltip[${EDGE_TIP}] and XSS :tooltip[${XSS_TIP}]{icon=warning}.`, '',
+      'Visit [Docs Link](https://example.com) or run `codeSpan`.', '', '__KeepBold__', '', '+  KeepItem', '',
+    ].join('\n'),
+  };
+  const env = await createDirectBrowserEnv({ seedPages });
+  const distDir = path.join(env.projectDir, 'dist');
+  let editStopped = false;
+  const stopEditOnce = async () => {
+    if (!editStopped) {
+      editStopped = true;
+      await env.edit.stop();
+    }
+  };
+  try {
+    const page = await env.newPage();
+    try {
+      await t.test('Gutenberg editor insert, edit, remove, guards, save, and reload', async () => {
+        await page.navigate(env.pagesUrl);
+        await page.waitFor('Pages list', `Boolean(document.querySelector('#the-list a.row-title'))`, 30_000);
+        await clickVisibleElement(page, /^Tooltip Demo$/i, { label: 'Tooltip Demo link' });
+        await page.waitForEditorReady();
+        const reg = await page.evaluate(() => ({
+          f: Boolean(window.wp.data.select('core/rich-text')?.getFormatType?.('gutendocs/tooltip')),
+          b: Boolean(window.wp.blocks?.getBlockType?.('gutendocs/tooltip')),
+        }));
+        assert.deepEqual(reg, { f: true, b: false });
+
+        await setEditorSelection(page, { matchText: 'CursorHere', atEnd: true });
+        await useTooltipToolbar(page, { click: true });
+        assert.deepEqual(await getPopoverState(page), { text: '', icon: 'info', hasRemove: false, applyDisabled: true });
+        await useTooltipPopover(page, { text: '   ' });
+        assert.equal((await getPopoverState(page)).applyDisabled, true);
+        await useTooltipPopover(page, { text: 'Cancelled' });
+        await sendKey(page, 'Escape', 'Escape', 27);
+        await page.waitFor('Escape closes popover', `!document.querySelector('.gd-tooltip-popover')`, 5_000);
+        const afterEsc = await page.evaluate(() => {
+          const iframe = document.querySelector('iframe[name="editor-canvas"]');
+          const active = (iframe?.contentDocument || document).activeElement;
+          return {
+            inCanvas: Boolean((iframe && document.activeElement === iframe) || active?.closest?.('[contenteditable="true"]')),
+            mutated: window.wp.data.select('core/editor').getEditedPostContent().includes('Cancelled'),
+          };
+        });
+        assert.deepEqual(afterEsc, { inCanvas: true, mutated: false });
+
+        await setEditorSelection(page, { matchText: 'CursorHere', atEnd: true });
+        await useTooltipToolbar(page, { click: true });
+        await useTooltipPopover(page, { text: 'Cursor tip', action: 'apply' });
+        await setEditorSelection(page, { matchText: 'SelectedTerm', selectMatch: true });
+        await useTooltipToolbar(page, { click: true });
+        await useTooltipPopover(page, { text: 'Term explanation', icon: 'help', action: 'apply' });
+        const content = await page.evaluate(() => window.wp.data.select('core/editor').getEditedPostContent());
+        assert.ok(content.includes('SelectedTerm<span data-gd-tip="Term%20explanation" data-gd-icon="help" class="gd-tooltip"></span>'));
+
+        await clickCanvasTooltip(page, 'Beta tip');
+        assert.deepEqual(await getPopoverState(page), { text: 'Beta tip', icon: 'warning', hasRemove: true, applyDisabled: false });
+        await useTooltipPopover(page, { action: 'remove' });
+        await clickCanvasTooltip(page, 'Alpha tip');
+        await useTooltipPopover(page, { text: 'Edited tip', icon: 'tip', action: 'apply' });
+
+        await setEditorSelection(page, { matchText: 'codeSpan', insideSelector: 'code' });
+        assert.equal((await useTooltipToolbar(page)).disabled, true);
+        await setEditorSelection(page, { matchText: 'Docs Link', insideSelector: 'a' });
+        assert.equal((await useTooltipToolbar(page)).disabled, true);
+
+        const baseHash = await page.evaluate(() => window.gutendocsEditorSync.getState().baseHash);
+        await typeIntoFirstParagraph(page, ' SavedMarker');
+        await clickVisibleElement(page, /^(Save|Update)$/i, { label: 'Save' });
+        await page.waitFor('saved', `window.gutendocsEditorSync.getState().baseHash !== ${JSON.stringify(baseHash)} && !window.wp.data.select('core/editor').isSavingPost() && !window.wp.data.select('core/editor').isEditedPostDirty()`, 30_000);
+        const disk = readFileSync(path.join(env.projectDir, 'docs', 'pages', 'index.md'), 'utf8');
+        assert.ok(disk.includes('CursorHere:tooltip[Cursor tip] end. SelectedTerm:tooltip[Term explanation]{icon=help} here. SavedMarker'), disk);
+        assert.ok(disk.includes('__KeepBold__') && disk.includes('+  KeepItem') && !disk.includes('<!-- wp:paragraph -->'), disk);
+        assert.match(disk, /First :tooltip\[Edited tip\]\{icon=tip\} and second\s+done\./);
+        assert.equal(disk.includes('Beta tip'), false);
+
+        const reloaded = page.raw.waitForLoad(30_000);
+        reloaded.catch(() => {});
+        await page.raw.send('Page.reload', { ignoreCache: true });
+        await reloaded;
+        await page.waitForEditorReady();
+        await page.waitFor(
+          'reloaded tooltips mounted',
+          `((document.querySelector('iframe[name="editor-canvas"]')?.contentDocument || document).querySelectorAll('span.gd-tooltip').length >= 6)`,
+          20_000,
+        );
+        const tips = await page.evaluate(() =>
+          Array.from((document.querySelector('iframe[name="editor-canvas"]')?.contentDocument || document).querySelectorAll('span.gd-tooltip'))
+            .map((el) => el.getAttribute('data-gd-tip')),
+        );
+        for (const expected of ['HiddenHeadingTip', 'Cursor tip', 'Term explanation', 'Edited tip', EDGE_TIP, XSS_TIP]) {
+          assert.ok(tips.includes(encodeURIComponent(expected)), expected);
+        }
+      });
+
+      await t.test('WordPress View conditional assets, escaped text, and toggle', async () => {
+        page.raw.setAutoAcceptBeforeUnload(true);
+        await verifySurfaceSmoke(page, { origin: env.origin, label: 'View', expectToc: true, checkToggle: true });
+      });
+
+      await t.test('Bundled static dist/ hover, keyboard, touch, clamping, and Pagefind', async () => {
+        await stopEditOnce();
+        await runBuild({ config: loadConfig(env.projectDir), stdout: { write() {} } });
+        const srv = await serveStaticDirectory(distDir);
+        try {
+          await verifySurfaceSmoke(page, { origin: srv.origin, label: 'Bundled dist', expectToc: true });
+          const hov = await page.evaluate(() => {
+            const btn = document.querySelector('button.gd-tooltip[data-gd-icon="help"]');
+            btn.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const r = btn.getBoundingClientRect();
+            return { id: btn.getAttribute('aria-describedby'), x: r.left + r.width / 2, y: r.top + r.height / 2 };
+          });
+          await page.raw.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hov.x, y: hov.y });
+          await page.waitFor('hover open', bubbleVis(hov.id), 5_000);
+          const pts = await page.evaluate((id) => {
+            const br = document.querySelector(`button.gd-tooltip[aria-describedby="${CSS.escape(id)}"]`).getBoundingClientRect();
+            const tr = document.getElementById(id).getBoundingClientRect();
+            const [eB, eT] = br.bottom <= tr.top ? [br.bottom, tr.top] : [tr.bottom, br.top];
+            return [{ x: br.left + br.width / 2, y: (eB + eT) / 2 }, { x: tr.left + tr.width / 2, y: tr.top + tr.height / 2 }];
+          }, { args: [hov.id] });
+          for (const pt of pts) {
+            await page.raw.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+            await sleep(120);
+            assert.equal(
+              await page.evaluate((id) => Boolean(document.getElementById(id) && !document.getElementById(id).hidden), { args: [hov.id] }),
+              true,
+              'hover dropped',
+            );
+          }
+          await page.raw.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
+          await page.waitFor('hover close', `!${bubbleVis(hov.id)}`, 5_000);
+
+          await page.evaluate(() => {
+            document.activeElement?.blur?.();
+            window.scrollTo(0, 0);
+          });
+          let tabId = null;
+          for (let i = 0; i < 60 && !tabId; i += 1) {
+            await sendKey(page, 'Tab', 'Tab', 9);
+            tabId = await page.evaluate(() => document.activeElement?.matches('button.gd-tooltip[type="button"]') ? document.activeElement.getAttribute('aria-describedby') : null);
+          }
+          assert.ok(tabId, 'Tab reaches trigger');
+          await page.waitFor('Tab open', bubbleVis(tabId), 5_000);
+          await sendKey(page, 'Escape', 'Escape', 27);
+          await page.waitFor('Escape close', `!${bubbleVis(tabId)}`, 5_000);
+          assert.equal(await page.evaluate((id) => document.activeElement?.getAttribute('aria-describedby') === id, { args: [tabId] }), true);
+          await sendKey(page, 'Tab', 'Tab', 9);
+          await sendKey(page, 'Tab', 'Tab', 9, 8);
+          await page.waitFor('Shift+Tab reopen', bubbleVis(tabId), 5_000);
+          await sendKey(page, 'Tab', 'Tab', 9);
+          await page.waitFor('blur close', `!${bubbleVis(tabId)}`, 5_000);
+          await sendKey(page, 'Escape', 'Escape', 27);
+
+          await page.raw.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
+          await page.raw.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+          try {
+            const tap = await page.evaluate(() => {
+              const h2 = document.getElementById('overview');
+              const btn = h2.querySelector('button.gd-tooltip');
+              h2.scrollIntoView({ block: 'center', behavior: 'instant' });
+              const r = btn.getBoundingClientRect();
+              const hr = h2.getBoundingClientRect();
+              return { id: btn.getAttribute('aria-describedby'), x: r.left + r.width / 2, y: r.top + r.height / 2, ox: hr.left + 8, oy: hr.top + hr.height / 2 };
+            });
+            await touchTap(page, tap.x, tap.y);
+            await page.waitFor('tap open', bubbleVis(tap.id), 5_000);
+            await sleep(150);
+            assert.equal(
+              await page.evaluate((id) => Boolean(document.getElementById(id) && !document.getElementById(id).hidden), { args: [tap.id] }),
+              true,
+              'tap must not double-toggle',
+            );
+            await touchTap(page, tap.x, tap.y);
+            await page.waitFor('tap close', `!${bubbleVis(tap.id)}`, 5_000);
+            await touchTap(page, tap.x, tap.y);
+            await page.waitFor('tap reopen', bubbleVis(tap.id), 5_000);
+            await touchTap(page, tap.ox, tap.oy);
+            await page.waitFor('outside tap close', `!${bubbleVis(tap.id)}`, 5_000);
+            const edgeId = await page.evaluate((t) => {
+              const btn = Array.from(document.querySelectorAll('button.gd-tooltip[aria-describedby]')).find((b) => document.getElementById(b.getAttribute('aria-describedby'))?.textContent === t);
+              btn.scrollIntoView({ block: 'center', behavior: 'instant' });
+              btn.focus();
+              return btn.getAttribute('aria-describedby');
+            }, { args: [EDGE_TIP] });
+            await page.waitFor('edge open', bubbleVis(edgeId), 5_000);
+            const b = await page.evaluate((id) => {
+              const r = document.getElementById(id).getBoundingClientRect();
+              return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, vw: innerWidth, vh: innerHeight };
+            }, { args: [edgeId] });
+            assert.ok(b.w > 0 && b.l >= 0 && b.r <= b.vw && b.t >= 0 && b.b <= b.vh, `clamped ${JSON.stringify(b)}`);
+            await sendKey(page, 'Escape', 'Escape', 27);
+          } finally {
+            await page.raw.send('Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {});
+            await page.raw.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+          }
+          assert.equal((await queryBuiltPagefind(distDir, 'HiddenHeadingTip')).items.length, 0);
+          const hit = (await queryBuiltPagefind(distDir, 'SavedMarker')).items[0];
+          assert.ok(hit && !/HiddenHeadingTip|Edited tip|Cursor tip/i.test(hit.excerpt || ''));
+        } finally {
+          await srv.close();
+        }
+      });
+
+      await t.test('Custom bare theme dist/ without search/sidebar', async () => {
+        await stopEditOnce();
+        writeStandardBlockTheme(env.projectDir, 'custom-bare', { withSlots: false, withFunctions: false });
+        writeFileSync(path.join(env.projectDir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Bare Docs', theme: 'custom-bare' }, null, 2));
+        await runBuild({ config: loadConfig(env.projectDir), stdout: { write() {} } });
+        assert.doesNotMatch(readFileSync(path.join(distDir, 'index.html'), 'utf8'), /client(?:-[a-f0-9]+)?\.js/i);
+        const srv = await serveStaticDirectory(distDir);
+        try {
+          await verifySurfaceSmoke(page, { origin: srv.origin, label: 'Bare dist', expectToc: false, checkToggle: true });
+          assertCleanBrowserSession(page);
+        } finally {
+          await srv.close();
+        }
+      });
+    } finally {
+      await page.close();
+    }
+  } finally {
+    if (editStopped) env.edit.stop = async () => {};
+    await env.stop();
+  }
+});

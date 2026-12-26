@@ -28,6 +28,7 @@ These changes are available from the [source repository](https://github.com/Pres
 - Install Gutendocs in one command from the public GitHub repository without keeping a source checkout. `gutendocs --version` prints the installed public commit, and you can upgrade, roll back to a recorded commit, or uninstall and reinstall without changing project files or a customized agent skill.
 - Write in the WordPress block editor or edit the same Markdown files directly. New projects include a [guide for coding agents](../agent-skill/index.md).
 - Use [callouts, tabs, code examples, steps, cards and version badges](../blocks/index.md) in a guide.
+- Insert, edit, and remove inline tooltips in Markdown with `:tooltip[Plain text]` or `:tooltip[Plain text]{icon=help}`, or in Gutenberg with the **Tooltip** toolbar button. On the published site, readers open the tooltip in place to read the text.
 - Run `gutendocs check` to catch broken links and missing assets before a build. Run `gutendocs preview` after building to test navigation and search in a browser.
 - After you save a page in Gutenberg, open the static preview directly from the editor's **View** controls. The preview shows the saved page with the site theme, navigation, and search, and it does not publish the page.
 - Keep old links working when a page moves by adding its former address to `aliases`. Gutendocs reports links that still point to the old address.

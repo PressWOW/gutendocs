@@ -1,0 +1,75 @@
+/**
+ * Gutendocs Inline Tooltips - Shared Editor & Frontend Styles (CC0-1.0)
+ */
+.gd-tooltip {
+  --gd-tip-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23000' d='M8 1.25a6.75 6.75 0 1 0 0 13.5 6.75 6.75 0 0 0 0-13.5Zm0 1.4a5.35 5.35 0 1 1 0 10.7 5.35 5.35 0 0 1 0-10.7ZM8 4.6a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8ZM7.25 7.4h1.5v4h-1.5v-4Z'/%3E%3C/svg%3E");
+  --gd-tip-color: var(--wp--preset--color--accent, #0f52ba);
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.2em;
+  height: 1.2em;
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  margin: 0 0.14em;
+  border: 0;
+  border-radius: 999px;
+  background-color: color-mix(in srgb, currentColor 11%, transparent);
+  color: var(--gd-tip-color);
+  font: inherit;
+  line-height: 1;
+  vertical-align: -0.18em;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.gd-tooltip[data-gd-icon="help"] { --gd-tip-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23000' d='M8 1.25a6.75 6.75 0 1 0 0 13.5 6.75 6.75 0 0 0 0-13.5Zm0 1.4a5.35 5.35 0 1 1 0 10.7 5.35 5.35 0 0 1 0-10.7ZM5.85 6.15a2.2 2.2 0 0 1 4.35.4c0 1.05-.65 1.55-1.2 1.9-.35.22-.45.4-.45.8v.25h-1.3v-.35c0-.85.38-1.3.95-1.68.42-.28.65-.5.65-.92a.88.88 0 0 0-1.73-.2l-1.27-.2ZM8 10.45a.85.85 0 1 0 0 1.7.85.85 0 0 0 0-1.7Z'/%3E%3C/svg%3E"); }
+.gd-tooltip[data-gd-icon="warning"] { --gd-tip-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23000' d='M7.15 2.25a.98.98 0 0 1 1.7 0l5.45 9.5a.98.98 0 0 1-.85 1.47H2.55a.98.98 0 0 1-.85-1.47l5.45-9.5Zm.85 1.7-4.5 7.87h9L8 3.95ZM7.3 6.2h1.4v3.1H7.3V6.2ZM8 10.1a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6Z'/%3E%3C/svg%3E"); --gd-tip-color: #b45309; }
+.gd-tooltip[data-gd-icon="tip"] { --gd-tip-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23000' d='M8 1.5a4.6 4.6 0 0 0-2.75 8.29c.45.34.75.83.82 1.38l.05.33h3.76l.05-.33c.07-.55.37-1.04.82-1.38A4.6 4.6 0 0 0 8 1.5Zm0 1.4a3.2 3.2 0 0 1 1.9 5.77c-.6.45-1 1.1-1.16 1.83H7.26c-.16-.73-.56-1.38-1.16-1.83A3.2 3.2 0 0 1 8 2.9Zm-1.75 9.5h3.5v1.15h-3.5V12.4Zm.75 1.8h2v.9H7v-.9Z'/%3E%3C/svg%3E"); --gd-tip-color: #0f766e; }
+.gd-tooltip::before {
+  content: "";
+  display: block;
+  width: 0.85em;
+  height: 0.85em;
+  min-width: 13px;
+  min-height: 13px;
+  background-color: currentColor;
+  -webkit-mask: var(--gd-tip-mask) center / contain no-repeat;
+  mask: var(--gd-tip-mask) center / contain no-repeat;
+}
+.gd-tooltip:hover,
+.gd-tooltip[data-gd-open="true"],
+.editor-styles-wrapper .gd-tooltip[data-rich-text-format-boundary="true"] {
+  background-color: color-mix(in srgb, currentColor 22%, transparent);
+}
+.gd-tooltip:focus-visible,
+.editor-styles-wrapper .gd-tooltip[data-rich-text-format-boundary="true"] {
+  outline: var(--wp--custom--focus-ring, 2px solid currentColor);
+  outline-offset: 2px;
+}
+.gd-tooltip-bubble {
+  box-sizing: border-box;
+  position: fixed;
+  z-index: 10000;
+  width: max-content;
+  max-width: min(20rem, calc(100vw - 16px));
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--wp--custom--radius--md, 0.5rem);
+  background-color: #161b26;
+  color: #f8fafc;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.24);
+  font: 400 0.875rem / 1.45 var(--wp--preset--font-family--sans, system-ui, sans-serif);
+  letter-spacing: normal;
+  text-align: start;
+  text-transform: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.gd-tooltip-bubble[hidden] { display: none; }
+.gd-tooltip-bubble::after { content: ""; position: absolute; left: -4px; right: -4px; height: 6px; }
+.gd-tooltip-bubble[data-placement="top"]::after { bottom: -6px; }
+.gd-tooltip-bubble[data-placement="bottom"]::after { top: -6px; }
+.gd-tooltip-popover .components-popover__content { padding: 12px; min-width: 260px; }
+.gd-tooltip-popover__form { display: flex; flex-direction: column; gap: 10px; }
+.gd-tooltip-popover__actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

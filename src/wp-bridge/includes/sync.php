@@ -211,6 +211,13 @@ function gutendocs_enqueue_editor_sync_assets(): void {
 		'2.0.0',
 		true
 	);
+	wp_enqueue_script(
+		'gutendocs-inline-editor',
+		gutendocs_bridge_url( 'assets/inline-editor.js' ),
+		array( 'wp-rich-text', 'wp-block-editor', 'wp-components', 'wp-element', 'wp-i18n' ),
+		'1.0.0',
+		true
+	);
 
 	$pinned = gutendocs_get_pinned_post_state( (int) $post->ID );
 	$key    = (string) get_post_meta( $post->ID, '_gutendocs_key', true );

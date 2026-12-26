@@ -40,6 +40,18 @@ For the project operator: run `gutendocs edit --no-open` in the project folder a
 
 Click `+` in the editor to insert a block, then type or pick the content. Click a block to select it. Block options appear in the toolbar above the block and in the Block settings sidebar on the right. [Content blocks](../blocks/index.md) lists each block with an example and its options.
 
+## Add an inline tooltip
+
+1. Click where the tooltip icon should appear, or select the text it should follow.
+2. Click **Tooltip** in the toolbar.
+3. Enter the tooltip text, choose an icon (`info`, `help`, `warning`, or `tip`), and click **Apply**.
+
+With no selection, Gutendocs inserts the icon at the cursor. With a selection, it keeps the selected text and inserts the icon after it.
+
+To change a tooltip, click its icon, edit the text or icon, and click **Apply**. Click **Remove** in the same popover to delete the tooltip. Press `Escape` to close the popover without changing the page.
+
+The **Tooltip** button is disabled inside links and code.
+
 ## Save, preview, and publish states
 
 After **Save**, the editor shows **Saved to Markdown**: the Markdown file on disk has your change. In the preview, **Previewed locally** means you are viewing a local static build of the saved files. Neither state publishes the page. Publishing is separate: **Deploy separately with gutendocs deploy**.

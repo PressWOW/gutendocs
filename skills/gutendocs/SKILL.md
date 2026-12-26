@@ -1,6 +1,6 @@
 ---
 name: gutendocs
-description: Author, edit, extend, check, build, preview, and deploy documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg block markup), frontmatter, aliases, SEO metadata, featured images, built-in or custom blocks, themes, plugins, or gutendocs.json, or when installing, updating, or running gutendocs init, edit, check, build, preview, or deploy. Not for generic WordPress sites or non-Gutendocs static site generators.
+description: Author, edit, extend, check, build, preview, and deploy documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg block markup), frontmatter, inline tooltips, aliases, SEO metadata, featured images, built-in or custom blocks, themes, plugins, or gutendocs.json, or when installing, updating, or running gutendocs init, edit, check, build, preview, or deploy. Not for generic WordPress sites or non-Gutendocs static site generators.
 ---
 
 # Gutendocs
@@ -246,6 +246,22 @@ See the [Install guide](./install.md) and the [home page](../index.md).
 ```
 
 Link to other documents with relative `.md` paths (`./` or `../`); `gutendocs check` and `gutendocs build` fail on broken links or links from published entries to `draft`, `pending`, `private`, or `future` entries across `pages`, `posts`, and configured `postTypes`, and `gutendocs build` rewrites valid links to final routes. Reference local images inside `docs/` with relative paths; `edit` serves them directly and `build` generates responsive variants. Never link to `dist/`, editor URLs, loopback URLs, absolute paths, or external runtime assets (external hyperlinks are allowed; write local example URLs as inline code).
+
+### Inline tooltips
+
+Add inline tooltips in Markdown or with the **Tooltip** toolbar button in Gutenberg (an inline format, not a block):
+
+```markdown
+Run `gutendocs check`:tooltip[Validates config, links, anchors, and assets offline.] before building.
+
+Keep media nearby:tooltip[Relative paths work in both edit and build.]{icon=help}.
+```
+
+- Syntax: `:tooltip[Plain text]` uses the default `info` icon; append `{icon=<name>}` immediately after `]` for `info`, `help`, `warning`, or `tip`.
+- Text: plain single-line, nonblank text only (no line breaks). Quotes, HTML, and Markdown characters inside brackets stay literal plain text. Invalid forms (blank text, line breaks, or unknown icon names) stay literal text.
+- Escaping: escape `]` as `\]`, `\` as `\\`, and table pipes as `\|`. Escape a literal prefix as `\:tooltip[...]`.
+- Contexts: supported in paragraphs, body headings, list items, blockquotes, and table cells. Ignored inside code spans/blocks, raw HTML, images, and links (never place a tooltip inside a link; place it adjacent to the link instead).
+- Rendering: renders in WordPress **View** and static builds across bundled and custom themes without polluting heading IDs, ToC entries, or Pagefind search.
 
 ### Built-in documentation blocks
 

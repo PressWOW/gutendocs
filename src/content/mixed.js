@@ -1,6 +1,6 @@
 import { parseFragment } from 'parse5';
 import { block, escape, literalHTML, rewrite, surround } from './blocks.js';
-import { markdown } from './markdown.js';
+import { markdown, markdownSyntax } from './markdown.js';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 
 const namePattern = /^[a-z][a-z0-9_-]*(?:\/[a-z][a-z0-9_-]*)?$/;
@@ -62,21 +62,22 @@ function directive(ctx, match, marks, slug, tail) {
 // text. Blank standalone wrapper tags so they don't hide Markdown slots.
 function codeRanges(source, start) {
   const raw = source.slice(start);
-  if (!/`|~~~| {4}|\t/.test(raw)) return [];
+  if (!/`|~~~| {4}|\t|:tooltip\[/.test(raw)) return [];
   const ranges = [];
   const body = raw.replace(/^[ \t]*<\/?[a-z][^<>\r\n]*>[ \t]*$/gim, (line) => ' '.repeat(line.length));
   function collect(n) {
-    if (n.type === 'code' || n.type === 'inlineCode') {
+    if (n.type === 'code' || n.type === 'inlineCode' || n.type === 'gdTooltip') {
       const from = start + n.position.start.offset;
       ranges.push({
         from,
         end: start + n.position.end.offset,
-        indented: n.type === 'code' && !/^(?:`{3,}|~{3,})/.test(source.slice(from)),
+        indented: n.type === 'code' && !source.startsWith('```', from) && !source.startsWith('~~~', from),
       });
+      return;
     }
     n.children?.forEach(collect);
   }
-  collect(fromMarkdown(body));
+  collect(fromMarkdown(body, raw.includes(':tooltip[') ? markdownSyntax : undefined));
   return ranges;
 }
 

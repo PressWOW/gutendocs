@@ -272,8 +272,31 @@ add_filter(
 	1
 );
 
+function gutendocs_enqueue_inline_assets(): void {
+	if ( gutendocs_is_importing() ) {
+		return;
+	}
+	if ( is_admin() ) {
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! $screen || $screen->is_block_editor() ) {
+			wp_enqueue_style( 'gutendocs-inline', gutendocs_bridge_url( 'assets/inline.css' ), array(), '1.0.0' );
+		}
+		return;
+	}
+	global $wp_query;
+	$posts = array_merge( array( get_queried_object() ), is_array( $wp_query->posts ?? null ) ? $wp_query->posts : array() );
+	foreach ( $posts as $post ) {
+		if ( $post instanceof WP_Post && false !== strpos( (string) $post->post_content, 'gd-tooltip' ) ) {
+			wp_enqueue_style( 'gutendocs-inline', gutendocs_bridge_url( 'assets/inline.css' ), array(), '1.0.0' );
+			wp_enqueue_script( 'gutendocs-tooltip-view', gutendocs_bridge_url( 'assets/tooltip-view.js' ), array(), '1.0.0', array( 'in_footer' => true, 'strategy' => 'defer' ) );
+			return;
+		}
+	}
+}
+
 gutendocs_register_auth_hooks();
 gutendocs_register_document_metadata_hooks();
+add_action( 'enqueue_block_assets', 'gutendocs_enqueue_inline_assets', 20 );
 
 if ( 'edit' === gutendocs_bridge_mode() ) {
 	// Never let WP cron promote a scheduled (future) Markdown entry automatically.
