@@ -361,6 +361,15 @@ function createEditIpcHandler(store, config, mode) {
       }),
     reconcile: (_env, p) =>
       store.reconcile({ type: p.type ?? null, folder: p.folder ?? null, known: p.known ?? {} }),
+    reorder: (env, p) =>
+      store.reorder({
+        key: env.key,
+        baseHash: env.baseHash,
+        type: p.type,
+        position: p.position,
+        targetKey: p.targetKey,
+        known: p.known,
+      }),
     save: (env, p) =>
       store.save({
         key: env.key,

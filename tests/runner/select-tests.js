@@ -23,14 +23,17 @@ export const TIER2_LPT_ORDER = Object.freeze([
   'tests/build/blocks-theme.e2e.test.js',
   'tests/build/gd14-metadata-discovery.e2e.test.js',
   'tests/build/e2e.test.js',
+  'tests/build/hierarchy-order.e2e.test.js',
   'tests/skill/skill-build.e2e.test.js',
   'tests/public-docs/marketing-build.e2e.test.js',
   'tests/theme/theme-live.e2e.test.js',
+  'tests/playground/page-ordering-live.e2e.test.js',
 ]);
 
 export const TIER3_LPT_ORDER = Object.freeze([
   'tests/blocks/editor-blocks-browser.test.js',
   'tests/playground/editor-browser.test.js',
+  'tests/playground/page-ordering-browser.test.js',
   'tests/playground/gd29-refresh-handoff-browser.test.js',
   'tests/playground/gd29-admin-network-browser.test.js',
   'tests/playground/gd29-dirty-guards-browser.test.js',
@@ -121,12 +124,14 @@ const INFRA_FULL_FILES = new Set([
 const PLAYGROUND_NARROW_FILES = new Set([
   'src/playground/documents.js',
   'src/playground/ipc.js',
+  'src/playground/page-ordering.js',
 ]);
 
 const WP_BRIDGE_NARROW_PHP = new Set([
   'src/wp-bridge/includes/auth.php',
   'src/wp-bridge/includes/document-metadata.php',
   'src/wp-bridge/includes/ipc.php',
+  'src/wp-bridge/includes/page-ordering.php',
   'src/wp-bridge/includes/reconcile.php',
   'src/wp-bridge/includes/site-editor.php',
   'src/wp-bridge/includes/sync.php',
@@ -167,14 +172,17 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/gd29-admin-network-browser.test.js': 'editor-browser',
   'tests/playground/gd29-dirty-guards-browser.test.js': 'editor-browser',
   'tests/playground/editor-browser.test.js': 'editor-browser',
+  'tests/playground/page-ordering-browser.test.js': 'editor-browser',
   'tests/blocks/editor-blocks-browser.test.js': 'editor-browser',
   'tests/blocks/custom-block-browser.e2e.test.js': 'editor-browser',
   'tests/blocks/code-copy-browser.test.js': 'reader-browser',
   'tests/playground/live-integration.test.js': 'playground-runtime',
   'tests/playground/plugin-compat.e2e.test.js': 'playground-runtime',
   'tests/playground/gd14-live-e2e.test.js': 'playground-runtime',
+  'tests/playground/page-ordering-live.e2e.test.js': 'playground-runtime',
   'tests/build/e2e.test.js': 'static-build',
   'tests/build/blocks-theme.e2e.test.js': 'static-build',
+  'tests/build/hierarchy-order.e2e.test.js': 'static-build',
   'tests/build/gd14-metadata-discovery.e2e.test.js': 'static-build',
   'tests/build/gd14-metadata-discovery.test.js': 'static-build',
   'tests/blocks/local-e2e.test.js': 'static-build',
@@ -1327,6 +1335,13 @@ function matchManifestRule(file) {
             'tests/blocks/editor-blocks-browser.test.js',
             'tests/blocks/code-copy-browser.test.js',
           ]);
+          if (
+            file === 'src/theme/templates/page.html' ||
+            file === 'src/theme/templates/front-page.html' ||
+            file === 'src/theme/parts/sidebar.html'
+          ) {
+            addResolved(selected, classified.allSet, ['tests/build/hierarchy-order.e2e.test.js']);
+          }
         },
       };
     }
@@ -1643,6 +1658,7 @@ function matchManifestRule(file) {
         addResolved(selected, classified.allSet, [
           'tests/cli/preview.test.js',
           'tests/build/e2e.test.js',
+          'tests/build/hierarchy-order.e2e.test.js',
           'tests/build/blocks-theme.e2e.test.js',
           'tests/build/gd14-metadata-discovery.e2e.test.js',
           'tests/blocks/local-e2e.test.js',
@@ -1680,10 +1696,21 @@ function matchManifestRule(file) {
             ...THEME_COMPAT_TESTS,
             'tests/playground/plugin-compat.e2e.test.js',
             'tests/playground/gd14-live-e2e.test.js',
+            'tests/playground/page-ordering-live.e2e.test.js',
             'tests/playground/editor-browser.test.js',
+            'tests/playground/page-ordering-browser.test.js',
             ...GD29_REFRESH_BROWSER_TESTS,
             'tests/cli/e2e-check-preview.test.js',
           ]);
+          if (file === 'src/playground/page-ordering.js') {
+            addResolved(selected, classified.allSet, [
+              'tests/build/unit.test.js',
+              'tests/build/hierarchy-order.e2e.test.js',
+              'tests/build/e2e.test.js',
+              'tests/public-docs/docs-build.e2e.test.js',
+              'tests/theme/theme-compat-block.e2e.test.js',
+            ]);
+          }
           if (file === 'src/wp-bridge/includes/document-metadata.php') {
             addResolved(selected, classified.allSet, [
               'tests/build/gd14-metadata-discovery.e2e.test.js',

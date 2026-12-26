@@ -7,6 +7,7 @@ import { resolveStaticFiles } from '../config/index.js';
 import { checkProject, formatDiagnosticLine } from '../content/check.js';
 import { diagnoseRenderedLinks } from '../content/graph.js';
 import { checkInputInventoryFreshness, collectInputInventory } from '../deploy/manifest.js';
+import { compareSiblings } from '../playground/page-ordering.js';
 import { startPlaygroundSession } from '../playground/runner.js';
 import { AssetPipeline, stripWordPressCoreNoise } from './assets.js';
 import {
@@ -90,6 +91,28 @@ function collectRenderedAnchors(document) {
     }
   });
   return anchors;
+}
+
+export function orderNavigationByType(documents) {
+  const byType = Map.groupBy(documents, (doc) => doc.wpType);
+  for (const [type, group] of byType) {
+    const keys = new Set(group.map((doc) => doc.key));
+    const children = Map.groupBy(group, (doc) =>
+      doc.hierarchical !== false && keys.has(doc.parentKey) ? doc.parentKey : null,
+    );
+    // Push siblings in reverse order so each subtree finishes before the next sibling.
+    for (const siblings of children.values()) siblings.sort(compareSiblings).reverse();
+    const stack = children.get(null) ?? [];
+    const ordered = [];
+    while (stack.length) {
+      const doc = stack.pop();
+      ordered.push(doc);
+      const descendants = children.get(doc.key);
+      if (descendants) stack.push(...descendants);
+    }
+    byType.set(type, ordered);
+  }
+  return byType;
 }
 
 function renderCompatNavSlots(orderedDocs, currentDoc, fromOutputRelPath) {
@@ -400,11 +423,7 @@ export async function runBuild({
     };
 
     const searchMarkup = renderSearchSlotHtml();
-    const orderedNavDocs = [...includedDocuments].sort((a, b) => {
-      const orderDiff = (a.metadata?.order ?? 0) - (b.metadata?.order ?? 0);
-      if (orderDiff !== 0) return orderDiff;
-      return a.route < b.route ? -1 : a.route > b.route ? 1 : 0;
-    });
+    const orderedNavDocs = orderNavigationByType(includedDocuments);
     const allRenderedAnchors = new Map();
     const finalPages = [];
 
@@ -418,7 +437,7 @@ export async function runBuild({
       stripWordPressCoreNoise(ast, session.playgroundOrigin);
       stripManagedHead(ast);
       const { tocHtml } = extractTocAndStampHeadings(ast);
-      const compatNav = renderCompatNavSlots(orderedNavDocs, doc, outputRelPath);
+      const compatNav = renderCompatNavSlots(orderedNavDocs.get(doc.wpType), doc, outputRelPath);
       const slotRes = applySlotsAndPagefind(ast, {
         slots: {
           toc: tocHtml,

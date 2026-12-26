@@ -356,6 +356,34 @@ function gutendocs_defer_rest_save_post( int $post_id, WP_Post $post ): bool {
 }
 
 /**
+ * Walk ancestors with a visited set to detect self-parenting or descendant cycles.
+ */
+function gutendocs_would_create_parent_cycle( int $post_id, int $new_parent_id, ?array $posts_by_id = null ): bool {
+	if ( $post_id <= 0 || $new_parent_id <= 0 ) {
+		return false;
+	}
+	if ( $post_id === $new_parent_id ) {
+		return true;
+	}
+	$visited = array( $post_id => true );
+	$cursor  = $new_parent_id;
+	while ( $cursor > 0 ) {
+		if ( isset( $visited[ $cursor ] ) ) {
+			return true;
+		}
+		$visited[ $cursor ] = true;
+		$parent_post        = is_array( $posts_by_id )
+			? ( $posts_by_id[ $cursor ] ?? null )
+			: get_post( $cursor );
+		if ( ! $parent_post instanceof WP_Post ) {
+			break;
+		}
+		$cursor = (int) $parent_post->post_parent;
+	}
+	return false;
+}
+
+/**
  * Cut 2: Failed creates remove the orphan row; rejected updates force disk reimport.
  */
 function gutendocs_restore_post_from_disk_after_failure( int $post_id, bool $is_create ): void {

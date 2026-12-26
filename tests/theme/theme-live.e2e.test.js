@@ -11,6 +11,7 @@ import {
   findElements,
   getAttr,
   GUTENDOCS_SLOTS,
+  PAGE_SLOTS,
 } from './fixture.js';
 
 const SKIP_REASON =
@@ -74,7 +75,7 @@ test(
           name: 'page',
           urlPath: '/',
           status: 200,
-          slots: GUTENDOCS_SLOTS,
+          slots: PAGE_SLOTS,
           expectText: 'gd-theme-live-home',
         },
         {
@@ -185,6 +186,13 @@ test(
             findElements(doc, (n) => getAttr(n, 'data-gutendocs') === slot).length,
             1,
             `${route.name}: missing [data-gutendocs="${slot}"]`,
+          );
+        }
+        if (route.name !== 'page') {
+          assert.equal(
+            findElements(doc, (n) => getAttr(n, 'data-gutendocs') === 'prev-next').length,
+            0,
+            `${route.name}: must not render [data-gutendocs="prev-next"]`,
           );
         }
 

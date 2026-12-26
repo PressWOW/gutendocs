@@ -344,6 +344,26 @@ test('FileIpcServer handles ping/recover/save-theme and caches mutation outcomes
       assert.equal(dupReply.callNum, recReply.callNum);
       assert.equal(calls, countAfterRecover, 'duplicate requestId must not re-execute mutation handler');
 
+      const reorderReply = await sendIpc('req_test_reorder_1', 'reorder', {
+        type: 'page',
+        position: 'up',
+        targetKey: null,
+        known: {},
+      });
+      assert.equal(reorderReply.status, 'ok');
+      assert.equal(reorderReply.op, 'reorder');
+      const countAfterReorder = calls;
+
+      const dupReorderReply = await sendIpc('req_test_reorder_1', 'reorder', {
+        type: 'page',
+        position: 'up',
+        targetKey: null,
+        known: {},
+      });
+      assert.equal(dupReorderReply.status, 'ok');
+      assert.equal(dupReorderReply.callNum, reorderReply.callNum);
+      assert.equal(calls, countAfterReorder, 'duplicate reorder requestId must not re-execute mutation handler');
+
       const themeReply = await sendIpc('req_test_theme_01', 'save-theme', { files: [{ path: 'theme.json', content: '{}' }] });
       assert.equal(themeReply.status, 'ok');
       assert.equal(themeReply.op, 'save-theme');

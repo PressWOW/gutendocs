@@ -547,13 +547,24 @@ test(
       assert.match(guideHtml, /data-gd34-child-template="1"/);
       assert.match(postHtml, /data-gd34-child-template="1"/);
 
+      const guideAst = parse5.parse(guideHtml);
+      assertPopulatedGutendocsSlots(guideAst, ['sidebar', 'toc', 'prev-next', 'search']);
+
       const postAst = parse5.parse(postHtml);
       assertHtmlAssetLink(postAst, distDir, path.join(distDir, 'posts', 'release'), {
         tag: 'link',
         attr: 'href',
         filenamePattern: /^child-[a-f0-9]+\.css$/,
       });
-      assertPopulatedGutendocsSlots(postAst, ['sidebar', 'toc', 'prev-next', 'search']);
+      assertPopulatedGutendocsSlots(postAst, ['sidebar', 'toc', 'search']);
+      const postPrevNext = findElements(postAst, (n) => getAttr(n, 'data-gutendocs') === 'prev-next')[0];
+      assert.ok(postPrevNext, 'Expected hidden empty prev-next slot on singleton post');
+      assert.equal(hasAttr(postPrevNext, 'hidden'), true, 'Singleton post prev-next slot must be hidden');
+      assert.equal(
+        findElements(postPrevNext, (n) => n.tagName === 'a').length,
+        0,
+        'Singleton post prev-next slot must not link to pages',
+      );
       const postHit = await queryBuiltPagefind(distDir, 'gd34-post-gamma', {
         mountPrefix: '/sub/docs/',
       });

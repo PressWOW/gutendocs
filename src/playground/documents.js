@@ -37,6 +37,7 @@ import {
   validateStem,
 } from '../content/index.js';
 import { isPlainObject } from '../content/registry.js';
+import { planReorder, validateParent } from './page-ordering.js';
 
 export { DocumentStoreError, scanProjectDocuments, sha256Hex };
 
@@ -386,6 +387,51 @@ function formatIsoStamp() {
   return new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z').replace('T', '-');
 }
 
+function reorderFailure(status, code, message, currentHash = null) {
+  return { status, code, message, currentHash };
+}
+
+function verifyReorderFile(root, doc, expectedHash) {
+  const file = checkContainedRegularFile(root, doc.absPath);
+  if (file.status === 'missing') {
+    return reorderFailure('missing', 'DOCUMENT_MISSING', `File "${doc.relPath}" no longer exists.`);
+  }
+  if (file.status !== 'ok') return reorderFailure('invalid', 'INVALID_DOCUMENT', file.message);
+  if (sha256Hex(readFileSync(file.realPath)) !== expectedHash) {
+    return reorderFailure('conflict', 'STALE_LIST', `File "${doc.relPath}" changed during the move.`);
+  }
+  return null;
+}
+
+export function commitReorder(root, writes, write = writeFileAtomic) {
+  const committed = [];
+  let failure;
+  try {
+    for (const entry of writes) {
+      const { doc, buffer } = entry;
+      failure = verifyReorderFile(root, doc, doc.baseHash);
+      if (failure) break;
+      write(doc.absPath, buffer);
+      committed.push(entry);
+    }
+  } catch (err) {
+    failure = reorderFailure('error', 'WRITE_FAILED', err.message);
+  }
+  if (!failure) return null;
+
+  // A concurrent editor may already have replaced one of our writes.
+  for (const { doc, buffer } of committed.reverse()) {
+    try {
+      if (!verifyReorderFile(root, doc, sha256Hex(buffer))) {
+        writeFileAtomic(doc.absPath, doc.buffer, { checkDisk: false });
+      }
+    } catch (err) {
+      failure = reorderFailure('error', 'WRITE_FAILED', `Could not restore "${doc.relPath}": ${err.message}`);
+    }
+  }
+  return failure;
+}
+
 export class DocumentStore {
   constructor({ config, initialDocuments = null, parseOptions = {}, bundledThemeDir = null }) {
     this.config = config;
@@ -656,7 +702,7 @@ export class DocumentStore {
     return entries.length > 0 ? sha256Hex(Buffer.from(entries.join('\n'), 'utf8')).slice(0, 16) : '';
   }
 
-  _inferParentKey(resolved, metadata) {
+  _inferParentKey(resolved, metadata, byKey = this.byKey) {
     if (Object.prototype.hasOwnProperty.call(metadata, 'parent')) {
       if (metadata.parent === null) return { parentStem: null, parentKey: null };
       const stem = String(metadata.parent).replace(/\.md$/, '').replace(/^\/+|\/+$/g, '');
@@ -666,12 +712,12 @@ export class DocumentStore {
     let dirs = segs.at(-1) === 'index' ? segs.slice(0, -2) : segs.slice(0, -1);
     while (dirs.length > 0) {
       const cand = `${dirs.join('/')}/index`;
-      if (cand !== resolved.stem && this.byKey.has(`${resolved.folder}/${cand}`)) {
+      if (cand !== resolved.stem && byKey.has(`${resolved.folder}/${cand}`)) {
         return { parentStem: cand, parentKey: `${resolved.folder}/${cand}` };
       }
       dirs = dirs.slice(0, -1);
     }
-    if (resolved.stem !== 'index' && this.byKey.has(`${resolved.folder}/index`)) {
+    if (resolved.stem !== 'index' && byKey.has(`${resolved.folder}/index`)) {
       return { parentStem: 'index', parentKey: `${resolved.folder}/index` };
     }
     return { parentStem: null, parentKey: null };
@@ -981,6 +1027,93 @@ export class DocumentStore {
     return patch;
   }
 
+  _validateParentChange(src, dst, parent, currentHash) {
+    if (!dst.hierarchical || parent == null) return null;
+    const { byKey } = this.rescan({ collectErrors: true });
+    const parentKey = `${dst.folder}/${parent}`;
+    let tree = byKey;
+    if (!byKey.has(dst.key)) {
+      // Creating or renaming an index can make the proposed parent inherit this page.
+      tree = new Map(byKey);
+      tree.delete(src.key);
+      tree.set(dst.key, dst);
+      for (const doc of byKey.values()) {
+        if (doc.folder !== dst.folder || doc.key === src.key) continue;
+        const inferred = this._inferParentKey(doc, doc.metadata, tree);
+        if (doc.parentKey !== inferred.parentKey) tree.set(doc.key, { ...doc, ...inferred });
+      }
+    }
+    if (src.key !== dst.key && parentKey === src.key) {
+      return reorderFailure('invalid', 'CYCLE', 'A page cannot be its own parent.', currentHash);
+    }
+    const error = validateParent(tree, dst.key, parentKey);
+    return error ? reorderFailure('invalid', error.code, error.message, currentHash) : null;
+  }
+
+  async reorder({ key, baseHash, type, position, targetKey, known }) {
+    return this.enqueue(() => {
+      const ct = getContentTypes(this.config).find((entry) => entry.type === type);
+      const inType = (value) => typeof value === 'string' && value.startsWith(ct.folder + '/');
+      if (!ct?.hierarchical || !isPlainObject(known) || !inType(key) || (targetKey !== null && !inType(targetKey))) {
+        return reorderFailure('invalid', 'INVALID_MOVE', 'Choose pages from the same hierarchical content type.');
+      }
+
+      try {
+        const { documents, diagnostics } = this.rescan({ collectErrors: true });
+        const diagnostic = diagnostics.find((d) =>
+          (d.severity ?? 'error') === 'error' && (d.relativeFile || d.file || '').startsWith(ct.folder + '/'),
+        );
+        if (diagnostic) return reorderFailure('invalid', 'INVALID_DOCUMENT', diagnostic.message);
+
+        const active = documents.filter((doc) => doc.wpType === type);
+        const currentHash = this.byKey.get(key)?.baseHash ?? null;
+        if (!currentHash || (targetKey !== null && !this.byKey.has(targetKey))) {
+          return reorderFailure('missing', 'DOCUMENT_MISSING', 'The selected page no longer exists.');
+        }
+        if (Object.keys(known).length !== active.length || active.some((doc) => known[doc.key] !== doc.baseHash)) {
+          return reorderFailure('conflict', 'STALE_LIST', 'The pages changed on disk. Review the refreshed list.', currentHash);
+        }
+        if (baseHash !== currentHash) {
+          return reorderFailure('conflict', 'STALE_LIST', 'The selected page changed on disk.', currentHash);
+        }
+
+        const plan = planReorder(active, { key, position, targetKey });
+        if (plan.code) return reorderFailure('invalid', plan.code, plan.message, currentHash);
+        if (!plan.changes.length) return { status: 'ok', currentHash, changedKeys: [] };
+
+        const writes = plan.changes.map(({ doc, metadata }) => ({
+          doc,
+          buffer: content.serializeDocument(doc.parsedDocument, { metadata }),
+        }));
+        const root = this.config.paths.docs;
+        if (this._folderStats.has(ct.folder) && !this._folderStatsMatch([ct.folder])) {
+          return reorderFailure('conflict', 'STALE_LIST', 'The pages changed during the move.', currentHash);
+        }
+        for (const doc of active) {
+          const failure = verifyReorderFile(root, doc, doc.baseHash);
+          if (failure) return failure;
+        }
+        const failure = commitReorder(root, writes);
+        try {
+          this.rescan({ collectErrors: true });
+        } catch (err) {
+          this._folderStats.clear();
+          return failure ?? reorderFailure('error', 'WRITE_FAILED', `Could not verify the saved pages: ${err.message}`);
+        }
+        if (failure) return failure;
+        const saved = this.byKey.get(key);
+        if (!saved) return reorderFailure('missing', 'DOCUMENT_MISSING', 'The moved page disappeared from disk.');
+        return {
+          status: 'ok',
+          currentHash: saved.baseHash,
+          changedKeys: writes.map(({ doc }) => doc.key),
+        };
+      } catch (err) {
+        return reorderFailure('invalid', 'INVALID_DOCUMENT', err.message);
+      }
+    });
+  }
+
   async save({
     key,
     newKey = null,
@@ -1041,6 +1174,8 @@ export class DocumentStore {
           dst: src,
         });
         const nextBuffer = content.serializeDocument(seedParsed, { postContent: cleanContent, metadata: patch });
+        const parentError = this._validateParentChange(src, src, patch.parent, null);
+        if (parentError) return parentError;
         try {
           writeFileAtomic(src.absPath, nextBuffer, { exclusive: true });
         } catch (err) {
@@ -1139,6 +1274,11 @@ export class DocumentStore {
         nextBuffer = content.serializeDocument(diskParsed, { postContent: cleanContent, metadata: patch });
       } catch (err) {
         return { status: 'invalid', currentHash: diskHash, message: err?.message || 'Failed to serialize Markdown.' };
+      }
+      const parent = Object.prototype.hasOwnProperty.call(patch, 'parent') ? patch.parent : diskParsed.metadata.parent;
+      if (isMove || parent !== diskParsed.metadata.parent) {
+        const parentError = this._validateParentChange(src, dst, parent, diskHash);
+        if (parentError) return parentError;
       }
       const nextHash = sha256Hex(nextBuffer);
 

@@ -1,0 +1,585 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import * as parse5 from 'parse5';
+import { findElements, getAttr } from '../../src/build/html-utils.js';
+import { runEditCommand } from '../../src/cli/commands/edit.js';
+
+const SKIP_LIVE = process.env.GUTENDOCS_SKIP_LIVE_PLAYGROUND === '1';
+
+async function openAdminSession(origin, relUrl) {
+  const res = await fetch(`${origin}${relUrl}`, { redirect: 'manual' });
+  assert.equal(res.status, 200, `${relUrl} must load directly with status 200`);
+  const html = await res.text();
+  const cookies = (res.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+  const nonceMatch =
+    html.match(/wpApiSettings\s*=\s*\{[^}]*"nonce"\s*:\s*"([^"]+)"/) ||
+    html.match(/createNonceMiddleware\(\s*"([^"]+)"\s*\)/);
+  assert.ok(nonceMatch, `must extract WP REST nonce from ${relUrl}`);
+  return { html, cookie: cookies, nonce: nonceMatch[1] };
+}
+
+function parseInlineBaseHash(html, postId) {
+  const re = new RegExp(`id="inline_${postId}"[\\s\\S]*?class="gutendocs_base_hash">([a-f0-9]{64})<`, 'i');
+  const m = html.match(re);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function parseInlineEditNonce(html) {
+  const m =
+    html.match(/name="_inline_edit"\s+value="([^"]+)"/) ||
+    html.match(/id="_inline_edit"[^>]*value="([^"]+)"/);
+  assert.ok(m, 'must find _inline_edit nonce in edit.php HTML');
+  return m[1];
+}
+
+function parseOrderAllLink(html) {
+  const ast = parse5.parse(html);
+  const a = findElements(
+    ast,
+    (n) => n.tagName === 'a' && getAttr(n, 'data-gutendocs-sort-by-order') === '1',
+  )[0];
+  if (!a) return null;
+  const textOf = (node) => (node.nodeName === '#text' ? node.value : (node.childNodes ?? []).map(textOf).join(''));
+  return {
+    href: getAttr(a, 'href') ?? '',
+    text: textOf(a).trim(),
+    ariaCurrent: getAttr(a, 'aria-current') ?? null,
+  };
+}
+
+function parseScreenOptionNonce(html) {
+  const m =
+    html.match(/name="screenoptionnonce"\s+value="([^"]+)"/) ||
+    html.match(/id="screenoptionnonce"[^>]*value="([^"]+)"/);
+  assert.ok(m, 'must find screenoptionnonce in edit.php HTML');
+  return m[1];
+}
+
+async function setPagesPerPage(origin, cookie, nonce, value) {
+  const url = `${origin}/wp-admin/edit.php?post_type=page`;
+  const res = await fetch(url, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: {
+      Cookie: cookie,
+      Referer: url,
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+    },
+    body: new URLSearchParams({
+      'wp_screen_options[option]': 'edit_page_per_page',
+      'wp_screen_options[value]': String(value),
+      screenoptionnonce: nonce,
+      'screen-options-apply': 'Apply',
+    }).toString(),
+  });
+  assert.ok(res.status === 302 || res.status === 200, `setPagesPerPage(${value}) expected 302/200, got ${res.status}`);
+}
+
+function snapshotMarkdownFiles(rootDir) {
+  const out = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs);
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        out.push([path.relative(rootDir, abs).split(path.sep).join('/'), readFileSync(abs, 'utf8')]);
+      }
+    }
+  };
+  walk(rootDir);
+  return out.sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+function parseSidebarLabels(html) {
+  const ast = parse5.parse(html);
+  const rootUl = findElements(
+    ast,
+    (n) => n.tagName === 'ul' && (getAttr(n, 'class') ?? '').split(/\s+/).includes('wp-block-page-list'),
+  )[0];
+  assert.ok(rootUl, 'Expected .wp-block-page-list in local frontend sidebar');
+
+  const textOf = (node) => {
+    if (node.nodeName === '#text') return node.value;
+    return (node.childNodes ?? []).map(textOf).join('');
+  };
+  const walk = (ul) => {
+    const out = [];
+    for (const li of ul.childNodes ?? []) {
+      if (li.tagName !== 'li') continue;
+      const a = (li.childNodes ?? []).find((c) => c.tagName === 'a');
+      const sub = (li.childNodes ?? []).find((c) => c.tagName === 'ul');
+      out.push({
+        label: a ? textOf(a).trim() : '',
+        children: sub ? walk(sub) : [],
+      });
+    }
+    return out;
+  };
+  return walk(rootUl);
+}
+
+function findTreeNode(nodes, label) {
+  for (const node of nodes) {
+    if (node.label === label) return node;
+    const hit = findTreeNode(node.children || [], label);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function postQuickEdit(origin, cookie, fields) {
+  const res = await fetch(`${origin}/wp-admin/admin-ajax.php`, {
+    method: 'POST',
+    headers: {
+      Cookie: cookie,
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+    },
+    body: new URLSearchParams({
+      action: 'inline-save',
+      post_view: 'list',
+      edit_date: 'true',
+      ...fields,
+    }).toString(),
+  });
+  return { status: res.status, text: await res.text() };
+}
+
+test(
+  'Live Playground page ordering E2E: admin view gating, REST reorder, Quick Edit guards, conflict reconciliation, and restart persistence',
+  { skip: SKIP_LIVE, timeout: 300_000 },
+  async (t) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'gd23-live-order-'));
+    const installPath = path.join(dir, 'docs', 'pages', 'installation.md');
+    const faqPath = path.join(dir, 'docs', 'pages', 'faq.md');
+    const inferredPath = path.join(dir, 'docs', 'pages', 'section', 'inferred.md');
+    const orderOnlyPath = path.join(dir, 'docs', 'pages', 'section', 'order-only.md');
+    const faqOriginal = '---\ntitle: FAQ\norder: 30\n---\n\nFrequently asked questions.\n';
+
+    let edit = null;
+    let origin = '';
+    let ids = null;
+    let headers = null;
+    let getDigest = null;
+
+    try {
+      await t.test('boots edit session and gates Order all link and assets by post type with mixed statuses', async () => {
+        mkdirSync(path.join(dir, 'docs', 'pages', 'section'), { recursive: true });
+        mkdirSync(path.join(dir, 'docs', 'guides'), { recursive: true });
+        mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
+
+        writeFileSync(
+          path.join(dir, 'gutendocs.json'),
+          JSON.stringify(
+            {
+              version: 1,
+              title: 'GD-23 Live Order',
+              postTypes: {
+                guides: { type: 'guide', label: 'Guides', hierarchical: true },
+              },
+            },
+            null,
+            2,
+          ),
+          'utf8',
+        );
+
+        writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\norder: 0\n---\n\nHome.\n', 'utf8');
+        writeFileSync(path.join(dir, 'docs', 'pages', 'getting-started.md'), '---\ntitle: Getting Started\norder: 10\n---\n\nStart here.\n', 'utf8');
+        writeFileSync(
+          installPath,
+          '---\nowner: docs-team # keep install comment\ntitle: Installation\norder: 20\n---\n\nInstall body.\n',
+          'utf8',
+        );
+        writeFileSync(path.join(dir, 'docs', 'pages', 'draft-notes.md'), '---\ntitle: Draft Notes\nstatus: draft\norder: 25\n---\n\nDraft body.\n', 'utf8');
+        writeFileSync(faqPath, faqOriginal, 'utf8');
+        writeFileSync(path.join(dir, 'docs', 'pages', 'pending-review.md'), '---\ntitle: Pending Review\nstatus: pending\norder: 35\n---\n\nPending body.\n', 'utf8');
+        writeFileSync(path.join(dir, 'docs', 'pages', 'section', 'index.md'), '---\ntitle: Section\norder: 40\n---\n\nSection root.\n', 'utf8');
+        writeFileSync(inferredPath, '---\ntitle: Inferred Child\norder: 1\n---\n\nInferred body.\n', 'utf8');
+        writeFileSync(orderOnlyPath, '---\ntitle: Order Only Child\norder: 2\n---\n\nOrder only body.\n', 'utf8');
+        writeFileSync(path.join(dir, 'docs', 'guides', 'intro.md'), '---\ntitle: Guide Intro\norder: 2\n---\n\nIntro.\n', 'utf8');
+        writeFileSync(path.join(dir, 'docs', 'guides', 'deep.md'), '---\ntitle: Guide Deep\norder: 1\n---\n\nDeep.\n', 'utf8');
+        writeFileSync(path.join(dir, 'docs', 'posts', 'news.md'), '---\ntitle: News\n---\n\nNews item.\n', 'utf8');
+
+        edit = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+        origin = edit.session.playgroundOrigin;
+        ids = edit.session.keyToPostId;
+
+        // 1. Small unfiltered hierarchical lists expose "Order all <plural>" + page-ordering.js + mixed statuses
+        const pageList = await openAdminSession(origin, '/wp-admin/edit.php?post_type=page');
+        assert.match(pageList.html, /page-ordering\.js/);
+        const pageOrderLink = parseOrderAllLink(pageList.html);
+        assert.ok(pageOrderLink);
+        assert.equal(pageOrderLink.text, 'Order all pages');
+        assert.equal(pageOrderLink.ariaCurrent, 'page');
+        const pageOrderUrl = new URL(pageOrderLink.href, origin);
+        assert.equal(pageOrderUrl.pathname, '/wp-admin/edit.php');
+        assert.equal(pageOrderUrl.searchParams.get('post_type'), 'page');
+        assert.equal(pageOrderUrl.searchParams.get('gutendocs_order'), null);
+        assert.ok(parseInlineBaseHash(pageList.html, ids['pages/section/inferred']));
+        assert.ok(parseInlineEditNonce(pageList.html));
+        for (const [key, label] of [
+          ['pages/getting-started', 'Getting Started'],
+          ['pages/draft-notes', 'Draft Notes'],
+          ['pages/pending-review', 'Pending Review'],
+        ]) {
+          assert.match(pageList.html, new RegExp(`id="post-${ids[key]}"`));
+          assert.match(pageList.html, new RegExp(label));
+        }
+
+        const guideList = await openAdminSession(origin, '/wp-admin/edit.php?post_type=guide');
+        assert.match(guideList.html, /page-ordering\.js/);
+        const guideOrderLink = parseOrderAllLink(guideList.html);
+        assert.ok(guideOrderLink);
+        assert.equal(guideOrderLink.text, 'Order all guides');
+        assert.equal(guideOrderLink.ariaCurrent, 'page');
+        const guideOrderUrl = new URL(guideOrderLink.href, origin);
+        assert.equal(guideOrderUrl.pathname, '/wp-admin/edit.php');
+        assert.equal(guideOrderUrl.searchParams.get('post_type'), 'guide');
+        assert.equal(guideOrderUrl.searchParams.get('gutendocs_order'), null);
+
+        const postList = await openAdminSession(origin, '/wp-admin/edit.php?post_type=post');
+        assert.doesNotMatch(postList.html, /page-ordering\.js/);
+        assert.equal(parseOrderAllLink(postList.html), null);
+
+        headers = {
+          Cookie: pageList.cookie,
+          'X-WP-Nonce': pageList.nonce,
+          'Content-Type': 'application/json',
+        };
+
+        getDigest = async (type) => {
+          const res = await fetch(`${origin}/wp-json/gutendocs/v1/list/${type}`, { headers });
+          assert.equal(res.status, 200);
+          const json = await res.json();
+          return json.digest;
+        };
+      });
+
+      await t.test('gates filtered and paginated views and transitions via Order all link with zero disk writes', async () => {
+        const docsDir = path.join(dir, 'docs');
+        const docsBefore = snapshotMarkdownFiles(docsDir);
+        const filteredUrls = [
+          '/wp-admin/edit.php?post_type=page&post_status=draft',
+          '/wp-admin/edit.php?post_type=page&post_status=pending',
+          '/wp-admin/edit.php?post_type=page&post_status=publish',
+          '/wp-admin/edit.php?post_type=page&post_status=trash',
+          '/wp-admin/edit.php?post_type=page&s=Install',
+          '/wp-admin/edit.php?post_type=page&m=202612',
+          '/wp-admin/edit.php?post_type=page&author=1',
+          '/wp-admin/edit.php?post_type=page&orderby=title&order=asc',
+        ];
+
+        let lastOrderLink = null;
+        for (const relUrl of filteredUrls) {
+          const view = await openAdminSession(origin, relUrl);
+          assert.doesNotMatch(view.html, /page-ordering\.js/, `${relUrl} must hide page-ordering.js`);
+          const link = parseOrderAllLink(view.html);
+          assert.ok(link, `${relUrl} must render Order all pages link`);
+          assert.equal(link.text, 'Order all pages', relUrl);
+          assert.equal(link.ariaCurrent, null, relUrl);
+          const parsed = new URL(link.href, origin);
+          assert.equal(parsed.pathname, '/wp-admin/edit.php', relUrl);
+          assert.equal(parsed.searchParams.get('post_type'), 'page', relUrl);
+          for (const stripped of ['post_status', 's', 'm', 'author', 'orderby', 'order', 'paged', 'gutendocs_order']) {
+            assert.equal(parsed.searchParams.get(stripped), null, `${relUrl} must strip ${stripped}`);
+          }
+          lastOrderLink = link;
+        }
+
+        // Transitioning via "Order all pages" restores full mixed-status orderable list
+        const lastOrderUrl = new URL(lastOrderLink.href, origin);
+        const restoredPages = await openAdminSession(origin, `${lastOrderUrl.pathname}${lastOrderUrl.search}`);
+        assert.match(restoredPages.html, /page-ordering\.js/);
+        assert.equal(parseOrderAllLink(restoredPages.html)?.ariaCurrent, 'page');
+        for (const key of ['pages/getting-started', 'pages/draft-notes', 'pages/pending-review']) {
+          assert.match(restoredPages.html, new RegExp(`id="post-${ids[key]}"`));
+        }
+
+        // Filtered CPT guide view shows "Order all guides" and returns cleanly
+        const filteredGuide = await openAdminSession(origin, '/wp-admin/edit.php?post_type=guide&orderby=title&order=asc');
+        assert.doesNotMatch(filteredGuide.html, /page-ordering\.js/);
+        const guideLink = parseOrderAllLink(filteredGuide.html);
+        assert.ok(guideLink);
+        assert.equal(guideLink.text, 'Order all guides');
+        assert.equal(guideLink.ariaCurrent, null);
+        const guideOrderUrl = new URL(guideLink.href, origin);
+        assert.equal(guideOrderUrl.pathname, '/wp-admin/edit.php');
+        assert.equal(guideOrderUrl.searchParams.get('post_type'), 'guide');
+        assert.equal(guideOrderUrl.searchParams.get('orderby'), null);
+        const restoredGuides = await openAdminSession(origin, `${guideOrderUrl.pathname}${guideOrderUrl.search}`);
+        assert.match(restoredGuides.html, /page-ordering\.js/);
+        assert.equal(parseOrderAllLink(restoredGuides.html)?.ariaCurrent, 'page');
+
+        // Paginated view via Screen Options edit_page_per_page=3 requires &gutendocs_order=1
+        const restoreNonce = parseScreenOptionNonce(restoredPages.html);
+        let paginated = null;
+        try {
+          await setPagesPerPage(origin, restoredPages.cookie, restoreNonce, 3);
+          paginated = await openAdminSession(origin, '/wp-admin/edit.php?post_type=page');
+          assert.doesNotMatch(paginated.html, /page-ordering\.js/);
+          const pagLink = parseOrderAllLink(paginated.html);
+          assert.ok(pagLink);
+          assert.equal(pagLink.text, 'Order all pages');
+          assert.equal(pagLink.ariaCurrent, null);
+          const pagOrderUrl = new URL(pagLink.href, origin);
+          assert.equal(pagOrderUrl.searchParams.get('gutendocs_order'), '1');
+
+          const page2 = await openAdminSession(origin, '/wp-admin/edit.php?post_type=page&paged=2');
+          assert.doesNotMatch(page2.html, /page-ordering\.js/);
+          const page2Link = parseOrderAllLink(page2.html);
+          assert.ok(page2Link);
+          assert.equal(page2Link.text, 'Order all pages');
+          assert.equal(page2Link.ariaCurrent, null);
+          const page2OrderUrl = new URL(page2Link.href, origin);
+          assert.equal(page2OrderUrl.searchParams.get('paged'), null);
+          assert.equal(page2OrderUrl.searchParams.get('gutendocs_order'), '1');
+
+          const orderAllView = await openAdminSession(origin, `${pagOrderUrl.pathname}${pagOrderUrl.search}`);
+          assert.match(orderAllView.html, /page-ordering\.js/);
+          const activeOrderAllLink = parseOrderAllLink(orderAllView.html);
+          assert.equal(activeOrderAllLink?.ariaCurrent, 'page');
+          assert.equal(new URL(activeOrderAllLink.href, origin).searchParams.get('gutendocs_order'), '1');
+          const allPageIds = Object.entries(ids).filter(([k]) => k.startsWith('pages/'));
+          assert.equal(allPageIds.length, 9);
+          for (const [key, postId] of allPageIds) {
+            assert.match(orderAllView.html, new RegExp(`id="post-${postId}"`), `Order all view must render ${key}`);
+          }
+        } finally {
+          await setPagesPerPage(
+            origin,
+            paginated ? paginated.cookie : restoredPages.cookie,
+            paginated ? parseScreenOptionNonce(paginated.html) : restoreNonce,
+            20,
+          );
+        }
+
+        assert.deepEqual(snapshotMarkdownFiles(docsDir), docsBefore);
+      });
+
+      await t.test('reorders pages and hierarchical CPTs via REST while rejecting flat post types', async () => {
+        // 2. Reorder installation inside childless getting-started
+        const pageDigest1 = await getDigest('page');
+        const moveInside = await fetch(`${origin}/wp-json/gutendocs/v1/list/page/reorder`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: ids['pages/installation'],
+            position: 'inside',
+            targetId: ids['pages/getting-started'],
+            baseDigest: pageDigest1,
+          }),
+        });
+        assert.equal(moveInside.status, 200);
+        const moveInsideJson = await moveInside.json();
+        assert.equal(moveInsideJson.status, 'ok');
+        assert.deepEqual(moveInsideJson.changedKeys, ['pages/installation']);
+
+        const installMd = readFileSync(installPath, 'utf8');
+        assert.match(installMd, /owner: docs-team # keep install comment/);
+        assert.match(installMd, /^parent:\s*getting-started$/m);
+        assert.match(installMd, /Install body\./);
+        assert.equal(readFileSync(faqPath, 'utf8'), faqOriginal);
+
+        const homeHtml1 = await (await fetch(`${origin}/`)).text();
+        const homeSidebar1 = parseSidebarLabels(homeHtml1);
+        const gsNode1 = findTreeNode(homeSidebar1, 'Getting Started');
+        assert.ok(gsNode1, `Getting Started not found in sidebar: ${JSON.stringify(homeSidebar1)}`);
+        assert.equal(gsNode1.children.some((c) => c.label === 'Installation'), true, `Installation not nested under Getting Started: ${JSON.stringify(gsNode1)}`);
+
+        // 3. Hierarchical CPT guide reorder succeeds; flat post reorder returns 403
+        const guideDigest = await getDigest('guide');
+        const guideMove = await fetch(`${origin}/wp-json/gutendocs/v1/list/guide/reorder`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: ids['guides/intro'],
+            position: 'top',
+            targetId: null,
+            baseDigest: guideDigest,
+          }),
+        });
+        assert.equal(guideMove.status, 200);
+
+        const postMove = await fetch(`${origin}/wp-json/gutendocs/v1/list/post/reorder`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: ids['posts/news'],
+            position: 'top',
+            targetId: null,
+            baseDigest: await getDigest('post'),
+          }),
+        });
+        assert.equal(postMove.status, 403);
+      });
+
+      await t.test('enforces Quick Edit parent: null, implicit order-only, cycle, and stale-hash guards', async () => {
+        // 4. Quick Edit inline-save checks
+        const refreshedList = await openAdminSession(origin, '/wp-admin/edit.php?post_type=page');
+        const refreshedInlineNonce = parseInlineEditNonce(refreshedList.html);
+        const inferredHash = parseInlineBaseHash(refreshedList.html, ids['pages/section/inferred']);
+        const orderOnlyHash = parseInlineBaseHash(refreshedList.html, ids['pages/section/order-only']);
+        const sectionHash = parseInlineBaseHash(refreshedList.html, ids['pages/section/index']);
+        const faqHash = parseInlineBaseHash(refreshedList.html, ids['pages/faq']);
+        assert.ok(inferredHash && orderOnlyHash && sectionHash && faqHash);
+
+        // 4a. Clear folder-inferred parent -> writes parent: null
+        const qeClear = await postQuickEdit(origin, refreshedList.cookie, {
+          post_type: 'page',
+          screen: 'edit-page',
+          post_ID: String(ids['pages/section/inferred']),
+          _inline_edit: refreshedInlineNonce,
+          post_title: 'Inferred Child',
+          post_name: 'inferred',
+          _status: 'publish',
+          menu_order: '1',
+          post_parent: '0',
+          gutendocs_base_hash: inferredHash,
+        });
+        assert.equal(qeClear.status, 200, `qeClear failed (${qeClear.status}): ${qeClear.text}`);
+        assert.match(readFileSync(inferredPath, 'utf8'), /^parent:\s*null$/m);
+
+        // 4b. Order-only Quick Edit keeps inferred parent implicit (no explicit parent:)
+        const qeOrderOnly = await postQuickEdit(origin, refreshedList.cookie, {
+          post_type: 'page',
+          screen: 'edit-page',
+          post_ID: String(ids['pages/section/order-only']),
+          _inline_edit: refreshedInlineNonce,
+          post_title: 'Order Only Child',
+          post_name: 'order-only',
+          _status: 'publish',
+          menu_order: '9',
+          post_parent: String(ids['pages/section/index']),
+          gutendocs_base_hash: orderOnlyHash,
+        });
+        assert.equal(qeOrderOnly.status, 200, `qeOrderOnly failed (${qeOrderOnly.status}): ${qeOrderOnly.text}`);
+        const orderOnlyMd = readFileSync(orderOnlyPath, 'utf8');
+        assert.doesNotMatch(orderOnlyMd, /^parent:/m);
+        assert.match(orderOnlyMd, /^order:\s*9$/m);
+
+        // 4c. Circular Quick Edit rejected
+        const qeCycle = await postQuickEdit(origin, refreshedList.cookie, {
+          post_type: 'page',
+          screen: 'edit-page',
+          post_ID: String(ids['pages/section/index']),
+          _inline_edit: refreshedInlineNonce,
+          post_title: 'Section',
+          post_name: 'section',
+          _status: 'publish',
+          menu_order: '40',
+          post_parent: String(ids['pages/section/order-only']),
+          gutendocs_base_hash: sectionHash,
+        });
+        assert.match(qeCycle.text, /cannot be its own parent|descendants/i);
+
+        // 4d. Stale-hash Quick Edit rejected without overwriting external faq.md edit
+        const faqExternal = '---\ntitle: FAQ External Agent\norder: 30\n---\n\nAgent edited FAQ.\n';
+        writeFileSync(faqPath, faqExternal, 'utf8');
+        const qeStale = await postQuickEdit(origin, refreshedList.cookie, {
+          post_type: 'page',
+          screen: 'edit-page',
+          post_ID: String(ids['pages/faq']),
+          _inline_edit: refreshedInlineNonce,
+          post_title: 'FAQ Stale Human',
+          post_name: 'faq',
+          _status: 'publish',
+          menu_order: '30',
+          post_parent: '0',
+          gutendocs_base_hash: faqHash,
+        });
+        assert.match(qeStale.text, /changed on disk|conflict|reload/i);
+        assert.equal(readFileSync(faqPath, 'utf8'), faqExternal);
+      });
+
+      await t.test('enforces Block Editor REST and reorder endpoint cycle, stale digest, and external conflict guards', async () => {
+        // 5. Block Editor REST cycle rejected (422), valid menu_order accepted (200)
+        const restPage = await (await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/getting-started']}?context=edit`, { headers })).json();
+        const restCycle = await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/getting-started']}`, {
+          method: 'POST',
+          headers: { ...headers, 'X-Gutendocs-Base-Hash': restPage.gutendocs.baseHash },
+          body: JSON.stringify({ parent: ids['pages/installation'] }),
+        });
+        assert.equal(restCycle.status, 422);
+
+        const restFaq = await (await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/faq']}?context=edit`, { headers })).json();
+        const restOrderOk = await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/faq']}`, {
+          method: 'POST',
+          headers: { ...headers, 'X-Gutendocs-Base-Hash': restFaq.gutendocs.baseHash },
+          body: JSON.stringify({ menu_order: 31 }),
+        });
+        assert.equal(restOrderOk.status, 200);
+        assert.match(readFileSync(faqPath, 'utf8'), /^order:\s*31$/m);
+
+        // 6. Reorder endpoint cycle -> 422, stale baseDigest -> 409, external edit -> 409 preserving disk & reconciling SQLite
+        const latestDigest = await getDigest('page');
+        const reorderCycle = await fetch(`${origin}/wp-json/gutendocs/v1/list/page/reorder`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: ids['pages/getting-started'],
+            position: 'inside',
+            targetId: ids['pages/installation'],
+            baseDigest: latestDigest,
+          }),
+        });
+        assert.equal(reorderCycle.status, 422);
+
+        const staleDigestRes = await fetch(`${origin}/wp-json/gutendocs/v1/list/page/reorder`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: ids['pages/faq'],
+            position: 'top',
+            targetId: null,
+            baseDigest: '0'.repeat(64),
+          }),
+        });
+        assert.equal(staleDigestRes.status, 409);
+
+        const installExternal = '---\nowner: docs-team # keep install comment\ntitle: Installation External\norder: 20\nparent: getting-started\n---\n\nExternal body.\n';
+        writeFileSync(installPath, installExternal, 'utf8');
+        const externalConflict = await fetch(`${origin}/wp-json/gutendocs/v1/list/page/reorder`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: ids['pages/installation'],
+            position: 'top',
+            targetId: null,
+            baseDigest: latestDigest,
+          }),
+        });
+        assert.equal(externalConflict.status, 409);
+        assert.equal(readFileSync(installPath, 'utf8'), installExternal);
+
+        const afterConflictList = await openAdminSession(origin, '/wp-admin/edit.php?post_type=page');
+        assert.match(afterConflictList.html, /Installation External/);
+      });
+
+      await t.test('restarts edit session reusing install and preserving hierarchy and parent: null', async () => {
+        // 7. Restart edit session and confirm installed === false and persisted hierarchy + parent: null
+        await edit.stop();
+        edit = null;
+
+        edit = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+        assert.equal(edit.session.installed, false, 'restart must reuse project-local WordPress install');
+        const restartedOrigin = edit.session.playgroundOrigin;
+        const restartedSidebar = parseSidebarLabels(await (await fetch(`${restartedOrigin}/`)).text());
+        const gsAfter = findTreeNode(restartedSidebar, 'Getting Started');
+        assert.ok(gsAfter, `Getting Started not found in restarted sidebar: ${JSON.stringify(restartedSidebar)}`);
+        assert.equal(gsAfter.children.some((c) => c.label === 'Installation External'), true);
+        assert.equal(
+          restartedSidebar.some((n) => n.label === 'Inferred Child'),
+          true,
+          'parent: null must persist promoted page at top level across restart',
+        );
+      });
+    } finally {
+      if (edit) await edit.stop().catch(() => {});
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

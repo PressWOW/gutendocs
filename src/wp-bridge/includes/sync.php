@@ -13,6 +13,9 @@ function gutendocs_register_sync_hooks(): void {
 	add_action( 'rest_api_init', 'gutendocs_register_rest_routes' );
 	add_action( 'enqueue_block_editor_assets', 'gutendocs_enqueue_editor_sync_assets' );
 	add_action( 'init', 'gutendocs_register_rest_pre_insert_guards', 100 );
+	add_action( 'add_inline_data', 'gutendocs_render_inline_base_hash', 10, 2 );
+	add_action( 'wp_ajax_inline-save', 'gutendocs_guard_quick_edit_inline_save', 0 );
+	add_action( 'post_updated', 'gutendocs_capture_prev_parent_on_post_updated', 10, 3 );
 	add_action( 'save_post', 'gutendocs_on_save_post', 20, 3 );
 	add_filter( 'pre_trash_post', 'gutendocs_on_pre_trash_or_delete', 10, 2 );
 	add_filter( 'pre_delete_post', 'gutendocs_on_pre_trash_or_delete', 10, 2 );
@@ -30,7 +33,7 @@ function gutendocs_sync_error( string $code, string $message, int $status, array
 }
 
 /**
- * Shared IPC error-reply -> WP_Error mapper used across check, save, reload, and delete paths.
+ * Shared IPC error-reply -> WP_Error mapper used across check, save, reload, reorder, and delete paths.
  */
 function gutendocs_ipc_reply_to_wp_error(
 	array $reply,
@@ -41,6 +44,17 @@ function gutendocs_ipc_reply_to_wp_error(
 ): WP_Error {
 	$status     = (string) ( $reply['status'] ?? 'error' );
 	$code_str   = (string) ( $reply['code'] ?? '' );
+	$reason     = is_string( $reply['reason'] ?? null ) ? trim( (string) $reply['reason'] ) : '';
+	$raw_msg    = is_string( $reply['message'] ?? null ) ? trim( (string) $reply['message'] ) : '';
+	$pick_msg   = static function ( string $default ) use ( $raw_msg, $reason, $status ): string {
+		if ( '' !== $raw_msg ) {
+			return $raw_msg;
+		}
+		if ( '' !== $reason && $reason !== $status ) {
+			return $reason;
+		}
+		return $default;
+	};
 	$is_retired = 'missing' === $status ||
 		! empty( $reply['retired'] ) ||
 		in_array( $code_str, array( 'DOCUMENT_RETIRED', 'DOCUMENT_MISSING' ), true );
@@ -48,33 +62,38 @@ function gutendocs_ipc_reply_to_wp_error(
 	if ( $is_retired ) {
 		return gutendocs_sync_error(
 			'gutendocs_document_retired',
-			(string) ( $reply['message'] ?? 'File deleted or moved.' ),
+			$pick_msg( 'File deleted or moved.' ),
 			409,
-			array( 'key' => $key, 'retired' => true, 'exists' => false )
+			array( 'key' => $key, 'code' => $code_str, 'reason' => $reason, 'retired' => true, 'exists' => false )
 		);
 	}
-	if ( 'invalid' === $status ) {
+	$is_invalid = 'invalid' === $status ||
+		in_array( $code_str, array( 'CYCLE', 'INVALID_MOVE', 'INVALID_DOCUMENT' ), true );
+	if ( $is_invalid ) {
 		return gutendocs_sync_error(
 			'gutendocs_document_invalid',
-			(string) ( $reply['message'] ?? 'Markdown file on disk is invalid.' ),
+			$pick_msg( 'Markdown file on disk is invalid.' ),
 			422,
-			array( 'key' => $key, 'diagnostics' => $reply['diagnostics'] ?? array() )
+			array( 'key' => $key, 'code' => $code_str, 'reason' => $reason, 'diagnostics' => $reply['diagnostics'] ?? array() )
 		);
 	}
 	if ( 'settling' === $status || 'timeout' === $status ) {
 		return gutendocs_sync_error(
 			'gutendocs_file_settling',
-			(string) ( $reply['message'] ?? 'File is updating on disk.' ),
-			503
+			$pick_msg( 'File is updating on disk.' ),
+			503,
+			array( 'key' => $key, 'code' => $code_str, 'reason' => $reason )
 		);
 	}
-	$is_conflict = 'conflict' === $status;
+	$is_conflict = 'conflict' === $status || 'STALE_LIST' === $code_str;
 	return gutendocs_sync_error(
 		$is_conflict ? 'gutendocs_disk_conflict' : $fallback_code,
-		(string) ( $reply['message'] ?? $fallback_msg ),
+		$pick_msg( $fallback_msg ),
 		$is_conflict ? 409 : 500,
 		array(
 			'key'         => $key,
+			'code'        => $code_str,
+			'reason'      => $reason,
 			'baseHash'    => $base_hash,
 			'currentHash' => $reply['currentHash'] ?? null,
 			'exists'      => $reply['exists'] ?? true,
@@ -316,17 +335,30 @@ function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Reque
 		);
 	}
 
+	if ( $post_id > 0 && is_post_type_hierarchical( $post_type ) && ( $request->has_param( 'parent' ) || isset( $prepared_post->post_parent ) ) ) {
+		$requested_parent = $request->has_param( 'parent' )
+			? (int) $request->get_param( 'parent' )
+			: (int) $prepared_post->post_parent;
+		if ( $requested_parent > 0 && gutendocs_would_create_parent_cycle( $post_id, $requested_parent ) ) {
+			return gutendocs_sync_error(
+				'gutendocs_circular_parent',
+				'A page cannot be its own parent or placed under one of its descendants.',
+				422,
+				array( 'code' => 'CYCLE' )
+			);
+		}
+	}
+
 	$existing = $post_id > 0 ? get_post( $post_id ) : null;
 	$key      = $post_id > 0 ? (string) get_post_meta( $post_id, '_gutendocs_key', true ) : '';
 	if ( $post_id <= 0 || '' === $key ) {
 		$GLOBALS['gutendocs_active_rest_base_hash'] = null;
 		gutendocs_begin_pending_rest_write(
 			array(
-				'is_create'            => true,
-				'post_id'              => $post_id,
-				'post_type'            => $post_type,
-				'explicit_parent_sent' => $request->has_param( 'parent' ),
-				'requested_slug'       => $requested_slug,
+				'is_create'      => true,
+				'post_id'        => $post_id,
+				'post_type'      => $post_type,
+				'requested_slug' => $requested_slug,
 			)
 		);
 		gutendocs_adjust_rest_prepared_post_dates( $prepared_post, $request, $existing );
@@ -364,23 +396,90 @@ function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Reque
 	$GLOBALS['gutendocs_active_rest_base_hash'] = $tab_hash;
 	gutendocs_begin_pending_rest_write(
 		array(
-			'is_create'            => false,
-			'post_id'              => $post_id,
-			'post_type'            => $post_type,
-			'key'                  => $key,
-			'base_hash'            => $tab_hash,
-			'prev_slug'            => $existing instanceof WP_Post ? (string) $existing->post_name : '',
-			'prev_parent'          => $existing instanceof WP_Post ? (int) $existing->post_parent : null,
-			'explicit_parent_sent' => $request->has_param( 'parent' ),
-			'requested_slug'       => $requested_slug,
+			'is_create'      => false,
+			'post_id'        => $post_id,
+			'post_type'      => $post_type,
+			'key'            => $key,
+			'base_hash'      => $tab_hash,
+			'prev_slug'      => $existing instanceof WP_Post ? (string) $existing->post_name : '',
+			'prev_parent'    => $existing instanceof WP_Post ? (int) $existing->post_parent : null,
+			'requested_slug' => $requested_slug,
 		)
 	);
 	gutendocs_adjust_rest_prepared_post_dates( $prepared_post, $request, $existing );
 	return $prepared_post;
 }
 
+function gutendocs_is_quick_edit_ajax(): bool {
+	return wp_doing_ajax() && 'inline-save' === sanitize_key( (string) ( $_POST['action'] ?? '' ) );
+}
+
+function gutendocs_render_inline_base_hash( WP_Post $post, $post_type_object = null ): void {
+	unset( $post_type_object );
+	if ( ! in_array( $post->post_type, gutendocs_managed_post_types(), true ) ) {
+		return;
+	}
+	$hash = (string) get_post_meta( $post->ID, '_gutendocs_base_hash', true );
+	echo '<div class="gutendocs_base_hash">' . esc_html( $hash ) . '</div>';
+}
+
+function gutendocs_guard_quick_edit_inline_save(): void {
+	$post_id = isset( $_POST['post_ID'] ) ? (int) $_POST['post_ID'] : 0;
+	$post    = $post_id > 0 ? get_post( $post_id ) : null;
+	if ( ! $post instanceof WP_Post || ! in_array( $post->post_type, gutendocs_managed_post_types(), true ) ) {
+		return;
+	}
+
+	check_ajax_referer( 'inlineeditnonce', '_inline_edit' );
+	if ( ! current_user_can( 'edit_post', $post_id ) ) {
+		return;
+	}
+
+	if ( gutendocs_is_post_tombstoned( $post_id ) ) {
+		wp_die( esc_html( 'File deleted or moved. Reload the list and try again.' ) );
+	}
+
+	// Guard circular parent before WordPress core's wp_check_post_hierarchy_for_loops() silently normalizes it.
+	if ( is_post_type_hierarchical( $post->post_type ) && isset( $_POST['post_parent'] ) ) {
+		$requested_parent = (int) $_POST['post_parent'];
+		if ( $requested_parent > 0 && gutendocs_would_create_parent_cycle( $post_id, $requested_parent ) ) {
+			wp_die( esc_html( 'A page cannot be its own parent or placed under one of its descendants.' ) );
+		}
+	}
+
+	// Forward rendered row hash to gutendocs_persist_post_save() so Node rejects stale Quick Edit saves in one IPC round-trip.
+	if ( array_key_exists( 'gutendocs_base_hash', $_POST ) && '' !== (string) get_post_meta( $post_id, '_gutendocs_key', true ) ) {
+		$raw_hash    = is_string( $_POST['gutendocs_base_hash'] ) ? trim( (string) wp_unslash( $_POST['gutendocs_base_hash'] ) ) : '';
+		$posted_hash = preg_match( '/\A[a-f0-9]{64}\z/i', $raw_hash ) ? strtolower( $raw_hash ) : null;
+		if ( null === $posted_hash ) {
+			wp_die( esc_html( 'Missing or invalid document version hash. Reload the list and try again.' ) );
+		}
+		$GLOBALS['gutendocs_quick_edit_base_hash'][ $post_id ] = $posted_hash;
+	}
+}
+
+function gutendocs_capture_prev_parent_on_post_updated( int $post_id, WP_Post $post_after, WP_Post $post_before ): void {
+	if ( gutendocs_is_autosave_or_importing() || wp_is_post_revision( $post_id ) || wp_is_post_autosave( $post_id ) ) {
+		return;
+	}
+	if ( ! in_array( $post_after->post_type, gutendocs_managed_post_types(), true ) ) {
+		return;
+	}
+	$GLOBALS['gutendocs_prev_parents'][ $post_id ] = (int) $post_before->post_parent;
+}
+
 function gutendocs_on_save_post( int $post_id, WP_Post $post, bool $update ): void {
 	unset( $update );
+	$prev_parent = null;
+	if ( isset( $GLOBALS['gutendocs_prev_parents'][ $post_id ] ) ) {
+		$prev_parent = (int) $GLOBALS['gutendocs_prev_parents'][ $post_id ];
+		unset( $GLOBALS['gutendocs_prev_parents'][ $post_id ] );
+	}
+	$quick_edit_hash = null;
+	if ( isset( $GLOBALS['gutendocs_quick_edit_base_hash'][ $post_id ] ) ) {
+		$quick_edit_hash = (string) $GLOBALS['gutendocs_quick_edit_base_hash'][ $post_id ];
+		unset( $GLOBALS['gutendocs_quick_edit_base_hash'][ $post_id ] );
+	}
 	if ( gutendocs_is_autosave_or_importing() || wp_is_post_revision( $post_id ) || wp_is_post_autosave( $post_id ) ) {
 		return;
 	}
@@ -391,7 +490,23 @@ function gutendocs_on_save_post( int $post_id, WP_Post $post, bool $update ): vo
 		return;
 	}
 	if ( ! gutendocs_defer_rest_save_post( $post_id, $post ) ) {
-		gutendocs_persist_post_save( $post );
+		$options = array();
+		if ( null !== $prev_parent ) {
+			$options['prev_parent'] = $prev_parent;
+		}
+		if ( null !== $quick_edit_hash ) {
+			$options['base_hash'] = $quick_edit_hash;
+		}
+		gutendocs_persist_post_save( $post, $options );
+		if (
+			gutendocs_is_quick_edit_ajax() &&
+			! empty( $GLOBALS['gutendocs_last_sync_error'] ) &&
+			$GLOBALS['gutendocs_last_sync_error'] instanceof WP_Error
+		) {
+			$err = $GLOBALS['gutendocs_last_sync_error'];
+			unset( $GLOBALS['gutendocs_last_sync_error'] );
+			wp_die( esc_html( $err->get_error_message() ) );
+		}
 	}
 }
 

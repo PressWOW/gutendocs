@@ -18,6 +18,7 @@ const ALLOWED_OPERATIONS = new Set([
   'ping',
   'check',
   'reconcile',
+  'reorder',
   'save',
   'delete',
   'result',
@@ -25,7 +26,7 @@ const ALLOWED_OPERATIONS = new Set([
   'recover',
   'save-theme',
 ]);
-const MUTATION_CACHE_OPS = new Set(['ping', 'save', 'delete', 'media', 'recover', 'save-theme']);
+const MUTATION_CACHE_OPS = new Set(['ping', 'save', 'reorder', 'delete', 'media', 'recover', 'save-theme']);
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_OUTCOME_CACHE = 2000;

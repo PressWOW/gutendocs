@@ -8,6 +8,8 @@ import {
   getAttr,
   GUTENDOCS_SLOTS,
   hasAttr,
+  PAGE_PREV_NEXT_TEMPLATES,
+  PAGE_SLOTS,
   populateGutendocsSlots,
   renderThemeTemplate,
   REPO_ROOT,
@@ -461,13 +463,51 @@ test('rendered documentation templates provide semantic landmarks, single skip l
       `${templateName}: sidebar toggle aria-controls="${controlsId}" exists`,
     );
 
-    // Export-only data-gutendocs slots (search + toc) present exactly once
-    for (const slot of GUTENDOCS_SLOTS) {
+    // Export-only data-gutendocs slots present exactly once
+    const expectedSlots = PAGE_PREV_NEXT_TEMPLATES.includes(templateName)
+      ? PAGE_SLOTS
+      : GUTENDOCS_SLOTS;
+    for (const slot of expectedSlots) {
       const slotNodes = findElements(doc, (n) => getAttr(n, 'data-gutendocs') === slot);
       assert.equal(
         slotNodes.length,
         1,
         `${templateName}: expected exactly one [data-gutendocs="${slot}"] slot`,
+      );
+    }
+
+    if (PAGE_PREV_NEXT_TEMPLATES.includes(templateName)) {
+      const mainEl = findElements(doc, (n) => n.tagName === 'main')[0];
+      const articleEl = findElements(doc, (n) => n.tagName === 'article')[0];
+      const prevNextNav = findElements(
+        doc,
+        (n) => n.tagName === 'nav' && getAttr(n, 'data-gutendocs') === 'prev-next',
+      )[0];
+      assert.ok(prevNextNav, `${templateName}: expected <nav data-gutendocs="prev-next">`);
+      assert.ok(
+        (getAttr(prevNextNav, 'aria-label') || '').trim().length > 0,
+        `${templateName}: prev-next nav must have an accessible aria-label`,
+      );
+      assert.equal(
+        hasAttr(prevNextNav, 'data-pagefind-ignore'),
+        true,
+        `${templateName}: prev-next nav must carry data-pagefind-ignore`,
+      );
+      assert.equal(
+        findElements(mainEl, (n) => n === prevNextNav).length,
+        1,
+        `${templateName}: prev-next nav must live inside <main>`,
+      );
+      assert.equal(
+        findElements(articleEl, (n) => n === prevNextNav).length,
+        0,
+        `${templateName}: prev-next nav must live outside <article>`,
+      );
+    } else {
+      assert.equal(
+        findElements(doc, (n) => getAttr(n, 'data-gutendocs') === 'prev-next').length,
+        0,
+        `${templateName}: must not render data-gutendocs="prev-next" slot`,
       );
     }
 
@@ -547,6 +587,11 @@ test('archive, index, and 404 templates each have a single h1, semantic landmark
     assert.equal(
       findElements(doc, (n) => getAttr(n, 'data-gutendocs') === 'search').length,
       1,
+    );
+    assert.equal(
+      findElements(doc, (n) => getAttr(n, 'data-gutendocs') === 'prev-next').length,
+      0,
+      `${templateName}: must not render data-gutendocs="prev-next"`,
     );
     assert.equal(
       findElements(doc, (n) => n.tagName === 'nav' && (getAttr(n, 'class') ?? '').includes('gd-sidebar-nav')).length,

@@ -163,6 +163,9 @@ test(
       let verifiedResponsiveVariants = 0;
       let sawSvgImg = false;
       let sawClientScript = false;
+      const publishedPagesRelPaths = new Set(
+        publishedPages.filter((p) => p.entry.folder === 'pages').map((p) => p.outputRelPath),
+      );
       for (const pageMeta of publishedPages) {
         const relPage = pageMeta.outputRelPath;
         const pageAst = astByAbsPath.get(path.join(distDir, ...relPage.split('/')));
@@ -214,6 +217,40 @@ test(
           for (const a of tocLinks) {
             const href = getAttr(a, 'href') || '';
             assert.ok(href.startsWith('#') && headingIds.has(href.slice(1)), `${relPage}: invalid ToC anchor "${href}"`);
+          }
+        }
+
+        if (pageMeta.entry.folder === 'pages' && publishedPagesRelPaths.size >= 2) {
+          const prevNext = findElements(
+            pageAst,
+            (n) => getAttr(n, 'data-gutendocs') === 'prev-next',
+          )[0];
+          assert.ok(prevNext, `${relPage}: expected [data-gutendocs="prev-next"] slot`);
+          assert.equal(hasAttr(prevNext, 'hidden'), false, `${relPage}: prev-next must be visible`);
+          assert.equal(
+            hasAttr(prevNext, 'data-pagefind-ignore'),
+            true,
+            `${relPage}: prev-next must carry data-pagefind-ignore`,
+          );
+          const prevNextLinks = findElements(prevNext, (n) => n.tagName === 'a' && hasAttr(n, 'href'));
+          assert.ok(
+            prevNextLinks.length >= 1 && prevNextLinks.length <= 2,
+            `${relPage}: expected 1 or 2 prev-next links, got ${prevNextLinks.length}`,
+          );
+          const prevCount = prevNextLinks.filter((a) => getAttr(a, 'rel') === 'prev').length;
+          const nextCount = prevNextLinks.filter((a) => getAttr(a, 'rel') === 'next').length;
+          assert.ok(prevCount <= 1, `${relPage}: expected at most one rel="prev" link`);
+          assert.ok(nextCount <= 1, `${relPage}: expected at most one rel="next" link`);
+          for (const a of prevNextLinks) {
+            const resolved = resolveBuiltTarget(distDir, relPage, getAttr(a, 'href'));
+            assert.ok(resolved && existsSync(resolved.absPath), `${relPage}: broken prev-next href "${getAttr(a, 'href')}"`);
+            const targetRel = path.relative(distDir, resolved.absPath).split(path.sep).join('/');
+            assert.equal(
+              publishedPagesRelPaths.has(targetRel),
+              true,
+              `${relPage}: prev-next target "${targetRel}" must stay within published pages`,
+            );
+            assert.notEqual(targetRel, relPage, `${relPage}: prev-next must not link to itself`);
           }
         }
 

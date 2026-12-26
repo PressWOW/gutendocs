@@ -280,7 +280,9 @@ if ( 'edit' === gutendocs_bridge_mode() ) {
 
 	require_once GUTENDOCS_BRIDGE_DIR . '/includes/reconcile.php';
 	require_once GUTENDOCS_BRIDGE_DIR . '/includes/sync.php';
+	require_once GUTENDOCS_BRIDGE_DIR . '/includes/page-ordering.php';
 	require_once GUTENDOCS_BRIDGE_DIR . '/includes/site-editor.php';
 	gutendocs_register_sync_hooks();
+	gutendocs_register_page_ordering_hooks();
 	gutendocs_register_site_editor_hooks();
 }

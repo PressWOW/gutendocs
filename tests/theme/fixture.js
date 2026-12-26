@@ -19,6 +19,17 @@ export const GUTENDOCS_SLOTS = Object.freeze([
   'toc',
 ]);
 
+export const PAGE_SLOTS = Object.freeze([
+  'search',
+  'toc',
+  'prev-next',
+]);
+
+export const PAGE_PREV_NEXT_TEMPLATES = Object.freeze([
+  'front-page',
+  'page',
+]);
+
 /**
  * Matches WordPress core `_wp_to_kebab_case()` used by `WP_Theme_JSON`
  * when turning `theme.json` slugs and `settings.custom` keys into CSS variables.

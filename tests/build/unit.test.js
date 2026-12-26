@@ -30,6 +30,7 @@ import {
   emitCodeViewScript,
   extractTocAndStampHeadings,
   hasOptedInPlainCodeBlock,
+  orderNavigationByType,
   renderSearchSlotHtml,
   resolveSearchResultUrl,
   ResponsiveImageProcessor,
@@ -199,9 +200,54 @@ test('ToC preserves unique heading IDs, deduplicates collisions, and omits empty
     slots: { toc: '', search: renderSearchSlotHtml() },
     indexable: true,
   });
-  assert.deepEqual([...slotInfo.omitted].sort(), ['toc']);
+  assert.deepEqual([...slotInfo.omitted].sort(), ['prev-next', 'toc']);
   const tocSlot = findElements(noHeadingsAst, (n) => getAttr(n, 'data-gutendocs') === 'toc')[0];
   assert.equal(hasAttr(tocSlot, 'hidden'), true);
+  const prevNextSlot = findElements(noHeadingsAst, (n) => getAttr(n, 'data-gutendocs') === 'prev-next')[0];
+  assert.equal(hasAttr(prevNextSlot, 'hidden'), true);
+});
+
+test('orderNavigationByType computes per-type hierarchical depth-first pre-order, roots missing parents, and keeps nonhierarchical types flat', () => {
+  const docs = [
+    { key: 'pages/root-b', wpType: 'page', hierarchical: true, parentKey: null, postId: 2, metadata: { title: 'Gamma', order: 0 } },
+    { key: 'pages/root-a', wpType: 'page', hierarchical: true, parentKey: null, postId: 1, metadata: { title: 'Alpha', order: 0 } },
+    { key: 'pages/root-mid', wpType: 'page', hierarchical: true, parentKey: null, postId: 3, metadata: { title: 'beta', order: 0 } },
+    { key: 'pages/orphan', wpType: 'page', hierarchical: true, parentKey: 'pages/draft-excluded', postId: 4, metadata: { title: 'Orphan', order: 10 } },
+    { key: 'pages/orphan-child', wpType: 'page', hierarchical: true, parentKey: 'pages/orphan', postId: 5, metadata: { title: 'Orphan Child', order: 0 } },
+    { key: 'pages/parent', wpType: 'page', hierarchical: true, parentKey: null, postId: 6, metadata: { title: 'Parent', order: 5 } },
+    { key: 'pages/child-2', wpType: 'page', hierarchical: true, parentKey: 'pages/parent', postId: 7, metadata: { title: 'Second Child', order: 2 } },
+    { key: 'pages/child-1', wpType: 'page', hierarchical: true, parentKey: 'pages/parent', postId: 8, metadata: { title: 'First Child', order: 1 } },
+    { key: 'pages/grandchild', wpType: 'page', hierarchical: true, parentKey: 'pages/child-1', postId: 9, metadata: { title: 'Grandchild', order: 0 } },
+    { key: 'guides/intro', wpType: 'guide', hierarchical: true, parentKey: null, postId: 10, metadata: { title: 'Intro', order: 0 } },
+    { key: 'guides/next', wpType: 'guide', hierarchical: true, parentKey: 'guides/intro', postId: 11, metadata: { title: 'Next', order: 0 } },
+    { key: 'posts/later', wpType: 'post', hierarchical: false, parentKey: 'posts/earlier', postId: 12, metadata: { title: 'Later', order: 5 } },
+    { key: 'posts/earlier', wpType: 'post', hierarchical: false, parentKey: null, postId: 13, metadata: { title: 'Earlier', order: 10 } },
+  ];
+
+  const ordered = orderNavigationByType(docs);
+  assert.deepEqual([...ordered.keys()].sort(), ['guide', 'page', 'post']);
+  assert.deepEqual(
+    ordered.get('page').map((d) => d.key),
+    [
+      'pages/root-a',
+      'pages/root-mid',
+      'pages/root-b',
+      'pages/parent',
+      'pages/child-1',
+      'pages/grandchild',
+      'pages/child-2',
+      'pages/orphan',
+      'pages/orphan-child',
+    ],
+  );
+  assert.deepEqual(
+    ordered.get('guide').map((d) => d.key),
+    ['guides/intro', 'guides/next'],
+  );
+  assert.deepEqual(
+    ordered.get('post').map((d) => d.key),
+    ['posts/later', 'posts/earlier'],
+  );
 });
 
 test('extractTocAndStampHeadings appends opt-in heading anchors safely and skips non-opted-in themes', () => {
