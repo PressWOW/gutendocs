@@ -1,6 +1,6 @@
 import { parseFragment } from 'parse5';
 import { markup, opening, stable } from './blocks.js';
-import { formatTooltipMarkdown, parseTooltipElement } from './inline.js';
+import { formatCommentMarkdown, formatTooltipMarkdown, parseCommentElement, parseTooltipElement } from './inline.js';
 
 function attr(el, key) {
   return el.attrs.find((a) => a.name === key)?.value;
@@ -16,9 +16,10 @@ function destination(el, key) {
   return (/\s|[()]/.test(url) ? '<' + url + '>' : url) + (title ? ' ' + JSON.stringify(title) : '');
 }
 
-function inline(el, inLink = false) {
+function inline(el, inLink = false, inComment = false) {
   if (el.nodeName === '#text') return el.value.replace(/[\\*`_[\]<>]/g, '\\$&');
-  const inner = (nextInLink = inLink) => el.childNodes.map((child) => inline(child, nextInLink)).join('');
+  const inner = (nextInLink = inLink, nextInComment = inComment) =>
+    el.childNodes.map((child) => inline(child, nextInLink, nextInComment)).join('');
   switch (el.tagName) {
     case 'strong':
       return '**' + inner() + '**';
@@ -37,6 +38,10 @@ function inline(el, inLink = false) {
       return ticks + pad + value + pad + ticks;
     }
     case 'span': {
+      if (!inComment) {
+        const comment = parseCommentElement(el);
+        if (comment) return formatCommentMarkdown(comment.note, inner(inLink, true));
+      }
       if (!inLink) {
         const tooltip = parseTooltipElement(el);
         if (tooltip) return formatTooltipMarkdown(tooltip.text, tooltip.icon);

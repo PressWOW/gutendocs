@@ -1,9 +1,8 @@
+import { parseFragment } from 'parse5';
+
 export const TOOLTIP_ICONS = new Set(['info', 'help', 'warning', 'tip']);
 
-export const CANONICAL_TOOLTIP_RE =
-  /<span data-gd-tip="([^"]+)" data-gd-icon="(info|help|warning|tip)" class="gd-tooltip"><\/span>/g;
-
-function decodeCanonicalTip(raw) {
+function decodeCanonicalText(raw) {
   if (typeof raw !== 'string' || !raw) return null;
   try {
     const value = decodeURIComponent(raw);
@@ -13,91 +12,119 @@ function decodeCanonicalTip(raw) {
   }
 }
 
+const escapeInlinePayload = (text, inTable = false) =>
+  inTable ? text.replace(/[\\\]]/g, '\\$&').replaceAll('|', '\\|') : text.replace(/[\\\]]/g, '\\$&');
+
 export const renderTooltipHtml = (text, icon = 'info') =>
   `<span data-gd-tip="${encodeURIComponent(text)}" data-gd-icon="${TOOLTIP_ICONS.has(icon) ? icon : 'info'}" class="gd-tooltip"></span>`;
 
+export const renderCommentHtml = (note, innerHtml) =>
+  `<span data-gd-comment="${encodeURIComponent(note)}" class="gd-comment">${innerHtml}</span>`;
+
 export function formatTooltipMarkdown(text, icon = 'info', { inTable = false } = {}) {
-  const escaped = text.replace(/[\\\]]/g, '\\$&');
-  const body = inTable ? escaped.replaceAll('|', '\\|') : escaped;
+  const body = escapeInlinePayload(text, inTable);
   return icon === 'info' ? `:tooltip[${body}]` : `:tooltip[${body}]{icon=${icon}}`;
 }
+
+export const formatCommentMarkdown = (note, inner, { inTable = false } = {}) =>
+  `:comment[${escapeInlinePayload(note, inTable)}]${inner}:comment[]`;
 
 export function parseTooltipElement(el) {
   if (el?.tagName !== 'span' || el.childNodes?.length || el.attrs?.length !== 3) return null;
   const [a0, a1, a2] = el.attrs;
   if (a0.name !== 'data-gd-tip' || a1.name !== 'data-gd-icon' || a2.name !== 'class') return null;
   if (a2.value !== 'gd-tooltip' || !TOOLTIP_ICONS.has(a1.value)) return null;
-  const text = decodeCanonicalTip(a0.value);
+  const text = decodeCanonicalText(a0.value);
   return text !== null ? { text, icon: a1.value } : null;
 }
 
-export function projectTooltipMarkers(html, inTable = false, unescape = (value) => value) {
-  if (!html.includes('gd-tooltip')) return unescape(html);
+export function parseCommentElement(el) {
+  if (el?.tagName !== 'span' || !el.childNodes?.length || el.attrs?.length !== 2) return null;
+  const [a0, a1] = el.attrs;
+  if (a0.name !== 'data-gd-comment' || a1.name !== 'class' || a1.value !== 'gd-comment') return null;
+  if (el.childNodes.every((child) => child.nodeName === '#text' && !child.value.trim())) return null;
+  const note = decodeCanonicalText(a0.value);
+  return note !== null ? { note } : null;
+}
+
+function rewriteInlineMarkers(html, { inTable = false, strip = false, unescape = (v) => v } = {}) {
+  if (!html.includes('gd-tooltip') && !html.includes('gd-comment')) return unescape(html);
   let out = '';
   let last = 0;
-  for (const m of html.matchAll(CANONICAL_TOOLTIP_RE)) {
-    const text = decodeCanonicalTip(m[1]);
-    out += unescape(html.slice(last, m.index));
-    out += text !== null ? formatTooltipMarkdown(text, m[2], { inTable }) : unescape(m[0]);
-    last = m.index + m[0].length;
+  const emit = (start, end, text) => {
+    if (start < last) return;
+    out += unescape(html.slice(last, start)) + text;
+    last = end;
+  };
+  function walk(node, inComment = false) {
+    const loc = node.tagName === 'span' ? node.sourceCodeLocation : null;
+    const tip = loc?.endTag && parseTooltipElement(node);
+    if (tip) {
+      emit(loc.startOffset, loc.endOffset, strip ? '' : formatTooltipMarkdown(tip.text, tip.icon, { inTable }));
+      return;
+    }
+    const comment = !inComment && loc?.startTag && loc?.endTag && parseCommentElement(node);
+    if (comment) {
+      emit(loc.startTag.startOffset, loc.startTag.endOffset, strip ? '' : `:comment[${escapeInlinePayload(comment.note, inTable)}]`);
+    }
+    node.childNodes?.forEach((child) => walk(child, inComment || Boolean(comment)));
+    if (comment) emit(loc.endTag.startOffset, loc.endTag.endOffset, strip ? '' : ':comment[]');
   }
+  walk(parseFragment(html, { sourceCodeLocationInfo: true }));
   return out + unescape(html.slice(last));
 }
 
-function tokenizeTooltip(effects, ok, nok) {
+export const projectInlineMarkers = (html, inTable = false, unescape = (v) => v) =>
+  rewriteInlineMarkers(html, { inTable, unescape });
+
+export const stripInlineMarkers = (html) => rewriteInlineMarkers(html, { strip: true });
+
+function tokenizeInline(effects, ok, nok) {
+  let isComment = false;
+  let empty = true;
   let nonSpace = false;
   let escaped = false;
   let icon = '';
 
-  const literal = (str, token, next) => {
-    let i = 0;
-    return function step(code) {
+  const literal = (str, next, i = 0) =>
+    function step(code) {
       if (code !== str.charCodeAt(i)) return nok(code);
       effects.consume(code);
-      if (++i < str.length) return step;
-      effects.enter(token);
-      return next;
+      return ++i < str.length ? step : next;
     };
-  };
 
-  function text(code) {
+  function body(code) {
     if (code === null || code <= -3) return nok(code);
+    if (!escaped && code === 93) {
+      if (!nonSpace && !(isComment && empty)) return nok(code);
+      effects.consume(code);
+      if (isComment) {
+        effects.exit('gdInline');
+        return ok;
+      }
+      return (c) => (c === 123 ? literal('{icon=', iconValue)(c) : (effects.exit('gdInline'), ok(c)));
+    }
     if (!escaped && code === 92) {
       escaped = true;
-      effects.consume(code);
-      return text;
+    } else {
+      if (!nonSpace && (escaped || (code > 32 && (code < 128 || !/\s/.test(String.fromCodePoint(code)))))) {
+        nonSpace = true;
+      }
+      escaped = false;
     }
-    if (!escaped && code === 93) {
-      if (!nonSpace) return nok(code);
-      effects.exit('gdTooltipText');
-      effects.consume(code);
-      return afterClose;
-    }
-    if (!nonSpace && (escaped || (code > 32 && (code < 128 || !/\s/.test(String.fromCodePoint(code)))))) {
-      nonSpace = true;
-    }
-    escaped = false;
+    empty = false;
     effects.consume(code);
-    return text;
-  }
-
-  function afterClose(code) {
-    if (code !== 123) {
-      effects.exit('gdTooltip');
-      return ok(code);
-    }
-    return literal('{icon=', 'gdTooltipIcon', iconValue)(code);
+    return body;
   }
 
   function iconValue(code) {
     if (code === 125) {
       if (!TOOLTIP_ICONS.has(icon)) return nok(code);
-      effects.exit('gdTooltipIcon');
       effects.consume(code);
-      effects.exit('gdTooltip');
+      effects.exit('gdInline');
       return ok;
     }
-    if (code !== null && code >= 97 && code <= 122 && icon.length < 7) {
+    if (code >= 97 && code <= 122 && icon.length < 7) {
       icon += String.fromCharCode(code);
       effects.consume(code);
       return iconValue;
@@ -106,28 +133,43 @@ function tokenizeTooltip(effects, ok, nok) {
   }
 
   return (code) => {
-    effects.enter('gdTooltip');
-    return literal(':tooltip[', 'gdTooltipText', text)(code);
+    effects.enter('gdInline');
+    effects.consume(code);
+    return (c) => {
+      if (c === 116) return literal('tooltip[', body)(c);
+      if (c === 99) {
+        isComment = true;
+        return literal('comment[', body)(c);
+      }
+      return nok(c);
+    };
   };
 }
 
-export const inlineSyntax = () => ({ text: { 58: { name: 'gdTooltip', tokenize: tokenizeTooltip } } });
+export const inlineSyntax = () => ({ text: { 58: { name: 'gdInline', tokenize: tokenizeInline } } });
 
 export const inlineFromMarkdown = () => ({
   enter: {
-    gdTooltip(token) {
-      this.enter({ type: 'gdTooltip', value: '', tip: '', icon: 'info' }, token);
+    gdInline(token) {
+      this.enter({ type: 'gdInline', value: '' }, token);
     },
   },
   exit: {
-    gdTooltipText(token) {
-      this.stack.at(-1).tip = this.sliceSerialize(token).replace(/\\([\\\]|])/g, '$1');
-    },
-    gdTooltipIcon(token) {
-      this.stack.at(-1).icon = this.sliceSerialize(token);
-    },
-    gdTooltip(token) {
-      this.stack.at(-1).value = this.sliceSerialize(token);
+    gdInline(token) {
+      const node = this.stack.at(-1);
+      const value = (node.value = this.sliceSerialize(token));
+      const unescape = (s) => s.replace(/\\([\\\]|])/g, '$1');
+      if (value === ':comment[]') {
+        node.type = 'gdCommentClose';
+      } else if (value.startsWith(':comment[')) {
+        node.type = 'gdCommentOpen';
+        node.comment = unescape(value.slice(9, -1));
+      } else {
+        const sep = value.endsWith('}') ? value.lastIndexOf(']{icon=') : -1;
+        node.type = 'gdTooltip';
+        node.tip = unescape(value.slice(9, sep < 0 ? -1 : sep));
+        node.icon = sep < 0 ? 'info' : value.slice(sep + 7, -1);
+      }
       this.exit(token);
     },
   },

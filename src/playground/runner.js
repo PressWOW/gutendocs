@@ -641,7 +641,7 @@ export async function startPlaygroundSession({
                 })
               : doc.postContent;
         const docAbsPath = doc.absPath ?? (docsDir && doc.relPath ? path.resolve(docsDir, doc.relPath) : null);
-        return projectDocumentForBridge(doc, { docsDir, rawPostContent, docAbsPath });
+        return projectDocumentForBridge(doc, { docsDir, rawPostContent, docAbsPath, stripComments: true });
       });
     }
 

@@ -1,6 +1,6 @@
 ---
 name: gutendocs
-description: Author, edit, extend, check, preview, and build static documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg block markup), frontmatter, inline tooltips, aliases, SEO metadata, featured images, built-in or custom blocks, themes, plugins, or gutendocs.json, or when installing, updating, or running gutendocs init, edit, check, build, preview, or update-wordpress. Not for generic WordPress sites or non-Gutendocs static site generators.
+description: Author, edit, extend, check, preview, and build static documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg block markup), frontmatter, inline tooltips, inline comments, aliases, SEO metadata, featured images, built-in or custom blocks, themes, plugins, or gutendocs.json, or when installing, updating, or running gutendocs init, edit, check, build, preview, or update-wordpress. Not for generic WordPress sites or non-Gutendocs static site generators.
 ---
 
 # Gutendocs
@@ -256,6 +256,20 @@ Keep media nearby:tooltip[Relative paths work in both edit and build.]{icon=help
 - Escaping: escape `]` as `\]`, `\` as `\\`, and table pipes as `\|`. Escape a literal prefix as `\:tooltip[...]`.
 - Contexts: supported in paragraphs, body headings, list items, blockquotes, and table cells. Ignored inside code spans/blocks, raw HTML, images, and links (never place a tooltip inside a link; place it adjacent to the link instead).
 - Rendering: renders in WordPress **View** and static builds across bundled and custom themes without polluting heading IDs, ToC entries, or Pagefind search.
+
+### Inline comments
+
+Add internal inline comments in Markdown or with the **Comment** toolbar button in Gutenberg (select text to open the popover with **Comment text** and **Apply**; place the caret inside a comment to edit or **Remove** it without deleting the text):
+
+```markdown
+:comment[Confirm prerequisites with Jo]Run **`gutendocs check`** from [Install](./install.md):tooltip[Validates offline.]:comment[] before building.
+```
+
+- Syntax and escaping: `:comment[note]marked text:comment[]` takes a single-line, nonblank plain-text note (quotes, HTML, and Markdown inside `[...]` stay literal) and closes with `:comment[]`. Escape `]` as `\]`, `\` as `\\`, table pipes as `\|`, and a literal prefix as `\:comment[...]`.
+- Formatting and scope: preserves inner `**bold**`, `*italic*`, `` `code` ``, links, and `:tooltip[...]` and round-trips with Gutenberg. Works in body RichText fields only; a leading `#` H1 promoted to the document title stays plain text.
+- Validation: nested, overlapping, or empty comment ranges are not allowed; unmatched or invalid markers fail `gutendocs check` and `gutendocs build`.
+- Visibility and build stripping: visible in Markdown, Gutenberg, WordPress **View**, and `gutendocs preview`, and stripped from `gutendocs build` output (`dist/`, Pagefind search, feeds, and metadata, including `--include-drafts`) while keeping the marked text and formatting.
+- Privacy: sharing the Markdown source repository or local WordPress preview still shares internal comments. Never put secrets in comments if the repository is shared.
 
 ### Built-in documentation blocks
 

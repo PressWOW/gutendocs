@@ -1,5 +1,5 @@
 import { equivalent, markup, opening, shape, stable } from './blocks.js';
-import { CANONICAL_TOOLTIP_RE, projectTooltipMarkers } from './inline.js';
+import { projectInlineMarkers, stripInlineMarkers } from './inline.js';
 import { directiveOpening, propose } from './inverse.js';
 import { parseTree } from './mixed.js';
 
@@ -97,15 +97,12 @@ function spliceText(source, rawBefore, rawAfter, markdown, inTable = false) {
     markdown && !/&(?:lt|gt|amp);/.test(source)
       ? (value) => value.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
       : (value) => value;
-  const before = markdown ? projectTooltipMarkers(rawBefore, inTable, unescape) : rawBefore;
-  const after = markdown ? projectTooltipMarkers(rawAfter, inTable, unescape) : rawAfter;
+  const before = markdown ? projectInlineMarkers(rawBefore, inTable, unescape) : rawBefore;
+  const after = markdown ? projectInlineMarkers(rawAfter, inTable, unescape) : rawAfter;
   const { left, right, removed, inserted } = diffSlice(before, after);
   // New formatting should use Markdown instead of embedding editor HTML.
   if (markdown && HTML_GUARD_RE.test(inserted)) {
-    const plain = diffSlice(
-      unescape(rawBefore.replace(CANONICAL_TOOLTIP_RE, '')),
-      unescape(rawAfter.replace(CANONICAL_TOOLTIP_RE, '')),
-    );
+    const plain = diffSlice(unescape(stripInlineMarkers(rawBefore)), unescape(stripInlineMarkers(rawAfter)));
     if (HTML_GUARD_RE.test(plain.inserted)) return;
   }
   // At either edge of a formatted span only one side of the HTML text

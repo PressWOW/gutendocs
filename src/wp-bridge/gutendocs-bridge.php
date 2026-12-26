@@ -284,20 +284,71 @@ function gutendocs_enqueue_inline_assets(): void {
 	if ( gutendocs_is_importing() ) {
 		return;
 	}
-	if ( is_admin() ) {
+	$is_edit     = 'edit' === gutendocs_bridge_mode();
+	$in_admin    = is_admin();
+	$has_tooltip = false;
+	$has_comment = false;
+	if ( $in_admin ) {
 		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
-		if ( ! $screen || $screen->is_block_editor() ) {
-			wp_enqueue_style( 'gutendocs-inline', gutendocs_bridge_url( 'assets/inline.css' ), array(), '1.0.0' );
-		}
-		return;
-	}
-	global $wp_query;
-	$posts = array_merge( array( get_queried_object() ), is_array( $wp_query->posts ?? null ) ? $wp_query->posts : array() );
-	foreach ( $posts as $post ) {
-		if ( $post instanceof WP_Post && false !== strpos( (string) $post->post_content, 'gd-tooltip' ) ) {
-			wp_enqueue_style( 'gutendocs-inline', gutendocs_bridge_url( 'assets/inline.css' ), array(), '1.0.0' );
-			wp_enqueue_script( 'gutendocs-tooltip-view', gutendocs_bridge_url( 'assets/tooltip-view.js' ), array(), '1.0.0', array( 'in_footer' => true, 'strategy' => 'defer' ) );
+		if ( $screen && ! $screen->is_block_editor() ) {
 			return;
+		}
+		$has_comment = $is_edit;
+	} else {
+		global $wp_query;
+		$posts = array_merge( array( get_queried_object() ), is_array( $wp_query->posts ?? null ) ? $wp_query->posts : array() );
+		foreach ( $posts as $post ) {
+			if ( ! $post instanceof WP_Post ) {
+				continue;
+			}
+			$content     = (string) $post->post_content;
+			$has_tooltip = $has_tooltip || false !== strpos( $content, 'gd-tooltip' );
+			$has_comment = $has_comment || ( $is_edit && false !== strpos( $content, 'gd-comment' ) );
+			if ( $has_tooltip && ( $has_comment || ! $is_edit ) ) {
+				break;
+			}
+		}
+		if ( ! $has_tooltip && ! $has_comment ) {
+			return;
+		}
+	}
+	$defer = array( 'in_footer' => true, 'strategy' => 'defer' );
+	wp_enqueue_style( 'gutendocs-inline', gutendocs_bridge_url( 'assets/inline.css' ), array(), '1.0.0' );
+	if ( ! $in_admin && ( $has_tooltip || $has_comment ) ) {
+		wp_enqueue_script( 'gutendocs-tooltip-view', gutendocs_bridge_url( 'assets/tooltip-view.js' ), array(), '1.0.0', $defer );
+	}
+	if ( $has_comment ) {
+		$comment_css = 'span.gd-comment[data-gd-comment]{background-color:rgba(250,204,21,.28);border-bottom:2px solid #d97706;border-radius:2px;padding:0 .12em;cursor:help;}'
+			. 'span.gd-comment[data-gd-comment]:is(:hover,:focus-visible,[data-gd-open="true"]),.editor-styles-wrapper span.gd-comment[data-rich-text-format-boundary="true"]{background-color:rgba(250,204,21,.48);outline:2px solid #d97706;outline-offset:1px;}';
+		wp_add_inline_style( 'gutendocs-inline', $comment_css );
+		if ( ! $in_admin ) {
+			$comment_js = <<<'JS'
+(() => {
+  let seq = 0;
+  const wire = () => {
+    const frag = document.createDocumentFragment();
+    for (const el of document.querySelectorAll('span.gd-comment[data-gd-comment]:not([data-gd-trigger])')) {
+      let text = '';
+      try { text = decodeURIComponent(el.getAttribute('data-gd-comment') || ''); } catch { continue; }
+      if (/[\r\n]/.test(text) || !text.trim()) continue;
+      let id;
+      do id = `gd-comment-${++seq}`;
+      while (document.getElementById(id));
+      if (!el.closest('a,button,input,textarea,select,summary,[contenteditable]') && !el.hasAttribute('tabindex')) el.setAttribute('tabindex', '0');
+      el.setAttribute('aria-describedby', id);
+      el.setAttribute('data-gd-trigger', 'hover');
+      const bubble = Object.assign(document.createElement('span'), { id, className: 'gd-tooltip-bubble', hidden: true, textContent: text });
+      bubble.setAttribute('role', 'tooltip');
+      bubble.setAttribute('data-pagefind-ignore', '');
+      frag.appendChild(bubble);
+    }
+    if (frag.childNodes.length) document.body.appendChild(frag);
+  };
+  wire();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire, { once: true });
+})();
+JS;
+			wp_add_inline_script( 'gutendocs-tooltip-view', $comment_js, 'before' );
 		}
 	}
 }

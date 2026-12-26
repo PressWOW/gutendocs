@@ -2,7 +2,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmTable } from 'micromark-extension-gfm-table';
 import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
 import { attribute, block, escape, literalHTML, rewrite, surround } from './blocks.js';
-import { inlineFromMarkdown, inlineSyntax, renderTooltipHtml } from './inline.js';
+import { inlineFromMarkdown, inlineSyntax, renderCommentHtml, renderTooltipHtml } from './inline.js';
 
 const tableSyntax = {
   extensions: [gfmTable()],
@@ -34,7 +34,7 @@ function table(node, inline) {
 export function markdown(ctx, start, end) {
   const source = ctx.source.slice(start, end);
   if (!source.trim()) return [];
-  const root = fromMarkdown(source, source.includes(':tooltip[') ? markdownSyntax : tableSyntax);
+  const root = fromMarkdown(source, /:(?:tooltip|comment)\[/.test(source) ? markdownSyntax : tableSyntax);
   const refs = new Map();
   function collect(node) {
     if (node.type === 'definition' && !refs.has(node.identifier)) refs.set(node.identifier, node);
@@ -47,47 +47,70 @@ export function markdown(ctx, start, end) {
     return '<img src="' + attribute(ref.url) + '" alt="' + attribute(n.alt ?? '') + '"' + title(ref) + '/>';
   };
   const title = (n) => (n.title ? ' title="' + attribute(n.title) + '"' : '');
-  function inline(nodes, inLink = false, rawDepth = { a: 0, code: 0 }) {
-    return nodes
-      .map((n) => {
-        switch (n.type) {
-          case 'text':
-            return escape(n.value.replace(/\r?\n/g, ' '));
-          case 'inlineCode':
-            return '<code>' + escape(n.value) + '</code>';
-          case 'html': {
-            const open = /^<(a|code)(?=[\s/>])/i.exec(n.value);
-            if (open && !/\/\s*>$/.test(n.value)) rawDepth[open[1].toLowerCase()] += 1;
-            else {
-              const close = /^<\/(a|code)\s*>/i.exec(n.value);
-              if (close) rawDepth[close[1].toLowerCase()] = Math.max(0, rawDepth[close[1].toLowerCase()] - 1);
-            }
-            return n.value;
-          }
-          case 'break':
-            return '<br>';
-          case 'strong':
-          case 'emphasis': {
-            const tag = n.type === 'strong' ? 'strong' : 'em';
-            return '<' + tag + '>' + inline(n.children, inLink, rawDepth) + '</' + tag + '>';
-          }
-          case 'link':
-          case 'linkReference': {
-            const ref = refs.get(n.identifier) ?? n;
-            return '<a href="' + attribute(ref.url) + '"' + title(ref) + '>' + inline(n.children, true, rawDepth) + '</a>';
-          }
-          case 'image':
-          case 'imageReference':
-            return image(n);
-          case 'gdTooltip':
-            return inLink || rawDepth.a > 0 || rawDepth.code > 0
-              ? escape(raw(n))
-              : renderTooltipHtml(n.tip, n.icon);
-          default:
-            return escape(raw(n));
+  function renderInline(n, inLink, rawDepth, inComment) {
+    switch (n.type) {
+      case 'text':
+        return escape(n.value.replace(/\r?\n/g, ' '));
+      case 'inlineCode':
+        return '<code>' + escape(n.value) + '</code>';
+      case 'html': {
+        const openTag = /^<(a|code)(?=[\s/>])/i.exec(n.value);
+        if (openTag && !/\/\s*>$/.test(n.value)) rawDepth[openTag[1].toLowerCase()] += 1;
+        else {
+          const closeTag = /^<\/(a|code)\s*>/i.exec(n.value);
+          if (closeTag) rawDepth[closeTag[1].toLowerCase()] = Math.max(0, rawDepth[closeTag[1].toLowerCase()] - 1);
         }
-      })
-      .join('');
+        return n.value;
+      }
+      case 'break':
+        return '<br>';
+      case 'strong':
+      case 'emphasis': {
+        const tag = n.type === 'strong' ? 'strong' : 'em';
+        return '<' + tag + '>' + inline(n.children, inLink, rawDepth, inComment) + '</' + tag + '>';
+      }
+      case 'link':
+      case 'linkReference': {
+        const ref = refs.get(n.identifier) ?? n;
+        return '<a href="' + attribute(ref.url) + '"' + title(ref) + '>' + inline(n.children, true, rawDepth, inComment) + '</a>';
+      }
+      case 'image':
+      case 'imageReference':
+        return image(n);
+      case 'gdTooltip':
+        return inLink || rawDepth.a > 0 || rawDepth.code > 0
+          ? escape(raw(n))
+          : renderTooltipHtml(n.tip, n.icon);
+      default:
+        return escape(raw(n));
+    }
+  }
+  function inline(nodes, inLink = false, rawDepth = { a: 0, code: 0 }, inComment = false) {
+    let out = '';
+    let open = null;
+    for (const n of nodes) {
+      if (n.type === 'gdCommentOpen' || n.type === 'gdCommentClose') {
+        if (rawDepth.code > 0) {
+          if (open) open.hasContent = true;
+          out += escape(raw(n));
+        } else if (n.type === 'gdCommentOpen') {
+          if (inComment || open) ctx.error(start + n.position.start.offset, 'Nested inline comments are not allowed');
+          open = { node: n, a: rawDepth.a, code: rawDepth.code, prev: out, hasContent: false };
+          out = '';
+        } else {
+          if (!open) ctx.error(start + n.position.start.offset, 'Unexpected closing :comment[] without a matching :comment[...]');
+          if (rawDepth.a !== open.a || rawDepth.code !== open.code) ctx.error(start + n.position.start.offset, 'Inline comment cannot cross HTML tags');
+          if (!open.hasContent) ctx.error(start + open.node.position.start.offset, 'Inline comment cannot wrap an empty range');
+          out = open.prev + renderCommentHtml(open.node.comment, out);
+          open = null;
+        }
+        continue;
+      }
+      if (open && (n.type !== 'text' || n.value.trim())) open.hasContent = true;
+      out += renderInline(n, inLink, rawDepth, inComment || Boolean(open));
+    }
+    if (open) ctx.error(start + open.node.position.start.offset, 'Unclosed inline comment, expected :comment[]');
+    return out;
   }
 
   function render(n) {

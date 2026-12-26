@@ -129,7 +129,7 @@ function extractHeadingPlainText(node) {
         if (n.type === 'text' || n.type === 'inlineCode') return n.value ?? '';
         if (n.type === 'break') return ' ';
         if (n.type === 'image' || n.type === 'imageReference') return n.alt ?? '';
-        if (n.type === 'html') return '';
+        if (n.type === 'html' || n.type === 'gdTooltip' || n.type === 'gdCommentOpen' || n.type === 'gdCommentClose') return '';
         return walk(n.children);
       }).join('');
     return walk(node.ast.children).replace(/\s+/g, ' ').trim();

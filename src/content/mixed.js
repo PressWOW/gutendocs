@@ -62,11 +62,11 @@ function directive(ctx, match, marks, slug, tail) {
 // text. Blank standalone wrapper tags so they don't hide Markdown slots.
 function codeRanges(source, start) {
   const raw = source.slice(start);
-  if (!/`|~~~| {4}|\t|:tooltip\[/.test(raw)) return [];
+  if (!/`|~~~| {4}|\t|:(?:tooltip|comment)\[/.test(raw)) return [];
   const ranges = [];
   const body = raw.replace(/^[ \t]*<\/?[a-z][^<>\r\n]*>[ \t]*$/gim, (line) => ' '.repeat(line.length));
   function collect(n) {
-    if (n.type === 'code' || n.type === 'inlineCode' || n.type === 'gdTooltip') {
+    if (n.type === 'code' || n.type === 'inlineCode' || n.type === 'gdTooltip' || n.type === 'gdCommentOpen') {
       const from = start + n.position.start.offset;
       ranges.push({
         from,
@@ -77,7 +77,7 @@ function codeRanges(source, start) {
     }
     n.children?.forEach(collect);
   }
-  collect(fromMarkdown(body, raw.includes(':tooltip[') ? markdownSyntax : undefined));
+  collect(fromMarkdown(body, /:(?:tooltip|comment)\[/.test(raw) ? markdownSyntax : undefined));
   return ranges;
 }
 

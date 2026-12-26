@@ -30,6 +30,7 @@ import {
 } from '../config/index.js';
 import { scanCssReferences } from '../content/css.js';
 import { parseSrcsetCandidates } from '../content/graph.js';
+import { parseCommentElement } from '../content/inline.js';
 import * as content from '../content/index.js';
 import {
   computeCanonicalRoute,
@@ -354,12 +355,50 @@ function hasElementClass(node, className) {
   return Boolean(cls && cls.split(/\s+/).includes(className));
 }
 
-function rewriteHtmlUrls(html, urlMapper) {
+const isCommentNode = (node) =>
+  Boolean(node?.tagName && (hasElementClass(node, 'gd-comment') || node.attrs?.some((a) => a.name.toLowerCase() === 'data-gd-comment')));
+
+const hasLiveCommentElement = (node) => isCommentNode(node) || Boolean(node?.childNodes?.some(hasLiveCommentElement));
+
+function hasLiveCommentInBlockAttrs(value, blockName, key = '') {
+  if (key.toLowerCase() === 'data-gd-comment') return true;
+  if (typeof value === 'string') {
+    if ((blockName === 'gutendocs/code' && key === 'content') || !value.includes('gd-comment')) return false;
+    return (key === 'className' && value.split(/\s+/).includes('gd-comment')) || hasLiveCommentElement(parse5.parseFragment(value));
+  }
+  if (Array.isArray(value)) return value.some((item) => hasLiveCommentInBlockAttrs(item, blockName, key));
+  return Boolean(value && typeof value === 'object' && Object.entries(value).some(([k, v]) => hasLiveCommentInBlockAttrs(v, blockName, k)));
+}
+
+function failUnresolvedComment(docPath) {
+  throw new DocumentStoreError(
+    `Unresolved inline comment markup survived build stripping${docPath ? ` in "${docPath}"` : ''}.`,
+    { stage: 'build', path: docPath },
+  );
+}
+
+function rewriteHtmlUrls(html, urlMapper, { stripComments = false, docPath = null } = {}) {
   if (!html || typeof html !== 'string') return html;
+  const checkComments = stripComments && (html.includes('gd-comment') || html.includes('\\u') || html.includes('&#'));
+  if (!checkComments && !/(?:\b(?:src|poster|srcset|style)\s*=|wp-block-file|wp:(?:core\/)?file\b|<!--\s*wp:[a-z0-9/-]+\s+\{)/i.test(html)) {
+    return html;
+  }
   const fragment = parse5.parseFragment(html, { sourceCodeLocationInfo: true });
   const edits = [];
 
-  function walk(node, ancestorInFile = false) {
+  function walk(node, ancestorInFile = false, inComment = false) {
+    let nextInComment = inComment;
+    if (checkComments && isCommentNode(node)) {
+      const loc = node.sourceCodeLocation;
+      if (inComment || !loc?.startTag || !loc?.endTag || !parseCommentElement(node)) {
+        failUnresolvedComment(docPath);
+      }
+      edits.push(
+        { start: loc.startTag.startOffset, end: loc.startTag.endOffset, text: '' },
+        { start: loc.endTag.startOffset, end: loc.endTag.endOffset, text: '' },
+      );
+      nextInComment = true;
+    }
     const inFile = ancestorInFile || (Boolean(node.tagName) && hasElementClass(node, 'wp-block-file'));
     if (node.attrs && node.sourceCodeLocation?.attrs) {
       const tag = (node.tagName || '').toLowerCase();
@@ -389,6 +428,9 @@ function rewriteHtmlUrls(html, urlMapper) {
         try {
           const blockName = m[2].replace(/^core\//, '');
           const obj = JSON.parse(m[3]);
+          if (checkComments && (m[3].includes('gd-comment') || m[3].includes('\\u')) && hasLiveCommentInBlockAttrs(obj, blockName)) {
+            failUnresolvedComment(docPath);
+          }
           let touched = false;
           const keys = ['url', 'src', 'poster', ...(BLOCK_COMMENT_EXTRA_URL_KEYS[blockName] ?? [])];
           for (const key of keys) {
@@ -408,7 +450,8 @@ function rewriteHtmlUrls(html, urlMapper) {
               .replace(/&/g, '\\u0026');
             edits.push({ start: node.sourceCodeLocation.startOffset, end: node.sourceCodeLocation.endOffset, text: `<!--${m[1]}${json}${m[4]}-->` });
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof DocumentStoreError) throw err;
           // Non-JSON block comment
         }
       }
@@ -423,11 +466,11 @@ function rewriteHtmlUrls(html, urlMapper) {
           fileCommentDepth = Math.max(0, fileCommentDepth - 1);
         }
       }
-      walk(child, inFile || fileCommentDepth > 0);
+      walk(child, inFile || fileCommentDepth > 0, nextInComment);
     }
   }
 
-  walk(fragment, false);
+  walk(fragment, false, false);
   if (edits.length === 0) return html;
   edits.sort((a, b) => b.start - a.start);
   let out = html;
@@ -437,12 +480,12 @@ function rewriteHtmlUrls(html, urlMapper) {
   return out;
 }
 
-export function projectPostContentMediaUrls(postContent, { docsDir, docAbsPath }) {
-  if (!postContent || !docsDir || !docAbsPath) return postContent || '';
-  const srcDir = path.dirname(docAbsPath);
-  return rewriteHtmlUrls(postContent, (url) =>
-    toMediaEditorUrl(url, { docsDir, srcDir }),
-  );
+export function projectPostContentMediaUrls(postContent, { docsDir, docAbsPath, stripComments = false, docPath = null } = {}) {
+  const html = postContent || '';
+  if (!html || (!stripComments && (!docsDir || !docAbsPath))) return html;
+  const srcDir = docsDir && docAbsPath ? path.dirname(docAbsPath) : null;
+  if (!srcDir && !html.includes('gd-comment') && !html.includes('\\u')) return html;
+  return rewriteHtmlUrls(html, srcDir ? (url) => toMediaEditorUrl(url, { docsDir, srcDir }) : (url) => url, { stripComments, docPath });
 }
 
 function formatMtimeGmt(mtimeMs) {
@@ -459,7 +502,7 @@ function statModifiedGmt(absPath) {
   }
 }
 
-export function projectDocumentForBridge(doc, { docsDir, rawPostContent = doc.postContent, docAbsPath = doc.absPath }) {
+export function projectDocumentForBridge(doc, { docsDir, rawPostContent = doc.postContent, docAbsPath = doc.absPath, stripComments = false }) {
   const modifiedGmt = doc.modifiedGmt !== undefined ? doc.modifiedGmt : statModifiedGmt(docAbsPath);
   return {
     key: doc.key,
@@ -481,7 +524,7 @@ export function projectDocumentForBridge(doc, { docsDir, rawPostContent = doc.po
     effective: doc.effective ?? {},
     provenance: doc.provenance ?? {},
     featuredImage: doc.featuredImage ?? null,
-    postContent: projectPostContentMediaUrls(rawPostContent || '', { docsDir, docAbsPath }),
+    postContent: projectPostContentMediaUrls(rawPostContent || '', { docsDir, docAbsPath, stripComments, docPath: doc.relPath ?? doc.key ?? docAbsPath ?? null }),
   };
 }
 

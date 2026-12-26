@@ -76,7 +76,7 @@ test('escaped prefix, frontmatter, invalid/reserved forms, skip contexts, and sc
 
   for (const s of [
     ':tooltip[]', ':tooltip[   ]', ':tooltip[a\nb]', ':tooltip[unclosed',
-    ':tooltip[Bad]{icon=danger}', ':tooltip[Key]{foo=bar}', ':comment[note]',
+    ':tooltip[Bad]{icon=danger}', ':tooltip[Key]{foo=bar}',
     ':note[x]', ':tooltip [space]',
   ]) noTip(parse(s).postContent, s);
   assert.ok(parse(':tooltip[see [docs]]').postContent.includes(`${tip('see [docs')}]`));

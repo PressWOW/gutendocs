@@ -16,7 +16,7 @@
   };
 
   function place(trigger, bubble) {
-    const r = trigger.getBoundingClientRect();
+    const r = trigger.getClientRects?.()[0] || trigger.getBoundingClientRect();
     const b = bubble.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -49,8 +49,6 @@
 
   function init() {
     const markers = document.querySelectorAll('span.gd-tooltip[data-gd-tip]');
-    if (!markers.length) return;
-
     const bubbles = document.createDocumentFragment();
     for (const marker of markers) {
       if (marker.closest('a')) continue;
@@ -68,7 +66,7 @@
       while (document.getElementById(id));
 
       const trigger = setAttrs(Object.assign(document.createElement('button'), { type: 'button', className: 'gd-tooltip' }), {
-        'data-gd-icon': icon, 'data-pagefind-ignore': '', 'aria-label': LABELS[icon], 'aria-describedby': id,
+        'data-gd-icon': icon, 'data-gd-trigger': 'toggle', 'data-pagefind-ignore': '', 'aria-label': LABELS[icon], 'aria-describedby': id,
       });
       const bubble = setAttrs(Object.assign(document.createElement('span'), { id, className: 'gd-tooltip-bubble', hidden: true, textContent: text }), {
         role: 'tooltip', 'data-pagefind-ignore': '',
@@ -76,23 +74,25 @@
       marker.replaceWith(trigger);
       bubbles.appendChild(bubble);
     }
-    if (!bubbles.childNodes.length) return;
-    document.body.appendChild(bubbles);
+    if (bubbles.childNodes.length) document.body.appendChild(bubbles);
+    if (!document.querySelector('[data-gd-trigger]')) return;
 
     const onEnter = (e) => {
       if (e.pointerType === 'touch') return;
-      const trigger = e.target.closest?.('button.gd-tooltip');
+      const trigger =
+        e.target.closest?.('[data-gd-trigger]') ||
+        (e.type === 'focusin' && e.target.tagName === 'A' ? e.target.querySelector?.('[data-gd-trigger]') : null);
       if (trigger) show(trigger);
     };
     const onLeave = (e) => {
       if (e.pointerType === 'touch' || !active) return;
+      const to = e.relatedTarget;
       if (e.type === 'focusout') {
-        if (e.target === active.trigger) hide();
+        if ((active.trigger.contains(e.target) || e.target.contains?.(active.trigger)) && (!to || !active.trigger.contains(to))) hide();
         return;
       }
-      if (active.pinned || document.activeElement === active.trigger) return;
+      if (active.pinned || active.trigger.contains(document.activeElement)) return;
       if (!active.trigger.contains(e.target) && !active.bubble.contains(e.target)) return;
-      const to = e.relatedTarget;
       if (!to || (!active.trigger.contains(to) && !active.bubble.contains(to))) hide();
     };
     document.addEventListener('pointerover', onEnter);
@@ -104,12 +104,13 @@
       if (active && !active.trigger.contains(e.target) && !active.bubble.contains(e.target)) hide();
     }, true);
     document.addEventListener('click', (e) => {
-      const trigger = e.target.closest?.('button.gd-tooltip');
+      const trigger = e.target.closest?.('[data-gd-trigger="toggle"]');
       if (!trigger) return;
       if (active && active.trigger === trigger && (active.pinned || e.detail === 0)) hide();
       else show(trigger, true);
     });
-    const reposition = () => active && place(active.trigger, active.bubble);
+    window.addEventListener('blur', hide);
+    const reposition = () => active && (active.trigger.isConnected ? place(active.trigger, active.bubble) : hide());
     window.addEventListener('resize', reposition, { passive: true });
     window.addEventListener('scroll', reposition, { capture: true, passive: true });
   }

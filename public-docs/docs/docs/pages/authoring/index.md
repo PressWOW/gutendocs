@@ -121,6 +121,22 @@ Escape characters that would end or alter the tooltip:
 
 Tooltips work in paragraphs, headings, lists, blockquotes, and table cells. Gutendocs skips them in code spans and code blocks, raw HTML, images, and links, so a tooltip never sits inside a link. Unknown icons and incomplete forms stay as literal text.
 
+## Inline comments
+
+Use `:comment[note]marked text:comment[]` to leave a note on body text for the next edit. The note comes first, the marked text follows, and the empty `:comment[]` closes the range:
+
+```md title="comments.md"
+:comment[Check the version number]**Install the CLI** before you continue.:comment[]
+```
+
+The note is plain text on one line. Write `\]` for a literal `]` and `\\` for a literal backslash in the note, and write `\|` for a literal pipe in a table cell. Write `\:comment[Example]` when the syntax itself should stay as literal text.
+
+The marked text keeps its inline formatting, including bold, italic, code, links, and `:tooltip[...]` tooltips. Each comment must mark a nonblank range within one block, and several separate comments can share the same paragraph or block if they do not nest or overlap. Markers stay literal in inline code, fenced code blocks, and frontmatter, and an escaped `\:comment[...]` stays literal in body text. Unmatched or invalid live markers fail `gutendocs check` and `gutendocs build`. A leading H1 that Gutendocs promotes to the page title stays plain text, so put comments in body text and body headings.
+
+`gutendocs build` removes inline comments from the published site. Only the underlying text, its formatting, and any public tooltips remain, with no comment text, markers, or comment assets in `dist/`, search, feeds, or metadata.
+
+Comments live in the Markdown source files. Sharing the Markdown repository shares the comments, and anyone who can open the local WordPress preview can read them there.
+
 ## Links and images
 
 Link between pages with relative `.md` paths, exactly as the files sit on disk:

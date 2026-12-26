@@ -28,6 +28,7 @@ These changes are available from the [source repository](https://github.com/Pres
 - Write in the WordPress block editor or edit the same Markdown files directly. New projects include a [guide for coding agents](../agent-skill/index.md).
 - Use [callouts, tabs, code examples, steps, cards and version badges](../blocks/index.md) in a guide.
 - Insert, edit, and remove inline tooltips in Markdown with `:tooltip[Plain text]` or `:tooltip[Plain text]{icon=help}`, or in Gutenberg with the **Tooltip** toolbar button. On the published site, readers open the tooltip in place to read the text.
+- Leave an internal note on body text with `:comment[Note]marked text:comment[]` in Markdown or the **Comment** toolbar button in Gutenberg. The note appears on hover or focus in Gutenberg, WordPress View, and `gutendocs preview`. `gutendocs build` removes the note and keeps the underlying text, formatting, and public tooltips. Sharing the Markdown files or local preview access shares the notes.
 - Run `gutendocs check` to catch broken links and missing assets before a build. Run `gutendocs preview` after building to test navigation and search in a browser.
 - After you save a page in Gutenberg, open the static preview directly from the editor's **View** controls. The preview shows the saved page with the site theme, navigation, and search, and it does not publish the page.
 - Keep old links working when a page moves by adding its former address to `aliases`. Gutendocs reports links that still point to the old address.

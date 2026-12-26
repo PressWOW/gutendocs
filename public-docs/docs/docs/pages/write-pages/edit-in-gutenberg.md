@@ -53,6 +53,20 @@ To change a tooltip, click its icon, edit the text or icon, and click **Apply**.
 
 The **Tooltip** button is disabled inside links and code.
 
+## Add an inline comment
+
+1. Select body text.
+2. Click **Comment** in the formatting toolbar to open the popover.
+3. Enter plain text in **Comment text** and click **Apply**.
+
+To change a comment, place the caret inside the marked text, edit **Comment text**, and click **Apply**. Click **Remove** to delete the note and keep the text and its formatting.
+
+Hover over the marked text or move the caret into it in Gutenberg to read the note. In WordPress **View** or `gutendocs preview`, hover over the marked text or move keyboard focus to it to read the note.
+
+Comments are internal notes. They are visible in Markdown, Gutenberg, WordPress **View**, and `gutendocs preview`, and `gutendocs build` removes them completely from the published output. Sharing the Markdown source or giving someone access to the local preview shares the comments.
+
+Page titles stay plain text, so add comments to body text.
+
 ## Save, preview, and publish states
 
 After **Save**, Gutendocs writes your changes to the Markdown file on disk. WordPress **View**, Gutenberg **Preview**, and `gutendocs preview` all open the frontend of the same local WordPress site, showing saved `publish`, `draft`, `private`, `pending`, and `future` entries immediately after saving without running `gutendocs build` or touching `dist/`.
