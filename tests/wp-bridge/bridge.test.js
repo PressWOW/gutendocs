@@ -739,3 +739,681 @@ test('GD-44: status date helpers set future dates and clear future dates on tran
   assert.equal(out.draftLocalFuture, true);
   assert.equal(out.gmtPrecedencePast, false);
 });
+
+test('GD-49: import.php includes wp_navigation in stale theme post cleanup', () => {
+  const phpScript = `
+    $src = file_get_contents(${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))});
+    preg_match("/'post_type'\\s*=>\\s*array\\(([^\\)]+)\\)/", $src, $m);
+    echo json_encode(array('match' => $m[1] ?? ''));
+  `;
+  const parsed = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.match(parsed.match, /'wp_template'/);
+  assert.match(parsed.match, /'wp_template_part'/);
+  assert.match(parsed.match, /'wp_global_styles'/);
+  assert.match(parsed.match, /'wp_navigation'/);
+});
+
+test('GD-49: site-editor.php normalizes portable URLs without prefix collisions and handles JSON-escaped slashes', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    $GLOBALS['__home'] = 'http://127.0.0.1:4123';
+    function home_url($p = '') { return $GLOBALS['__home'] . $p; }
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'site-editor.php'))};
+
+    $cases = array(
+      'rootSlash' => gutendocs_normalize_portable_theme_markup('{"url":"http://127.0.0.1:4123/"}'),
+      'rootNoSlash' => gutendocs_normalize_portable_theme_markup('{"url":"http://127.0.0.1:4123"}'),
+      'rootFragment' => gutendocs_normalize_portable_theme_markup('<a href="http://127.0.0.1:4123#main">Main</a>'),
+      'rootQuery' => gutendocs_normalize_portable_theme_markup('<a href="http://localhost:8080?s=docs">Search</a>'),
+      'differentLoopbackPort' => gutendocs_normalize_portable_theme_markup('<a href="http://127.0.0.1:41230/other/">Other</a>'),
+      'jsonEscapedPath' => gutendocs_normalize_portable_theme_markup('{"url":"http:\\/\\/127.0.0.1:4123\\/guide\\/intro\\/"}'),
+      'jsonEscapedRoot' => gutendocs_normalize_portable_theme_markup('{"url":"http:\\/\\/127.0.0.1:4123"}'),
+      'jsonEscapedOtherPort' => gutendocs_normalize_portable_theme_markup('{"url":"http:\\/\\/127.0.0.1:41230\\/other\\/"}'),
+      'localhostDomainSafe' => gutendocs_normalize_portable_theme_markup('<a href="http://localhost.example.com/page/">Ext</a>'),
+    );
+
+    $GLOBALS['__home'] = 'http://dev-1:4123';
+    $cases['tailscaleExact'] = gutendocs_normalize_portable_theme_markup('{"url":"http://dev-1:4123/guide/"}');
+    $cases['tailscaleRoot'] = gutendocs_normalize_portable_theme_markup('{"url":"http://dev-1:4123"}');
+    $cases['tailscaleNoPrefixCollision'] = gutendocs_normalize_portable_theme_markup('{"url":"http://dev-1:41230/other/"}');
+
+    echo json_encode($cases);
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.equal(out.rootSlash, '{"url":"/"}');
+  assert.equal(out.rootNoSlash, '{"url":"/"}');
+  assert.equal(out.rootFragment, '<a href="/#main">Main</a>');
+  assert.equal(out.rootQuery, '<a href="/?s=docs">Search</a>');
+  assert.equal(out.differentLoopbackPort, '<a href="/other/">Other</a>');
+  assert.equal(out.jsonEscapedPath, '{"url":"/guide/intro/"}');
+  assert.equal(out.jsonEscapedRoot, '{"url":"/"}');
+  assert.equal(out.jsonEscapedOtherPort, '{"url":"/other/"}');
+  assert.equal(out.localhostDomainSafe, '<a href="http://localhost.example.com/page/">Ext</a>');
+  assert.equal(out.tailscaleExact, '{"url":"/guide/"}');
+  assert.equal(out.tailscaleRoot, '{"url":"/"}');
+  assert.equal(out.tailscaleNoPrefixCollision, '{"url":"http://dev-1:41230/other/"}');
+});
+
+test('GD-49: site-editor.php enforces block-theme guard, active-theme wp_theme scoping, and IPC error propagation', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    class WP_Post {
+      public $ID, $post_type, $post_name, $post_content, $post_status;
+      public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+    }
+    class WP_Error {
+      public $code, $message, $data;
+      public function __construct($c, $m, $d = array()) { $this->code = $c; $this->message = $m; $this->data = $d; }
+    }
+
+    $GLOBALS['__is_block_theme'] = false;
+    $GLOBALS['__stylesheet'] = 'gutendocs';
+    $GLOBALS['__terms'] = array();
+    $GLOBALS['__ipc_calls'] = array();
+    $GLOBALS['__ipc_reply'] = array('status' => 'ok');
+    $GLOBALS['__recorded_errors'] = array();
+
+    function wp_is_block_theme() { return $GLOBALS['__is_block_theme']; }
+    function get_stylesheet() { return $GLOBALS['__stylesheet']; }
+    function wp_get_post_terms($id, $tax, $args = array()) { return $GLOBALS['__terms'][$id] ?? array(); }
+    function is_wp_error($v) { return $v instanceof WP_Error; }
+    function gutendocs_is_importing() { return false; }
+    function wp_is_post_revision($id) { return false; }
+    function wp_is_post_autosave($id) { return false; }
+    function home_url($p = '') { return 'http://127.0.0.1:4123' . $p; }
+    function gutendocs_sync_error($code, $msg, $status, $gd = array()) {
+      return new WP_Error($code, $msg, array('status' => $status, 'gutendocs' => $gd));
+    }
+    function gutendocs_record_sync_error($err) { $GLOBALS['__recorded_errors'][] = $err; }
+    function gutendocs_ipc_request($op, $key, $hash, $payload, $timeout) {
+      $GLOBALS['__ipc_calls'][] = array('op' => $op, 'payload' => $payload);
+      return $GLOBALS['__ipc_reply'];
+    }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'site-editor.php'))};
+
+    $tpl = new WP_Post(array('ID' => 10, 'post_type' => 'wp_template', 'post_name' => 'page', 'post_content' => '<p>Body</p>', 'post_status' => 'publish'));
+    $part = new WP_Post(array('ID' => 11, 'post_type' => 'wp_template_part', 'post_name' => 'header', 'post_content' => '<p>Hdr</p>', 'post_status' => 'publish'));
+
+    // 1. Classic theme (wp_is_block_theme === false) must not trigger IPC
+    gutendocs_on_save_site_editor_template(10, $tpl, true);
+    gutendocs_on_save_site_editor_template_part(11, $part, true);
+    $afterClassic = count($GLOBALS['__ipc_calls']);
+
+    // 2. Block theme active, but post belongs to another theme -> skipped
+    $GLOBALS['__is_block_theme'] = true;
+    $GLOBALS['__terms'][10] = array('twentytwentyfive');
+    gutendocs_on_save_site_editor_template(10, $tpl, true);
+    $afterOtherTheme = count($GLOBALS['__ipc_calls']);
+
+    // 3. Post belongs to active theme -> persisted
+    $GLOBALS['__terms'][10] = array('gutendocs');
+    gutendocs_on_save_site_editor_template(10, $tpl, true);
+    $afterActiveTheme = count($GLOBALS['__ipc_calls']);
+
+    // 4. IPC failure records WP_Error with status 422 / 503 / 500
+    $GLOBALS['__ipc_reply'] = array('status' => 'invalid', 'message' => 'Disallowed path');
+    gutendocs_on_save_site_editor_template_part(11, $part, true);
+    $GLOBALS['__ipc_reply'] = array('status' => 'timeout', 'message' => 'IPC timed out');
+    gutendocs_on_save_site_editor_template_part(11, $part, true);
+    $GLOBALS['__ipc_reply'] = array('status' => 'error', 'message' => 'Disk full');
+    gutendocs_on_save_site_editor_template_part(11, $part, true);
+
+    echo json_encode(array(
+      'afterClassic' => $afterClassic,
+      'afterOtherTheme' => $afterOtherTheme,
+      'afterActiveTheme' => $afterActiveTheme,
+      'errors' => array_map(fn($e) => array('code' => $e->code, 'message' => $e->message, 'status' => $e->data['status']), $GLOBALS['__recorded_errors']),
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.equal(out.afterClassic, 0, 'classic themes must not persist Site Editor hooks');
+  assert.equal(out.afterOtherTheme, 0, 'saves for non-active wp_theme must be ignored');
+  assert.equal(out.afterActiveTheme, 1, 'saves for active wp_theme must persist');
+  assert.deepEqual(out.errors, [
+    { code: 'gutendocs_theme_save_failed', message: 'Disallowed path', status: 422 },
+    { code: 'gutendocs_theme_save_failed', message: 'IPC timed out', status: 503 },
+    { code: 'gutendocs_theme_save_failed', message: 'Disk full', status: 500 },
+  ]);
+});
+
+test('GD-49: site-editor.php resolves nested navigation refs, URLs, empty menus, and active-theme templates via get_block_templates + parse_blocks', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    class WP_Post {
+      public $ID, $post_type, $post_name, $post_content, $post_status;
+      public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+    }
+
+    // Minimal recursive Gutenberg block parser/serializer for unit tests
+    function parse_blocks($markup) {
+      $tokens = preg_split('/(<!--\\s*\\/?wp:[a-z0-9\\/-]+(?:\\s+\\{.*?\\})?\\s*\\/?-->)/s', $markup, -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY);
+      $stack = array(array('innerBlocks' => array(), 'innerContent' => array(), 'innerHTML' => ''));
+      foreach ($tokens as $tok) {
+        if (preg_match('/^<!--\\s*wp:([a-z0-9\\/-]+)(?:\\s+(\\{.*?\\}))?\\s*(\\/)?-->$/s', $tok, $m)) {
+          $name = strpos($m[1], '/') === false ? 'core/' . $m[1] : $m[1];
+          $attrs = !empty($m[2]) ? (json_decode($m[2], true) ?: array()) : array();
+          $blk = array('blockName' => $name, 'attrs' => $attrs, 'innerBlocks' => array(), 'innerHTML' => '', 'innerContent' => array());
+          if (!empty($m[3])) {
+            $top = count($stack) - 1;
+            $stack[$top]['innerBlocks'][] = $blk;
+            $stack[$top]['innerContent'][] = null;
+          } else {
+            $stack[] = $blk;
+          }
+        } elseif (preg_match('/^<!--\\s*\\/wp:[a-z0-9\\/-]+\\s*-->$/s', $tok)) {
+          if (count($stack) > 1) {
+            $blk = array_pop($stack);
+            $top = count($stack) - 1;
+            $stack[$top]['innerBlocks'][] = $blk;
+            $stack[$top]['innerContent'][] = null;
+          }
+        } else {
+          $top = count($stack) - 1;
+          $stack[$top]['innerHTML'] .= $tok;
+          $stack[$top]['innerContent'][] = $tok;
+        }
+      }
+      return $stack[0]['innerBlocks'];
+    }
+    function serialize_blocks($blocks) {
+      $out = '';
+      foreach ($blocks as $b) {
+        if (!is_array($b) || empty($b['blockName'])) continue;
+        $short = strpos($b['blockName'], 'core/') === 0 ? substr($b['blockName'], 5) : $b['blockName'];
+        $attrs = !empty($b['attrs']) ? ' ' . json_encode($b['attrs'], JSON_UNESCAPED_SLASHES) : '';
+        if (empty($b['innerBlocks']) && '' === trim((string)($b['innerHTML'] ?? ''))) {
+          $out .= "<!-- wp:{$short}{$attrs} /-->";
+        } else {
+          $inner = serialize_blocks($b['innerBlocks'] ?? array());
+          $out .= "<!-- wp:{$short}{$attrs} -->{$inner}<!-- /wp:{$short} -->";
+        }
+      }
+      return $out;
+    }
+
+    $GLOBALS['__posts'] = array(
+      42 => new WP_Post(array(
+        'ID' => 42,
+        'post_type' => 'wp_navigation',
+        'post_name' => 'main-nav',
+        'post_status' => 'publish',
+        'post_content' => '<!-- wp:home-link {"label":"Home","url":"http://127.0.0.1:4123"} /-->'
+          . '<!-- wp:navigation-link {"label":"Guide","url":"http://127.0.0.1:4123/guide/"} /-->'
+          . '<!-- wp:navigation-submenu {"label":"More","url":"http://127.0.0.1:4123/more/"} --><!-- wp:navigation-link {"label":"API","url":"http://127.0.0.1:4123/api/"} /--><!-- /wp:navigation-submenu -->',
+      )),
+      43 => new WP_Post(array(
+        'ID' => 43,
+        'post_type' => 'wp_navigation',
+        'post_name' => 'empty-nav',
+        'post_status' => 'publish',
+        'post_content' => "   \n  ",
+      )),
+      44 => new WP_Post(array(
+        'ID' => 44,
+        'post_type' => 'wp_navigation',
+        'post_name' => 'cyclic-nav',
+        'post_status' => 'publish',
+        'post_content' => '<!-- wp:navigation {"ref":44} /-->',
+      )),
+    );
+    $GLOBALS['__block_templates'] = array(
+      'wp_template' => array(
+        (object) array('slug' => 'other', 'theme' => 'gutendocs', 'source' => 'theme', 'content' => '<!-- wp:navigation {"ref":420} /-->'),
+      ),
+      'wp_template_part' => array(
+        (object) array('slug' => 'header', 'theme' => 'gutendocs', 'source' => 'custom', 'content' => '<!-- wp:group --><!-- wp:navigation {"layout":{"type":"flex"},"ref": 42} /--><!-- /wp:group -->'),
+        (object) array('slug' => 'footer', 'theme' => 'gutendocs', 'source' => 'theme', 'content' => '<!-- wp:group {"tagName":"footer"} --><!-- wp:navigation {"ref": 42} /--><!-- /wp:group -->'),
+        (object) array('slug' => 'other-theme', 'theme' => 'twentytwentyfive', 'source' => 'custom', 'content' => '<!-- wp:navigation {"ref":42} /-->'),
+        (object) array('slug' => 'plugin-part', 'theme' => 'gutendocs', 'source' => 'plugin', 'content' => '<!-- wp:navigation {"ref":42} /-->'),
+        (object) array('slug' => 'sidebar', 'theme' => 'gutendocs', 'source' => 'custom', 'content' => '<!-- wp:paragraph --><p>Navigation removed in DB</p><!-- /wp:paragraph -->'),
+      ),
+    );
+    $GLOBALS['__persisted'] = array();
+
+    function home_url($p = '') { return 'http://127.0.0.1:4123' . $p; }
+    function wp_is_block_theme() { return true; }
+    function get_stylesheet() { return 'gutendocs'; }
+    function gutendocs_is_importing() { return false; }
+    function wp_is_post_revision($id) { return false; }
+    function wp_is_post_autosave($id) { return false; }
+    function get_post($id) { return $GLOBALS['__posts'][(int)$id] ?? null; }
+    function get_block_templates($query = array(), $type = 'wp_template') { return $GLOBALS['__block_templates'][$type] ?? array(); }
+    function gutendocs_ipc_request($op, $key, $hash, $payload, $timeout) {
+      $GLOBALS['__persisted'][] = $payload['files'];
+      return array('status' => 'ok');
+    }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'site-editor.php'))};
+
+    gutendocs_on_save_site_editor_navigation(42, $GLOBALS['__posts'][42], true);
+    $emptyResolved = gutendocs_resolve_portable_navigation_blocks('<!-- wp:navigation {"ref":43} /-->');
+    $cyclicResolved = gutendocs_resolve_portable_navigation_blocks('<!-- wp:navigation {"ref":44} /-->');
+
+    echo json_encode(array(
+      'persisted' => $GLOBALS['__persisted'],
+      'emptyResolved' => $emptyResolved,
+      'cyclicResolved' => $cyclicResolved,
+      'matches420' => gutendocs_markup_references_navigation_ref('<!-- wp:navigation {"ref":420} /-->', 42),
+      'matchesSpaced42' => gutendocs_markup_references_navigation_ref('<!-- wp:group --><!-- wp:navigation {"ref": 42} /--><!-- /wp:group -->', 42),
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.equal(out.matches420, false, 'ref 42 must not match ref 420');
+  assert.equal(out.matchesSpaced42, true, 'spaced nested ref 42 must match');
+  assert.equal(out.emptyResolved, '<!-- wp:navigation /-->');
+  assert.equal(out.cyclicResolved, '<!-- wp:navigation --><!-- wp:navigation /--><!-- /wp:navigation -->');
+
+  assert.equal(out.persisted.length, 1);
+  const byPath = Object.fromEntries(out.persisted[0].map((f) => [f.path, f.content]));
+  assert.deepEqual(Object.keys(byPath).sort(), ['parts/footer.html', 'parts/header.html']);
+  for (const html of Object.values(byPath)) {
+    assert.doesNotMatch(html, /"ref"\s*:/);
+    assert.doesNotMatch(html, /127\.0\.0\.1/);
+    assert.match(html, /"url":"\/"/);
+    assert.match(html, /"url":"\/guide\/"/);
+    assert.match(html, /"url":"\/more\/"/);
+    assert.match(html, /"url":"\/api\/"/);
+  }
+});
+
+test('GD-49: site-editor.php preserves theme CSS idempotently and flattens origin-keyed preset maps into schema-valid theme.json', () => {
+  const themeDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gs-theme-'));
+  const baseThemeJson = {
+    $schema: 'https://schemas.wp.org/wp/6.6/theme.json',
+    version: 3,
+    settings: {
+      color: {
+        palette: [
+          { slug: 'paper', name: 'Paper', color: '#ffffff' },
+          { slug: 'accent', name: 'Accent', color: '#0f52ba' },
+        ],
+        gradients: [{ slug: 'soft', name: 'Soft', gradient: 'linear-gradient(#fff,#eee)' }],
+        duotone: [{ slug: 'mono', name: 'Mono', colors: ['#000', '#fff'] }],
+      },
+      typography: {
+        fontSizes: [{ slug: 'base', name: 'Base', size: '1rem', fluid: false }],
+        fontFamilies: [{ slug: 'sans', name: 'Sans', fontFamily: 'sans-serif' }],
+      },
+      spacing: {
+        spacingSizes: [{ slug: '20', name: 'XS', size: '0.5rem' }],
+      },
+      shadow: {
+        presets: [{ slug: 'subtle', name: 'Subtle', shadow: '0 1px 2px #0002' }],
+      },
+      blocks: {
+        'core/button': {
+          color: {
+            palette: [{ slug: 'btn-primary', name: 'Primary', color: '#0f52ba' }],
+          },
+        },
+      },
+    },
+    styles: {
+      color: { background: '#ffffff', text: '#111111' },
+      css: 'body { margin: 0; }',
+      blocks: {
+        'core/button': {
+          css: '& { font-weight: 600; }',
+        },
+      },
+    },
+  };
+  writeFileSync(path.join(themeDir, 'theme.json'), JSON.stringify(baseThemeJson, null, 2) + '\n');
+
+  try {
+    const phpScript = `
+      define('ABSPATH', '/tmp/');
+      class WP_Post {
+        public $ID, $post_type, $post_name, $post_content, $post_status;
+        public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+      }
+      $GLOBALS['__meta'] = array();
+      function wp_is_block_theme() { return true; }
+      function get_stylesheet() { return 'gutendocs'; }
+      function get_stylesheet_directory() { return ${JSON.stringify(themeDir)}; }
+      function wp_get_post_terms($id, $tax, $args = array()) { return array('gutendocs'); }
+      function gutendocs_is_importing() { return false; }
+      function wp_is_post_revision($id) { return false; }
+      function wp_is_post_autosave($id) { return false; }
+      function get_post_meta($id, $k, $s = true) { return $GLOBALS['__meta'][$id][$k] ?? ''; }
+      function update_post_meta($id, $k, $v) { $GLOBALS['__meta'][$id][$k] = $v; return true; }
+      function wp_json_encode($v, $f = 0) { return json_encode($v, $f); }
+      function gutendocs_ipc_request($op, $key, $hash, $payload, $timeout) {
+        foreach ($payload['files'] as $f) {
+          file_put_contents(${JSON.stringify(themeDir)} . '/' . $f['path'], $f['content']);
+        }
+        return array('status' => 'ok');
+      }
+
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'site-editor.php'))};
+
+      // Save 1: origin-keyed presets + WP 7.2 inherited CSS + appended rule + block CSS + lower version + isGlobalStylesUserThemeJSON
+      $save1 = array(
+        'version' => 2,
+        'isGlobalStylesUserThemeJSON' => true,
+        'settings' => array(
+          'color' => array(
+            'palette' => array(
+              'theme' => array(array('slug' => 'accent', 'name' => 'Accent', 'color' => '#cc0000')),
+              'custom' => array(array('slug' => 'gold', 'name' => 'Gold', 'color' => '#eab308')),
+            ),
+            'gradients' => array('custom' => array(array('slug' => 'warm', 'name' => 'Warm', 'gradient' => 'linear-gradient(#f00,#ff0)'))),
+            'duotone' => array('custom' => array(array('slug' => 'ink', 'name' => 'Ink', 'colors' => array('#111', '#eee')))),
+          ),
+          'typography' => array(
+            'fontSizes' => array('theme' => array(array('slug' => 'base', 'size' => '1.0625rem'))),
+            'fontFamilies' => array('custom' => array(array('slug' => 'serif', 'name' => 'Serif', 'fontFamily' => 'Georgia, serif'))),
+          ),
+          'spacing' => array(
+            'spacingSizes' => array('custom' => array(array('slug' => '30', 'name' => 'SM', 'size' => '1rem'))),
+          ),
+          'shadow' => array(
+            'presets' => array('custom' => array(array('slug' => 'deep', 'name' => 'Deep', 'shadow' => '0 8px 24px #0004'))),
+          ),
+          'blocks' => array(
+            'core/button' => array(
+              'color' => array(
+                'palette' => array(
+                  'theme' => array(array('slug' => 'btn-primary', 'color' => '#111111')),
+                  'custom' => array(array('slug' => 'btn-alt', 'name' => 'Alt', 'color' => '#22c55e')),
+                ),
+              ),
+            ),
+          ),
+        ),
+        'styles' => array(
+          'css' => "body { margin: 0; }\r\n.custom-banner { color: red; }",
+          'blocks' => array('core/button' => array('css' => "& { font-weight: 600; }\n& { letter-spacing: 0.02em; }")),
+        ),
+      );
+      $post = new WP_Post(array('ID' => 77, 'post_type' => 'wp_global_styles', 'post_name' => 'wp-global-styles-gutendocs', 'post_status' => 'publish', 'post_content' => json_encode($save1)));
+      gutendocs_on_save_site_editor_global_styles(77, $post, true);
+      $after1 = file_get_contents(${JSON.stringify(themeDir)} . '/theme.json');
+
+      // Save 2: repeat identical save -> byte-identical (no duplicate CSS or presets)
+      gutendocs_on_save_site_editor_global_styles(77, $post, true);
+      $after2 = file_get_contents(${JSON.stringify(themeDir)} . '/theme.json');
+
+      // Save 3 (simulated restart): edit only non-CSS styles with nested empty objects {} -> leaves styles.css untouched & prunes empty objects
+      $save3 = array(
+        'version' => 3,
+        'isGlobalStylesUserThemeJSON' => true,
+        'settings' => new stdClass(),
+        'styles' => array(
+          'color' => array('background' => '#fafafa'),
+          'elements' => new stdClass(),
+          'blocks' => array('core/paragraph' => array('typography' => new stdClass())),
+        ),
+      );
+      $postRestart = new WP_Post(array('ID' => 88, 'post_type' => 'wp_global_styles', 'post_name' => 'wp-global-styles-gutendocs', 'post_status' => 'publish', 'post_content' => json_encode($save3)));
+      gutendocs_on_save_site_editor_global_styles(88, $postRestart, true);
+      $afterRestartColor = json_decode(file_get_contents(${JSON.stringify(themeDir)} . '/theme.json'), true);
+
+      // Save 4: user deletes added rules back to clean base CSS -> removes user additions with zero stale resurrection
+      $postReverted = new WP_Post(array('ID' => 88, 'post_type' => 'wp_global_styles', 'post_name' => 'wp-global-styles-gutendocs', 'post_status' => 'publish', 'post_content' => json_encode(array(
+        'version' => 3,
+        'styles' => array(
+          'css' => 'body { margin: 0; }',
+          'blocks' => array('core/button' => array('css' => '& { font-weight: 600; }')),
+        ),
+      ))));
+      gutendocs_on_save_site_editor_global_styles(88, $postReverted, true);
+      $afterReverted = json_decode(file_get_contents(${JSON.stringify(themeDir)} . '/theme.json'), true);
+
+      // Save 5: explicit clear to empty/whitespace unsets styles.css and block css without resurrecting prior rules
+      $postEmptyCss = new WP_Post(array('ID' => 88, 'post_type' => 'wp_global_styles', 'post_name' => 'wp-global-styles-gutendocs', 'post_status' => 'publish', 'post_content' => json_encode(array(
+        'version' => 3,
+        'styles' => array(
+          'css' => '   ',
+          'blocks' => array('core/button' => array('css' => '')),
+        ),
+      ))));
+      gutendocs_on_save_site_editor_global_styles(88, $postEmptyCss, true);
+      $afterEmptyCss = json_decode(file_get_contents(${JSON.stringify(themeDir)} . '/theme.json'), true);
+
+      echo json_encode(array(
+        'after1' => json_decode($after1, true),
+        'idempotent' => $after1 === $after2,
+        'afterRestartColor' => $afterRestartColor,
+        'afterReverted' => $afterReverted,
+        'afterEmptyCss' => $afterEmptyCss,
+      ));
+    `;
+    const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+    assert.equal(out.idempotent, true, 'repeated global styles save must be byte-identical');
+    assert.equal(out.after1.$schema, 'https://schemas.wp.org/wp/6.6/theme.json');
+    assert.equal(out.after1.version, 3);
+    assert.equal(out.after1.isGlobalStylesUserThemeJSON, undefined);
+
+    // Flat schema-valid preset arrays with merged theme overrides + preserved base + custom presets
+    assert.deepEqual(out.after1.settings.color.palette, [
+      { slug: 'paper', name: 'Paper', color: '#ffffff' },
+      { slug: 'accent', name: 'Accent', color: '#cc0000' },
+      { slug: 'gold', name: 'Gold', color: '#eab308' },
+    ]);
+    assert.equal(out.after1.settings.color.gradients.length, 2);
+    assert.equal(out.after1.settings.color.duotone.length, 2);
+    assert.deepEqual(out.after1.settings.typography.fontSizes, [
+      { slug: 'base', name: 'Base', size: '1.0625rem', fluid: false },
+    ]);
+    assert.equal(out.after1.settings.typography.fontFamilies.length, 2);
+    assert.equal(out.after1.settings.spacing.spacingSizes.length, 2);
+    assert.equal(out.after1.settings.shadow.presets.length, 2);
+    assert.deepEqual(out.after1.settings.blocks['core/button'].color.palette, [
+      { slug: 'btn-primary', name: 'Primary', color: '#111111' },
+      { slug: 'btn-alt', name: 'Alt', color: '#22c55e' },
+    ]);
+
+    // Theme base CSS + appended rule stored cleanly once (CRLF normalized, no markers)
+    assert.equal(out.after1.styles.css, 'body { margin: 0; }\n.custom-banner { color: red; }');
+    assert.equal(out.after1.styles.blocks['core/button'].css, '& { font-weight: 600; }\n& { letter-spacing: 0.02em; }');
+
+    // Restart + unrelated color edit keeps persisted CSS, does not wipe settings, and prunes nested empty objects
+    assert.equal(out.afterRestartColor.styles.color.background, '#fafafa');
+    assert.equal(out.afterRestartColor.styles.elements, undefined);
+    assert.equal(out.afterRestartColor.styles.blocks['core/paragraph'], undefined);
+    assert.equal(out.afterRestartColor.styles.css, 'body { margin: 0; }\n.custom-banner { color: red; }');
+    assert.equal(out.afterRestartColor.settings.color.palette.length, 3);
+
+    // Deleting user additions back to base CSS persists clean base without resurrecting removed rules
+    assert.equal(out.afterReverted.styles.css, 'body { margin: 0; }');
+    assert.equal(out.afterReverted.styles.blocks['core/button'].css, '& { font-weight: 600; }');
+
+    // Explicit clear to empty/whitespace removes styles.css and prunes empty block CSS entries cleanly
+    assert.equal(out.afterEmptyCss.styles.css, undefined);
+    assert.equal(out.afterEmptyCss.styles.blocks, undefined);
+    assert.equal(out.afterEmptyCss.styles.color.background, '#fafafa');
+  } finally {
+    rmSync(themeDir, { recursive: true, force: true });
+  }
+});
+
+test('GD-49: site-editor.php skips empty placeholder wp_global_styles inserts before Save', () => {
+  const themeDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gs-placeholder-'));
+  writeFileSync(
+    path.join(themeDir, 'theme.json'),
+    JSON.stringify(
+      {
+        $schema: 'https://schemas.wp.org/wp/6.6/theme.json',
+        version: 3,
+        styles: { css: 'body { margin: 0; }' },
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+
+  try {
+    const phpScript = `
+      define('ABSPATH', '/tmp/');
+      class WP_Post {
+        public $ID, $post_type, $post_name, $post_content, $post_status;
+        public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+      }
+      $GLOBALS['__ipc_calls'] = 0;
+      function wp_is_block_theme() { return true; }
+      function get_stylesheet() { return 'gutendocs'; }
+      function get_stylesheet_directory() { return ${JSON.stringify(themeDir)}; }
+      function wp_get_post_terms($id, $tax, $args = array()) { return array('gutendocs'); }
+      function gutendocs_is_importing() { return false; }
+      function wp_is_post_revision($id) { return false; }
+      function wp_is_post_autosave($id) { return false; }
+      function wp_json_encode($v, $f = 0) { return json_encode($v, $f); }
+      function gutendocs_ipc_request($op, $key, $hash, $payload, $timeout) {
+        $GLOBALS['__ipc_calls']++;
+        foreach ($payload['files'] as $f) {
+          file_put_contents(${JSON.stringify(themeDir)} . '/' . $f['path'], $f['content']);
+        }
+        return array('status' => 'ok');
+      }
+
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'site-editor.php'))};
+
+      // Placeholder payloads created automatically when opening Site Editor must NOT trigger IPC
+      $placeholders = array(
+        '{"version":3,"isGlobalStylesUserThemeJSON":true}',
+        '{"$schema":"https://schemas.wp.org/trunk/theme.json","version":3,"isGlobalStylesUserThemeJSON":true,"styles":{},"settings":{}}',
+        '{"version":3,"isGlobalStylesUserThemeJSON":true,"styles":{"color":{},"blocks":{"core/paragraph":{}}},"settings":{"color":{}}}',
+      );
+      foreach ($placeholders as $raw) {
+        $p = new WP_Post(array('ID' => 50, 'post_type' => 'wp_global_styles', 'post_name' => 'wp-global-styles-gutendocs', 'post_status' => 'publish', 'post_content' => $raw));
+        gutendocs_on_save_site_editor_global_styles(50, $p, false);
+      }
+      $afterPlaceholders = $GLOBALS['__ipc_calls'];
+
+      // A real customization triggers IPC once
+      $real = new WP_Post(array('ID' => 50, 'post_type' => 'wp_global_styles', 'post_name' => 'wp-global-styles-gutendocs', 'post_status' => 'publish', 'post_content' => '{"version":3,"isGlobalStylesUserThemeJSON":true,"styles":{"color":{"background":"#fafafa"}}}'));
+      gutendocs_on_save_site_editor_global_styles(50, $real, true);
+      $afterReal = $GLOBALS['__ipc_calls'];
+
+      // Reopen-then-clear-to-empty on a theme with saved user CSS MUST invoke IPC and unset styles.css cleanly
+      file_put_contents(${JSON.stringify(themeDir)} . '/theme.json', json_encode(array(
+        '$schema' => 'https://schemas.wp.org/wp/6.6/theme.json',
+        'version' => 3,
+        'styles' => array(
+          'color' => array('background' => '#ffffff'),
+          'css' => '.my-rule { color: red; }',
+          'blocks' => array('core/button' => array('css' => '& { border: 1px solid red; }')),
+        ),
+      ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\\n");
+
+      $clearRoot = new WP_Post(array('ID' => 51, 'post_type' => 'wp_global_styles', 'post_name' => 'wp-global-styles-gutendocs', 'post_status' => 'publish', 'post_content' => '{"version":3,"styles":{"css":""}}'));
+      gutendocs_on_save_site_editor_global_styles(51, $clearRoot, true);
+      $afterClearRoot = $GLOBALS['__ipc_calls'];
+      $diskAfterClearRoot = json_decode(file_get_contents(${JSON.stringify(themeDir)} . '/theme.json'), true);
+
+      $clearBlock = new WP_Post(array('ID' => 51, 'post_type' => 'wp_global_styles', 'post_name' => 'wp-global-styles-gutendocs', 'post_status' => 'publish', 'post_content' => '{"version":3,"styles":{"blocks":{"core/button":{"css":""}}}}'));
+      gutendocs_on_save_site_editor_global_styles(51, $clearBlock, true);
+      $afterClearBlock = $GLOBALS['__ipc_calls'];
+      $diskAfterClearBlock = json_decode(file_get_contents(${JSON.stringify(themeDir)} . '/theme.json'), true);
+
+      echo json_encode(array(
+        'afterPlaceholders' => $afterPlaceholders,
+        'afterReal' => $afterReal,
+        'afterClearRoot' => $afterClearRoot,
+        'diskAfterClearRoot' => $diskAfterClearRoot,
+        'afterClearBlock' => $afterClearBlock,
+        'diskAfterClearBlock' => $diskAfterClearBlock,
+      ));
+    `;
+    const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+    assert.equal(out.afterPlaceholders, 0, 'opening Site Editor placeholder wp_global_styles must not invoke save-theme IPC');
+    assert.equal(out.afterReal, 1);
+    assert.equal(out.afterClearRoot, 2, 'explicit styles.css="" clear must invoke save-theme IPC');
+    assert.equal(out.diskAfterClearRoot.styles.css, undefined, 'cleared styles.css must not resurrect .my-rule');
+    assert.equal(out.diskAfterClearRoot.styles.blocks['core/button'].css, '& { border: 1px solid red; }');
+    assert.equal(out.afterClearBlock, 3, 'explicit block css="" clear must invoke save-theme IPC');
+    assert.equal(out.diskAfterClearBlock.styles.blocks, undefined, 'cleared block css must prune empty blocks entry');
+    assert.equal(out.diskAfterClearBlock.styles.color.background, '#ffffff');
+  } finally {
+    rmSync(themeDir, { recursive: true, force: true });
+  }
+});
+
+test('GD-49: theme.json CSS merge follows native WP 7.2 semantics without duplication or stale-rule resurrection', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'site-editor.php'))};
+
+    $baseCss = '*, *::before, *::after { box-sizing: border-box; } body { margin: 0; color: #12161f; } .gd-site-header { position: sticky; top: 0; }';
+    $base = array(
+      'version' => 3,
+      'styles' => array(
+        'css' => $baseCss,
+        'blocks' => array('core/button' => array('css' => '& { font-weight: 600; }')),
+      ),
+    );
+
+    // 1. Append a new rule to inherited base_css (zero duplication, valid CSS)
+    $appended = gutendocs_merge_theme_json_recursive($base, array(
+      'styles' => array('css' => $baseCss . "\\r\\n.custom-callout { border-left: 4px solid #0f52ba; }"),
+    ));
+
+    // 2. Change a bundled rule in place (user edit preserved, zero duplication)
+    $editedInPlace = gutendocs_merge_theme_json_recursive($base, array(
+      'styles' => array('css' => str_replace('color: #12161f;', 'color: #222222;', $baseCss)),
+    ));
+
+    // 3. Repeat save after reopening from previously saved theme.json, removing/replacing a rule -> zero duplication & no stale resurrection
+    $reopenedEdited = gutendocs_merge_theme_json_recursive($appended, array(
+      'styles' => array('css' => $baseCss . "\\n.replacement-rule { opacity: 0.9; }"),
+    ));
+
+    // 4. Clearing user additions:
+    // 4a. Deleting added rule back to base_css
+    $deletedBackToBase = gutendocs_merge_theme_json_recursive($appended, array(
+      'styles' => array('css' => $baseCss),
+    ));
+    // 4b. Clearing textarea to "" removes styles.css & block css cleanly (no stale rule resurrection)
+    $clearedToEmpty = gutendocs_merge_theme_json_recursive($base, array(
+      'styles' => array('css' => '   ', 'blocks' => array('core/button' => array('css' => ''))),
+    ));
+    // 4c. Clearing textarea to "" when base has no css also unsets empty css key cleanly
+    $clearedNoBase = gutendocs_merge_theme_json_recursive(
+      array('version' => 3, 'styles' => array('color' => array('background' => '#fff'))),
+      array('styles' => array('css' => '', 'blocks' => array('core/quote' => array('css' => '  '))))
+    );
+    // 4d. Editing only non-CSS styles leaves styles.css and block css untouched
+    $nonCssOnly = gutendocs_merge_theme_json_recursive($appended, array(
+      'styles' => array('color' => array('background' => '#f4efe6')),
+    ));
+
+    // 5. Block-level styles.blocks.*.css follows the same native rule
+    $blockEdited = gutendocs_merge_theme_json_recursive($base, array(
+      'styles' => array('blocks' => array('core/button' => array('css' => '& { font-weight: 700; }'))),
+    ));
+
+    echo json_encode(array(
+      'baseCss' => $baseCss,
+      'appendedCss' => $appended['styles']['css'],
+      'editedInPlaceCss' => $editedInPlace['styles']['css'],
+      'reopenedEditedCss' => $reopenedEdited['styles']['css'],
+      'deletedBackToBaseCss' => $deletedBackToBase['styles']['css'],
+      'clearedToEmpty' => $clearedToEmpty,
+      'clearedNoBase' => $clearedNoBase,
+      'nonCssOnlyRoot' => $nonCssOnly['styles']['css'],
+      'nonCssOnlyBlock' => $nonCssOnly['styles']['blocks']['core/button']['css'],
+      'blockEditedCss' => $blockEdited['styles']['blocks']['core/button']['css'],
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+
+  assert.equal(out.appendedCss, `${out.baseCss}\n.custom-callout { border-left: 4px solid #0f52ba; }`);
+  assert.equal(out.appendedCss.split('.gd-site-header').length - 1, 1);
+
+  assert.match(out.editedInPlaceCss, /color: #222222;/);
+  assert.equal(out.editedInPlaceCss.split('.gd-site-header').length - 1, 1);
+
+  assert.equal(out.reopenedEditedCss, `${out.baseCss}\n.replacement-rule { opacity: 0.9; }`);
+  assert.doesNotMatch(out.reopenedEditedCss, /custom-callout/, 'removed rule must not resurrect');
+  assert.equal(out.reopenedEditedCss.split('.gd-site-header').length - 1, 1);
+
+  assert.equal(out.deletedBackToBaseCss, out.baseCss);
+  assert.equal(out.clearedToEmpty.styles, undefined);
+  assert.equal(out.clearedNoBase.styles.css, undefined);
+  assert.equal(out.clearedNoBase.styles.blocks, undefined);
+  assert.equal(out.nonCssOnlyRoot, `${out.baseCss}\n.custom-callout { border-left: 4px solid #0f52ba; }`);
+  assert.equal(out.nonCssOnlyBlock, '& { font-weight: 600; }');
+  assert.equal(out.blockEditedCss, '& { font-weight: 700; }');
+});

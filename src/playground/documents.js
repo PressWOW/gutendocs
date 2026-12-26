@@ -432,11 +432,36 @@ export function commitReorder(root, writes, write = writeFileAtomic) {
   return failure;
 }
 
+function validateCopyableThemeDir(dirPath, slug) {
+  if (checkContainedRegularFile(dirPath, path.join(dirPath, 'style.css')).status !== 'ok') {
+    return { ok: false, reason: `Theme "${slug}" is missing a valid style.css.` };
+  }
+  const stack = [dirPath];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return { ok: false, reason: 'Theme directory is unreadable.' };
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) {
+        return { ok: false, reason: `Symlink not allowed in theme directory ("${entry.name}").` };
+      }
+      if (entry.isDirectory()) stack.push(path.join(dir, entry.name));
+    }
+  }
+  return { ok: true };
+}
+
 export class DocumentStore {
-  constructor({ config, initialDocuments = null, parseOptions = {}, bundledThemeDir = null }) {
+  constructor({ config, initialDocuments = null, parseOptions = {}, bundledThemeDir = null, coreThemesDir = null }) {
     this.config = config;
     this.parseOptions = parseOptions;
     this.bundledThemeDir = bundledThemeDir;
+    this.coreThemesDir =
+      coreThemesDir ?? path.join(config.projectRoot, '.gutendocs', 'wordpress', 'core', 'wp-content', 'themes');
     this.documents = [];
     this.byKey = new Map();
     this.typeByFolder = new Map(getContentTypes(config).map((ct) => [ct.folder, ct]));
@@ -1481,10 +1506,37 @@ export class DocumentStore {
     });
   }
 
+  _resolveCopyableThemeSource(slug) {
+    if (slug === 'gutendocs' && this.bundledThemeDir && existsSync(this.bundledThemeDir)) {
+      if (validateCopyableThemeDir(this.bundledThemeDir, slug).ok) {
+        return { ok: true, dir: this.bundledThemeDir };
+      }
+    }
+    if (this.coreThemesDir) {
+      if (isStrictlyInside(this.config.projectRoot, this.coreThemesDir)) {
+        const ancestor = checkNoSymlinkPath(this.config.projectRoot, this.coreThemesDir);
+        if (!ancestor.ok) return ancestor;
+      }
+      const coreRootStat = lstatSync(this.coreThemesDir, { throwIfNoEntry: false });
+      if (coreRootStat?.isSymbolicLink()) {
+        return { ok: false, reason: 'Core themes directory must not be a symbolic link.' };
+      }
+      if (coreRootStat?.isDirectory()) {
+        const coreCheck = checkNoSymlinkPath(this.coreThemesDir, path.join(this.coreThemesDir, slug));
+        if (!coreCheck.ok) return coreCheck;
+        if (lstatSync(coreCheck.realPath, { throwIfNoEntry: false })?.isDirectory()) {
+          const copyCheck = validateCopyableThemeDir(coreCheck.realPath, slug);
+          return copyCheck.ok ? { ok: true, dir: coreCheck.realPath } : copyCheck;
+        }
+      }
+    }
+    return { ok: false, reason: `Theme "${slug}" is not a project-owned or installed theme directory.` };
+  }
+
   /**
    * Architecture 10: Persist Site Editor template/part/theme.json customizations into project-owned theme files.
-   * Copies bundled `gutendocs` theme into `config.paths.themes/gutendocs/` on first customization without
-   * mutating installed package files or clobbering an existing project theme.
+   * Copies bundled `gutendocs` or stock WordPress block theme into `config.paths.themes/<slug>/` on first
+   * customization without mutating installed/core files or clobbering an existing project theme.
    */
   async saveThemeFiles({ files = [], themeSlug = null }) {
     return this.enqueue(async () => {
@@ -1496,44 +1548,64 @@ export class DocumentStore {
         return { status: 'ok', written: [] };
       }
 
+      const normalizedFiles = [];
+      for (const file of files) {
+        const rel = String(file?.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (rel !== 'theme.json' && !/^(?:templates|parts)\/[a-z0-9][a-z0-9_-]*\.html$/.test(rel)) {
+          return { status: 'invalid', message: `Disallowed theme file path "${rel}".` };
+        }
+        normalizedFiles.push({ rel, content: String(file?.content ?? '') });
+      }
+
       const projectThemesDir = this.config.paths.themes;
-      mkdirSync(projectThemesDir, { recursive: true });
       const themeDir = path.join(projectThemesDir, slug);
       const dirCheck = checkNoSymlinkPath(this.config.projectRoot, themeDir);
       if (!dirCheck.ok) return { status: 'invalid', message: dirCheck.reason };
 
-      // Copy bundled theme into project themes dir on first customization (never overwrite existing project theme)
-      if (!existsSync(themeDir)) {
-        if (slug === 'gutendocs' && this.bundledThemeDir && existsSync(this.bundledThemeDir)) {
-          const tmpCopy = path.join(projectThemesDir, `.gutendocs-theme-${randomBytes(4).toString('hex')}`);
-          try {
-            cpSync(this.bundledThemeDir, tmpCopy, { recursive: true });
-            renameSync(tmpCopy, themeDir);
-          } catch (err) {
+      const existingThemeStat = lstatSync(themeDir, { throwIfNoEntry: false });
+      if (existingThemeStat && !existingThemeStat.isDirectory()) {
+        return { status: 'invalid', message: `Theme path "${slug}" is not a directory.` };
+      }
+
+      if (!existingThemeStat) {
+        const source = this._resolveCopyableThemeSource(slug);
+        if (!source.ok) return { status: 'invalid', message: source.reason };
+        mkdirSync(projectThemesDir, { recursive: true });
+        const tmpCopy = path.join(projectThemesDir, `.gutendocs-theme-${randomBytes(4).toString('hex')}`);
+        try {
+          cpSync(source.dir, tmpCopy, { recursive: true, dereference: false });
+          const raceStat = lstatSync(themeDir, { throwIfNoEntry: false });
+          if (raceStat) {
             rmSync(tmpCopy, { recursive: true, force: true });
-            return { status: 'error', message: err?.message || 'Failed to copy bundled theme into project.' };
+            if (!raceStat.isDirectory() || raceStat.isSymbolicLink()) {
+              return { status: 'invalid', message: `Theme path "${slug}" is not a directory.` };
+            }
+          } else {
+            renameSync(tmpCopy, themeDir);
           }
-        } else {
-          return { status: 'invalid', message: `Theme "${slug}" is not a project-owned theme directory.` };
+        } catch (err) {
+          rmSync(tmpCopy, { recursive: true, force: true });
+          return { status: 'error', message: err?.message || 'Failed to copy theme into project.' };
         }
       }
 
-      const written = [];
-      for (const file of files) {
-        const rel = String(file?.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
-        const allowed =
-          rel === 'theme.json' ||
-          /^(?:templates|parts)\/[a-z0-9][a-z0-9_-]*\.html$/.test(rel);
-        if (!allowed) {
-          return { status: 'invalid', message: `Disallowed theme file path "${rel}".` };
-        }
+      const targets = [];
+      for (const { rel, content: fileContent } of normalizedFiles) {
         const targetAbs = path.join(themeDir, ...rel.split('/'));
         const fCheck = checkNoSymlinkPath(themeDir, targetAbs);
         if (!fCheck.ok) return { status: 'invalid', message: fCheck.reason };
-        writeFileAtomic(targetAbs, Buffer.from(String(file?.content ?? ''), 'utf8'), { exclusive: false });
-        written.push(rel);
+        targets.push({ rel, targetAbs, content: fileContent });
       }
 
+      const written = [];
+      try {
+        for (const { rel, targetAbs, content: fileContent } of targets) {
+          writeFileAtomic(targetAbs, Buffer.from(fileContent, 'utf8'), { exclusive: false });
+          written.push(rel);
+        }
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Failed to write theme file.' };
+      }
       return { status: 'ok', themeDir, written };
     });
   }

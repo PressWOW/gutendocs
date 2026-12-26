@@ -98,6 +98,7 @@ const POST_SPLIT_TESTS = [
   'tests/playground/page-ordering-live.e2e.test.js',
   'tests/playground/page-ordering-unit.test.js',
   'tests/playground/plugin-compat.e2e.test.js',
+  'tests/playground/site-editor-browser.test.js',
   'tests/public-docs/docs-build.e2e.test.js',
   'tests/public-docs/marketing-build.e2e.test.js',
   'tests/public-docs/sites.test.js',
@@ -122,6 +123,7 @@ const PRE_SPLIT_TESTS = POST_SPLIT_TESTS.filter(
     t !== 'tests/hygiene.test.js' &&
     t !== 'tests/blocks/code-copy-browser.test.js' &&
     t !== 'tests/blocks/editor-blocks-browser.test.js' &&
+    t !== 'tests/playground/site-editor-browser.test.js' &&
     t !== 'tests/cli/help.test.js' &&
     t !== 'tests/cli/progress.test.js' &&
     t !== 'tests/cli/progress-wiring.test.js' &&
@@ -162,10 +164,10 @@ function makeBufStream() {
 
 test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
-  assert.equal(post.all.length, 72);
+  assert.equal(post.all.length, 73);
   assert.equal(post.tier1.length, 48);
   assert.equal(post.tier2.length, 16);
-  assert.equal(post.tier3.length, 8);
+  assert.equal(post.tier3.length, 9);
   assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
   assert.deepEqual(post.tier2, [...TIER2_LPT_ORDER]);
   assert.deepEqual(post.tier3, [...TIER3_LPT_ORDER]);
@@ -226,8 +228,8 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   assert.deepEqual(tier2.tier3, []);
   assert.deepEqual(tier3.tier1, []);
   assert.deepEqual(tier3.tier2, []);
-  assert.equal(tier3.tier3.length, 8);
-  assert.equal(full.selected.length, 72);
+  assert.equal(tier3.tier3.length, 9);
+  assert.equal(full.selected.length, 73);
   assert.equal(sel.mode, 'select');
   assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
   assert.deepEqual(sel.tier2, []);
@@ -569,12 +571,25 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/playground/page-ordering-live.e2e.test.js',
   ]);
   assert.deepEqual(pgNarrow.tier3, [
+    'tests/playground/site-editor-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/playground/page-ordering-browser.test.js',
     'tests/playground/gd29-refresh-handoff-browser.test.js',
     'tests/playground/gd29-admin-network-browser.test.js',
     'tests/playground/gd29-dirty-guards-browser.test.js',
   ]);
+
+  assert.equal(
+    sel(['src/wp-bridge/includes/site-editor.php']).tier3.includes('tests/playground/site-editor-browser.test.js'),
+    true,
+  );
+  assert.equal(
+    sel(['src/playground/documents.js']).tier3.includes('tests/playground/site-editor-browser.test.js'),
+    true,
+  );
+  const siteEditorSelf = sel(['tests/playground/site-editor-browser.test.js']);
+  assert.deepEqual(siteEditorSelf.tier2, []);
+  assert.deepEqual(siteEditorSelf.tier3, ['tests/playground/site-editor-browser.test.js']);
 
   const docMeta = sel(['src/wp-bridge/includes/document-metadata.php']);
   assert.equal(docMeta.mode, 'select');
@@ -1824,6 +1839,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
 
   const indexSel = sel(['src/blocks/index.js']);
   assert.deepEqual(indexSel.tier3, [
+    'tests/playground/site-editor-browser.test.js',
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/playground/page-ordering-browser.test.js',

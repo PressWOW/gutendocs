@@ -31,6 +31,7 @@ export const TIER2_LPT_ORDER = Object.freeze([
 ]);
 
 export const TIER3_LPT_ORDER = Object.freeze([
+  'tests/playground/site-editor-browser.test.js',
   'tests/blocks/editor-blocks-browser.test.js',
   'tests/playground/editor-browser.test.js',
   'tests/playground/page-ordering-browser.test.js',
@@ -168,6 +169,7 @@ const BUILTIN_BLOCK_ASSET_RE =
 const THEME_TEMPLATE_OR_PART_RE = /^src\/theme\/(?:templates|parts)\/[a-z0-9-]+\.html$/;
 
 const DOMAIN_GROUPS = Object.freeze({
+  'tests/playground/site-editor-browser.test.js': 'editor-browser',
   'tests/playground/gd29-refresh-handoff-browser.test.js': 'editor-browser',
   'tests/playground/gd29-admin-network-browser.test.js': 'editor-browser',
   'tests/playground/gd29-dirty-guards-browser.test.js': 'editor-browser',
@@ -1709,6 +1711,17 @@ function matchManifestRule(file) {
               'tests/build/e2e.test.js',
               'tests/public-docs/docs-build.e2e.test.js',
               'tests/theme/theme-compat-block.e2e.test.js',
+            ]);
+          }
+          if (
+            file === 'src/wp-bridge/includes/site-editor.php' ||
+            file === 'src/playground/documents.js' ||
+            file === 'src/playground/ipc.js' ||
+            file === 'src/wp-bridge/includes/ipc.php' ||
+            file === 'src/wp-bridge/includes/auth.php'
+          ) {
+            addResolved(selected, classified.allSet, [
+              'tests/playground/site-editor-browser.test.js',
             ]);
           }
           if (file === 'src/wp-bridge/includes/document-metadata.php') {

@@ -738,7 +738,7 @@ function gutendocs_bootstrap_import(): void {
 		// Prefer current project theme files on disk over stale Site Editor DB overrides
 		$stale_theme_posts = get_posts(
 			array(
-				'post_type'        => array( 'wp_template', 'wp_template_part', 'wp_global_styles' ),
+				'post_type'        => array( 'wp_template', 'wp_template_part', 'wp_global_styles', 'wp_navigation' ),
 				'post_status'      => 'any',
 				'posts_per_page'   => -1,
 				'fields'           => 'ids',

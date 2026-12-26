@@ -267,3 +267,101 @@ test('Arch #6 & #10: stageMedia writes once directly into project dir and saveTh
     assert.equal(badTheme.status, 'invalid');
   });
 });
+
+test('GD-49: saveThemeFiles copies stock WordPress block theme from coreThemesDir safely without clobbering or mutating core', async () => {
+  await withTempProject(async (dir, cfg) => {
+    // Seed default core themes dir under .gutendocs/wordpress/core/wp-content/themes/
+    const coreThemesDir = path.join(dir, '.gutendocs', 'wordpress', 'core', 'wp-content', 'themes');
+    const stockDir = path.join(coreThemesDir, 'twentytwentyfive');
+    mkdirSync(path.join(stockDir, 'parts'), { recursive: true });
+    writeFileSync(path.join(stockDir, 'style.css'), '/* Theme Name: Twenty Twenty-Five */\n');
+    writeFileSync(path.join(stockDir, 'theme.json'), '{"version":3,"styles":{"color":{"background":"#ffffff"}}}\n');
+    writeFileSync(path.join(stockDir, 'parts', 'header.html'), '<!-- wp:site-title /-->');
+
+    // Missing style.css stock theme
+    const brokenDir = path.join(coreThemesDir, 'broken-theme');
+    mkdirSync(brokenDir, { recursive: true });
+    writeFileSync(path.join(brokenDir, 'theme.json'), '{"version":3}\n');
+
+    // Symlinked stock theme and symlink inside stock theme
+    const outsideDir = path.join(dir, 'outside-theme');
+    mkdirSync(outsideDir, { recursive: true });
+    writeFileSync(path.join(outsideDir, 'style.css'), '/* Outside */\n');
+    symlinkSync(outsideDir, path.join(coreThemesDir, 'symlink-theme'));
+
+    const innerSymlinkDir = path.join(coreThemesDir, 'inner-symlink-theme');
+    mkdirSync(innerSymlinkDir, { recursive: true });
+    writeFileSync(path.join(innerSymlinkDir, 'style.css'), '/* Inner Symlink */\n');
+    symlinkSync(path.join(outsideDir, 'style.css'), path.join(innerSymlinkDir, 'leak.css'));
+
+    // Default coreThemesDir should auto-resolve to .gutendocs/wordpress/core/wp-content/themes
+    const store = new DocumentStore({ config: cfg, bundledThemeDir: path.join(REPO_ROOT, 'src', 'theme') });
+    store.initialize();
+
+    // Invalid file path in batch must fail up-front without copying theme or writing partial files
+    const badBatch = await store.saveThemeFiles({
+      themeSlug: 'twentytwentyfive',
+      files: [
+        { path: 'theme.json', content: '{"version":3}\n' },
+        { path: 'functions.php', content: '<?php\n' },
+      ],
+    });
+    assert.equal(badBatch.status, 'invalid');
+    assert.equal(existsSync(path.join(cfg.paths.themes, 'twentytwentyfive')), false);
+
+    const firstSave = await store.saveThemeFiles({
+      themeSlug: 'twentytwentyfive',
+      files: [
+        { path: 'parts/header.html', content: '<!-- wp:site-title /--><!-- wp:navigation /-->' },
+        { path: 'templates/page.html', content: '<!-- wp:post-content /-->' },
+      ],
+    });
+    assert.equal(firstSave.status, 'ok');
+    const projectThemeDir = path.join(cfg.paths.themes, 'twentytwentyfive');
+    assert.equal(existsSync(path.join(projectThemeDir, 'style.css')), true);
+    assert.equal(readFileSync(path.join(projectThemeDir, 'parts', 'header.html'), 'utf8'), '<!-- wp:site-title /--><!-- wp:navigation /-->');
+    assert.equal(readFileSync(path.join(projectThemeDir, 'templates', 'page.html'), 'utf8'), '<!-- wp:post-content /-->');
+    // Core theme directory remains untouched
+    assert.equal(readFileSync(path.join(stockDir, 'parts', 'header.html'), 'utf8'), '<!-- wp:site-title /-->');
+    assert.equal(existsSync(path.join(stockDir, 'templates', 'page.html')), false);
+
+    // Subsequent save does not clobber existing custom files in project theme
+    writeFileSync(path.join(projectThemeDir, 'custom-marker.txt'), 'keep-me');
+    const secondSave = await store.saveThemeFiles({
+      themeSlug: 'twentytwentyfive',
+      files: [{ path: 'theme.json', content: '{"version":3}\n' }],
+    });
+    assert.equal(secondSave.status, 'ok');
+    assert.equal(readFileSync(path.join(projectThemeDir, 'custom-marker.txt'), 'utf8'), 'keep-me');
+    assert.equal(readFileSync(path.join(projectThemeDir, 'theme.json'), 'utf8'), '{"version":3}\n');
+
+    // Rejections: missing style.css, symlinked theme, inner symlink, unknown theme
+    const noStyle = await store.saveThemeFiles({ themeSlug: 'broken-theme', files: [{ path: 'theme.json', content: '{}\n' }] });
+    assert.equal(noStyle.status, 'invalid');
+    assert.equal(existsSync(path.join(cfg.paths.themes, 'broken-theme')), false);
+
+    const symTheme = await store.saveThemeFiles({ themeSlug: 'symlink-theme', files: [{ path: 'theme.json', content: '{}\n' }] });
+    assert.equal(symTheme.status, 'invalid');
+    assert.equal(existsSync(path.join(cfg.paths.themes, 'symlink-theme')), false);
+
+    const innerSym = await store.saveThemeFiles({ themeSlug: 'inner-symlink-theme', files: [{ path: 'theme.json', content: '{}\n' }] });
+    assert.equal(innerSym.status, 'invalid');
+    assert.equal(existsSync(path.join(cfg.paths.themes, 'inner-symlink-theme')), false);
+
+    const unknown = await store.saveThemeFiles({ themeSlug: 'nonexistent-theme', files: [{ path: 'theme.json', content: '{}\n' }] });
+    assert.equal(unknown.status, 'invalid');
+
+    // Custom explicit coreThemesDir option also works
+    const customCoreDir = path.join(dir, 'custom-core-themes');
+    mkdirSync(path.join(customCoreDir, 'customblock'), { recursive: true });
+    writeFileSync(path.join(customCoreDir, 'customblock', 'style.css'), '/* Theme Name: Custom Block */\n');
+    const customStore = new DocumentStore({ config: cfg, coreThemesDir: customCoreDir });
+    customStore.initialize();
+    const customRes = await customStore.saveThemeFiles({
+      themeSlug: 'customblock',
+      files: [{ path: 'theme.json', content: '{"version":3}\n' }],
+    });
+    assert.equal(customRes.status, 'ok');
+    assert.equal(existsSync(path.join(cfg.paths.themes, 'customblock', 'style.css')), true);
+  });
+});
