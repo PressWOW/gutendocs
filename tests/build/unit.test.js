@@ -4283,3 +4283,64 @@ test('GD-33: static core/search rewrites both block shapes, injects fallback dia
     assert.equal(vmDoc.activeElement, form2Btn, 'collapsed button-only search input must fall back to .wp-block-search__button');
   });
 });
+
+test('AssetPipeline.rewriteDocument resolves page assets concurrently with bounded parallelism and preserves document-order error precedence', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig({ version: 1, title: 'Concurrent Assets' }, { projectRoot: dir });
+    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+
+    const origin = 'http://127.0.0.1:45555';
+    const doc = { key: 'pages/index', relPath: 'pages/index.md', route: '/', absPath: path.join(dir, 'docs', 'pages', 'index.md') };
+
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const makeFetch = () => async (url) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      try {
+        await new Promise((r) => setTimeout(r, url.includes('slow-404') ? 45 : 15));
+        if (url.includes('slow-404')) {
+          return { status: 404, headers: new Headers(), arrayBuffer: async () => new ArrayBuffer(0) };
+        }
+        const idx = url.match(/a(\d+)\.css/)?.[1] ?? '0';
+        const body = Buffer.from(`.c${idx}{color:red}`);
+        return { status: 200, headers: new Headers({ 'content-type': 'text/css' }), arrayBuffer: async () => body };
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    const linksHtml = Array.from({ length: 12 }, (_, i) => `<link rel="stylesheet" href="${origin}/wp-content/a${i}.css">`).join('');
+    const okAst = parse5.parse(`<!doctype html><html><head>${linksHtml}</head><body></body></html>`);
+    const p1 = new AssetPipeline({
+      config,
+      stagingDir,
+      playgroundOrigin: origin,
+      documents: [doc],
+      imageProcessor: new ResponsiveImageProcessor({ stagingDir }),
+      fetchImpl: makeFetch(),
+    });
+    await p1.rewriteDocument(okAst, { doc, fromOutputRelPath: 'index.html' });
+    p1.validateFinalPage(okAst, parse5.serialize(okAst), { doc });
+    assert.ok(peakInFlight > 1 && peakInFlight <= 8, `Expected bounded concurrency in (1, 8], saw ${peakInFlight}`);
+
+    // Document-order error precedence: earlier slow 404 must beat later synchronous broken .md link
+    const errAst = parse5.parse(
+      `<!doctype html><html><head><link rel="stylesheet" href="${origin}/wp-content/slow-404.css"></head><body><a href="missing.md">Broken</a></body></html>`,
+    );
+    const p2 = new AssetPipeline({
+      config,
+      stagingDir,
+      playgroundOrigin: origin,
+      documents: [doc],
+      imageProcessor: new ResponsiveImageProcessor({ stagingDir }),
+      fetchImpl: makeFetch(),
+    });
+    await assert.rejects(
+      () => p2.rewriteDocument(errAst, { doc, fromOutputRelPath: 'index.html' }),
+      (err) => err instanceof BuildError && /slow-404\.css/.test(err.message),
+    );
+  });
+});

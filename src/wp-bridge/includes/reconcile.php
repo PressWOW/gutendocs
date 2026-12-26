@@ -463,7 +463,16 @@ function gutendocs_enqueue_list_sync_assets( string $hook_suffix ): void {
 	if ( null === $obj ) {
 		return;
 	}
-	wp_enqueue_script( 'gutendocs-list-sync', gutendocs_bridge_url( 'assets/list-sync.js' ), array( 'wp-api-fetch' ), '2.0.0', true );
+	if ( function_exists( 'gutendocs_register_admin_common_script' ) ) {
+		gutendocs_register_admin_common_script();
+	}
+	wp_enqueue_script(
+		'gutendocs-list-sync',
+		gutendocs_bridge_url( 'assets/list-sync.js' ),
+		array( 'gutendocs-admin-common', 'wp-api-fetch' ),
+		'2.0.0',
+		true
+	);
 	$pinned      = $GLOBALS['gutendocs_request_pinned']['types'][ $post_type ] ?? array();
 	$diagnostics = is_array( $pinned['diagnostics'] ?? null )
 		? $pinned['diagnostics']

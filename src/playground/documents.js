@@ -52,6 +52,10 @@ const FORBIDDEN_MEDIA_EXTS = new Set(['.php', '.phtml', '.phar', '.md', '.markdo
 const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 const VALID_STATUSES = new Set(['publish', 'draft', 'private', 'pending', 'future']);
 
+function statSignature(st) {
+  return `${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.ino}`;
+}
+
 function isStrictlyInside(rootDir, targetPath) {
   const normRoot = path.resolve(rootDir);
   const normTarget = path.resolve(targetPath);
@@ -70,28 +74,29 @@ function checkNoSymlinkPath(rootDir, targetAbsPath) {
     return { ok: false, reason: 'Path escapes project boundary.' };
   }
   const rel = path.relative(realRoot, resolved);
-  if (!rel) return { ok: true, realRoot, realPath: realRoot };
+  if (!rel) return { ok: true, realRoot, realPath: realRoot, stat: lstatSync(realRoot, { bigint: true }) };
   let cursor = realRoot;
+  let lst = null;
   for (const seg of rel.split(path.sep)) {
     if (!seg || seg === '.' || seg === '..') return { ok: false, reason: 'Invalid path segment.' };
     cursor = path.join(cursor, seg);
-    const lst = lstatSync(cursor, { throwIfNoEntry: false });
+    lst = lstatSync(cursor, { bigint: true, throwIfNoEntry: false });
     if (lst?.isSymbolicLink()) return { ok: false, reason: `Symlink not allowed at "${seg}".` };
+    if (!lst) return { ok: true, realRoot, realPath: resolved, stat: null };
   }
-  return { ok: true, realRoot, realPath: cursor };
+  return { ok: true, realRoot, realPath: cursor, stat: lst };
 }
 
 function checkContainedRegularFile(rootDir, targetAbsPath) {
   const check = checkNoSymlinkPath(rootDir, targetAbsPath);
   if (!check.ok) return { status: 'invalid', message: check.reason };
-  const lst = lstatSync(check.realPath, { throwIfNoEntry: false });
-  if (!lst) return { status: 'missing', message: 'File does not exist.' };
-  if (!lst.isFile()) return { status: 'invalid', message: 'Path is not a regular file.' };
+  if (!check.stat) return { status: 'missing', message: 'File does not exist.' };
+  if (!check.stat.isFile()) return { status: 'invalid', message: 'Path is not a regular file.' };
   const realFile = realpathSync(check.realPath);
   if (!realFile.startsWith(check.realRoot + path.sep)) {
     return { status: 'invalid', message: 'Resolved path escapes root directory.' };
   }
-  return { status: 'ok', realPath: realFile, stat: lst };
+  return { status: 'ok', realPath: realFile, stat: check.stat };
 }
 
 /**
@@ -440,6 +445,28 @@ export function projectPostContentMediaUrls(postContent, { docsDir, docAbsPath }
   );
 }
 
+export function projectDocumentForBridge(doc, { docsDir, rawPostContent = doc.postContent, docAbsPath = doc.absPath }) {
+  return {
+    key: doc.key,
+    folder: doc.folder,
+    wpType: doc.wpType,
+    hierarchical: doc.hierarchical,
+    stem: doc.stem,
+    slug: doc.slug,
+    route: doc.route,
+    postId: doc.postId,
+    parentKey: doc.parentKey ?? null,
+    baseHash: doc.baseHash,
+    metadata: doc.metadata,
+    overrides: doc.overrides ?? {},
+    inherited: doc.inherited ?? {},
+    effective: doc.effective ?? {},
+    provenance: doc.provenance ?? {},
+    featuredImage: doc.featuredImage ?? null,
+    postContent: projectPostContentMediaUrls(rawPostContent || '', { docsDir, docAbsPath }),
+  };
+}
+
 function collectOriginalAssetSpellings(html, { docsDir, srcDir }) {
   const map = new Map();
   if (!html) return map;
@@ -452,13 +479,13 @@ function collectOriginalAssetSpellings(html, { docsDir, srcDir }) {
 }
 
 function readFileSettledSync(filePath) {
-  const st1 = statSync(filePath);
+  const st1 = statSync(filePath, { bigint: true });
   const buf = readFileSync(filePath);
-  const st2 = statSync(filePath);
-  if (st1.size !== st2.size || st1.mtimeMs !== st2.mtimeMs || st1.ino !== st2.ino) {
-    return { settling: true, buffer: null };
-  }
-  return { settling: false, buffer: buf, stat: st2 };
+  const st2 = statSync(filePath, { bigint: true });
+  const sig = statSignature(st2);
+  return statSignature(st1) !== sig
+    ? { settling: true, buffer: null }
+    : { settling: false, buffer: buf, statSig: sig };
 }
 
 function formatIsoStamp() {
@@ -585,10 +612,8 @@ export class DocumentStore {
   }
 
   _fileStatSig(absPath) {
-    const st = lstatSync(absPath, { throwIfNoEntry: false });
-    return st && !st.isSymbolicLink() && st.isFile()
-      ? `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino}`
-      : null;
+    const st = lstatSync(absPath, { bigint: true, throwIfNoEntry: false });
+    return st && !st.isSymbolicLink() && st.isFile() ? statSignature(st) : null;
   }
 
   _updateFolderStatEntry(folder, absPath) {
@@ -730,29 +755,7 @@ export class DocumentStore {
   }
 
   _projectDocForEdit(doc) {
-    const postContent = projectPostContentMediaUrls(doc.postContent || '', {
-      docsDir: this.config.paths.docs,
-      docAbsPath: doc.absPath,
-    });
-    return {
-      key: doc.key,
-      folder: doc.folder,
-      wpType: doc.wpType,
-      hierarchical: doc.hierarchical,
-      stem: doc.stem,
-      slug: doc.slug,
-      route: doc.route,
-      postId: doc.postId,
-      parentKey: doc.parentKey ?? null,
-      baseHash: doc.baseHash,
-      metadata: doc.metadata,
-      overrides: doc.overrides ?? {},
-      inherited: doc.inherited ?? {},
-      effective: doc.effective ?? {},
-      provenance: doc.provenance ?? {},
-      featuredImage: doc.featuredImage ?? null,
-      postContent,
-    };
+    return projectDocumentForBridge(doc, { docsDir: this.config.paths.docs });
   }
 
   projectBootstrapDocumentsForEdit() {
@@ -799,7 +802,7 @@ export class DocumentStore {
     const entries = assetPaths.map((absPath) => {
       try {
         const st = statSync(absPath, { bigint: true });
-        return st.isFile() ? `${absPath}:${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.ino}` : '';
+        return st.isFile() ? `${absPath}:${statSignature(st)}` : '';
       } catch {
         return `${absPath}:missing`;
       }
@@ -915,22 +918,27 @@ export class DocumentStore {
       return { status: 'invalid', exists: true, currentHash: null, message: contained.message, diagnostics: [] };
     }
 
-    const settled = readFileSettledSync(contained.realPath);
-    if (settled.settling) {
-      return { status: 'settling', exists: true, currentHash: null, message: 'File is currently being updated on disk.' };
+    const cached = this.byKey.get(key);
+    const sig = statSignature(contained.stat);
+    let currentHash;
+    let settledBuffer = null;
+    let settledSig = sig;
+    if (cached?._statSig === sig) {
+      currentHash = cached.baseHash;
+    } else {
+      const settled = readFileSettledSync(contained.realPath);
+      if (settled.settling) {
+        return { status: 'settling', exists: true, currentHash: null, message: 'File is currently being updated on disk.' };
+      }
+      settledBuffer = settled.buffer;
+      settledSig = settled.statSig;
+      currentHash = sha256Hex(settledBuffer);
+      if (cached && cached.baseHash === currentHash) cached._statSig = settledSig;
     }
 
-    const currentHash = sha256Hex(settled.buffer);
     const changed = Boolean(baseHash && currentHash !== baseHash);
-    const cached = this.byKey.get(key);
-
     if (!changed && !includeDocument) {
-      return {
-        status: 'ok',
-        exists: true,
-        currentHash,
-        mediaStamp: this._computeMediaStamp(cached),
-      };
+      return { status: 'ok', exists: true, currentHash, mediaStamp: this._computeMediaStamp(cached) };
     }
     if (changed && !includeDocument && !includeDocumentOnChange) {
       return {
@@ -945,7 +953,7 @@ export class DocumentStore {
     // Parse only this single open document (no project-wide scan for a single open page)
     let liveDoc = cached && cached.baseHash === currentHash ? cached : null;
     if (!liveDoc) {
-      const parsedSingle = this._parseSingleDocument(resolved, settled.buffer, currentHash);
+      const parsedSingle = this._parseSingleDocument(resolved, settledBuffer, currentHash);
       if (parsedSingle.error) {
         return {
           status: 'invalid',
@@ -956,17 +964,16 @@ export class DocumentStore {
         };
       }
       liveDoc = parsedSingle.doc;
+      liveDoc._statSig = settledSig;
     }
 
-    const projected = this._projectDocForEdit(liveDoc);
-    const ancestors = includeAncestors ? this._collectAncestors(liveDoc) : [];
     return {
       status: changed ? 'conflict' : 'ok',
       exists: true,
       currentHash,
       mediaStamp: this._computeMediaStamp(liveDoc),
-      document: projected,
-      ancestors,
+      document: this._projectDocForEdit(liveDoc),
+      ancestors: includeAncestors ? this._collectAncestors(liveDoc) : [],
     };
   }
 
@@ -1280,7 +1287,7 @@ export class DocumentStore {
       if (isCreate) {
         const destCheck = checkNoSymlinkPath(this.config.paths.docs, src.absPath);
         if (!destCheck.ok) return { status: 'invalid', currentHash: null, message: destCheck.reason };
-        if (lstatSync(src.absPath, { throwIfNoEntry: false })) {
+        if (destCheck.stat) {
           return { status: 'conflict', exists: true, currentHash: null, message: `File "${src.relPath}" already exists on disk.` };
         }
         if (hasOverrides) {
@@ -1390,7 +1397,7 @@ export class DocumentStore {
         if (!destCheck.ok) {
           return { status: 'invalid', currentHash: diskHash, message: destCheck.reason };
         }
-        if (lstatSync(dst.absPath, { throwIfNoEntry: false })) {
+        if (destCheck.stat) {
           return {
             status: 'conflict',
             exists: true,
@@ -1647,7 +1654,7 @@ export class DocumentStore {
       if (coreRootStat?.isDirectory()) {
         const coreCheck = checkNoSymlinkPath(this.coreThemesDir, path.join(this.coreThemesDir, slug));
         if (!coreCheck.ok) return coreCheck;
-        if (lstatSync(coreCheck.realPath, { throwIfNoEntry: false })?.isDirectory()) {
+        if (coreCheck.stat?.isDirectory()) {
           const copyCheck = validateCopyableThemeDir(coreCheck.realPath, slug);
           return copyCheck.ok ? { ok: true, dir: coreCheck.realPath } : copyCheck;
         }
@@ -1728,7 +1735,7 @@ export class DocumentStore {
       const dirCheck = checkNoSymlinkPath(this.config.projectRoot, themeDir);
       if (!dirCheck.ok) return { status: 'invalid', message: dirCheck.reason };
 
-      const existingThemeStat = lstatSync(themeDir, { throwIfNoEntry: false });
+      const existingThemeStat = dirCheck.stat;
       if (existingThemeStat && !existingThemeStat.isDirectory()) {
         return { status: 'invalid', message: `Theme path "${slug}" is not a directory.` };
       }

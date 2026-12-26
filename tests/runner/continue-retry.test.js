@@ -14,6 +14,7 @@ import test from 'node:test';
 import {
   cloneFixtureRepo,
   hasInternalBinScripts,
+  offlineGitEnv,
   REPO_ROOT,
   withTempDirAsync,
   writeFile,
@@ -28,13 +29,7 @@ function git(cwd, args) {
   return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Test',
-      GIT_AUTHOR_EMAIL: 'test@example.invalid',
-      GIT_COMMITTER_NAME: 'Test',
-      GIT_COMMITTER_EMAIL: 'test@example.invalid',
-    },
+    env: offlineGitEnv(),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }

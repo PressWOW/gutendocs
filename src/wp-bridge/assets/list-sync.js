@@ -2,17 +2,22 @@
 (() => {
   'use strict';
 
-  if (typeof wp === 'undefined' || !wp.apiFetch || typeof gutendocsListSyncState === 'undefined') {
+  if (
+    typeof wp === 'undefined' ||
+    !wp.apiFetch ||
+    typeof gutendocsListSyncState === 'undefined' ||
+    !window.gutendocsAdmin
+  ) {
     return;
   }
 
+  const { isObj, isHidden, fetchFsSeq, createPoller } = window.gutendocsAdmin;
   const postType = String(gutendocsListSyncState.postType || 'page');
   const fsSeqUrl = typeof gutendocsListSyncState.fsSeqUrl === 'string' ? gutendocsListSyncState.fsSeqUrl : '';
   const baseIntervalMs = Math.max(1000, Number(gutendocsListSyncState.pollInterval) || 2000);
   const refreshListeners = [];
 
   let currentDigest = String(gutendocsListSyncState.initialDigest || '');
-  let pollTimer = null;
   let inFlight = false;
   let submitting = false;
   let unloading = false;
@@ -24,21 +29,15 @@
   let quickEditWasOpen = false;
   let lastFsSeq = null;
 
-  const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  const poller = createPoller({
+    baseMs: baseIntervalMs,
+    minMs: 250,
+    canSchedule: () => !unloading && !paused,
+    onPoll: () => pollList(),
+  });
+
   const postsForm = document.getElementById('posts-filter');
   postsForm?.addEventListener('submit', () => { submitting = true; });
-
-  async function fetchFsSeq() {
-    if (!fsSeqUrl || typeof window.fetch !== 'function') return null;
-    try {
-      const res = await window.fetch(fsSeqUrl, { credentials: 'same-origin', cache: 'no-store' });
-      if (!res.ok) return null;
-      const data = await res.json();
-      return typeof data?.seq === 'number' ? data.seq : null;
-    } catch {
-      return null;
-    }
-  }
 
   function insertNoticeElement(notice) {
     const anchor = document.querySelector('.wrap .wp-header-end') || document.querySelector('.wrap h1');
@@ -106,8 +105,7 @@
       input = document.createElement('input');
       input.type = 'hidden';
       input.name = 'gutendocs_base_hash';
-      const submitCell = inlineEditorRow.querySelector('.submit') || inlineEditorRow.querySelector('td');
-      submitCell?.appendChild(input);
+      (inlineEditorRow.querySelector('.submit') || inlineEditorRow.querySelector('td'))?.appendChild(input);
     }
     input.value = baseHash;
 
@@ -147,7 +145,8 @@
           if (inFlight) {
             needsRefresh = true;
           } else {
-            clearTimer();
+            poller.noteActivity();
+            poller.clear();
             pollList();
           }
         }
@@ -198,7 +197,7 @@
     ul.style.listStyle = 'disc';
     ul.style.marginLeft = '1.5em';
     for (const d of list) {
-      if (!d || typeof d !== 'object') continue;
+      if (!isObj(d)) continue;
       const li = document.createElement('li');
       const code = document.createElement('code');
       code.textContent = `${d.relativeFile || d.file || ''}:${d.line || 1}:${d.column || 1}`;
@@ -273,9 +272,9 @@
       if (selectedIds.has(String(box.value))) box.checked = true;
     }
 
-    for (const sel of ['.subsubsub', '.tablenav.top .tablenav-pages', '.tablenav.bottom .tablenav-pages']) {
-      const curEl = document.querySelector(sel);
-      const nextEl = doc.querySelector(sel);
+    for (const selector of ['.subsubsub', '.tablenav.top .tablenav-pages', '.tablenav.bottom .tablenav-pages']) {
+      const curEl = document.querySelector(selector);
+      const nextEl = doc.querySelector(selector);
       if (curEl?.parentNode && nextEl) curEl.parentNode.replaceChild(document.importNode(nextEl, true), curEl);
     }
 
@@ -289,43 +288,28 @@
     return true;
   }
 
-  function clearTimer() {
-    if (pollTimer !== null) {
-      window.clearTimeout(pollTimer);
-      pollTimer = null;
-    }
-  }
-
-  function scheduleNext(ms) {
-    clearTimer();
-    if (unloading || isHidden() || paused) return;
-    pollTimer = window.setTimeout(() => {
-      pollTimer = null;
-      pollList();
-    }, Math.max(250, ms || baseIntervalMs));
-  }
-
   async function pollList(opts = {}) {
     const force = Boolean(opts.force);
     const allowWhilePaused = Boolean(opts.allowWhilePaused);
     const skipFocusRestore = Boolean(opts.skipFocusRestore);
 
     if (unloading || (!force && isHidden())) {
-      if (isHidden()) clearTimer();
+      if (isHidden()) poller.clear();
       return false;
     }
     if (!allowWhilePaused && paused) {
       needsRefresh = true;
-      clearTimer();
+      poller.clear();
       return false;
     }
     if (inFlight && !force) return false;
     if (!force && !allowWhilePaused && needsRefresh && isUserEditingList()) {
-      scheduleNext(baseIntervalMs);
+      poller.schedule(baseIntervalMs);
       return false;
     }
 
     inFlight = true;
+    if (force) poller.noteActivity();
     try {
       if (!force && !allowWhilePaused && needsRefresh && pendingDigest && !isUserEditingList()) {
         await refreshListInPlace(pendingDigest, { skipFocusRestore });
@@ -335,8 +319,9 @@
         }
       }
 
-      const seq = fsSeqUrl ? await fetchFsSeq() : null;
+      const seq = fsSeqUrl ? await fetchFsSeq(fsSeqUrl) : null;
       if (!force && !needsRefresh && seq !== null && lastFsSeq !== null && seq === lastFsSeq) {
+        poller.noteIdle();
         return true;
       }
 
@@ -352,7 +337,7 @@
           return false;
         }
         if (seq !== null) lastFsSeq = seq;
-        if (res && typeof res === 'object') {
+        if (isObj(res)) {
           if (Array.isArray(res.diagnostics)) renderDiagnosticsNotice(res.diagnostics);
           if (res.status === 'ok' && typeof res.digest === 'string' && res.digest) {
             nextDigest = res.digest;
@@ -364,13 +349,16 @@
       }
 
       if (force || needsRefresh || (nextDigest && nextDigest !== currentDigest)) {
+        poller.noteActivity();
         return await refreshListInPlace(nextDigest, { allowWhilePaused, skipFocusRestore });
       }
+      poller.noteIdle();
       return true;
     } finally {
       inFlight = false;
       if (!unloading && !isHidden() && !paused) {
-        scheduleNext(needsRefresh && !isUserEditingList() ? 300 : baseIntervalMs);
+        if (needsRefresh) poller.schedule(isUserEditingList() ? baseIntervalMs : 300);
+        else poller.schedule();
       }
     }
   }
@@ -379,13 +367,14 @@
     paused = true;
     version += 1;
     pendingDigest = null;
-    clearTimer();
+    poller.clear();
   }
 
   async function endReorder(digestOrNull, opts = {}) {
     const hasDigest = typeof digestOrNull === 'string' && digestOrNull.length > 0;
     const forceRefresh = Boolean(opts.forceRefresh);
     const skipFocusRestore = Boolean(opts.skipFocusRestore);
+    poller.noteActivity();
 
     if (hasDigest || forceRefresh) {
       let ok = false;
@@ -397,7 +386,7 @@
         paused = false;
         version += 1;
         if (!ok) needsRefresh = true;
-        if (!unloading && !isHidden()) scheduleNext(needsRefresh ? 300 : baseIntervalMs);
+        if (!unloading && !isHidden()) poller.schedule(needsRefresh ? 300 : baseIntervalMs);
       }
       return ok;
     }
@@ -408,7 +397,7 @@
     if (needsRefresh && !unloading && !isHidden()) {
       await pollList();
     } else if (!unloading && !isHidden()) {
-      scheduleNext(baseIntervalMs);
+      poller.schedule(baseIntervalMs);
     }
     return true;
   }
@@ -416,14 +405,15 @@
   function onVisibilityOrFocus() {
     if (unloading) return;
     if (isHidden()) {
-      clearTimer();
+      poller.clear();
       return;
     }
     if (paused) {
       needsRefresh = true;
       return;
     }
-    clearTimer();
+    poller.noteActivity();
+    poller.clear();
     pollList();
   }
 
@@ -431,7 +421,7 @@
   document.addEventListener('visibilitychange', onVisibilityOrFocus);
   window.addEventListener('beforeunload', () => {
     unloading = true;
-    clearTimer();
+    poller.clear();
   });
 
   wrapInlineEditPost();
@@ -458,5 +448,5 @@
     clearNotice,
   };
 
-  scheduleNext(baseIntervalMs);
+  poller.schedule(baseIntervalMs);
 })();

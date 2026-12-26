@@ -270,3 +270,31 @@ test('folder adapter aborts cleanly during staging without modifying previous de
   const parentEntries = await fs.readdir(root);
   assert.ok(parentEntries.every((name) => !name.includes('.gutendocs-stage-')));
 });
+
+test('folder adapter copies >16 nested files concurrently in replace and --no-delete modes while enforcing 0644 permissions and deterministic copied order', async (t) => {
+  const { root, projectRoot } = await createTempWorkspace(t);
+  const destDir = path.join(root, 'concurrent-site');
+  await writeProjectConfig(projectRoot, {
+    deploy: { default: { plugin: 'folder', options: { path: destDir } } },
+  });
+
+  const fixture = {};
+  for (let i = 0; i < 24; i += 1) {
+    fixture[`sec-${i % 4}/page-${String(i).padStart(2, '0')}.html`] = `<p>page-${i}</p>`;
+  }
+  await writeFixtureBuild(projectRoot, fixture);
+
+  // Give a source file restrictive 0600 permissions to verify copied output still gets 0644
+  const sampleRel = 'sec-0/page-00.html';
+  await fs.chmod(path.join(projectRoot, 'dist', sampleRel), 0o600);
+
+  const expected = Object.keys(fixture).sort();
+  const repRes = await deploy({ projectRoot, skipBuild: true });
+  assert.deepEqual(repRes.result.copied, expected);
+  assert.equal((await fs.stat(path.join(destDir, sampleRel))).mode & 0o777, 0o644);
+
+  const noDelRes = await deploy({ projectRoot, skipBuild: true, noDelete: true });
+  assert.deepEqual(noDelRes.result.copied, expected);
+  assert.equal((await fs.stat(path.join(destDir, sampleRel))).mode & 0o777, 0o644);
+  assert.equal(await fs.readFile(path.join(destDir, 'sec-3/page-23.html'), 'utf8'), '<p>page-23</p>');
+});

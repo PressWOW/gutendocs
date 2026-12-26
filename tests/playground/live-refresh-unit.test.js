@@ -647,3 +647,59 @@ test('GD-33: saveThemeFiles persists tagline and logo via settings-only payload 
     }
   });
 });
+
+test('DocumentStore.check() uses stat-signature fast path while detecting media edits, same-ms edits, symlinks, and deletes', async () => {
+  await withTempProject(async (dir, cfg) => {
+    const assetsDir = path.join(cfg.paths.docs, 'pages', 'assets');
+    mkdirSync(assetsDir, { recursive: true });
+    const imgPath = path.join(assetsDir, 'pic.png');
+    writeFileSync(imgPath, 'IMG-V1');
+    const mdPath = path.join(cfg.paths.docs, 'pages', 'fast.md');
+    writeFileSync(mdPath, '---\ntitle: Fast\n---\n\n![Pic](./assets/pic.png)\n');
+
+    const store = new DocumentStore({ config: cfg });
+    store.initialize();
+    const doc = store.byKey.get('pages/fast');
+    const origHash = doc.baseHash;
+
+    // First check populates _statSig
+    const c1 = await store.check({ key: 'pages/fast', baseHash: origHash });
+    assert.equal(c1.status, 'ok');
+    assert.ok(doc._statSig, 'first check must cache stat signature');
+
+    // Fast path skips file read & SHA-256 while still checking referenced media stamp
+    doc.baseHash = 'fast-path-sentinel';
+    const cFast = await store.check({ key: 'pages/fast', baseHash: 'fast-path-sentinel' });
+    assert.equal(cFast.status, 'ok');
+    assert.equal(cFast.currentHash, 'fast-path-sentinel');
+    assert.equal(cFast.mediaStamp, c1.mediaStamp);
+
+    writeFileSync(imgPath, 'IMG-V2-LONGER');
+    const cMedia = await store.check({ key: 'pages/fast', baseHash: 'fast-path-sentinel' });
+    assert.equal(cMedia.status, 'ok');
+    assert.equal(cMedia.currentHash, 'fast-path-sentinel');
+    assert.notEqual(cMedia.mediaStamp, c1.mediaStamp);
+    doc.baseHash = origHash;
+
+    // Same-millisecond content edit (atomic rename -> new inode/size) invalidates fast path
+    writeFileAtomic(mdPath, Buffer.from('---\ntitle: Fast Updated\n---\n\n![Pic](./assets/pic.png)\n'));
+    const cEdited = await store.check({ key: 'pages/fast', baseHash: origHash, includeDocumentOnChange: true });
+    assert.equal(cEdited.status, 'conflict');
+    assert.equal(cEdited.document.metadata.title, 'Fast Updated');
+    assert.ok(store.byKey.get('pages/fast')._statSig);
+
+    // Replacing with a symlink is rejected as invalid
+    const outside = path.join(dir, 'outside.md');
+    writeFileSync(outside, '---\ntitle: Escape\n---\n');
+    rmSync(mdPath);
+    symlinkSync(outside, mdPath);
+    const cSym = await store.check({ key: 'pages/fast', baseHash: cEdited.currentHash });
+    assert.equal(cSym.status, 'invalid');
+
+    // Deleting file returns missing
+    rmSync(mdPath);
+    const cMissing = await store.check({ key: 'pages/fast', baseHash: cEdited.currentHash });
+    assert.equal(cMissing.status, 'missing');
+    assert.equal(cMissing.retired, true);
+  });
+});

@@ -77,65 +77,46 @@ function gutendocs_order_all_per_page( $per_page ): int {
 }
 
 function gutendocs_has_active_list_filters( ?string $post_type = null ): bool {
-	$status = get_query_var( 'post_status' );
-	if ( is_array( $status ) ) {
-		if ( ! empty( $status ) ) {
-			return true;
+	$has_nonzero = static function ( $val ): bool {
+		if ( is_array( $val ) ) {
+			return ! empty( $val );
 		}
-	} else {
-		$status_str = strtolower( trim( (string) $status ) );
-		if ( '' !== $status_str && 'all' !== $status_str ) {
-			return true;
+		if ( ! is_scalar( $val ) ) {
+			return false;
 		}
-	}
+		$trimmed = trim( (string) $val );
+		return '' !== $trimmed && '0' !== $trimmed;
+	};
 
-	if ( '' !== trim( (string) get_query_var( 's' ) ) ) {
+	$status = get_query_var( 'post_status' );
+	if ( is_array( $status ) ? ! empty( $status ) : ( '' !== ( $s = strtolower( trim( (string) $status ) ) ) && 'all' !== $s ) ) {
 		return true;
 	}
-
 	foreach ( array( 'm', 'year', 'monthnum', 'day', 'author', 'cat' ) as $num_var ) {
-		$val = get_query_var( $num_var );
-		if ( is_scalar( $val ) ) {
-			$trimmed = trim( (string) $val );
-			if ( '' !== $trimmed && '0' !== $trimmed ) {
-				return true;
-			}
+		if ( $has_nonzero( get_query_var( $num_var ) ) ) {
+			return true;
 		}
 	}
-
-	foreach ( array( 'author_name', 'category_name', 'tag', 'meta_key' ) as $str_var ) {
+	foreach ( array( 's', 'author_name', 'category_name', 'tag', 'meta_key' ) as $str_var ) {
 		$val = get_query_var( $str_var );
 		if ( is_scalar( $val ) && '' !== trim( (string) $val ) ) {
 			return true;
 		}
 	}
-
 	$tax_query = get_query_var( 'tax_query' );
 	if ( is_array( $tax_query ) && ! empty( $tax_query ) ) {
 		return true;
 	}
-
 	if ( null !== $post_type && '' !== $post_type && function_exists( 'get_object_taxonomies' ) ) {
 		foreach ( (array) get_object_taxonomies( $post_type, 'objects' ) as $tax_obj ) {
 			$qv_name = is_object( $tax_obj ) && ! empty( $tax_obj->query_var ) && is_string( $tax_obj->query_var )
 				? $tax_obj->query_var
 				: ( is_object( $tax_obj ) && ! empty( $tax_obj->name ) ? (string) $tax_obj->name : '' );
-			if ( '' === $qv_name ) {
-				continue;
-			}
-			$tax_val = get_query_var( $qv_name );
-			if ( is_array( $tax_val ) && ! empty( $tax_val ) ) {
+			if ( '' !== $qv_name && $has_nonzero( get_query_var( $qv_name ) ) ) {
 				return true;
-			}
-			if ( is_scalar( $tax_val ) ) {
-				$trimmed = trim( (string) $tax_val );
-				if ( '' !== $trimmed && '0' !== $trimmed ) {
-					return true;
-				}
 			}
 		}
 	}
-
 	return false;
 }
 
@@ -362,21 +343,24 @@ function gutendocs_validate_positive_int( $raw ): ?int {
 }
 
 function gutendocs_rest_reorder_list( WP_REST_Request $request ) {
+	$invalid   = static fn( string $msg ): WP_Error => gutendocs_sync_error( 'gutendocs_invalid_move', $msg, 422, array( 'code' => 'INVALID_MOVE' ) );
+	$forbidden = static fn( string $msg ): WP_Error => gutendocs_sync_error( 'gutendocs_forbidden', $msg, 403 );
+
 	$type = sanitize_key( (string) $request['type'] );
 	if ( ! gutendocs_can_reorder_post_type( $type ) ) {
-		return gutendocs_sync_error( 'gutendocs_forbidden', 'This post type cannot be reordered.', 403 );
+		return $forbidden( 'This post type cannot be reordered.' );
 	}
 
 	$id = gutendocs_validate_positive_int( $request->get_param( 'id' ) );
 	if ( null === $id ) {
-		return gutendocs_sync_error( 'gutendocs_invalid_move', 'A valid positive page id is required.', 422, array( 'code' => 'INVALID_MOVE' ) );
+		return $invalid( 'A valid positive page id is required.' );
 	}
 
-	$position          = is_string( $request->get_param( 'position' ) ) ? trim( (string) $request->get_param( 'position' ) ) : '';
-	$is_target_pos     = in_array( $position, array( 'before', 'after', 'inside' ), true );
-	$is_sibling_pos    = in_array( $position, array( 'top', 'up', 'down', 'bottom' ), true );
+	$position       = is_string( $request->get_param( 'position' ) ) ? trim( (string) $request->get_param( 'position' ) ) : '';
+	$is_target_pos  = in_array( $position, array( 'before', 'after', 'inside' ), true );
+	$is_sibling_pos = in_array( $position, array( 'top', 'up', 'down', 'bottom' ), true );
 	if ( ! $is_target_pos && ! $is_sibling_pos ) {
-		return gutendocs_sync_error( 'gutendocs_invalid_move', 'Invalid reorder position.', 422, array( 'code' => 'INVALID_MOVE' ) );
+		return $invalid( 'Invalid reorder position.' );
 	}
 
 	$raw_target = $request->get_param( 'targetId' );
@@ -384,15 +368,15 @@ function gutendocs_rest_reorder_list( WP_REST_Request $request ) {
 	if ( $is_target_pos ) {
 		$target_id = gutendocs_validate_positive_int( $raw_target );
 		if ( null === $target_id ) {
-			return gutendocs_sync_error( 'gutendocs_invalid_move', 'A valid positive targetId is required.', 422, array( 'code' => 'INVALID_MOVE' ) );
+			return $invalid( 'A valid positive targetId is required.' );
 		}
 	} elseif ( null !== $raw_target && '' !== $raw_target ) {
-		return gutendocs_sync_error( 'gutendocs_invalid_move', 'targetId must be null for sibling moves.', 422, array( 'code' => 'INVALID_MOVE' ) );
+		return $invalid( 'targetId must be null for sibling moves.' );
 	}
 
 	$raw_digest = $request->get_param( 'baseDigest' );
 	if ( ! is_string( $raw_digest ) || '' === trim( $raw_digest ) ) {
-		return gutendocs_sync_error( 'gutendocs_invalid_move', 'baseDigest is required.', 422, array( 'code' => 'INVALID_MOVE' ) );
+		return $invalid( 'baseDigest is required.' );
 	}
 	$base_digest = trim( $raw_digest );
 
@@ -414,13 +398,20 @@ function gutendocs_rest_reorder_list( WP_REST_Request $request ) {
 		$known[ $doc_key ] = (string) get_post_meta( $pid, '_gutendocs_base_hash', true );
 	}
 
-	$mover_post = isset( $id_to_key[ $id ] ) ? get_post( $id ) : null;
-	if ( ! $mover_post instanceof WP_Post ) {
-		$raw_post = get_post( $id );
-		if ( $raw_post instanceof WP_Post && $raw_post->post_type !== $type ) {
-			return gutendocs_sync_error( 'gutendocs_invalid_move', 'Page does not belong to this post type.', 422, array( 'code' => 'INVALID_MOVE' ) );
+	$resolve_post = static function ( int $pid, string $wrong_type_msg, string $missing_msg ) use ( $id_to_key, $type, $invalid ) {
+		$post = isset( $id_to_key[ $pid ] ) ? get_post( $pid ) : null;
+		if ( $post instanceof WP_Post ) {
+			return $post;
 		}
-		return gutendocs_sync_error( 'gutendocs_document_missing', 'The moved page no longer exists in this list.', 409, array( 'code' => 'DOCUMENT_MISSING' ) );
+		$raw = get_post( $pid );
+		return $raw instanceof WP_Post && $raw->post_type !== $type
+			? $invalid( $wrong_type_msg )
+			: gutendocs_sync_error( 'gutendocs_document_missing', $missing_msg, 409, array( 'code' => 'DOCUMENT_MISSING' ) );
+	};
+
+	$mover_post = $resolve_post( $id, 'Page does not belong to this post type.', 'The moved page no longer exists in this list.' );
+	if ( $mover_post instanceof WP_Error ) {
+		return $mover_post;
 	}
 
 	$mover_key      = (string) $id_to_key[ $id ];
@@ -428,20 +419,15 @@ function gutendocs_rest_reorder_list( WP_REST_Request $request ) {
 	$dest_parent_id = (int) $mover_post->post_parent;
 
 	if ( $is_target_pos ) {
-		$target_post = isset( $id_to_key[ $target_id ] ) ? get_post( $target_id ) : null;
-		if ( ! $target_post instanceof WP_Post ) {
-			$raw_target_post = get_post( $target_id );
-			if ( $raw_target_post instanceof WP_Post && $raw_target_post->post_type !== $type ) {
-				return gutendocs_sync_error( 'gutendocs_invalid_move', 'Target page does not belong to this post type.', 422, array( 'code' => 'INVALID_MOVE' ) );
-			}
-			return gutendocs_sync_error( 'gutendocs_document_missing', 'The target page no longer exists in this list.', 409, array( 'code' => 'DOCUMENT_MISSING' ) );
+		$target_post = $resolve_post( $target_id, 'Target page does not belong to this post type.', 'The target page no longer exists in this list.' );
+		if ( $target_post instanceof WP_Error ) {
+			return $target_post;
 		}
 		if ( $id === $target_id ) {
-			return gutendocs_sync_error( 'gutendocs_invalid_move', 'Cannot move a page relative to itself.', 422, array( 'code' => 'INVALID_MOVE' ) );
+			return $invalid( 'Cannot move a page relative to itself.' );
 		}
 		$target_key     = (string) $id_to_key[ $target_id ];
 		$dest_parent_id = ( 'inside' === $position ) ? $target_id : (int) $target_post->post_parent;
-
 		if ( gutendocs_would_create_parent_cycle( $id, $dest_parent_id ) ) {
 			return gutendocs_sync_error(
 				'gutendocs_circular_move',
@@ -453,15 +439,15 @@ function gutendocs_rest_reorder_list( WP_REST_Request $request ) {
 	}
 
 	if ( ! current_user_can( 'edit_post', $id ) ) {
-		return gutendocs_sync_error( 'gutendocs_forbidden', 'You do not have permission to edit this page.', 403 );
+		return $forbidden( 'You do not have permission to edit this page.' );
 	}
 	if ( null !== $target_id && ! current_user_can( 'edit_post', $target_id ) ) {
-		return gutendocs_sync_error( 'gutendocs_forbidden', 'You do not have permission to reorder relative to the target page.', 403 );
+		return $forbidden( 'You do not have permission to reorder relative to the target page.' );
 	}
 	foreach ( $id_to_key as $sib_id => $sib_key ) {
 		$sib_post = get_post( (int) $sib_id );
 		if ( $sib_post instanceof WP_Post && (int) $sib_post->post_parent === $dest_parent_id && ! current_user_can( 'edit_post', (int) $sib_id ) ) {
-			return gutendocs_sync_error( 'gutendocs_forbidden', 'You do not have permission to reorder all pages in this destination group.', 403 );
+			return $forbidden( 'You do not have permission to reorder all pages in this destination group.' );
 		}
 	}
 
@@ -469,12 +455,7 @@ function gutendocs_rest_reorder_list( WP_REST_Request $request ) {
 		'reorder',
 		$mover_key,
 		$known[ $mover_key ],
-		array(
-			'type'      => $type,
-			'position'  => $position,
-			'targetKey' => $target_key,
-			'known'     => $known,
-		),
+		array( 'type' => $type, 'position' => $position, 'targetKey' => $target_key, 'known' => $known ),
 		15000
 	);
 

@@ -454,7 +454,11 @@ test(
           const reqBeforeSearch = targetViewPage.raw.requests.length;
           targetViewPage.raw.setAutoAcceptBeforeUnload(true);
           await targetViewPage.navigate(`${env.origin}/`);
-          await targetViewPage.waitFor('search trigger ready', `Boolean(document.querySelector('[data-gutendocs-search-trigger]'))`, 20_000);
+          await targetViewPage.waitFor(
+            'search trigger ready',
+            `document.readyState === 'complete' && Boolean(document.querySelector('[data-gutendocs-search-trigger]'))`,
+            20_000,
+          );
           await sendKey(targetViewPage, 'k', 'KeyK', 75, 2);
           await targetViewPage.waitFor(
             'search dialog open and input focused',

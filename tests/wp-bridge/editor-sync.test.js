@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const ADMIN_COMMON_JS = path.join(REPO_ROOT, 'src', 'wp-bridge', 'assets', 'admin-common.js');
 const EDITOR_SYNC_JS = path.join(REPO_ROOT, 'src', 'wp-bridge', 'assets', 'editor-sync.js');
+const ADMIN_COMMON_SOURCE = readFileSync(ADMIN_COMMON_JS, 'utf8');
 const EDITOR_SYNC_SOURCE = readFileSync(EDITOR_SYNC_JS, 'utf8');
 
 function createMockEventTarget() {
@@ -53,6 +55,7 @@ function loadEditorSyncHarness({
   const subscribers = new Set();
   const middlewares = [];
   const scheduledTimers = new Map();
+  const scheduledDelays = [];
   let nextTimerId = 1;
 
   const canvasDoc = createMockEventTarget();
@@ -117,7 +120,7 @@ function loadEditorSyncHarness({
     location: { origin: 'http://127.0.0.1:4321' },
     document: doc,
     ...(fetchHandler ? { fetch: fetchHandler } : {}),
-    setTimeout(fn) { const id = nextTimerId++; scheduledTimers.set(id, fn); return id; },
+    setTimeout(fn, delay) { const id = nextTimerId++; scheduledDelays.push(delay); scheduledTimers.set(id, fn); return id; },
     clearTimeout(id) { scheduledTimers.delete(id); },
     requestAnimationFrame(fn) { fn(); return 1; },
   };
@@ -153,12 +156,14 @@ function loadEditorSyncHarness({
     },
   };
 
-  vm.runInContext(EDITOR_SYNC_SOURCE, vm.createContext(sandbox), { filename: EDITOR_SYNC_JS });
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(ADMIN_COMMON_SOURCE, ctx, { filename: ADMIN_COMMON_JS });
+  vm.runInContext(EDITOR_SYNC_SOURCE, ctx, { filename: EDITOR_SYNC_JS });
   const notifyStore = () => { for (const fn of [...subscribers]) fn(); };
   notifyStore();
 
   return {
-    storeState, doc, canvasDoc, win, apiFetch, notifyStore, scheduledTimers,
+    storeState, doc, canvasDoc, win, apiFetch, notifyStore, scheduledTimers, scheduledDelays,
     getSync: () => win.gutendocsEditorSync,
     cleanup() { win.dispatchEvent('beforeunload'); scheduledTimers.clear(); },
   };
@@ -507,11 +512,15 @@ test('editor-sync skips PHP /status polling when fsSeqUrl reports unchanged seq 
     assert.equal(seqCalls, 1);
     assert.equal(statusCalls, 1);
 
-    // Subsequent idle timer polls see unchanged seq = 1 and skip PHP completely
+    // Subsequent idle timer polls see unchanged seq = 1, skip PHP completely, and back off delay smoothly
     await fireNextTimer();
+    const delayAfterIdle1 = h.scheduledDelays.at(-1);
     await fireNextTimer();
+    const delayAfterIdle2 = h.scheduledDelays.at(-1);
     assert.equal(seqCalls, 3);
     assert.equal(statusCalls, 1, 'idle polls with unchanged fs-seq must not call PHP /status');
+    assert.ok(delayAfterIdle1 > 1000, `expected idle backoff > 1000ms, got ${delayAfterIdle1}`);
+    assert.ok(delayAfterIdle2 > delayAfterIdle1, `expected growing backoff, got ${delayAfterIdle1} -> ${delayAfterIdle2}`);
 
     // Disk change bumps seq -> next timer poll immediately calls PHP /status
     seq = 2;
@@ -519,9 +528,12 @@ test('editor-sync skips PHP /status polling when fsSeqUrl reports unchanged seq 
     assert.equal(seqCalls, 4);
     assert.equal(statusCalls, 2);
 
-    // Explicit pollNow() always forces a PHP check even when seq is unchanged
+    // Explicit pollNow() always forces a PHP check and resets backoff to base interval
     await h.getSync().pollNow();
     assert.equal(statusCalls, 3);
+    h.win.dispatchEvent('focus');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(h.scheduledDelays.at(-1), 1500, 'focus resets backoff before recording idle ok');
   } finally {
     h.cleanup();
   }

@@ -201,10 +201,13 @@ function gutendocs_enqueue_editor_sync_assets(): void {
 	if ( ! $post instanceof WP_Post || ! in_array( $post->post_type, gutendocs_managed_post_types(), true ) ) {
 		return;
 	}
+	if ( function_exists( 'gutendocs_register_admin_common_script' ) ) {
+		gutendocs_register_admin_common_script();
+	}
 	wp_enqueue_script(
 		'gutendocs-editor-sync',
 		gutendocs_bridge_url( 'assets/editor-sync.js' ),
-		array( 'wp-api-fetch', 'wp-data', 'wp-notices', 'wp-editor' ),
+		array( 'gutendocs-admin-common', 'wp-api-fetch', 'wp-data', 'wp-notices', 'wp-editor' ),
 		'2.0.0',
 		true
 	);
@@ -558,8 +561,7 @@ function gutendocs_stage_uploaded_media( array $upload, string $context ): array
 	}
 
 	$rel           = ltrim( (string) $reply['docsRelativePath'], '/' );
-	$base          = rtrim( (string) ( gutendocs_bridge_config()['mediaBasePath'] ?? '/wp-content/gutendocs-media' ), '/' );
-	$upload['url'] = home_url( $base . '/' . gutendocs_encode_media_relpath( $rel ) );
+	$upload['url'] = gutendocs_media_relpath_url( $rel );
 	@unlink( (string) $upload['file'] );
 	$GLOBALS['gutendocs_staged_uploads'][ (string) $upload['file'] ] = $rel;
 	return $upload;

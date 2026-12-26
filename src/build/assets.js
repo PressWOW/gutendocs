@@ -42,6 +42,8 @@ const BACKEND_ENDPOINT_HINT =
   'Static builds cannot depend on /wp-admin, /wp-json, ?rest_route=, admin-ajax.php, wp-comments-post.php, xmlrpc.php, or wp-login.php.';
 const EXTERNAL_ASSET_HINT =
   'Use an ordinary link or bundle scripts, stylesheets, fonts, and media locally under docs/, theme, or blocks/ instead of hotlinking external origins.';
+const EMBED_HINT = 'Replace the embed with an ordinary link or a local asset under docs/.';
+const PAGE_ASSET_CONCURRENCY = 8;
 const SAFE_SCHEMES = new Set(['mailto:', 'tel:', 'sms:']);
 const CORE_NOISE_LINK_RELS = new Set(['https://api.w.org/', 'edituri', 'wlwmanifest', 'shortlink', 'pingback']);
 const RUNTIME_LINK_RELS = new Set([
@@ -88,6 +90,61 @@ function decodeSafe(str) {
 
 function buildErr(stage, filePath, target, message, extra = {}) {
   return new BuildError(message, { stage, path: filePath, target, ...extra });
+}
+
+async function runOrderedTasks(tasks, concurrency) {
+  if (tasks.length === 0) return;
+  const results = new Array(tasks.length);
+  let nextIdx = 0;
+  let firstErrIdx = Infinity;
+  let firstErr = null;
+  const workers = Math.min(concurrency, tasks.length);
+
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (nextIdx < tasks.length) {
+        const idx = nextIdx++;
+        if (idx >= firstErrIdx) break;
+        try {
+          results[idx] = await tasks[idx].run();
+        } catch (err) {
+          if (idx < firstErrIdx) {
+            firstErrIdx = idx;
+            firstErr = err;
+          }
+        }
+      }
+    }),
+  );
+
+  if (firstErrIdx !== Infinity) throw firstErr;
+  for (let i = 0; i < tasks.length; i += 1) {
+    tasks[i].apply(results[i]);
+  }
+}
+
+function assertImportMapObject(value, stage, sourceFile, target, label) {
+  if (!isPlainObject(value)) {
+    throw buildErr(stage, sourceFile, target, `Invalid ${label} in <script type="importmap"> of "${sourceFile}": expected an object.`);
+  }
+  return value;
+}
+
+function parseJsonObjectScript(raw, { stage, sourceFile, target }) {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw buildErr(stage, sourceFile, target, `Empty ${target} in "${sourceFile}".`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (cause) {
+    throw buildErr(stage, sourceFile, target, `Malformed JSON in ${target} of "${sourceFile}": ${cause.message}`, { cause });
+  }
+  if (!isPlainObject(parsed)) {
+    throw buildErr(stage, sourceFile, target, `Invalid ${target} root value in "${sourceFile}": expected a JSON object.`);
+  }
+  return parsed;
 }
 
 export function createBlockedRssError(filePath, feedUrl) {
@@ -554,34 +611,65 @@ export class AssetPipeline {
     return this.loadedAssetCache.get(cacheKey);
   }
 
+  _isLocalOriginUrl(url) {
+    return isSameOriginUrl(url, this.playgroundOrigin) || LOOPBACK_URL_RE.test(url);
+  }
+
+  _isForbiddenRuntimeUrl(url) {
+    return this._isLocalOriginUrl(url) || EXTERNAL_HTTP_RE.test(url) || hasDisallowedBackendPath(url);
+  }
+
+  _assertSafeUrl(
+    url,
+    sourceFile,
+    {
+      where = `in "${sourceFile}"`,
+      allowSameOrigin = false,
+      allowExternal = false,
+      allowExternalBackend = false,
+      checkBackend = true,
+      localLabel = allowSameOrigin ? 'Leaked local session URL' : 'Leaked local Playground/session URL',
+      backendLabel = 'backend endpoint',
+      externalMsg = `External runtime dependency "${url}" ${where}.`,
+      localHint,
+      backendHint,
+      externalHint,
+      hint,
+      includeBackendHint = false,
+    } = {},
+  ) {
+    const isSame = isSameOriginUrl(url, this.playgroundOrigin);
+    const isLoop = LOOPBACK_URL_RE.test(url);
+    const isBlockedLocal = allowSameOrigin ? !isSame && isLoop : isSame || isLoop;
+    const isExt = EXTERNAL_HTTP_RE.test(url) && !isSame && !isLoop;
+
+    if (checkBackend && (!isBlockedLocal || allowSameOrigin) && (!isExt || !allowExternalBackend) && hasDisallowedBackendEndpoint(url)) {
+      const h = backendHint ?? (includeBackendHint ? backendEndpointHint(url) : undefined);
+      throw buildErr('validate', sourceFile, url, `Forbidden WordPress ${backendLabel} "${url}" ${where}.`, h ? { hint: h } : {});
+    }
+    if (isBlockedLocal) {
+      const h = hint ?? localHint ?? (includeBackendHint && hasDisallowedBackendEndpoint(url) ? backendEndpointHint(url) : undefined);
+      throw buildErr('validate', sourceFile, url, `${localLabel} "${url}" ${where}.`, h ? { hint: h } : {});
+    }
+    if (LEAKED_SESSION_RE.test(url)) {
+      throw buildErr('validate', sourceFile, url, `Leaked Gutendocs session token in "${url}" ${where}.`, hint ? { hint } : {});
+    }
+    if (isExt && !allowExternal) {
+      throw buildErr('validate', sourceFile, url, externalMsg, externalHint ? { hint: externalHint } : {});
+    }
+  }
+
   async _loadStaticAsset(rawUrl, { sourceFile, docRelDir, basePlaygroundPath = null }) {
     const { raw, pathPart, query } = splitUrlParts(rawUrl);
     if (!pathPart) throw buildErr('assets', sourceFile, raw, `Empty static asset URL "${raw}" referenced in "${sourceFile}".`);
-    if (hasDisallowedBackendPath(raw)) {
-      throw buildErr(
-        'validate',
-        sourceFile,
-        raw,
-        `Forbidden WordPress backend asset endpoint "${raw}" referenced in "${sourceFile}".`,
-        { hint: BACKEND_ENDPOINT_HINT },
-      );
-    }
-    if (EXTERNAL_HTTP_RE.test(raw) && !isSameOriginUrl(raw, this.playgroundOrigin)) {
-      const isLoopback = LOOPBACK_URL_RE.test(raw);
-      throw buildErr(
-        'validate',
-        sourceFile,
-        raw,
-        isLoopback
-          ? `Leaked local session URL "${raw}" referenced in "${sourceFile}".`
-          : `External runtime dependency "${raw}" referenced in "${sourceFile}".`,
-        {
-          hint: isLoopback
-            ? 'Replace hardcoded localhost/127.0.0.1 URLs with relative local paths.'
-            : EXTERNAL_ASSET_HINT,
-        },
-      );
-    }
+    this._assertSafeUrl(raw, sourceFile, {
+      where: `referenced in "${sourceFile}"`,
+      allowSameOrigin: true,
+      backendLabel: 'backend asset endpoint',
+      backendHint: BACKEND_ENDPOINT_HINT,
+      localHint: 'Replace hardcoded localhost/127.0.0.1 URLs with relative local paths.',
+      externalHint: EXTERNAL_ASSET_HINT,
+    });
 
     let normPath = null;
     if (isSameOriginUrl(raw, this.playgroundOrigin)) normPath = new URL(raw).pathname;
@@ -738,12 +826,11 @@ export class AssetPipeline {
     if (scheme && SAFE_SCHEMES.has(scheme)) return trimmed;
 
     if (EXTERNAL_HTTP_RE.test(trimmed) && !isSameOriginUrl(trimmed, this.playgroundOrigin)) {
-      if (LOOPBACK_URL_RE.test(trimmed)) {
-        throw buildErr('validate', doc.relPath, trimmed, `Leaked local session URL "${trimmed}" in "${doc.relPath}".`);
-      }
-      if (LEAKED_SESSION_RE.test(trimmed)) {
-        throw buildErr('validate', doc.relPath, trimmed, `Leaked Gutendocs session token in URL "${trimmed}" in "${doc.relPath}".`);
-      }
+      this._assertSafeUrl(trimmed, doc.relPath, {
+        allowSameOrigin: true,
+        allowExternal: true,
+        checkBackend: false,
+      });
       return trimmed;
     }
 
@@ -858,20 +945,15 @@ export class AssetPipeline {
     });
   }
 
-  _assertSafeEmbedUrl(url, doc) {
-    if (isSameOriginUrl(url, this.playgroundOrigin) || LOOPBACK_URL_RE.test(url)) {
-      throw buildErr('validate', doc.relPath, url, `Leaked local session URL "${url}" in embed of "${doc.relPath}".`, {
-        hint: 'Replace the embed with an ordinary link or a local asset under docs/.',
-      });
-    }
-    if (LEAKED_SESSION_RE.test(url)) {
-      throw buildErr('validate', doc.relPath, url, `Leaked Gutendocs session token in embed URL "${url}" of "${doc.relPath}".`, {
-        hint: 'Replace the embed with an ordinary link or a local asset under docs/.',
-      });
-    }
-  }
-
   _normalizeStaticDocument(document, { doc }) {
+    const checkEmbedUrl = (url) =>
+      this._assertSafeUrl(url, doc.relPath, {
+        where: `in embed of "${doc.relPath}"`,
+        localLabel: 'Leaked local session URL',
+        allowExternal: true,
+        checkBackend: false,
+        hint: EMBED_HINT,
+      });
     const embedWrappers = [];
     const authorContainers = [];
     walkElements(document, (node) => {
@@ -908,7 +990,7 @@ export class AssetPipeline {
       if (plainUrlContainer) {
         const textUrl = parseHttpUrl(getTextContent(plainUrlContainer));
         if (textUrl) {
-          this._assertSafeEmbedUrl(textUrl, doc);
+          checkEmbedUrl(textUrl);
           plainUrlContainer.childNodes = [createLinkElement(textUrl, textUrl, plainUrlContainer)];
         }
         continue;
@@ -919,7 +1001,7 @@ export class AssetPipeline {
         const uniqueUrls = new Set(iframeUrls.filter(Boolean));
         if (iframeUrls.every(Boolean) && uniqueUrls.size === 1) {
           const url = [...uniqueUrls][0];
-          this._assertSafeEmbedUrl(url, doc);
+          checkEmbedUrl(url);
           const label = (getAttr(iframes[0], 'title') ?? '').trim() || url;
           replaceNode(iframes[0], createLinkElement(url, label, iframes[0].parentNode));
           for (const el of [...iframes.slice(1), ...scripts]) removeNode(el);
@@ -930,7 +1012,7 @@ export class AssetPipeline {
           doc.relPath,
           (getAttr(iframes[0], 'src') ?? '').trim() || '<iframe in core/embed>',
           `Unsupported embed in "${doc.relPath}": iframe does not provide a usable http(s) URL.`,
-          { hint: 'Replace the embed with an ordinary link or a local asset under docs/.' },
+          { hint: EMBED_HINT },
         );
       }
 
@@ -942,7 +1024,7 @@ export class AssetPipeline {
             doc.relPath,
             '<script in core/embed>',
             `Unsupported embed script without a usable link in "${doc.relPath}".`,
-            { hint: 'Replace the embed with an ordinary link or a local asset under docs/.' },
+            { hint: EMBED_HINT },
           );
         }
       }
@@ -974,18 +1056,34 @@ export class AssetPipeline {
   async rewriteDocument(document, { doc, fromOutputRelPath }) {
     this._normalizeStaticDocument(document, { doc });
     const docRelDir = path.posix.dirname(doc.relPath);
-    const elements = [];
-    walkElements(document, (node) => elements.push(node));
+    const toHref = (rel) => relativeFileHref(fromOutputRelPath, rel);
+    const assetCtx = { sourceFile: doc.relPath, docRelDir };
+    const tasks = [];
     let hasBlockSearch = false;
 
-    const rewriteAssetAttr = async (node, attr, forceCss = false) => {
+    const push = (run, apply) => tasks.push({ run, apply });
+    const queueAttr = (node, attr, forceCss = false) => {
       const val = (getAttr(node, attr) ?? '').trim();
-      if (!val || /^data:/i.test(val)) return;
-      const rel = await this.collectStaticAsset(val, { sourceFile: doc.relPath, docRelDir, forceCss });
-      setAttr(node, attr, relativeFileHref(fromOutputRelPath, rel));
+      if (val && !/^data:/i.test(val)) {
+        push(() => this.collectStaticAsset(val, { ...assetCtx, forceCss }), (rel) => setAttr(node, attr, toHref(rel)));
+      }
     };
+    const queueLink = (node, attr, raw) =>
+      push(() => this.rewriteHyperlink(raw, { doc, fromOutputRelPath }), (val) => setAttr(node, attr, val));
+    const queueSrcset = (node) => {
+      const srcset = getAttr(node, 'srcset');
+      if (srcset) {
+        push(() => this._rewriteSrcset(srcset, { ...assetCtx, fromOutputRelPath }), (val) => setAttr(node, 'srcset', val));
+      }
+    };
+    const queueCss = (css, apply) =>
+      push(() => this.rewriteCssText(css, { sourceFile: doc.relPath, fromOutputRelPath, docRelDir }), apply);
+    const queueJson = (node, fn) =>
+      push(() => fn(node, { doc, docRelDir, fromOutputRelPath }), (value) => {
+        node.childNodes = [{ nodeName: '#text', value, parentNode: node }];
+      });
 
-    for (const node of elements) {
+    walkElements(document, (node) => {
       const tag = node.tagName;
       if (tag === 'form') {
         if (isStaticCoreSearchForm(node, this.playgroundOrigin)) {
@@ -996,71 +1094,58 @@ export class AssetPipeline {
         }
       } else if (tag === 'a' || tag === 'area') {
         const href = getAttr(node, 'href');
-        if (href !== undefined) setAttr(node, 'href', await this.rewriteHyperlink(href, { doc, fromOutputRelPath }));
+        if (href !== undefined) queueLink(node, 'href', href);
       } else if (tag === 'img') {
         const src = (getAttr(node, 'src') ?? '').trim();
         if (src && !/^data:/i.test(src)) {
-          const loaded = await this._loadStaticAsset(src, { sourceFile: doc.relPath, docRelDir });
-          const processed = await this.imageProcessor.processImage({ buffer: loaded.buffer, filename: loaded.filename });
-          this.imageProcessor.applyToImgElement(node, processed, (rel) => relativeFileHref(fromOutputRelPath, rel));
-        } else if (getAttr(node, 'srcset')) {
-          const rewritten = await this._rewriteSrcset(getAttr(node, 'srcset'), { sourceFile: doc.relPath, docRelDir, fromOutputRelPath });
-          setAttr(node, 'srcset', rewritten);
+          push(async () => {
+            const loaded = await this._loadStaticAsset(src, assetCtx);
+            return this.imageProcessor.processImage({ buffer: loaded.buffer, filename: loaded.filename });
+          }, (processed) => this.imageProcessor.applyToImgElement(node, processed, toHref));
+        } else {
+          queueSrcset(node);
         }
       } else if (tag === 'source') {
-        await rewriteAssetAttr(node, 'src');
-        if (getAttr(node, 'srcset')) {
-          const rewritten = await this._rewriteSrcset(getAttr(node, 'srcset'), { sourceFile: doc.relPath, docRelDir, fromOutputRelPath });
-          setAttr(node, 'srcset', rewritten);
-        }
+        queueAttr(node, 'src');
+        queueSrcset(node);
       } else if (tag === 'link') {
         const href = (getAttr(node, 'href') ?? '').trim();
         const rels = (getAttr(node, 'rel') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
         if (href && !/^data:/i.test(href)) {
-          if (rels.some((token) => RUNTIME_LINK_RELS.has(token))) {
-            await rewriteAssetAttr(node, 'href', rels.includes('stylesheet'));
-          } else {
-            setAttr(node, 'href', await this.rewriteHyperlink(href, { doc, fromOutputRelPath }));
-          }
+          if (rels.some((token) => RUNTIME_LINK_RELS.has(token))) queueAttr(node, 'href', rels.includes('stylesheet'));
+          else queueLink(node, 'href', href);
         }
       } else if (tag === 'script') {
         const src = (getAttr(node, 'src') ?? '').trim();
-        if (src && !/^data:/i.test(src)) await rewriteAssetAttr(node, 'src');
+        if (src && !/^data:/i.test(src)) queueAttr(node, 'src');
         else if (!src && (getAttr(node, 'type') ?? '').trim().toLowerCase() === 'importmap') {
-          await this._rewriteImportMapScript(node, { doc, docRelDir, fromOutputRelPath });
+          queueJson(node, (n, c) => this._rewriteImportMapScript(n, c));
         } else if (isInteractivityDataScript(node)) {
-          await this._rewriteInteractivityScript(node, { doc, docRelDir, fromOutputRelPath });
+          queueJson(node, (n, c) => this._rewriteInteractivityScript(n, c));
         }
       } else if (tag === 'video' || tag === 'audio' || tag === 'embed') {
-        await rewriteAssetAttr(node, 'src');
-        if (tag === 'video') await rewriteAssetAttr(node, 'poster');
+        queueAttr(node, 'src');
+        if (tag === 'video') queueAttr(node, 'poster');
       } else if (tag === 'object') {
-        await rewriteAssetAttr(node, 'data');
+        queueAttr(node, 'data');
       } else if (tag === 'style' && Array.isArray(node.childNodes)) {
         for (const child of node.childNodes) {
           if (child.nodeName === '#text' && typeof child.value === 'string') {
-            child.value = await this.rewriteCssText(child.value, { sourceFile: doc.relPath, fromOutputRelPath, docRelDir });
+            queueCss(child.value, (rewritten) => {
+              child.value = rewritten;
+            });
           }
         }
       }
 
       const inlineStyle = getAttr(node, 'style');
       if (inlineStyle && /url\(/i.test(inlineStyle)) {
-        const rewritten = await this.rewriteCssText(inlineStyle, { sourceFile: doc.relPath, fromOutputRelPath, docRelDir });
-        setAttr(node, 'style', rewritten);
+        queueCss(inlineStyle, (rewritten) => setAttr(node, 'style', rewritten));
       }
-    }
-    return { hasBlockSearch };
-  }
+    });
 
-  _assertImportMapOrigin(trimmed, ctx, label) {
-    if (hasDisallowedBackendPath(trimmed)) {
-      throw buildErr('validate', ctx.sourceFile, trimmed, `Forbidden WordPress backend endpoint "${trimmed}" in ${label} of "${ctx.sourceFile}".`);
-    }
-    if (EXTERNAL_HTTP_RE.test(trimmed) && !isSameOriginUrl(trimmed, this.playgroundOrigin)) {
-      const kind = LOOPBACK_URL_RE.test(trimmed) ? 'Leaked local session URL' : 'External runtime dependency';
-      throw buildErr('validate', ctx.sourceFile, trimmed, `${kind} "${trimmed}" in ${label} of "${ctx.sourceFile}".`);
-    }
+    await runOrderedTasks(tasks, PAGE_ASSET_CONCURRENCY);
+    return { hasBlockSearch };
   }
 
   async _rewriteImportMapUrl(rawUrl, ctx) {
@@ -1070,7 +1155,10 @@ export class AssetPipeline {
     const trimmed = rawUrl.trim();
     if (/^data:/i.test(trimmed)) return trimmed;
     if (ctx.cache.has(trimmed)) return ctx.cache.get(trimmed);
-    this._assertImportMapOrigin(trimmed, ctx, '<script type="importmap">');
+    this._assertSafeUrl(trimmed, ctx.sourceFile, {
+      where: `in <script type="importmap"> of "${ctx.sourceFile}"`,
+      allowSameOrigin: true,
+    });
     if (splitUrlParts(trimmed).pathPart.endsWith('/')) {
       throw buildErr('assets', ctx.sourceFile, trimmed, `Unsupported directory-prefix import map target "${trimmed}" in "${ctx.sourceFile}".`);
     }
@@ -1097,7 +1185,10 @@ export class AssetPipeline {
     if (!trimmed) {
       throw buildErr('assets', ctx.sourceFile, rawKey, `Empty scope key in <script type="importmap"> of "${ctx.sourceFile}".`);
     }
-    this._assertImportMapOrigin(trimmed, ctx, '<script type="importmap"> scope');
+    this._assertSafeUrl(trimmed, ctx.sourceFile, {
+      where: `in <script type="importmap"> scope of "${ctx.sourceFile}"`,
+      allowSameOrigin: true,
+    });
 
     const { pathPart } = splitUrlParts(trimmed);
     if (!pathPart.endsWith('/')) return this._rewriteImportMapUrl(trimmed, ctx);
@@ -1131,42 +1222,29 @@ export class AssetPipeline {
 
   async _rewriteImportMapScript(node, { doc, docRelDir, fromOutputRelPath }) {
     const sourceFile = doc.relPath;
-    const raw = getTextContent(node).trim();
-    if (!raw) throw buildErr('assets', sourceFile, '<script type="importmap">', `Empty <script type="importmap"> in "${sourceFile}".`);
-
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (cause) {
-      throw buildErr('assets', sourceFile, '<script type="importmap">', `Malformed JSON in <script type="importmap"> of "${sourceFile}": ${cause.message}`, { cause });
-    }
-    if (!isPlainObject(parsed)) {
-      throw buildErr('assets', sourceFile, '<script type="importmap">', `Invalid <script type="importmap"> root value in "${sourceFile}": expected a JSON object.`);
-    }
+    const parsed = parseJsonObjectScript(getTextContent(node), {
+      stage: 'assets',
+      sourceFile,
+      target: '<script type="importmap">',
+    });
 
     const ctx = { sourceFile, docRelDir, fromOutputRelPath, cache: new Map() };
     const rewritten = {};
 
     if (Object.hasOwn(parsed, 'imports')) {
-      if (!isPlainObject(parsed.imports)) {
-        throw buildErr('assets', sourceFile, 'importmap.imports', `Invalid "imports" field in <script type="importmap"> of "${sourceFile}": expected an object.`);
-      }
+      const imports = assertImportMapObject(parsed.imports, 'assets', sourceFile, 'importmap.imports', '"imports" field');
       const next = Object.create(null);
-      for (const [key, val] of Object.entries(parsed.imports)) {
+      for (const [key, val] of Object.entries(imports)) {
         next[await this._rewriteImportMapSpecifier(key, ctx)] = await this._rewriteImportMapUrl(val, ctx);
       }
       rewritten.imports = next;
     }
 
     if (Object.hasOwn(parsed, 'scopes')) {
-      if (!isPlainObject(parsed.scopes)) {
-        throw buildErr('assets', sourceFile, 'importmap.scopes', `Invalid "scopes" field in <script type="importmap"> of "${sourceFile}": expected an object.`);
-      }
+      const scopes = assertImportMapObject(parsed.scopes, 'assets', sourceFile, 'importmap.scopes', '"scopes" field');
       const nextScopes = Object.create(null);
-      for (const [scopeKey, scopeMap] of Object.entries(parsed.scopes)) {
-        if (!isPlainObject(scopeMap)) {
-          throw buildErr('assets', sourceFile, scopeKey, `Invalid scope entry "${scopeKey}" in <script type="importmap"> of "${sourceFile}": expected an object.`);
-        }
+      for (const [scopeKey, scopeMap] of Object.entries(scopes)) {
+        assertImportMapObject(scopeMap, 'assets', sourceFile, scopeKey, `scope entry "${scopeKey}"`);
         const nextKey = await this._rewriteImportMapScope(scopeKey, ctx);
         const target = Object.hasOwn(nextScopes, nextKey) ? nextScopes[nextKey] : Object.create(null);
         for (const [spec, url] of Object.entries(scopeMap)) {
@@ -1183,11 +1261,9 @@ export class AssetPipeline {
     }
 
     if (Object.hasOwn(parsed, 'integrity')) {
-      if (!isPlainObject(parsed.integrity)) {
-        throw buildErr('assets', sourceFile, 'importmap.integrity', `Invalid "integrity" field in <script type="importmap"> of "${sourceFile}": expected an object.`);
-      }
+      const integrity = assertImportMapObject(parsed.integrity, 'assets', sourceFile, 'importmap.integrity', '"integrity" field');
       const nextIntegrity = Object.create(null);
-      for (const [key, hash] of Object.entries(parsed.integrity)) {
+      for (const [key, hash] of Object.entries(integrity)) {
         if (typeof hash !== 'string' || !hash.trim()) {
           throw buildErr('assets', sourceFile, key, `Invalid integrity hash for "${key}" in <script type="importmap"> of "${sourceFile}".`);
         }
@@ -1196,43 +1272,16 @@ export class AssetPipeline {
       rewritten.integrity = nextIntegrity;
     }
 
-    node.childNodes = [
-      {
-        nodeName: '#text',
-        value: JSON.stringify(rewritten).replace(/</g, '\\u003c'),
-        parentNode: node,
-      },
-    ];
+    return JSON.stringify(rewritten).replace(/</g, '\\u003c');
   }
 
   async _rewriteInteractivityScript(node, { doc, docRelDir, fromOutputRelPath }) {
     const sourceFile = doc.relPath;
-    const scriptTarget = `<script id="${INTERACTIVITY_DATA_SCRIPT_ID}">`;
-    const raw = getTextContent(node).trim();
-    if (!raw) {
-      throw buildErr('assets', sourceFile, scriptTarget, `Empty ${scriptTarget} in "${sourceFile}".`);
-    }
-
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (cause) {
-      throw buildErr(
-        'assets',
-        sourceFile,
-        scriptTarget,
-        `Malformed JSON in ${scriptTarget} of "${sourceFile}": ${cause.message}`,
-        { cause },
-      );
-    }
-    if (!isPlainObject(parsed)) {
-      throw buildErr(
-        'assets',
-        sourceFile,
-        scriptTarget,
-        `Invalid ${scriptTarget} root value in "${sourceFile}": expected a JSON object.`,
-      );
-    }
+    const parsed = parseJsonObjectScript(getTextContent(node), {
+      stage: 'assets',
+      sourceFile,
+      target: `<script id="${INTERACTIVITY_DATA_SCRIPT_ID}">`,
+    });
 
     const rewriteMediaUrl = async (val) => {
       if (typeof val !== 'string') return val;
@@ -1273,34 +1322,28 @@ export class AssetPipeline {
       }
     }
 
-    node.childNodes = [
-      {
-        nodeName: '#text',
-        value: JSON.stringify(parsed).replace(/</g, '\\u003c'),
-        parentNode: node,
-      },
-    ];
+    return JSON.stringify(parsed).replace(/</g, '\\u003c');
   }
 
   async _rewriteSrcset(srcset, { sourceFile, docRelDir, fromOutputRelPath }) {
-    const spans = parseSrcsetCandidates(srcset);
+    const spans = parseSrcsetCandidates(srcset).filter(({ url }) => !/^data:/i.test(url));
     if (spans.length === 0) return srcset;
 
-    const replacements = [];
-    for (const { url, offset } of spans) {
-      if (/^data:/i.test(url)) continue;
-      const assetRel = await this.collectStaticAsset(url, { sourceFile, docRelDir });
-      replacements.push({
-        start: offset,
-        end: offset + url.length,
-        value: relativeFileHref(fromOutputRelPath, assetRel),
-      });
-    }
+    const emitted = new Array(spans.length);
+    await runOrderedTasks(
+      spans.map(({ url }, idx) => ({
+        run: () => this.collectStaticAsset(url, { sourceFile, docRelDir }),
+        apply: (assetRel) => {
+          emitted[idx] = assetRel;
+        },
+      })),
+      PAGE_ASSET_CONCURRENCY,
+    );
 
     let out = srcset;
-    for (let i = replacements.length - 1; i >= 0; i -= 1) {
-      const rep = replacements[i];
-      out = out.slice(0, rep.start) + rep.value + out.slice(rep.end);
+    for (let i = spans.length - 1; i >= 0; i -= 1) {
+      const { url, offset } = spans[i];
+      out = out.slice(0, offset) + relativeFileHref(fromOutputRelPath, emitted[i]) + out.slice(offset + url.length);
     }
     return out;
   }
@@ -1310,17 +1353,15 @@ export class AssetPipeline {
     const fail = (msg, target, extra) => {
       throw buildErr('validate', sourceFile, target, msg, extra);
     };
+    const failLive = (msg, target) => fail(msg, target, { hint: LIVE_ACTION_HINT });
 
     const checkCss = (css, label) => {
       for (const ref of scanCssReferences(css)) {
         const url = ref.rawUrl;
         if (!url || url.startsWith('#') || /^data:/i.test(url)) continue;
-        const invalid =
-          isSameOriginUrl(url, this.playgroundOrigin) ||
-          LOOPBACK_URL_RE.test(url) ||
-          EXTERNAL_HTTP_RE.test(url) ||
-          hasDisallowedBackendPath(url);
-        if (invalid) fail(`Forbidden CSS reference "${url}" in ${label} of "${sourceFile}".`, url);
+        if (this._isForbiddenRuntimeUrl(url)) {
+          fail(`Forbidden CSS reference "${url}" in ${label} of "${sourceFile}".`, url);
+        }
       }
     };
 
@@ -1330,50 +1371,30 @@ export class AssetPipeline {
       }
       const val = rawVal.trim();
       if (/^data:/i.test(val)) return;
-      if (isSameOriginUrl(val, this.playgroundOrigin) || LOOPBACK_URL_RE.test(val)) {
-        fail(`Leaked local Playground/session URL "${val}" in <script type="importmap"> of "${sourceFile}".`, val);
-      }
-      if (LEAKED_SESSION_RE.test(val)) fail(`Leaked Gutendocs session token in <script type="importmap"> of "${sourceFile}".`, val);
-      if (EXTERNAL_HTTP_RE.test(val)) fail(`External runtime dependency "${val}" in <script type="importmap"> of "${sourceFile}".`, val);
-      if (hasDisallowedBackendEndpoint(val)) fail(`Forbidden WordPress backend endpoint "${val}" in <script type="importmap"> of "${sourceFile}".`, val);
+      this._assertSafeUrl(val, sourceFile, { where: `in <script type="importmap"> of "${sourceFile}"` });
       if (!val.startsWith('./') && !val.startsWith('../')) {
         fail(`Invalid relative import map URL "${val}" in "${sourceFile}": must start with "./" or "../".`, val);
       }
     };
 
     const validateImportMap = (text) => {
-      let map;
-      try {
-        map = JSON.parse(text);
-      } catch (cause) {
-        fail(`Malformed JSON in <script type="importmap"> of "${sourceFile}": ${cause.message}`, '<script type="importmap">', { cause });
-      }
-      if (!isPlainObject(map)) {
-        fail(`Invalid <script type="importmap"> root value in "${sourceFile}": expected a JSON object.`, '<script type="importmap">');
-      }
+      const map = parseJsonObjectScript(text, { stage: 'validate', sourceFile, target: '<script type="importmap">' });
       if (Object.hasOwn(map, 'imports')) {
-        if (!isPlainObject(map.imports)) {
-          fail(`Invalid "imports" field in <script type="importmap"> of "${sourceFile}": expected an object.`, 'importmap.imports');
+        for (const val of Object.values(assertImportMapObject(map.imports, 'validate', sourceFile, 'importmap.imports', '"imports" field'))) {
+          checkImportVal(val);
         }
-        for (const val of Object.values(map.imports)) checkImportVal(val);
       }
       if (Object.hasOwn(map, 'scopes')) {
-        if (!isPlainObject(map.scopes)) {
-          fail(`Invalid "scopes" field in <script type="importmap"> of "${sourceFile}": expected an object.`, 'importmap.scopes');
-        }
-        for (const [scopeKey, scopeMap] of Object.entries(map.scopes)) {
+        const scopes = assertImportMapObject(map.scopes, 'validate', sourceFile, 'importmap.scopes', '"scopes" field');
+        for (const [scopeKey, scopeMap] of Object.entries(scopes)) {
           checkImportVal(scopeKey);
-          if (!isPlainObject(scopeMap)) {
-            fail(`Invalid scope entry "${scopeKey}" in <script type="importmap"> of "${sourceFile}": expected an object.`, scopeKey);
-          }
+          assertImportMapObject(scopeMap, 'validate', sourceFile, scopeKey, `scope entry "${scopeKey}"`);
           for (const val of Object.values(scopeMap)) checkImportVal(val);
         }
       }
       if (Object.hasOwn(map, 'integrity')) {
-        if (!isPlainObject(map.integrity)) {
-          fail(`Invalid "integrity" field in <script type="importmap"> of "${sourceFile}": expected an object.`, 'importmap.integrity');
-        }
-        for (const [key, hash] of Object.entries(map.integrity)) {
+        const integrity = assertImportMapObject(map.integrity, 'validate', sourceFile, 'importmap.integrity', '"integrity" field');
+        for (const [key, hash] of Object.entries(integrity)) {
           checkImportVal(key);
           if (typeof hash !== 'string' || !hash.trim()) {
             fail(`Invalid integrity hash for "${key}" in <script type="importmap"> of "${sourceFile}".`, key);
@@ -1387,20 +1408,9 @@ export class AssetPipeline {
 
     const validateInteractivityData = (text) => {
       const scriptTarget = `<script id="${INTERACTIVITY_DATA_SCRIPT_ID}">`;
-      let data;
-      try {
-        data = JSON.parse(text);
-      } catch (cause) {
-        fail(`Malformed JSON in ${scriptTarget} of "${sourceFile}": ${cause.message}`, scriptTarget, { cause });
-      }
-      if (!isPlainObject(data)) {
-        fail(`Invalid ${scriptTarget} root value in "${sourceFile}": expected a JSON object.`, scriptTarget);
-      }
+      const data = parseJsonObjectScript(text, { stage: 'validate', sourceFile, target: scriptTarget });
       const checkString = (str) => {
-        if (playgroundOriginLower && str.toLowerCase().includes(playgroundOriginLower)) {
-          fail(`Leaked local Playground/session URL "${str}" in ${scriptTarget} of "${sourceFile}".`, str);
-        }
-        if (LOOPBACK_IN_TEXT_RE.test(str)) {
+        if ((playgroundOriginLower && str.toLowerCase().includes(playgroundOriginLower)) || LOOPBACK_IN_TEXT_RE.test(str)) {
           fail(`Leaked local Playground/session URL "${str}" in ${scriptTarget} of "${sourceFile}".`, str);
         }
         if (LEAKED_SESSION_RE.test(str)) {
@@ -1441,47 +1451,26 @@ export class AssetPipeline {
         const formAction = (getAttr(node, 'action') ?? '').trim();
         const actionDetail = formAction ? ` (action "${formAction}")` : '';
         if (nodeId === 'commentform' || nodeClasses.includes('comment-form')) {
-          fail(`Live-only WordPress comment form${actionDetail} detected in "${sourceFile}".`, nodeId ? `#${nodeId}` : '.comment-form', {
-            hint: LIVE_ACTION_HINT,
-          });
+          failLive(`Live-only WordPress comment form${actionDetail} detected in "${sourceFile}".`, nodeId ? `#${nodeId}` : '.comment-form');
         }
         if (nodeId === 'loginform' || formName === 'loginform') {
-          fail(`Live-only WordPress login form${actionDetail} detected in "${sourceFile}".`, '#loginform', {
-            hint: LIVE_ACTION_HINT,
-          });
+          failLive(`Live-only WordPress login form${actionDetail} detected in "${sourceFile}".`, '#loginform');
         }
       }
       if (nodeClasses.includes('comment-reply-link')) {
-        fail(`Live-only WordPress comment reply control detected in "${sourceFile}".`, '.comment-reply-link', {
-          hint: LIVE_ACTION_HINT,
-        });
+        failLive(`Live-only WordPress comment reply control detected in "${sourceFile}".`, '.comment-reply-link');
       }
       if (nodeClasses.includes('comment-edit-link')) {
-        fail(`Live-only WordPress comment edit control detected in "${sourceFile}".`, '.comment-edit-link', {
-          hint: LIVE_ACTION_HINT,
-        });
+        failLive(`Live-only WordPress comment edit control detected in "${sourceFile}".`, '.comment-edit-link');
       }
       if ((tag === 'a' || tag === 'button') && hasAttr(node, 'data-commentid')) {
-        fail(`Live-only WordPress comment reply control detected in "${sourceFile}".`, `${tag}[data-commentid]`, {
-          hint: LIVE_ACTION_HINT,
-        });
+        failLive(`Live-only WordPress comment reply control detected in "${sourceFile}".`, `${tag}[data-commentid]`);
       }
 
       for (const attr of ['href', 'src', 'action', 'formaction', 'poster', 'data']) {
         const val = (getAttr(node, attr) ?? '').trim();
         if (!val || val.startsWith('#') || /^data:/i.test(val)) continue;
-        const isSame = isSameOriginUrl(val, this.playgroundOrigin);
-        const isLoop = LOOPBACK_URL_RE.test(val);
-        const isExt = EXTERNAL_HTTP_RE.test(val) && !isSame && !isLoop;
-        if (isSame || isLoop) {
-          fail(
-            `Leaked local Playground/session URL "${val}" in "${sourceFile}".`,
-            val,
-            hasDisallowedBackendEndpoint(val) ? { hint: backendEndpointHint(val) } : undefined,
-          );
-        }
-        if (LEAKED_SESSION_RE.test(val)) fail(`Leaked Gutendocs session token in "${val}" in "${sourceFile}".`, val);
-
+        const isExt = EXTERNAL_HTTP_RE.test(val) && !this._isLocalOriginUrl(val);
         const rels = tag === 'link'
           ? (getAttr(node, 'rel') ?? '').toLowerCase().trim().split(/\s+/).filter(Boolean)
           : [];
@@ -1491,14 +1480,14 @@ export class AssetPipeline {
         const isManagedLink = tag === 'link' && attr === 'href' && (rels.includes('canonical') || isRssAlternate);
         const isSiteLink = isManagedLink && isConfiguredSiteUrl(val, this.config?.siteUrl);
         const isProfile = tag === 'link' && attr === 'href' && isExt && rels.length === 1 && rels[0] === 'profile';
-
-        if ((!isExt || isSiteLink) && hasDisallowedBackendEndpoint(val)) {
-          fail(`Forbidden WordPress backend endpoint "${val}" in "${sourceFile}".`, val, { hint: backendEndpointHint(val) });
-        }
         const isHyperlink = (tag === 'a' || tag === 'area') && attr === 'href';
-        if (!isHyperlink && !isSiteLink && !isProfile && isExt) {
-          fail(`External runtime dependency "${val}" on <${tag}> in "${sourceFile}".`, val, { hint: EXTERNAL_ASSET_HINT });
-        }
+        this._assertSafeUrl(val, sourceFile, {
+          allowExternal: isHyperlink || isSiteLink || isProfile,
+          allowExternalBackend: !isSiteLink,
+          externalMsg: `External runtime dependency "${val}" on <${tag}> in "${sourceFile}".`,
+          externalHint: EXTERNAL_ASSET_HINT,
+          includeBackendHint: true,
+        });
         if (isHyperlink && !isExt && splitUrlParts(val).pathPart.toLowerCase().endsWith('.md')) {
           fail(`Unresolved Markdown link "${val}" remained in "${sourceFile}".`, val);
         }
@@ -1510,14 +1499,10 @@ export class AssetPipeline {
         const content = (getAttr(node, 'content') ?? '').trim();
         const isUrlMeta = prop === 'og:url' || prop === 'og:image' || name === 'twitter:image' || prop === 'twitter:image';
         if (content && isUrlMeta) {
-          if (isSameOriginUrl(content, this.playgroundOrigin) || LOOPBACK_URL_RE.test(content)) {
-            fail(`Leaked local Playground/session URL "${content}" in "${sourceFile}".`, content);
-          }
-          if (LEAKED_SESSION_RE.test(content)) fail(`Leaked Gutendocs session token in "${content}" in "${sourceFile}".`, content);
-          if (hasDisallowedBackendEndpoint(content)) fail(`Forbidden WordPress backend endpoint "${content}" in "${sourceFile}".`, content);
-          if (EXTERNAL_HTTP_RE.test(content) && !isConfiguredSiteUrl(content, this.config?.siteUrl)) {
-            fail(`Unconfigured external metadata URL "${content}" on <meta> in "${sourceFile}".`, content);
-          }
+          this._assertSafeUrl(content, sourceFile, {
+            allowExternal: isConfiguredSiteUrl(content, this.config?.siteUrl),
+            externalMsg: `Unconfigured external metadata URL "${content}" on <meta> in "${sourceFile}".`,
+          });
         }
       }
 
@@ -1527,12 +1512,7 @@ export class AssetPipeline {
       const srcset = getAttr(node, 'srcset');
       if (srcset) {
         for (const { url } of parseSrcsetCandidates(srcset)) {
-          const invalidSrcset =
-            isSameOriginUrl(url, this.playgroundOrigin) ||
-            LOOPBACK_URL_RE.test(url) ||
-            EXTERNAL_HTTP_RE.test(url) ||
-            hasDisallowedBackendPath(url);
-          if (invalidSrcset) fail(`Invalid srcset URL "${url}" in "${sourceFile}".`, url);
+          if (this._isForbiddenRuntimeUrl(url)) fail(`Invalid srcset URL "${url}" in "${sourceFile}".`, url);
         }
       }
 

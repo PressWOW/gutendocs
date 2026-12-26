@@ -19,12 +19,18 @@ export class WordPressVersionError extends Error {
   }
 }
 
-function createAbortError(cause) {
-  const err = new Error('WordPress version resolution aborted.', cause ? { cause } : undefined);
+export function makeAbortError(message = 'WordPress installation aborted.', stage = 'wordpress', cause = undefined) {
+  const err = new Error(message, cause ? { cause } : undefined);
   err.name = 'AbortError';
   err.code = 'ABORT_ERR';
-  err.stage = 'wordpress-version';
+  err.stage = stage;
   return err;
+}
+
+export function writeAtomicJson(targetPath, data) {
+  const tmp = `${targetPath}.${randomBytes(4).toString('hex')}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  renameSync(tmp, targetPath);
 }
 
 function isRegularNonEmptyFile(filePath) {
@@ -97,16 +103,12 @@ export function writeCachedLatestWordPressVersion(cacheDir = getPlaygroundCacheD
   if (!cacheDir || typeof version !== 'string' || !isValidExactWordPressVersion(version)) {
     return;
   }
-  const filePath = getLatestVersionCachePath(cacheDir);
   try {
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-    const tmp = `${filePath}.${randomBytes(4).toString('hex')}.tmp`;
-    writeFileSync(
-      tmp,
-      JSON.stringify({ version, checkedAt: new Date(nowMs).toISOString() }, null, 2) + '\n',
-      { encoding: 'utf8', mode: 0o600 },
-    );
-    renameSync(tmp, filePath);
+    writeAtomicJson(getLatestVersionCachePath(cacheDir), {
+      version,
+      checkedAt: new Date(nowMs).toISOString(),
+    });
   } catch {
     // Best-effort cache write; never fail a command if cache dir is read-only.
   }
@@ -339,7 +341,7 @@ export async function resolveWordPressVersion(
   } = {},
 ) {
   if (signal?.aborted) {
-    throw createAbortError(signal.reason);
+    throw makeAbortError('WordPress version resolution aborted.', 'wordpress-version', signal.reason);
   }
 
   progress?.start?.(
@@ -409,7 +411,7 @@ export async function resolveWordPressVersion(
   const onCallerAbort = () => controller.abort(signal.reason);
   if (signal) {
     if (signal.aborted) {
-      throw createAbortError(signal.reason);
+      throw makeAbortError('WordPress version resolution aborted.', 'wordpress-version', signal.reason);
     }
     signal.addEventListener('abort', onCallerAbort, { once: true });
   }
@@ -465,7 +467,7 @@ export async function resolveWordPressVersion(
     };
   } catch (err) {
     if (signal?.aborted) {
-      throw createAbortError(signal.reason ?? err);
+      throw makeAbortError('WordPress version resolution aborted.', 'wordpress-version', signal.reason ?? err);
     }
     if (!forceRefresh && useCache && !hasEnvOverride) {
       const offlineFallback =

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -8,7 +8,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -17,15 +16,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  buildImportGraph,
+  classifyTests,
+  discoverTests,
   formatSelectionSummary,
   resolveSelection,
 } from './select-tests.js';
 import {
   computeFileInputHashes,
   invalidateFileCacheEntries,
+  isTruthyFlag,
   lookupFileCache,
   needsResolvedWpVersion,
   recordFileCachePasses,
+  writeJsonAtomic,
 } from './file-cache.js';
 
 const MODULE_PATH = fileURLToPath(import.meta.url);
@@ -133,16 +137,25 @@ function tryExecGit(repoRoot, args, env = process.env) {
   }
 }
 
-function isTruthyFlag(val) {
-  if (val === true) return true;
-  if (typeof val !== 'string') return false;
-  const lower = val.trim().toLowerCase();
-  return lower === '1' || lower === 'true';
-}
-
 function parseTreeSha(raw) {
   const val = String(raw ?? '').trim();
   return /^[0-9a-f]{40,64}$/.test(val) ? val : null;
+}
+
+function uncacheableState(reason, extra = {}) {
+  return {
+    cacheable: false,
+    reason,
+    treeSha: null,
+    envKey: null,
+    headCommit: null,
+    clean: false,
+    defaultBaseRef: null,
+    defaultBaseCommit: null,
+    parent1: null,
+    parent2: null,
+    ...extra,
+  };
 }
 
 /**
@@ -182,81 +195,26 @@ function computeEnvKey(env = process.env) {
  */
 export function computeProjectState(repoRoot, env = process.env, { readOnly = false } = {}) {
   if (env?.GUTENDOCS_SKIP_LIVE_PLAYGROUND) {
-    return {
-      cacheable: false,
-      reason: 'GUTENDOCS_SKIP_LIVE_PLAYGROUND is set',
-      treeSha: null,
-      envKey: null,
-      headCommit: null,
-      clean: false,
-      defaultBaseRef: null,
-      defaultBaseCommit: null,
-      parent1: null,
-      parent2: null,
-    };
+    return uncacheableState('GUTENDOCS_SKIP_LIVE_PLAYGROUND is set');
   }
   if (env?.GUTENDOCS_SKIP_BROWSER_TESTS) {
-    return {
-      cacheable: false,
-      reason: 'GUTENDOCS_SKIP_BROWSER_TESTS is set',
-      treeSha: null,
-      envKey: null,
-      headCommit: null,
-      clean: false,
-      defaultBaseRef: null,
-      defaultBaseCommit: null,
-      parent1: null,
-      parent2: null,
-    };
+    return uncacheableState('GUTENDOCS_SKIP_BROWSER_TESTS is set');
   }
 
   const headCommit = tryExecGit(repoRoot, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], env);
   if (!headCommit) {
-    return {
-      cacheable: false,
-      reason: 'not inside a git repository with a HEAD commit',
-      treeSha: null,
-      envKey: null,
-      headCommit: null,
-      clean: false,
-      defaultBaseRef: null,
-      defaultBaseCommit: null,
-      parent1: null,
-      parent2: null,
-    };
+    return uncacheableState('not inside a git repository with a HEAD commit');
   }
 
   let statusRaw;
   try {
     statusRaw = defaultExecGit(repoRoot, ['status', '--porcelain', '--untracked-files=all'], env);
   } catch (err) {
-    return {
-      cacheable: false,
-      reason: `git status failed: ${err?.message || String(err)}`,
-      treeSha: null,
-      envKey: null,
-      headCommit,
-      clean: false,
-      defaultBaseRef: null,
-      defaultBaseCommit: null,
-      parent1: null,
-      parent2: null,
-    };
+    return uncacheableState(`git status failed: ${err?.message || String(err)}`, { headCommit });
   }
 
   if (UNMERGED_STATUS_RE.test(statusRaw)) {
-    return {
-      cacheable: false,
-      reason: 'working tree has unmerged conflict entries',
-      treeSha: null,
-      envKey: null,
-      headCommit,
-      clean: false,
-      defaultBaseRef: null,
-      defaultBaseCommit: null,
-      parent1: null,
-      parent2: null,
-    };
+    return uncacheableState('working tree has unmerged conflict entries', { headCommit });
   }
 
   const clean = statusRaw.trim().length === 0;
@@ -265,33 +223,11 @@ export function computeProjectState(repoRoot, env = process.env, { readOnly = fa
   if (clean) {
     treeSha = parseTreeSha(tryExecGit(repoRoot, ['rev-parse', 'HEAD^{tree}'], env));
     if (!treeSha) {
-      return {
-        cacheable: false,
-        reason: 'could not resolve HEAD^{tree}',
-        treeSha: null,
-        envKey: null,
-        headCommit,
-        clean,
-        defaultBaseRef: null,
-        defaultBaseCommit: null,
-        parent1: null,
-        parent2: null,
-      };
+      return uncacheableState('could not resolve HEAD^{tree}', { headCommit, clean });
     }
   } else {
     if (readOnly) {
-      return {
-        cacheable: false,
-        reason: 'working tree is not clean (read-only explain)',
-        treeSha: null,
-        envKey: null,
-        headCommit,
-        clean: false,
-        defaultBaseRef: null,
-        defaultBaseCommit: null,
-        parent1: null,
-        parent2: null,
-      };
+      return uncacheableState('working tree is not clean (read-only explain)', { headCommit });
     }
     let tmpDir = null;
     try {
@@ -302,32 +238,12 @@ export function computeProjectState(repoRoot, env = process.env, { readOnly = fa
       defaultExecGit(repoRoot, ['add', '-A'], gitEnv);
       treeSha = parseTreeSha(defaultExecGit(repoRoot, ['write-tree'], gitEnv));
       if (!treeSha) {
-        return {
-          cacheable: false,
-          reason: 'git write-tree returned an invalid tree SHA',
-          treeSha: null,
-          envKey: null,
-          headCommit,
-          clean: false,
-          defaultBaseRef: null,
-          defaultBaseCommit: null,
-          parent1: null,
-          parent2: null,
-        };
+        return uncacheableState('git write-tree returned an invalid tree SHA', { headCommit });
       }
     } catch (err) {
-      return {
-        cacheable: false,
-        reason: `could not snapshot working tree: ${err?.message || String(err)}`,
-        treeSha: null,
-        envKey: null,
+      return uncacheableState(`could not snapshot working tree: ${err?.message || String(err)}`, {
         headCommit,
-        clean: false,
-        defaultBaseRef: null,
-        defaultBaseCommit: null,
-        parent1: null,
-        parent2: null,
-      };
+      });
     } finally {
       if (tmpDir) {
         try {
@@ -481,7 +397,22 @@ export async function evaluateCheckCache({
   readOnly = false,
   selection = null,
 } = {}) {
-  const effectiveSelection = selection ?? resolveSelection({ repoRoot, mode: requestedMode });
+  let cachedAllTests = null;
+  let cachedClassified = null;
+  let cachedImportGraph = null;
+  const getAllTests = () => (cachedAllTests ??= discoverTests(repoRoot));
+  const getClassified = () => (cachedClassified ??= classifyTests(getAllTests()));
+  const getImportGraph = () => (cachedImportGraph ??= buildImportGraph(repoRoot));
+
+  const effectiveSelection =
+    selection ??
+    resolveSelection({
+      repoRoot,
+      mode: requestedMode,
+      allTests: getAllTests(),
+      classified: getClassified(),
+      importGraph: getImportGraph,
+    });
   const requiredTests = [...effectiveSelection.selected];
   const effectiveForce = Boolean(force || isTruthyFlag(env?.GUTENDOCS_CHECK_FORCE));
   const stateBefore = computeProjectState(repoRoot, env, { readOnly });
@@ -529,6 +460,9 @@ export async function evaluateCheckCache({
             chromeIdentity,
             targetFiles: remainingFiles,
             env,
+            allTests: getAllTests(),
+            classified: getClassified(),
+            importGraph: getImportGraph,
           });
     const fileHits =
       lookupCache && !fileCacheDisabled ? lookupFileCache(cacheDir, fileHashes, env).hits : [];
@@ -751,25 +685,6 @@ function buildCachedTimingReport(plan) {
     resourceErrors: [],
     exitCode: 0,
   };
-}
-
-function writeJsonAtomic(targetPath, data) {
-  mkdirSync(path.dirname(targetPath), { recursive: true });
-  const base = path.basename(targetPath, '.json');
-  const tmpPath = path.join(
-    path.dirname(targetPath),
-    `.${base}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
-  );
-  try {
-    writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-    renameSync(tmpPath, targetPath);
-  } finally {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // Ignore temp cleanup errors.
-    }
-  }
 }
 
 /**
@@ -1040,6 +955,7 @@ function parseCliArgs(argv) {
     timingJson: null,
     reused: false,
     writeCachedTiming: null,
+    withSelection: false,
   };
 
   for (let i = 1; i < argv.length; i += 1) {
@@ -1068,6 +984,8 @@ function parseCliArgs(argv) {
       opts.reused = true;
     } else if (arg === '--write-cached-timing') {
       opts.writeCachedTiming = argv[++i];
+    } else if (arg === '--with-selection') {
+      opts.withSelection = true;
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -1178,6 +1096,9 @@ async function runCli(argv = process.argv.slice(2)) {
     env: process.env,
     readOnly: true,
   });
+  if (opts.withSelection) {
+    process.stdout.write(`${formatSelectionSummary(plan.selection)}\n`);
+  }
   const shortTree = plan.stateBefore.treeSha ? plan.stateBefore.treeSha.slice(0, 7) : 'n/a';
   if (plan.status === 'hit') {
     process.stdout.write(

@@ -282,42 +282,18 @@ export function discoverTests(repoRoot) {
   return out;
 }
 
-function getTier3Rank(file, allTestsSet) {
-  if (TIER3_RANK.has(file)) {
-    return TIER3_RANK.get(file);
-  }
+function getTierRank(file, allTestsSet, rankMap, extraRe, fallbackRank) {
+  if (rankMap.has(file)) return rankMap.get(file);
   const e2eTargets = LEGACY_TO_E2E.get(file);
   if (e2eTargets && !e2eTargets.some((t) => allTestsSet.has(t))) {
     let best = Number.POSITIVE_INFINITY;
     for (const target of e2eTargets) {
-      const rank = TIER3_RANK.get(target);
+      const rank = rankMap.get(target);
       if (rank !== undefined && rank < best) best = rank;
     }
     if (Number.isFinite(best)) return best;
   }
-  if (EXTRA_TIER3_RE.test(file)) {
-    return TIER3_LPT_ORDER.length + 1000;
-  }
-  return -1;
-}
-
-function getTier2Rank(file, allTestsSet) {
-  if (TIER2_RANK.has(file)) {
-    return TIER2_RANK.get(file);
-  }
-  const e2eTargets = LEGACY_TO_E2E.get(file);
-  if (e2eTargets && !e2eTargets.some((t) => allTestsSet.has(t))) {
-    let best = Number.POSITIVE_INFINITY;
-    for (const target of e2eTargets) {
-      const rank = TIER2_RANK.get(target);
-      if (rank !== undefined && rank < best) best = rank;
-    }
-    if (Number.isFinite(best)) return best;
-  }
-  if (EXTRA_TIER2_RE.test(file)) {
-    return TIER2_LPT_ORDER.length + 1000;
-  }
-  return -1;
+  return extraRe.test(file) ? fallbackRank : -1;
 }
 
 /**
@@ -332,12 +308,12 @@ export function classifyTests(allTests) {
   const tier3WithRank = [];
 
   for (const file of sorted) {
-    const t3Rank = getTier3Rank(file, allTestsSet);
+    const t3Rank = getTierRank(file, allTestsSet, TIER3_RANK, EXTRA_TIER3_RE, TIER3_LPT_ORDER.length + 1000);
     if (t3Rank >= 0) {
       tier3WithRank.push({ file, rank: t3Rank });
       continue;
     }
-    const t2Rank = getTier2Rank(file, allTestsSet);
+    const t2Rank = getTierRank(file, allTestsSet, TIER2_RANK, EXTRA_TIER2_RE, TIER2_LPT_ORDER.length + 1000);
     if (t2Rank >= 0) {
       tier2WithRank.push({ file, rank: t2Rank });
       continue;
@@ -2129,7 +2105,7 @@ export function selectTests({
       }
     }
 
-    const graph = importGraph ?? buildImportGraph(repoRoot);
+    const graph = typeof importGraph === 'function' ? importGraph() : (importGraph ?? buildImportGraph(repoRoot));
     const selected = new Set();
     const deletedTestFiles = [];
     const reasons = [];
@@ -2351,11 +2327,12 @@ export function computeTestInputSets({
   repoRoot,
   repoPaths = [],
   allTests = null,
+  classified: preClassified = null,
   importGraph = null,
 } = {}) {
   const discovered = allTests ?? discoverTests(repoRoot);
-  const classified = classifyTests(discovered);
-  const graph = importGraph ?? buildImportGraph(repoRoot);
+  const classified = preClassified ?? classifyTests(discovered);
+  const graph = typeof importGraph === 'function' ? importGraph() : (importGraph ?? buildImportGraph(repoRoot));
   const inputSets = new Map();
   for (const testFile of classified.all) {
     inputSets.set(testFile, new Set());
@@ -2401,10 +2378,11 @@ export function resolveSelection({
   explicitFiles = null,
   execGit,
   allTests = null,
+  classified: preClassified = null,
   importGraph = null,
 } = {}) {
   const discovered = allTests ?? discoverTests(repoRoot);
-  const classified = classifyTests(discovered);
+  const classified = preClassified ?? classifyTests(discovered);
 
   if (mode === 'full') {
     return buildFullSelection(classified, {
@@ -2433,6 +2411,7 @@ export function resolveSelection({
       base: base ?? 'explicit --files',
       extraBases,
       allTests: discovered,
+      classified,
       importGraph,
     });
   }
@@ -2455,6 +2434,7 @@ export function resolveSelection({
     base: detected.base,
     extraBases: detected.extraBases,
     allTests: discovered,
+    classified,
     importGraph,
   });
 }

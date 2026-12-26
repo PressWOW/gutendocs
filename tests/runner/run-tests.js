@@ -108,6 +108,7 @@ Options:
   --hard-timeout-ms <ms>        Hard wall-clock cap per file (env: GUTENDOCS_TEST_HARD_TIMEOUT_MS)
   --slow-case-ms <ms>           Review threshold per individual case (env: GUTENDOCS_SLOW_CASE_MS, default: 60000; never fails/kills)
   --timing-json <path>          Write structured JSON timing report
+  --plan-file <path>            Internal: precomputed JSON plan from check-cache.js
   --skip-files-file <path>      Internal: JSON array of already-verified files to skip
   --repo-root <dir>             Override repository root (default: repo containing runner)
   -h, --help                    Show help
@@ -296,6 +297,7 @@ export function parseRunnerArgs(argv = [], env = process.env) {
   const caseIds = [];
   const onlySpecs = [];
   let timingJson = null;
+  let planFile = null;
   let skipFilesFile = null;
   let repoRoot = DEFAULT_REPO_ROOT;
   let help = false;
@@ -322,249 +324,118 @@ export function parseRunnerArgs(argv = [], env = process.env) {
       help = true;
       continue;
     }
-    if (arg === '--full') {
-      setMode('full');
-      continue;
-    }
-    if (arg === '--select') {
-      setMode('select');
-      continue;
-    }
-    if (arg === '--fast') {
-      setMode('fast');
-      continue;
-    }
-    if (arg === '--tier1') {
-      setMode('tier1');
-      continue;
-    }
-    if (arg === '--tier2') {
-      setMode('tier2');
-      continue;
-    }
-    if (arg === '--tier3') {
-      setMode('tier3');
-      continue;
-    }
-    if (arg === '--explain') {
-      setMode('explain');
-      continue;
-    }
     if (arg === '--fail-fast') {
       failFast = true;
       continue;
     }
-    if (arg === '--retry-run') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --retry-run');
-      retryRun = validateRunId(argv[++i]);
-      setMode('retry-run');
+    if (['--full', '--select', '--fast', '--tier1', '--tier2', '--tier3', '--explain'].includes(arg)) {
+      setMode(arg.slice(2));
       continue;
     }
-    if (arg.startsWith('--retry-run=')) {
-      const val = arg.slice('--retry-run='.length);
-      if (!val) throw new Error('Missing value for --retry-run');
-      retryRun = validateRunId(val);
-      setMode('retry-run');
-      continue;
+
+    const eqIdx = arg.indexOf('=');
+    const flag = eqIdx === -1 ? arg : arg.slice(0, eqIdx);
+    const inlineVal = eqIdx === -1 ? undefined : arg.slice(eqIdx + 1);
+    const readVal = (allowEmptyInline = false) => {
+      if (inlineVal !== undefined) {
+        if (!allowEmptyInline && !inlineVal) throw new Error(`Missing value for ${flag}`);
+        return inlineVal;
+      }
+      if (i + 1 >= argv.length) throw new Error(`Missing value for ${flag}`);
+      return argv[++i];
+    };
+
+    switch (flag) {
+      case '--retry-run':
+        retryRun = validateRunId(readVal());
+        setMode('retry-run');
+        break;
+      case '--retry-failed':
+        retryFailed = validateRunId(readVal());
+        setMode('retry-failed');
+        break;
+      case '--case': {
+        const val = readVal(true).trim();
+        if (!val) throw new Error('--case requires a non-empty case ID');
+        caseIds.push(val);
+        break;
+      }
+      case '--only':
+        onlySpecs.push(parseOnlySpec(readVal()));
+        setMode('only');
+        break;
+      case '--hang-timeout-ms':
+        hangTimeoutMs = parsePositiveInt(readVal(true), flag);
+        break;
+      case '--hard-timeout-ms':
+        hardTimeoutMs = parsePositiveInt(readVal(true), flag);
+        break;
+      case '--slow-case-ms':
+        slowCaseMs = parsePositiveInt(readVal(true), flag);
+        break;
+      case '--base':
+        base = readVal();
+        break;
+      case '--extra-base':
+        extraBases.push(readVal());
+        break;
+      case '--files':
+        explicitFiles = [...(explicitFiles ?? []), ...splitFilesArg(readVal(true))];
+        break;
+      case '--test-concurrency':
+      case '--concurrency':
+        explicitConcurrency = parsePositiveInt(readVal(true), flag);
+        break;
+      case '--tier1-concurrency':
+        tier1Concurrency = parsePositiveInt(readVal(true), flag);
+        break;
+      case '--tier2-concurrency':
+        tier2Concurrency = parsePositiveInt(readVal(true), flag);
+        break;
+      case '--tier3-concurrency':
+        tier3Concurrency = parsePositiveInt(readVal(true), flag);
+        break;
+      case '--heavy-concurrency':
+        heavyConcurrency = parsePositiveInt(readVal(true), flag);
+        break;
+      case '--timing-json':
+        timingJson = readVal();
+        break;
+      case '--plan-file':
+        planFile = readVal();
+        break;
+      case '--skip-files-file':
+        skipFilesFile = readVal();
+        break;
+      case '--repo-root':
+        repoRoot = path.resolve(readVal());
+        break;
+      default:
+        if (arg.startsWith('--test-')) {
+          passthroughArgs.push(arg);
+          break;
+        }
+        throw new Error(`Unknown option: ${arg}`);
     }
-    if (arg === '--retry-failed') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --retry-failed');
-      retryFailed = validateRunId(argv[++i]);
-      setMode('retry-failed');
-      continue;
-    }
-    if (arg.startsWith('--retry-failed=')) {
-      const val = arg.slice('--retry-failed='.length);
-      if (!val) throw new Error('Missing value for --retry-failed');
-      retryFailed = validateRunId(val);
-      setMode('retry-failed');
-      continue;
-    }
-    if (arg === '--case') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --case');
-      const val = argv[++i].trim();
-      if (!val) throw new Error('--case requires a non-empty case ID');
-      caseIds.push(val);
-      continue;
-    }
-    if (arg.startsWith('--case=')) {
-      const val = arg.slice('--case='.length).trim();
-      if (!val) throw new Error('--case requires a non-empty case ID');
-      caseIds.push(val);
-      continue;
-    }
-    if (arg === '--hang-timeout-ms') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --hang-timeout-ms');
-      hangTimeoutMs = parsePositiveInt(argv[++i], '--hang-timeout-ms');
-      continue;
-    }
-    if (arg.startsWith('--hang-timeout-ms=')) {
-      hangTimeoutMs = parsePositiveInt(arg.slice('--hang-timeout-ms='.length), '--hang-timeout-ms');
-      continue;
-    }
-    if (arg === '--only') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --only');
-      onlySpecs.push(parseOnlySpec(argv[++i]));
-      setMode('only');
-      continue;
-    }
-    if (arg.startsWith('--only=')) {
-      const val = arg.slice('--only='.length);
-      if (!val) throw new Error('Missing value for --only');
-      onlySpecs.push(parseOnlySpec(val));
-      setMode('only');
-      continue;
-    }
-    if (arg === '--slow-case-ms') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --slow-case-ms');
-      slowCaseMs = parsePositiveInt(argv[++i], '--slow-case-ms');
-      continue;
-    }
-    if (arg.startsWith('--slow-case-ms=')) {
-      slowCaseMs = parsePositiveInt(arg.slice('--slow-case-ms='.length), '--slow-case-ms');
-      continue;
-    }
-    if (arg === '--hard-timeout-ms') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --hard-timeout-ms');
-      hardTimeoutMs = parsePositiveInt(argv[++i], '--hard-timeout-ms');
-      continue;
-    }
-    if (arg.startsWith('--hard-timeout-ms=')) {
-      hardTimeoutMs = parsePositiveInt(arg.slice('--hard-timeout-ms='.length), '--hard-timeout-ms');
-      continue;
-    }
-    if (arg === '--base') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --base');
-      base = argv[++i];
-      continue;
-    }
-    if (arg.startsWith('--base=')) {
-      base = arg.slice('--base='.length);
-      if (!base) throw new Error('Missing value for --base');
-      continue;
-    }
-    if (arg === '--extra-base') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --extra-base');
-      extraBases.push(argv[++i]);
-      continue;
-    }
-    if (arg.startsWith('--extra-base=')) {
-      const val = arg.slice('--extra-base='.length);
-      if (!val) throw new Error('Missing value for --extra-base');
-      extraBases.push(val);
-      continue;
-    }
-    if (arg === '--files') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --files');
-      explicitFiles = [...(explicitFiles ?? []), ...splitFilesArg(argv[++i])];
-      continue;
-    }
-    if (arg.startsWith('--files=')) {
-      explicitFiles = [...(explicitFiles ?? []), ...splitFilesArg(arg.slice('--files='.length))];
-      continue;
-    }
-    if (arg === '--test-concurrency' || arg === '--concurrency') {
-      if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`);
-      explicitConcurrency = parsePositiveInt(argv[++i], arg);
-      continue;
-    }
-    if (arg.startsWith('--test-concurrency=')) {
-      explicitConcurrency = parsePositiveInt(arg.slice('--test-concurrency='.length), '--test-concurrency');
-      continue;
-    }
-    if (arg.startsWith('--concurrency=')) {
-      explicitConcurrency = parsePositiveInt(arg.slice('--concurrency='.length), '--concurrency');
-      continue;
-    }
-    if (arg === '--tier1-concurrency') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --tier1-concurrency');
-      tier1Concurrency = parsePositiveInt(argv[++i], '--tier1-concurrency');
-      continue;
-    }
-    if (arg.startsWith('--tier1-concurrency=')) {
-      tier1Concurrency = parsePositiveInt(arg.slice('--tier1-concurrency='.length), '--tier1-concurrency');
-      continue;
-    }
-    if (arg === '--tier2-concurrency') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --tier2-concurrency');
-      tier2Concurrency = parsePositiveInt(argv[++i], '--tier2-concurrency');
-      continue;
-    }
-    if (arg.startsWith('--tier2-concurrency=')) {
-      tier2Concurrency = parsePositiveInt(arg.slice('--tier2-concurrency='.length), '--tier2-concurrency');
-      continue;
-    }
-    if (arg === '--tier3-concurrency') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --tier3-concurrency');
-      tier3Concurrency = parsePositiveInt(argv[++i], '--tier3-concurrency');
-      continue;
-    }
-    if (arg.startsWith('--tier3-concurrency=')) {
-      tier3Concurrency = parsePositiveInt(arg.slice('--tier3-concurrency='.length), '--tier3-concurrency');
-      continue;
-    }
-    if (arg === '--heavy-concurrency') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --heavy-concurrency');
-      heavyConcurrency = parsePositiveInt(argv[++i], '--heavy-concurrency');
-      continue;
-    }
-    if (arg.startsWith('--heavy-concurrency=')) {
-      heavyConcurrency = parsePositiveInt(arg.slice('--heavy-concurrency='.length), '--heavy-concurrency');
-      continue;
-    }
-    if (arg === '--timing-json') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --timing-json');
-      timingJson = argv[++i];
-      continue;
-    }
-    if (arg.startsWith('--timing-json=')) {
-      timingJson = arg.slice('--timing-json='.length);
-      if (!timingJson) throw new Error('Missing value for --timing-json');
-      continue;
-    }
-    if (arg === '--skip-files-file') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --skip-files-file');
-      skipFilesFile = argv[++i];
-      continue;
-    }
-    if (arg.startsWith('--skip-files-file=')) {
-      skipFilesFile = arg.slice('--skip-files-file='.length);
-      if (!skipFilesFile) throw new Error('Missing value for --skip-files-file');
-      continue;
-    }
-    if (arg === '--repo-root') {
-      if (i + 1 >= argv.length) throw new Error('Missing value for --repo-root');
-      repoRoot = path.resolve(argv[++i]);
-      continue;
-    }
-    if (arg.startsWith('--repo-root=')) {
-      const val = arg.slice('--repo-root='.length);
-      if (!val) throw new Error('Missing value for --repo-root');
-      repoRoot = path.resolve(val);
-      continue;
-    }
-    if (arg.startsWith('--test-')) {
-      passthroughArgs.push(arg);
-      continue;
-    }
-    throw new Error(`Unknown option: ${arg}`);
   }
 
   if (explain && (retryRun || retryFailed || onlySpecs.length > 0)) {
     throw new Error('--explain cannot be combined with --retry-run, --retry-failed, or --only');
   }
-  if (
-    skipFilesFile &&
-    (explain ||
-      mode === 'fast' ||
-      mode === 'tier1' ||
-      mode === 'tier2' ||
-      mode === 'tier3' ||
-      retryRun ||
-      retryFailed ||
-      onlySpecs.length > 0)
-  ) {
+  const isUnsupportedCacheFlagMode =
+    explain ||
+    mode === 'fast' ||
+    mode === 'tier1' ||
+    mode === 'tier2' ||
+    mode === 'tier3' ||
+    retryRun ||
+    retryFailed ||
+    onlySpecs.length > 0;
+  if (skipFilesFile && isUnsupportedCacheFlagMode) {
     throw new Error('--skip-files-file can only be used with --select or --full');
+  }
+  if (planFile && (isUnsupportedCacheFlagMode || base || extraBases.length > 0 || explicitFiles)) {
+    throw new Error('--plan-file can only be used with --select or --full without manual scope overrides');
   }
   if (caseIds.length > 0 && !retryRun) {
     throw new Error('--case can only be used together with --retry-run <run-id>');
@@ -642,6 +513,7 @@ export function parseRunnerArgs(argv = [], env = process.env) {
     caseIds,
     onlySpecs,
     timingJson,
+    planFile,
     skipFilesFile,
     repoRoot,
     help,
@@ -2193,6 +2065,7 @@ export async function runTestsCli(
   let tier2Tasks = [];
   let tier3Tasks = [];
   let skippedCachedFiles = [];
+  let planResolvedWpVersion = null;
   let selectionMeta = {
     mode: opts.mode,
     requestedMode: opts.mode,
@@ -2274,13 +2147,43 @@ export async function runTestsCli(
       }
     }
   } else {
-    const selection = resolveSelection({
-      repoRoot: opts.repoRoot,
-      mode: opts.mode,
-      base: opts.base,
-      extraBases: opts.extraBases,
-      explicitFiles: opts.explicitFiles,
-    });
+    let selection;
+    let planSkipList = null;
+    if (opts.planFile) {
+      let plan;
+      try {
+        plan = JSON.parse(readFileSync(path.resolve(opts.planFile), 'utf8'));
+      } catch (err) {
+        stderr.write(`run-tests: could not read --plan-file '${opts.planFile}': ${err?.message || String(err)}\n`);
+        return 2;
+      }
+      if (
+        !plan ||
+        typeof plan !== 'object' ||
+        !plan.selection ||
+        typeof plan.selection !== 'object' ||
+        !Array.isArray(plan.selection.tier1) ||
+        !Array.isArray(plan.selection.tier2)
+      ) {
+        stderr.write(`run-tests: --plan-file '${opts.planFile}' must contain a valid check-cache plan object\n`);
+        return 2;
+      }
+      selection = plan.selection;
+      if (plan.status === 'partial' && Array.isArray(plan.reusedFiles)) {
+        planSkipList = plan.reusedFiles;
+      }
+      if (typeof plan.resolvedWpVersion === 'string' && plan.resolvedWpVersion) {
+        planResolvedWpVersion = plan.resolvedWpVersion;
+      }
+    } else {
+      selection = resolveSelection({
+        repoRoot: opts.repoRoot,
+        mode: opts.mode,
+        base: opts.base,
+        extraBases: opts.extraBases,
+        explicitFiles: opts.explicitFiles,
+      });
+    }
     stdout.write(`${formatSelectionSummary(selection)}\n`);
     selectionMeta = {
       mode: selection.mode,
@@ -2295,8 +2198,8 @@ export async function runTestsCli(
     tier1Tasks = selection.tier1.map((file) => ({ file, scope: 'full', targets: [] }));
     tier2Tasks = selection.tier2.map((file) => ({ file, scope: 'full', targets: [] }));
     tier3Tasks = (selection.tier3 ?? []).map((file) => ({ file, scope: 'full', targets: [] }));
+    let skipList = null;
     if (opts.skipFilesFile && !opts.explain) {
-      let skipList;
       try {
         skipList = JSON.parse(readFileSync(path.resolve(opts.skipFilesFile), 'utf8'));
       } catch (err) {
@@ -2307,6 +2210,10 @@ export async function runTestsCli(
         stderr.write(`run-tests: --skip-files-file '${opts.skipFilesFile}' must contain a JSON array of repo-relative file paths\n`);
         return 2;
       }
+    } else if (planSkipList && !opts.explain) {
+      skipList = planSkipList;
+    }
+    if (skipList) {
       const skipSet = new Set(skipList);
       const nextTier1 = tier1Tasks.filter((t) => !skipSet.has(t.file));
       const nextTier2 = tier2Tasks.filter((t) => !skipSet.has(t.file));
@@ -2394,11 +2301,19 @@ export async function runTestsCli(
 
   const workerTmpBase = resolveWorkerTmpBase(env);
   const sharedExtraEnv = {};
+  if (
+    planResolvedWpVersion &&
+    !env?.GUTENDOCS_TEST_RESOLVED_LATEST_WP &&
+    !env?.GUTENDOCS_SKIP_LIVE_PLAYGROUND
+  ) {
+    sharedExtraEnv.GUTENDOCS_TEST_RESOLVED_LATEST_WP = planResolvedWpVersion;
+  }
 
   // Single-resolve latest WordPress version once per run when heavy Playground tiers need it.
   const needsWpResolve =
     [...tier2Tasks, ...tier3Tasks].some((t) => t.file !== CODE_COPY_BROWSER_FILE) &&
     !env?.GUTENDOCS_TEST_RESOLVED_LATEST_WP &&
+    !sharedExtraEnv.GUTENDOCS_TEST_RESOLVED_LATEST_WP &&
     !env?.GUTENDOCS_SKIP_LIVE_PLAYGROUND;
   if (needsWpResolve) {
     const wpVersionModulePath = path.join(opts.repoRoot, 'src', 'playground', 'wp-version.js');

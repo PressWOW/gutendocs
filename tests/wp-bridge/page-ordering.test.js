@@ -8,9 +8,11 @@ import vm from 'node:vm';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BRIDGE_DIR = path.join(REPO_ROOT, 'src', 'wp-bridge');
+const ADMIN_COMMON_JS = path.join(BRIDGE_DIR, 'assets', 'admin-common.js');
 const LIST_SYNC_JS = path.join(BRIDGE_DIR, 'assets', 'list-sync.js');
 const PAGE_ORDERING_JS = path.join(BRIDGE_DIR, 'assets', 'page-ordering.js');
 const PAGE_ORDERING_CSS = path.join(BRIDGE_DIR, 'assets', 'page-ordering.css');
+const ADMIN_COMMON_SOURCE = readFileSync(ADMIN_COMMON_JS, 'utf8');
 const LIST_SYNC_SOURCE = readFileSync(LIST_SYNC_JS, 'utf8');
 const PAGE_ORDERING_SOURCE = readFileSync(PAGE_ORDERING_JS, 'utf8');
 const PAGE_ORDERING_CSS_SOURCE = readFileSync(PAGE_ORDERING_CSS, 'utf8');
@@ -1016,7 +1018,11 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
 });
 
 test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and coordinate reorder pause/refresh in vm', async () => {
-  for (const [name, src] of [['list-sync.js', LIST_SYNC_SOURCE], ['page-ordering.js', PAGE_ORDERING_SOURCE]]) {
+  for (const [name, src] of [
+    ['admin-common.js', ADMIN_COMMON_SOURCE],
+    ['list-sync.js', LIST_SYNC_SOURCE],
+    ['page-ordering.js', PAGE_ORDERING_SOURCE],
+  ]) {
     assert.doesNotThrow(() => new vm.Script(src), `${name} must parse cleanly`);
     assert.doesNotMatch(src, /127\.0\.0\.1|localhost|\[::1\]/, `${name} must not hardcode loopback hosts`);
     assert.doesNotMatch(src, /Business Source License|BSL-1\.1|\bBSL\b/, `${name} must not contain BSL notices`);
@@ -1214,7 +1220,9 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
     },
   };
 
-  vm.runInContext(LIST_SYNC_SOURCE, vm.createContext(sandbox), { filename: LIST_SYNC_JS });
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(ADMIN_COMMON_SOURCE, ctx, { filename: ADMIN_COMMON_JS });
+  vm.runInContext(LIST_SYNC_SOURCE, ctx, { filename: LIST_SYNC_JS });
   const sync = win.gutendocsListSync;
   assert.ok(sync);
   assert.equal(timers.size, 1, 'initial poll timer must be scheduled');

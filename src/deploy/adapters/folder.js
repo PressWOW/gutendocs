@@ -1,8 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { createReadStream, createWriteStream } from 'node:fs';
 import path from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import { DeployError } from '../errors.js';
 import {
   assertSafeRelativePosixPath,
@@ -12,6 +10,7 @@ import {
 
 const ALLOWED_KEYS = new Set(['path', 'exclude']);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const COPY_CONCURRENCY = 16;
 
 function validate(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -62,23 +61,42 @@ async function lstatOrNull(targetPath) {
   }
 }
 
-async function copyFileWithMode(srcFile, destFile, signal) {
-  await pipeline(
-    createReadStream(srcFile),
-    createWriteStream(destFile, { flags: 'wx', mode: 0o644 }),
-    ...(signal ? [{ signal }] : []),
-  );
+const isAbortError = (err, signal) =>
+  Boolean(err?.name === 'AbortError' || err?.code === 'ABORT_ERR' || signal?.aborted);
+
+async function copyFileWithMode(srcFile, destFile) {
+  await fs.copyFile(srcFile, destFile, fs.constants.COPYFILE_EXCL);
   await fs.chmod(destFile, 0o644);
 }
 
-async function stageAndRenameFile(srcFile, destFile, signal) {
+async function runConcurrent(items, limit, worker) {
+  if (items.length === 0) return;
+  const workers = Math.min(limit, items.length);
+  let nextIdx = 0;
+  let firstErr = null;
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (!firstErr && nextIdx < items.length) {
+        const idx = nextIdx++;
+        try {
+          await worker(items[idx], idx);
+        } catch (err) {
+          if (!firstErr) firstErr = err;
+        }
+      }
+    }),
+  );
+  if (firstErr) throw firstErr;
+}
+
+async function stageAndRenameFile(srcFile, destFile) {
   const token = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   const tmpFile = path.join(
     path.dirname(destFile),
     `.${path.basename(destFile)}.gutendocs-tmp-${token}`,
   );
   try {
-    await copyFileWithMode(srcFile, tmpFile, signal);
+    await copyFileWithMode(srcFile, tmpFile);
     await fs.rename(tmpFile, destFile);
   } catch (err) {
     await fs.unlink(tmpFile).catch(() => {});
@@ -86,84 +104,22 @@ async function stageAndRenameFile(srcFile, destFile, signal) {
   }
 }
 
-async function preflightNoDeleteConflicts(realDestRoot, files, target) {
-  const verifiedDirs = new Set([realDestRoot]);
-  for (const file of files) {
-    const safeRel = assertSafeRelativePosixPath(file.path, { stage: 'deploy', target });
-    const segments = safeRel.split('/');
-    let cursor = realDestRoot;
-
-    for (let i = 0; i < segments.length - 1; i += 1) {
-      cursor = path.join(cursor, segments[i]);
-      if (verifiedDirs.has(cursor)) {
-        continue;
-      }
-      const stat = await lstatOrNull(cursor);
-      if (!stat) {
-        break;
-      }
-      if (stat.isSymbolicLink()) {
-        throw new DeployError(
-          `Refusing to traverse symbolic link "${path.relative(realDestRoot, cursor)}" inside destination.`,
-          { code: 'SYMLINK_ESCAPE', stage: 'deploy', target, plugin: 'folder', path: cursor },
-        );
-      }
-      if (!stat.isDirectory()) {
-        throw new DeployError(
-          `Cannot write "${safeRel}": "${path.relative(realDestRoot, cursor)}" exists and is not a directory.`,
-          { code: 'DESTINATION_CONFLICT', stage: 'deploy', target, plugin: 'folder', path: cursor },
-        );
-      }
-      verifiedDirs.add(cursor);
-    }
-
-    const leafPath = path.join(realDestRoot, ...segments);
-    const leafStat = await lstatOrNull(leafPath);
-    if (!leafStat) {
-      continue;
-    }
-    if (leafStat.isSymbolicLink()) {
-      throw new DeployError(`Refusing to overwrite symbolic link at "${safeRel}".`, {
-        code: 'SYMLINK_ESCAPE',
-        stage: 'deploy',
-        target,
-        plugin: 'folder',
-        path: leafPath,
-      });
-    }
-    if (leafStat.isDirectory()) {
-      throw new DeployError(`Cannot overwrite directory at "${safeRel}" with a file.`, {
-        code: 'DESTINATION_CONFLICT',
-        stage: 'deploy',
-        target,
-        plugin: 'folder',
-        path: leafPath,
-      });
-    }
-  }
-}
-
-async function ensureNoDeleteParents(realDestRoot, relPath, target, verifiedDirs) {
+async function assertSafeNoDeleteParent(realDestRoot, relPath, target, verifiedDirs, { create = false } = {}) {
   const segments = relPath.split('/');
   let cursor = realDestRoot;
   for (let i = 0; i < segments.length - 1; i += 1) {
     cursor = path.join(cursor, segments[i]);
-    if (verifiedDirs.has(cursor)) {
-      continue;
-    }
+    if (verifiedDirs.has(cursor)) continue;
     const stat = await lstatOrNull(cursor);
     if (!stat) {
+      if (!create) break;
       await fs.mkdir(cursor, { mode: 0o755 });
-      verifiedDirs.add(cursor);
-      continue;
-    }
-    if (stat.isSymbolicLink()) {
+    } else if (stat.isSymbolicLink()) {
       throw new DeployError(
         `Refusing to traverse symbolic link "${path.relative(realDestRoot, cursor)}" inside destination.`,
         { code: 'SYMLINK_ESCAPE', stage: 'deploy', target, plugin: 'folder', path: cursor },
       );
-    }
-    if (!stat.isDirectory()) {
+    } else if (!stat.isDirectory()) {
       throw new DeployError(
         `Cannot write "${relPath}": "${path.relative(realDestRoot, cursor)}" exists and is not a directory.`,
         { code: 'DESTINATION_CONFLICT', stage: 'deploy', target, plugin: 'folder', path: cursor },
@@ -172,6 +128,37 @@ async function ensureNoDeleteParents(realDestRoot, relPath, target, verifiedDirs
     verifiedDirs.add(cursor);
   }
   return path.join(realDestRoot, ...segments);
+}
+
+async function assertSafeNoDeleteLeaf(leafPath, relPath, target) {
+  const leafStat = await lstatOrNull(leafPath);
+  if (!leafStat) return;
+  if (leafStat.isSymbolicLink()) {
+    throw new DeployError(`Refusing to overwrite symbolic link at "${relPath}".`, {
+      code: 'SYMLINK_ESCAPE',
+      stage: 'deploy',
+      target,
+      plugin: 'folder',
+      path: leafPath,
+    });
+  }
+  if (leafStat.isDirectory()) {
+    throw new DeployError(`Cannot overwrite directory at "${relPath}" with a file.`, {
+      code: 'DESTINATION_CONFLICT',
+      stage: 'deploy',
+      target,
+      plugin: 'folder',
+      path: leafPath,
+    });
+  }
+}
+
+async function preflightNoDeleteConflicts(realDestRoot, relPaths, target) {
+  const verifiedDirs = new Set([realDestRoot]);
+  for (const relPath of relPaths) {
+    const leafPath = await assertSafeNoDeleteParent(realDestRoot, relPath, target, verifiedDirs);
+    await assertSafeNoDeleteLeaf(leafPath, relPath, target);
+  }
 }
 
 const folderAdapter = {
@@ -224,37 +211,43 @@ const folderAdapter = {
       stage: 'deploy',
     });
 
-    const destStat = await lstatOrNull(destRoot);
-    if (destStat?.isSymbolicLink()) {
-      fail(`Refusing to deploy to symbolic link destination "${destRoot}".`, 'SYMLINK_ESCAPE', {
-        path: destRoot,
-      });
-    }
-    if (destStat && !destStat.isDirectory()) {
-      fail(`Destination "${destRoot}" exists and is not a directory.`, 'DESTINATION_CONFLICT', {
-        path: destRoot,
-      });
-    }
+    const assertSafeDestRoot = async (verb) => {
+      const stat = await lstatOrNull(destRoot);
+      if (stat?.isSymbolicLink()) {
+        fail(`Refusing to ${verb} symbolic link destination "${destRoot}".`, 'SYMLINK_ESCAPE', {
+          path: destRoot,
+        });
+      }
+      if (stat && !stat.isDirectory()) {
+        fail(`Destination "${destRoot}" exists and is not a directory.`, 'DESTINATION_CONFLICT', {
+          path: destRoot,
+        });
+      }
+      return stat;
+    };
 
-    if (noDelete && destStat?.isDirectory()) {
-      const realDest = await fs.realpath(destRoot);
-      await preflightNoDeleteConflicts(realDest, files, target);
-    }
-
+    const destStat = await assertSafeDestRoot('deploy to');
     const mode = noDelete ? 'no-delete' : 'replace';
     const copiedPaths = files.map((file) =>
       assertSafeRelativePosixPath(file.path, { stage: 'deploy', target }),
     );
 
+    if (noDelete && destStat?.isDirectory()) {
+      const realDest = await fs.realpath(destRoot);
+      await preflightNoDeleteConflicts(realDest, copiedPaths, target);
+    }
+
+    const warnNoDelete = (dir) => {
+      log(
+        `Warning: --no-delete retains destination-only files at ${dir}; previously published pages or removed assets may remain accessible.`,
+      );
+    };
+
     if (dryRun) {
       for (const relPath of copiedPaths) {
         log(`[dry-run] + ${relPath}`);
       }
-      if (noDelete) {
-        log(
-          `Warning: --no-delete retains destination-only files at ${destRoot}; previously published pages or removed assets may remain accessible.`,
-        );
-      }
+      if (noDelete) warnNoDelete(destRoot);
       const modeLabel = noDelete ? 'full copy, --no-delete' : 'full replacement';
       log(`[dry-run] folder ${destRoot}: ${copiedPaths.length} files (${modeLabel})`);
       return { dryRun: true, mode, copied: copiedPaths, affectedFiles: [] };
@@ -270,46 +263,46 @@ const folderAdapter = {
     reportProgress();
 
     if (noDelete) {
-      const affectedFiles = [];
+      const affectedSet = new Set();
+      const getAffectedFiles = () => copiedPaths.filter((p) => affectedSet.has(p));
+      const checkAbort = (realDestRoot) => {
+        if (!signal?.aborted) return;
+        const affectedFiles = getAffectedFiles();
+        fail(`Folder deployment aborted after modifying ${affectedFiles.length} file(s).`, 'DEPLOY_ABORTED', {
+          path: realDestRoot,
+          affectedFiles,
+        });
+      };
       try {
         await fs.mkdir(destRoot, { recursive: true, mode: 0o755 });
         const realDestRoot = await fs.realpath(destRoot);
-        await preflightNoDeleteConflicts(realDestRoot, files, target);
-        const verifiedDirs = new Set([realDestRoot]);
+        await preflightNoDeleteConflicts(realDestRoot, copiedPaths, target);
 
+        const verifiedDirs = new Set([realDestRoot]);
+        const destFiles = [];
         for (const relPath of copiedPaths) {
-          if (signal?.aborted) {
-            fail(
-              `Folder deployment aborted after modifying ${affectedFiles.length} file(s).`,
-              'DEPLOY_ABORTED',
-              { path: realDestRoot, affectedFiles },
-            );
-          }
-          const destFile = await ensureNoDeleteParents(realDestRoot, relPath, target, verifiedDirs);
-          const leafStat = await lstatOrNull(destFile);
-          if (leafStat?.isSymbolicLink()) {
-            fail(`Refusing to overwrite symbolic link at "${relPath}".`, 'SYMLINK_ESCAPE', {
-              path: destFile,
-            });
-          }
-          if (leafStat?.isDirectory()) {
-            fail(`Cannot overwrite directory at "${relPath}" with a file.`, 'DESTINATION_CONFLICT', {
-              path: destFile,
-            });
-          }
-          const srcFile = path.join(root, ...relPath.split('/'));
-          await stageAndRenameFile(srcFile, destFile, signal);
-          affectedFiles.push(relPath);
-          completedOps += 1;
-          reportProgress();
+          checkAbort(realDestRoot);
+          destFiles.push(
+            await assertSafeNoDeleteParent(realDestRoot, relPath, target, verifiedDirs, { create: true }),
+          );
         }
 
-        log(
-          `Warning: --no-delete retains destination-only files at ${realDestRoot}; previously published pages or removed assets may remain accessible.`,
-        );
-        log(`Deployed to ${realDestRoot}: ${affectedFiles.length} files (full copy, --no-delete)`);
-        return { dryRun: false, mode, copied: affectedFiles, affectedFiles };
+        await runConcurrent(copiedPaths, COPY_CONCURRENCY, async (relPath, idx) => {
+          checkAbort(realDestRoot);
+          const destFile = destFiles[idx];
+          await assertSafeNoDeleteLeaf(destFile, relPath, target);
+          await stageAndRenameFile(path.join(root, ...relPath.split('/')), destFile);
+          affectedSet.add(relPath);
+          completedOps += 1;
+          reportProgress();
+        });
+
+        checkAbort(realDestRoot);
+        warnNoDelete(realDestRoot);
+        log(`Deployed to ${realDestRoot}: ${copiedPaths.length} files (full copy, --no-delete)`);
+        return { dryRun: false, mode, copied: copiedPaths, affectedFiles: copiedPaths };
       } catch (err) {
+        const affectedFiles = getAffectedFiles();
         if (err instanceof DeployError) {
           throw new DeployError(err.message, {
             code: err.code,
@@ -322,9 +315,7 @@ const folderAdapter = {
             cause: err.cause ?? err,
           });
         }
-        const isAbort = Boolean(
-          err?.name === 'AbortError' || err?.code === 'ABORT_ERR' || signal?.aborted,
-        );
+        const isAbort = isAbortError(err, signal);
         throw new DeployError(
           isAbort
             ? `Folder deployment aborted after modifying ${affectedFiles.length} file(s).`
@@ -355,25 +346,26 @@ const folderAdapter = {
 
       const stagedDirs = new Set([stageDir]);
       for (const relPath of copiedPaths) {
+        const dir = path.dirname(path.join(stageDir, ...relPath.split('/')));
+        if (!stagedDirs.has(dir)) {
+          await fs.mkdir(dir, { recursive: true, mode: 0o755 });
+          stagedDirs.add(dir);
+        }
+      }
+
+      await runConcurrent(copiedPaths, COPY_CONCURRENCY, async (relPath) => {
         if (signal?.aborted) {
           fail('Folder deployment aborted during staging.', 'DEPLOY_ABORTED', { path: destRoot });
         }
         const segments = relPath.split('/');
-        let cursor = stageDir;
-        for (let i = 0; i < segments.length - 1; i += 1) {
-          cursor = path.join(cursor, segments[i]);
-          if (!stagedDirs.has(cursor)) {
-            await fs.mkdir(cursor, { mode: 0o755 });
-            stagedDirs.add(cursor);
-          }
-        }
-        const srcFile = path.join(root, ...segments);
-        const stageFile = path.join(stageDir, ...segments);
-        await copyFileWithMode(srcFile, stageFile, signal);
+        await copyFileWithMode(path.join(root, ...segments), path.join(stageDir, ...segments));
         completedOps += 1;
         reportProgress();
-      }
+      });
 
+      if (signal?.aborted) {
+        fail('Folder deployment aborted during staging.', 'DEPLOY_ABORTED', { path: destRoot });
+      }
       if (typeof beforeSwapHook === 'function') {
         await beforeSwapHook({ stageDir, destRoot });
       }
@@ -381,17 +373,7 @@ const folderAdapter = {
         fail('Folder deployment aborted before swap.', 'DEPLOY_ABORTED', { path: destRoot });
       }
 
-      const currentStat = await lstatOrNull(destRoot);
-      if (currentStat?.isSymbolicLink()) {
-        fail(`Refusing to replace symbolic link destination "${destRoot}".`, 'SYMLINK_ESCAPE', {
-          path: destRoot,
-        });
-      }
-      if (currentStat && !currentStat.isDirectory()) {
-        fail(`Destination "${destRoot}" exists and is not a directory.`, 'DESTINATION_CONFLICT', {
-          path: destRoot,
-        });
-      }
+      const currentStat = await assertSafeDestRoot('replace');
 
       if (currentStat) {
         await fs.rename(destRoot, backupDir);
@@ -417,9 +399,7 @@ const folderAdapter = {
       if (err instanceof DeployError) {
         throw err;
       }
-      const isAbort = Boolean(
-        err?.name === 'AbortError' || err?.code === 'ABORT_ERR' || signal?.aborted,
-      );
+      const isAbort = isAbortError(err, signal);
       throw new DeployError(
         isAbort
           ? 'Folder deployment aborted; previous destination left intact.'

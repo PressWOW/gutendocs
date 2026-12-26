@@ -1,5 +1,7 @@
 /* global wp, gutendocsDocumentPanelState */
-(function () {
+(() => {
+  'use strict';
+
   if (
     typeof wp === 'undefined' ||
     !wp.plugins ||
@@ -7,31 +9,21 @@
     !wp.data ||
     !wp.element ||
     !wp.i18n ||
-    typeof gutendocsDocumentPanelState === 'undefined'
+    typeof gutendocsDocumentPanelState === 'undefined' ||
+    !window.gutendocsAdmin
   ) {
     return;
   }
 
   const PluginDocumentSettingPanel =
-    (wp.editor && wp.editor.PluginDocumentSettingPanel) ||
-    (wp.editPost && wp.editPost.PluginDocumentSettingPanel);
+    wp.editor?.PluginDocumentSettingPanel || wp.editPost?.PluginDocumentSettingPanel;
+  if (!PluginDocumentSettingPanel || !wp.plugins.registerPlugin) return;
 
-  if (!PluginDocumentSettingPanel || !wp.plugins.registerPlugin) {
-    return;
-  }
-
-  const el = wp.element.createElement;
-  const Fragment = wp.element.Fragment;
-  const useEffect = wp.element.useEffect;
-  const useState = wp.element.useState;
-  const useSelect = wp.data.useSelect;
-  const useDispatch = wp.data.useDispatch;
-  const __ = wp.i18n.__;
-  const TextControl = wp.components.TextControl;
-  const TextareaControl = wp.components.TextareaControl;
-  const SelectControl = wp.components.SelectControl;
-  const Button = wp.components.Button;
-  const BaseControl = wp.components.BaseControl;
+  const { isObj } = window.gutendocsAdmin;
+  const { createElement: el, Fragment, useEffect, useState } = wp.element;
+  const { useSelect, useDispatch } = wp.data;
+  const { __ } = wp.i18n;
+  const { TextControl, TextareaControl, SelectControl, Button, BaseControl } = wp.components;
 
   const GROUP_ORDER = [
     { id: 'seo', label: __('SEO', 'gutendocs') },
@@ -46,35 +38,17 @@
   };
 
   const SLUG_SEGMENT_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-  function isPlainObject(value) {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-  }
-
-  function hasOwn(obj, key) {
-    return obj !== null && obj !== undefined && Object.prototype.hasOwnProperty.call(obj, key);
-  }
+  const hasOwn = (obj, key) => obj != null && Object.prototype.hasOwnProperty.call(obj, key);
 
   function cloneCleanObject(value) {
-    if (Array.isArray(value)) {
-      return value.slice();
-    }
-    if (!isPlainObject(value)) {
-      return value;
-    }
+    if (Array.isArray(value)) return value.slice();
+    if (!isObj(value)) return value;
     const copy = {};
-    const keys = Object.keys(value);
-    for (let i = 0; i < keys.length; i += 1) {
-      const k = keys[i];
-      const v = value[k];
-      if (v === undefined) {
-        continue;
-      }
-      if (isPlainObject(v)) {
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined) continue;
+      if (isObj(v)) {
         const nested = cloneCleanObject(v);
-        if (Object.keys(nested).length > 0) {
-          copy[k] = nested;
-        }
+        if (Object.keys(nested).length > 0) copy[k] = nested;
       } else {
         copy[k] = cloneCleanObject(v);
       }
@@ -83,105 +57,69 @@
   }
 
   function getAtPath(obj, dotPath) {
-    const parts = String(dotPath).split('.');
     let cursor = obj;
-    for (let i = 0; i < parts.length; i += 1) {
-      if (!isPlainObject(cursor) || !hasOwn(cursor, parts[i])) {
-        return { found: false, value: undefined };
-      }
-      cursor = cursor[parts[i]];
+    for (const seg of String(dotPath).split('.')) {
+      if (!isObj(cursor) || !hasOwn(cursor, seg)) return { found: false, value: undefined };
+      cursor = cursor[seg];
     }
     return { found: true, value: cursor };
   }
 
   function setAtPath(obj, dotPath, value) {
-    const next = cloneCleanObject(isPlainObject(obj) ? obj : {});
+    const next = cloneCleanObject(isObj(obj) ? obj : {});
     const parts = String(dotPath).split('.');
     let cursor = next;
     for (let i = 0; i < parts.length - 1; i += 1) {
-      const seg = parts[i];
-      if (!isPlainObject(cursor[seg])) {
-        cursor[seg] = {};
-      }
-      cursor = cursor[seg];
+      if (!isObj(cursor[parts[i]])) cursor[parts[i]] = {};
+      cursor = cursor[parts[i]];
     }
     cursor[parts[parts.length - 1]] = Array.isArray(value) ? value.slice() : value;
     return cloneCleanObject(next);
   }
 
   function deleteAtPath(obj, dotPath) {
-    const next = cloneCleanObject(isPlainObject(obj) ? obj : {});
+    const next = cloneCleanObject(isObj(obj) ? obj : {});
     const parts = String(dotPath).split('.');
     const stack = [];
     let cursor = next;
     for (let i = 0; i < parts.length - 1; i += 1) {
       const seg = parts[i];
-      if (!isPlainObject(cursor[seg])) {
-        return next;
-      }
+      if (!isObj(cursor[seg])) return next;
       stack.push({ parent: cursor, key: seg });
       cursor = cursor[seg];
     }
     delete cursor[parts[parts.length - 1]];
     for (let i = stack.length - 1; i >= 0; i -= 1) {
-      const frame = stack[i];
-      if (isPlainObject(frame.parent[frame.key]) && Object.keys(frame.parent[frame.key]).length === 0) {
-        delete frame.parent[frame.key];
-      }
+      const { parent, key } = stack[i];
+      if (isObj(parent[key]) && Object.keys(parent[key]).length === 0) delete parent[key];
     }
     return cloneCleanObject(next);
   }
 
   function validateAliasRouteClient(rawValue) {
+    const fail = (msg) => ({ valid: false, normalized: null, error: __(msg, 'gutendocs') });
     const value = String(rawValue || '').trim();
-    if (!value) {
-      return { valid: false, normalized: null, error: __('Enter a site-root path such as /old-path/.', 'gutendocs') };
-    }
+    if (!value) return fail('Enter a site-root path such as /old-path/.');
     if (/^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith('//')) {
-      return { valid: false, normalized: null, error: __('Use a site-root path starting with /, not a full URL.', 'gutendocs') };
+      return fail('Use a site-root path starting with /, not a full URL.');
     }
-    if (!value.startsWith('/')) {
-      return { valid: false, normalized: null, error: __('Alias route must start with "/".', 'gutendocs') };
-    }
-    if (value.includes('?') || value.includes('#')) {
-      return { valid: false, normalized: null, error: __('Remove query strings (?) and fragments (#).', 'gutendocs') };
-    }
-    if (value.includes('*')) {
-      return { valid: false, normalized: null, error: __('Wildcards (*) are not supported in aliases.', 'gutendocs') };
-    }
-    if (value.includes('\\') || value.includes('//')) {
-      return { valid: false, normalized: null, error: __('Remove backslashes and duplicate slashes.', 'gutendocs') };
-    }
-    if (value === '/') {
-      return { valid: true, normalized: '/', error: null };
-    }
+    if (!value.startsWith('/')) return fail('Alias route must start with "/".');
+    if (value.includes('?') || value.includes('#')) return fail('Remove query strings (?) and fragments (#).');
+    if (value.includes('*')) return fail('Wildcards (*) are not supported in aliases.');
+    if (value.includes('\\') || value.includes('//')) return fail('Remove backslashes and duplicate slashes.');
     const stripped = value.replace(/^\/+|\/+$/g, '');
-    if (!stripped) {
-      return { valid: true, normalized: '/', error: null };
-    }
+    if (!stripped) return { valid: true, normalized: '/', error: null };
     const segments = stripped.split('/');
-    for (let i = 0; i < segments.length; i += 1) {
-      const seg = segments[i];
-      if (seg === '.' || seg === '..') {
-        return { valid: false, normalized: null, error: __('Dot segments (. or ..) are not allowed.', 'gutendocs') };
-      }
+    for (const seg of segments) {
+      if (seg === '.' || seg === '..') return fail('Dot segments (. or ..) are not allowed.');
       if (!SLUG_SEGMENT_RE.test(seg)) {
-        return {
-          valid: false,
-          normalized: null,
-          error: __('Use lowercase letters, digits, and interior hyphens in each segment.', 'gutendocs'),
-        };
+        return fail('Use lowercase letters, digits, and interior hyphens in each segment.');
       }
     }
-    return { valid: true, normalized: '/' + segments.join('/') + '/', error: null };
+    return { valid: true, normalized: `/${segments.join('/')}/`, error: null };
   }
 
-  function FieldHeader(props) {
-    const isOverridden = props.isOverridden;
-    const provenance = props.provenance;
-    const label = props.label;
-    const onReset = props.onReset;
-
+  function FieldHeader({ isOverridden, provenance, label, onReset }) {
     const statusText = isOverridden
       ? __('Overridden', 'gutendocs')
       : provenance && provenance !== 'entry' && PROVENANCE_LABELS[provenance]
@@ -190,38 +128,16 @@
 
     return el(
       'div',
-      {
-        style: {
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '8px',
-          marginBottom: '4px',
-        },
-      },
-      el(
-        'span',
-        {
-          style: {
-            fontSize: '11px',
-            color: isOverridden ? '#1e1e1e' : '#50575e',
-            fontWeight: isOverridden ? '600' : '400',
-          },
-        },
-        statusText,
-      ),
+      { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '4px' } },
+      el('span', { style: { fontSize: '11px', color: isOverridden ? '#1e1e1e' : '#50575e', fontWeight: isOverridden ? '600' : '400' } }, statusText),
       isOverridden
         ? el(
             Button,
             {
               variant: 'link',
               onClick: onReset,
-              'aria-label': __('Reset', 'gutendocs') + ' ' + label,
-              style: {
-                fontSize: '11px',
-                height: 'auto',
-                padding: 0,
-              },
+              'aria-label': `${__('Reset', 'gutendocs')} ${label}`,
+              style: { fontSize: '11px', height: 'auto', padding: 0 },
             },
             __('Reset', 'gutendocs'),
           )
@@ -229,47 +145,29 @@
     );
   }
 
-  function AliasListControl(props) {
-    const field = props.field;
-    const isOverridden = props.isOverridden;
-    const value = Array.isArray(props.value) ? props.value : [];
-    const onChange = props.onChange;
-    const onReset = props.onReset;
-
+  function AliasListControl({ field, isOverridden, provenance, value: rawValue, onChange, onReset }) {
+    const value = Array.isArray(rawValue) ? rawValue : [];
     const serializedExternal = JSON.stringify(value);
     const [rows, setRows] = useState(value.slice());
     const [lastSynced, setLastSynced] = useState(serializedExternal);
 
-    useEffect(
-      function () {
-        if (serializedExternal !== lastSynced) {
-          setRows(value.slice());
-          setLastSynced(serializedExternal);
-        }
-      },
-      [serializedExternal, lastSynced],
-    );
+    useEffect(() => {
+      if (serializedExternal !== lastSynced) {
+        setRows(value.slice());
+        setLastSynced(serializedExternal);
+      }
+    }, [serializedExternal, lastSynced]);
 
     function commitRows(nextRows) {
       setRows(nextRows);
-      const nonEmpty = [];
-      for (let i = 0; i < nextRows.length; i += 1) {
-        const trimmed = String(nextRows[i] || '').trim();
-        if (trimmed.length > 0) {
-          nonEmpty.push(trimmed);
-        }
-      }
-      if (nonEmpty.length === 0) {
-        setLastSynced(JSON.stringify([]));
-        onReset();
-      } else {
-        setLastSynced(JSON.stringify(nonEmpty));
-        onChange(nonEmpty);
-      }
+      const nonEmpty = nextRows.map((r) => String(r || '').trim()).filter(Boolean);
+      setLastSynced(JSON.stringify(nonEmpty));
+      if (nonEmpty.length === 0) onReset();
+      else onChange(nonEmpty);
     }
 
     const normalizedCounts = {};
-    const validations = rows.map(function (row) {
+    const validations = rows.map((row) => {
       const check = validateAliasRouteClient(row);
       if (check.valid && check.normalized) {
         const key = check.normalized.toLowerCase();
@@ -283,9 +181,9 @@
       { style: { marginBottom: '16px' } },
       el(FieldHeader, {
         label: field.panel.label,
-        isOverridden: isOverridden,
-        provenance: props.provenance,
-        onReset: function () {
+        isOverridden,
+        provenance,
+        onReset: () => {
           setRows([]);
           setLastSynced(JSON.stringify([]));
           onReset();
@@ -294,19 +192,16 @@
       el(
         BaseControl,
         {
-          id: 'gutendocs-field-' + field.path.replace(/\./g, '-'),
+          id: `gutendocs-field-${field.path.replace(/\./g, '-')}`,
           label: field.panel.label,
           help: __('Redirect old site-root paths (e.g. /guides/setup/) to this document.', 'gutendocs'),
         },
         el(
           'div',
           { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' } },
-          rows.map(function (row, idx) {
+          rows.map((row, idx) => {
             const check = validations[idx];
-            const isDuplicate =
-              check.valid &&
-              check.normalized &&
-              normalizedCounts[check.normalized.toLowerCase()] > 1;
+            const isDuplicate = check.valid && check.normalized && normalizedCounts[check.normalized.toLowerCase()] > 1;
             const errorMsg =
               row.trim() === ''
                 ? null
@@ -326,12 +221,12 @@
                   'div',
                   { style: { flex: '1 1 auto' } },
                   el(TextControl, {
-                    label: __('Alias route', 'gutendocs') + ' ' + String(idx + 1),
+                    label: `${__('Alias route', 'gutendocs')} ${idx + 1}`,
                     hideLabelFromVision: true,
                     value: row,
                     placeholder: '/old-path/',
                     __nextHasNoMarginBottom: true,
-                    onChange: function (val) {
+                    onChange: (val) => {
                       const next = rows.slice();
                       next[idx] = val;
                       commitRows(next);
@@ -344,47 +239,21 @@
                     variant: 'tertiary',
                     isDestructive: true,
                     size: 'small',
-                    'aria-label': __('Remove alias', 'gutendocs') + ' ' + String(idx + 1),
-                    onClick: function () {
-                      const next = rows.filter(function (_, i) {
-                        return i !== idx;
-                      });
-                      commitRows(next);
-                    },
+                    'aria-label': `${__('Remove alias', 'gutendocs')} ${idx + 1}`,
+                    onClick: () => commitRows(rows.filter((_, i) => i !== idx)),
                   },
                   __('Remove', 'gutendocs'),
                 ),
               ),
               errorMsg
-                ? el(
-                    'p',
-                    {
-                      role: 'alert',
-                      style: {
-                        margin: 0,
-                        fontSize: '12px',
-                        color: '#cc1818',
-                      },
-                    },
-                    errorMsg,
-                  )
+                ? el('p', { role: 'alert', style: { margin: 0, fontSize: '12px', color: '#cc1818' } }, errorMsg)
                 : null,
             );
           }),
           el(
             'div',
             null,
-            el(
-              Button,
-              {
-                variant: 'secondary',
-                size: 'small',
-                onClick: function () {
-                  setRows(rows.concat(['']));
-                },
-              },
-              __('Add alias', 'gutendocs'),
-            ),
+            el(Button, { variant: 'secondary', size: 'small', onClick: () => setRows(rows.concat([''])) }, __('Add alias', 'gutendocs')),
           ),
         ),
       ),
@@ -394,282 +263,160 @@
   function GutendocsDocumentPanel() {
     const [eventSnapshot, setEventSnapshot] = useState(null);
 
-    useEffect(function () {
-      function handleSnapshotUpdated(event) {
-        if (event && event.detail && isPlainObject(event.detail)) {
-          setEventSnapshot(event.detail);
-        }
-      }
-      window.addEventListener('gutendocs:snapshot-updated', handleSnapshotUpdated);
-      return function () {
-        window.removeEventListener('gutendocs:snapshot-updated', handleSnapshotUpdated);
+    useEffect(() => {
+      const handleSnapshotUpdated = (event) => {
+        if (isObj(event?.detail)) setEventSnapshot(event.detail);
       };
+      window.addEventListener('gutendocs:snapshot-updated', handleSnapshotUpdated);
+      return () => window.removeEventListener('gutendocs:snapshot-updated', handleSnapshotUpdated);
     }, []);
 
-    const editorData = useSelect(function (select) {
+    const editorData = useSelect((select) => {
       const editor = select('core/editor');
-      if (!editor) {
-        return {
-          currentPost: null,
-          editedMeta: {},
-          editedTitle: '',
-        };
-      }
-      const currentPost = editor.getCurrentPost ? editor.getCurrentPost() : null;
-      const rawMeta = editor.getEditedPostAttribute ? editor.getEditedPostAttribute('meta') : {};
-      const editedTitle = editor.getEditedPostAttribute ? editor.getEditedPostAttribute('title') : '';
+      if (!editor) return { currentPost: null, editedMeta: {}, editedTitle: '' };
+      const rawMeta = editor.getEditedPostAttribute?.('meta') ?? {};
+      const editedTitle = editor.getEditedPostAttribute?.('title') ?? '';
       return {
-        currentPost: currentPost,
-        editedMeta: isPlainObject(rawMeta) ? rawMeta : {},
+        currentPost: editor.getCurrentPost?.() ?? null,
+        editedMeta: isObj(rawMeta) ? rawMeta : {},
         editedTitle: typeof editedTitle === 'string' ? editedTitle : '',
       };
     }, []);
 
-    const dispatch = useDispatch('core/editor');
-    const editPost = dispatch && dispatch.editPost ? dispatch.editPost : null;
+    const editPost = useDispatch('core/editor')?.editPost || null;
+    const liveGutendocs = isObj(editorData.currentPost?.gutendocs) ? editorData.currentPost.gutendocs : null;
 
-    const liveGutendocs =
-      editorData.currentPost && isPlainObject(editorData.currentPost.gutendocs)
-        ? editorData.currentPost.gutendocs
-        : null;
+    const pickObj = (key) =>
+      (isObj(eventSnapshot?.[key]) && eventSnapshot[key]) ||
+      (isObj(liveGutendocs?.[key]) && liveGutendocs[key]) ||
+      (isObj(gutendocsDocumentPanelState[key]) ? gutendocsDocumentPanelState[key] : {});
 
     const snapshot = {
-      inherited:
-        (eventSnapshot && isPlainObject(eventSnapshot.inherited) && eventSnapshot.inherited) ||
-        (liveGutendocs && isPlainObject(liveGutendocs.inherited) && liveGutendocs.inherited) ||
-        (isPlainObject(gutendocsDocumentPanelState.inherited) ? gutendocsDocumentPanelState.inherited : {}),
-      effective:
-        (eventSnapshot && isPlainObject(eventSnapshot.effective) && eventSnapshot.effective) ||
-        (liveGutendocs && isPlainObject(liveGutendocs.effective) && liveGutendocs.effective) ||
-        (isPlainObject(gutendocsDocumentPanelState.effective) ? gutendocsDocumentPanelState.effective : {}),
-      provenance:
-        (eventSnapshot && isPlainObject(eventSnapshot.provenance) && eventSnapshot.provenance) ||
-        (liveGutendocs && isPlainObject(liveGutendocs.provenance) && liveGutendocs.provenance) ||
-        (isPlainObject(gutendocsDocumentPanelState.provenance) ? gutendocsDocumentPanelState.provenance : {}),
-      featuredImage:
-        eventSnapshot && hasOwn(eventSnapshot, 'featuredImage')
-          ? eventSnapshot.featuredImage
-          : liveGutendocs && hasOwn(liveGutendocs, 'featuredImage')
-            ? liveGutendocs.featuredImage
-            : gutendocsDocumentPanelState.featuredImage || null,
+      inherited: pickObj('inherited'),
+      effective: pickObj('effective'),
+      provenance: pickObj('provenance'),
+      featuredImage: hasOwn(eventSnapshot, 'featuredImage')
+        ? eventSnapshot.featuredImage
+        : hasOwn(liveGutendocs, 'featuredImage')
+          ? liveGutendocs.featuredImage
+          : gutendocsDocumentPanelState.featuredImage || null,
     };
 
     const rawOverrides = editorData.editedMeta._gutendocs_overrides;
-    const overrides = isPlainObject(rawOverrides)
+    const overrides = isObj(rawOverrides)
       ? cloneCleanObject(rawOverrides)
-      : isPlainObject(gutendocsDocumentPanelState.overrides) && rawOverrides === undefined
+      : rawOverrides === undefined && isObj(gutendocsDocumentPanelState.overrides)
         ? cloneCleanObject(gutendocsDocumentPanelState.overrides)
         : {};
 
-    function updateOverrides(nextOverrides) {
-      if (!editPost) {
-        return;
-      }
-      const nextMeta = Object.assign({}, editorData.editedMeta, {
-        _gutendocs_overrides: cloneCleanObject(nextOverrides),
-      });
-      editPost({ meta: nextMeta });
-    }
+    const updateOverrides = (nextOverrides) => {
+      if (!editPost) return;
+      editPost({ meta: { ...editorData.editedMeta, _gutendocs_overrides: cloneCleanObject(nextOverrides) } });
+    };
 
     const allFields = Array.isArray(gutendocsDocumentPanelState.metadataFields)
       ? gutendocsDocumentPanelState.metadataFields
       : [];
-    const panelFields = allFields.filter(function (desc) {
-      return (
-        desc &&
-        desc.binding &&
-        desc.binding.kind === 'override' &&
-        desc.panel &&
-        typeof desc.panel.group === 'string' &&
-        typeof desc.panel.control === 'string'
-      );
-    });
+    const panelFields = allFields.filter(
+      (desc) =>
+        desc?.binding?.kind === 'override' &&
+        typeof desc?.panel?.group === 'string' &&
+        typeof desc?.panel?.control === 'string',
+    );
 
     function renderControl(field) {
       const overrideLookup = getAtPath(overrides, field.path);
       const inheritedLookup = getAtPath(snapshot.inherited, field.path);
       const isOverridden = overrideLookup.found;
       const provenance = snapshot.provenance[field.path] || 'builtin';
-      const controlType = field.panel.control;
-
-      function handleReset() {
-        updateOverrides(deleteAtPath(overrides, field.path));
-      }
-
-      if (controlType === 'text') {
-        let placeholder = inheritedLookup.found && typeof inheritedLookup.value === 'string'
-          ? inheritedLookup.value
-          : '';
-        if (field.fallback === 'title' && (!placeholder || provenance === 'builtin')) {
-          placeholder = editorData.editedTitle || placeholder;
-        }
-        return el(
-          'div',
-          { key: field.path, style: { marginBottom: '14px' } },
-          el(FieldHeader, {
-            label: field.panel.label,
-            isOverridden: isOverridden,
-            provenance: provenance,
-            onReset: handleReset,
-          }),
-          el(TextControl, {
-            label: field.panel.label,
-            value: isOverridden ? String(overrideLookup.value) : '',
-            placeholder: placeholder,
-            __nextHasNoMarginBottom: true,
-            onChange: function (val) {
-              if (String(val).trim() === '') {
-                handleReset();
-              } else {
-                updateOverrides(setAtPath(overrides, field.path, val));
-              }
-            },
-          }),
-        );
-      }
-
-      if (controlType === 'textarea') {
-        const placeholder =
-          inheritedLookup.found && typeof inheritedLookup.value === 'string'
-            ? inheritedLookup.value
-            : '';
-        return el(
-          'div',
-          { key: field.path, style: { marginBottom: '14px' } },
-          el(FieldHeader, {
-            label: field.panel.label,
-            isOverridden: isOverridden,
-            provenance: provenance,
-            onReset: handleReset,
-          }),
-          el(TextareaControl, {
-            label: field.panel.label,
-            value: isOverridden ? String(overrideLookup.value) : '',
-            placeholder: placeholder,
-            rows: 3,
-            __nextHasNoMarginBottom: true,
-            onChange: function (val) {
-              if (String(val).trim() === '') {
-                handleReset();
-              } else {
-                updateOverrides(setAtPath(overrides, field.path, val));
-              }
-            },
-          }),
-        );
-      }
-
-      if (controlType === 'tristate') {
-        const inheritedBool = Boolean(inheritedLookup.value);
-        const currentValue = !isOverridden
-          ? 'inherit'
-          : overrideLookup.value === true
-            ? 'true'
-            : 'false';
-        const inheritLabel = inheritedBool
-          ? __('Inherit (currently On)', 'gutendocs')
-          : __('Inherit (currently Off)', 'gutendocs');
-
-        return el(
-          'div',
-          { key: field.path, style: { marginBottom: '14px' } },
-          el(FieldHeader, {
-            label: field.panel.label,
-            isOverridden: isOverridden,
-            provenance: provenance,
-            onReset: handleReset,
-          }),
-          el(SelectControl, {
-            label: field.panel.label,
-            value: currentValue,
-            __nextHasNoMarginBottom: true,
-            options: [
-              { label: inheritLabel, value: 'inherit' },
-              { label: __('On', 'gutendocs'), value: 'true' },
-              { label: __('Off', 'gutendocs'), value: 'false' },
-            ],
-            onChange: function (val) {
-              if (val === 'inherit') {
-                handleReset();
-              } else {
-                updateOverrides(setAtPath(overrides, field.path, val === 'true'));
-              }
-            },
-          }),
-        );
-      }
-
-      if (controlType === 'image') {
-        const inheritedImg =
-          inheritedLookup.found && typeof inheritedLookup.value === 'string'
-            ? inheritedLookup.value
-            : '';
-        const placeholder = inheritedImg || snapshot.featuredImage || './assets/social.jpg';
-        const helpText = inheritedImg
-          ? __('Entry-relative local image path. Inherited default: ', 'gutendocs') + inheritedImg
-          : __('Entry-relative local image path. Leave empty to use Featured Image or site defaults.', 'gutendocs');
-
-        return el(
-          'div',
-          { key: field.path, style: { marginBottom: '14px' } },
-          el(FieldHeader, {
-            label: field.panel.label,
-            isOverridden: isOverridden,
-            provenance: provenance,
-            onReset: handleReset,
-          }),
-          el(TextControl, {
-            label: field.panel.label,
-            value: isOverridden ? String(overrideLookup.value) : '',
-            placeholder: placeholder,
-            help: helpText,
-            __nextHasNoMarginBottom: true,
-            onChange: function (val) {
-              if (String(val).trim() === '') {
-                handleReset();
-              } else {
-                updateOverrides(setAtPath(overrides, field.path, val));
-              }
-            },
-          }),
-        );
-      }
+      const { control: controlType, label } = field.panel;
+      const handleReset = () => updateOverrides(deleteAtPath(overrides, field.path));
 
       if (controlType === 'route-list') {
         return el(AliasListControl, {
           key: field.path,
-          field: field,
-          isOverridden: isOverridden,
-          provenance: provenance,
+          field,
+          isOverridden,
+          provenance,
           value: isOverridden && Array.isArray(overrideLookup.value) ? overrideLookup.value : [],
-          onChange: function (nextList) {
-            updateOverrides(setAtPath(overrides, field.path, nextList));
-          },
+          onChange: (nextList) => updateOverrides(setAtPath(overrides, field.path, nextList)),
           onReset: handleReset,
         });
       }
 
-      return null;
+      const inheritedStr = inheritedLookup.found && typeof inheritedLookup.value === 'string' ? inheritedLookup.value : '';
+      const onStringChange = (val) =>
+        String(val).trim() === '' ? handleReset() : updateOverrides(setAtPath(overrides, field.path, val));
+
+      let inputEl = null;
+      if (controlType === 'text') {
+        const placeholder =
+          field.fallback === 'title' && (!inheritedStr || provenance === 'builtin')
+            ? editorData.editedTitle || inheritedStr
+            : inheritedStr;
+        inputEl = el(TextControl, {
+          label,
+          value: isOverridden ? String(overrideLookup.value) : '',
+          placeholder,
+          __nextHasNoMarginBottom: true,
+          onChange: onStringChange,
+        });
+      } else if (controlType === 'textarea') {
+        inputEl = el(TextareaControl, {
+          label,
+          value: isOverridden ? String(overrideLookup.value) : '',
+          placeholder: inheritedStr,
+          rows: 3,
+          __nextHasNoMarginBottom: true,
+          onChange: onStringChange,
+        });
+      } else if (controlType === 'tristate') {
+        const currentValue = !isOverridden ? 'inherit' : overrideLookup.value === true ? 'true' : 'false';
+        const inheritLabel = inheritedLookup.value
+          ? __('Inherit (currently On)', 'gutendocs')
+          : __('Inherit (currently Off)', 'gutendocs');
+        inputEl = el(SelectControl, {
+          label,
+          value: currentValue,
+          __nextHasNoMarginBottom: true,
+          options: [
+            { label: inheritLabel, value: 'inherit' },
+            { label: __('On', 'gutendocs'), value: 'true' },
+            { label: __('Off', 'gutendocs'), value: 'false' },
+          ],
+          onChange: (val) => (val === 'inherit' ? handleReset() : updateOverrides(setAtPath(overrides, field.path, val === 'true'))),
+        });
+      } else if (controlType === 'image') {
+        inputEl = el(TextControl, {
+          label,
+          value: isOverridden ? String(overrideLookup.value) : '',
+          placeholder: inheritedStr || snapshot.featuredImage || './assets/social.jpg',
+          help: inheritedStr
+            ? __('Entry-relative local image path. Inherited default: ', 'gutendocs') + inheritedStr
+            : __('Entry-relative local image path. Leave empty to use Featured Image or site defaults.', 'gutendocs'),
+          __nextHasNoMarginBottom: true,
+          onChange: onStringChange,
+        });
+      }
+
+      if (!inputEl) return null;
+      return el(
+        'div',
+        { key: field.path, style: { marginBottom: '14px' } },
+        el(FieldHeader, { label, isOverridden, provenance, onReset: handleReset }),
+        inputEl,
+      );
     }
 
-    const groupsToRender = GROUP_ORDER.map(function (group) {
-      const fields = panelFields.filter(function (f) {
-        return f.panel.group === group.id;
-      });
-      return { group: group, fields: fields };
-    }).filter(function (entry) {
-      return entry.fields.length > 0;
-    });
+    const groupsToRender = GROUP_ORDER
+      .map((group) => ({ group, fields: panelFields.filter((f) => f.panel.group === group.id) }))
+      .filter((entry) => entry.fields.length > 0);
 
     return el(
       PluginDocumentSettingPanel,
-      {
-        name: 'gutendocs-document-settings',
-        title: __('Gutendocs', 'gutendocs'),
-        className: 'gutendocs-document-panel',
-      },
-      groupsToRender.map(function (entry, groupIdx) {
-        return el(
+      { name: 'gutendocs-document-settings', title: __('Gutendocs', 'gutendocs'), className: 'gutendocs-document-panel' },
+      groupsToRender.map((entry, groupIdx) =>
+        el(
           Fragment,
           { key: entry.group.id },
           el(
@@ -681,26 +428,13 @@
                 borderTop: groupIdx === 0 ? 'none' : '1px solid #e0e0e0',
               },
             },
-            el(
-              'h3',
-              {
-                style: {
-                  fontSize: '12px',
-                  fontWeight: '600',
-                  margin: '0 0 10px 0',
-                  color: '#1e1e1e',
-                },
-              },
-              entry.group.label,
-            ),
+            el('h3', { style: { fontSize: '12px', fontWeight: '600', margin: '0 0 10px 0', color: '#1e1e1e' } }, entry.group.label),
             entry.fields.map(renderControl),
           ),
-        );
-      }),
+        ),
+      ),
     );
   }
 
-  wp.plugins.registerPlugin('gutendocs-document-panel', {
-    render: GutendocsDocumentPanel,
-  });
+  wp.plugins.registerPlugin('gutendocs-document-panel', { render: GutendocsDocumentPanel });
 })();

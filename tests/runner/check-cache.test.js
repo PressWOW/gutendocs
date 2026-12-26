@@ -419,11 +419,13 @@ test('check-cache E2E groups run independently (repeat, dirty->commit, cross-wor
         assert.equal(fx.countLines(fx.tier1Marker), 1);
         assert.equal(fx.countLines(fx.tier2Marker), 1);
 
-        // 3. External callers cannot pass --skip-files-file, and invalid flag preserves existing valid stamp
+        // 3. External callers cannot pass --skip-files-file or --plan-file, and invalid flags preserve existing valid stamp
         writeFileSync(stampPath, `${partialHead}\n`, 'utf8');
-        const forged = await fx.runCmdAsync('bash', ['bin/check', '--skip-files-file', 'anything.json']);
-        assert.equal(forged.status, 2);
-        assert.equal(readFileSync(stampPath, 'utf8').trim(), partialHead);
+        for (const flag of ['--skip-files-file', '--plan-file']) {
+          const forged = await fx.runCmdAsync('bash', ['bin/check', flag, 'anything.json']);
+          assert.equal(forged.status, 2);
+          assert.equal(readFileSync(stampPath, 'utf8').trim(), partialHead);
+        }
 
         // 4. Skip env vars never read or write cache
         writeFile(mainWt, 'AGENTS.md', '# Agents skip env\n');

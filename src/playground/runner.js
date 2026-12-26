@@ -25,7 +25,7 @@ import { renderSearchSlotHtml } from '../build/html-utils.js';
 import { getContentTypes } from '../config/index.js';
 import * as content from '../content/index.js';
 import { exportBootstrapMetadataSchema } from '../content/metadata.js';
-import { DocumentStore, projectPostContentMediaUrls } from './documents.js';
+import { DocumentStore, projectDocumentForBridge } from './documents.js';
 import { FileIpcServer, IPC_PROTOCOL_VERSION } from './ipc.js';
 import { isTailscaleIp, normalizeIp } from './loopback-guard.js';
 import { discoverPlugins, discoverThemes } from './plugins.js';
@@ -33,10 +33,10 @@ import {
   acquireFileLock,
   ensureModeDatabase,
   ensureProjectWordPressInstall,
+  findFreeLoopbackPort,
   getSharedWordPressCacheRoot,
-  inspectProjectWordPressInstall,
   makeAbortError,
-  resolveWordPressStorageLayout,
+  PlaygroundRuntimeError,
   stopChildGracefully,
   waitInterruptible,
   WP_PHP_VERSION,
@@ -47,25 +47,12 @@ import {
   resolveWordPressVersion,
 } from './wp-version.js';
 
-export { createWordPressDownloadObserver };
+export { createWordPressDownloadObserver, findFreeLoopbackPort, PlaygroundRuntimeError };
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_SRC_DIR = path.resolve(MODULE_DIR, '..');
 const LOOPBACK_GUARD_URL = pathToFileURL(path.join(MODULE_DIR, 'loopback-guard.js')).href;
 const HEALTH_PROBE_PATH = '/wp-content/mu-plugins/gutendocs-bridge/health-probe.php';
-
-export class PlaygroundRuntimeError extends Error {
-  constructor(
-    message,
-    { stage = 'playground', path: filePath = null, hint = null, cause = undefined } = {},
-  ) {
-    super(message, cause ? { cause } : undefined);
-    this.name = 'PlaygroundRuntimeError';
-    this.stage = stage;
-    this.path = filePath;
-    this.hint = hint;
-  }
-}
 
 export function resolvePlaygroundCliPath(startDir = MODULE_DIR) {
   let cursor = path.resolve(startDir);
@@ -87,18 +74,6 @@ export function resolvePlaygroundCliPath(startDir = MODULE_DIR) {
   throw new PlaygroundRuntimeError('Could not locate @wp-playground/cli in node_modules.', {
     stage: 'playground',
     hint: 'Run "npm install" so @wp-playground/cli is installed in node_modules.',
-  });
-}
-
-export function findFreeLoopbackPort(host = '127.0.0.1') {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on('error', reject);
-    server.listen(0, host, () => {
-      const port = server.address()?.port || 0;
-      server.close((err) => (err ? reject(err) : resolve(port)));
-    });
   });
 }
 
@@ -516,19 +491,6 @@ export async function startPlaygroundSession({
     throw makeAbortError('WordPress Playground startup aborted.', 'playground', signal.reason);
   }
 
-  const preLayout = resolveWordPressStorageLayout(config.projectRoot, {
-    storage: wordpressStorage,
-    wpVersion: wpVersionInfo.resolved,
-    sharedCacheRoot,
-  });
-  const preCheck = inspectProjectWordPressInstall(preLayout, wpVersionInfo.resolved);
-  progress?.start?.(
-    'wordpress',
-    preCheck.valid
-      ? `Starting WordPress ${wpVersionInfo.resolved}`
-      : `Installing WordPress ${wpVersionInfo.resolved}`,
-  );
-
   const baseChildEnv = buildMinimalChildEnv();
   const { layout, installed } = await ensureProjectWordPressInstall({
     projectRoot: config.projectRoot,
@@ -540,6 +502,13 @@ export async function startPlaygroundSession({
     cacheDir,
     cachedZip: wpVersionInfo.cachedZip,
     progress,
+    onInspect: (check) =>
+      progress?.start?.(
+        'wordpress',
+        check.valid
+          ? `Starting WordPress ${wpVersionInfo.resolved}`
+          : `Installing WordPress ${wpVersionInfo.resolved}`,
+      ),
     signal,
     startupTimeoutMs,
     spawnImpl,
@@ -635,25 +604,7 @@ export async function startPlaygroundSession({
                 })
               : doc.postContent;
         const docAbsPath = doc.absPath ?? (docsDir && doc.relPath ? path.resolve(docsDir, doc.relPath) : null);
-        return {
-          key: doc.key,
-          folder: doc.folder,
-          wpType: doc.wpType,
-          hierarchical: doc.hierarchical,
-          stem: doc.stem,
-          slug: doc.slug,
-          route: doc.route,
-          postId: doc.postId,
-          parentKey: doc.parentKey,
-          baseHash: doc.baseHash,
-          metadata: doc.metadata,
-          overrides: doc.overrides ?? {},
-          inherited: doc.inherited ?? {},
-          effective: doc.effective ?? {},
-          provenance: doc.provenance ?? {},
-          featuredImage: doc.featuredImage ?? null,
-          postContent: projectPostContentMediaUrls(rawPostContent, { docsDir, docAbsPath }),
-        };
+        return projectDocumentForBridge(doc, { docsDir, rawPostContent, docAbsPath });
       });
     }
 

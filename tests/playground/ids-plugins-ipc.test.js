@@ -6,7 +6,9 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import net from 'node:net';
@@ -32,7 +34,9 @@ import {
   discoverPlugins,
   discoverThemes,
   ensureModeDatabase,
+  ensureProjectWordPressInstall,
   FileIpcServer,
+  findFreeLoopbackPort,
   inspectProjectWordPressInstall,
   IPC_PROTOCOL_VERSION,
   LATEST_WP_CACHE_TTL_MS,
@@ -233,6 +237,36 @@ test('wp-install rejects symlink state paths, inspects install marker, and recov
     assert.equal(inspectProjectWordPressInstall(layout, '6.8.13').valid, true);
     assert.equal(inspectProjectWordPressInstall(layout, '6.8.1').reason, 'version_changed');
     assert.equal(inspectProjectWordPressInstall(layout, '7.2').reason, 'version_changed');
+
+    // Warm-boot ensureProjectWordPressInstall runs onInspect once and avoids rewriting existing bridge shim
+    const muDir = path.join(layout.coreDir, 'wp-content', 'mu-plugins');
+    mkdirSync(muDir, { recursive: true });
+    const shimPath = path.join(muDir, '00-gutendocs-bridge.php');
+    writeFileSync(shimPath, '<?php // sentinel shim\n');
+    const past = new Date('2020-01-01T00:00:00Z');
+    utimesSync(shimPath, past, past);
+    const mtimeBefore = statSync(shimPath).mtimeMs;
+
+    let inspectCalls = 0;
+    const warm = await ensureProjectWordPressInstall({
+      projectRoot: cleanProj,
+      wpVersion: '6.8.13',
+      storage: 'project',
+      playgroundCliPath: '/unused',
+      childEnv: {},
+      cacheDir: dir,
+      onInspect: (res) => {
+        inspectCalls += 1;
+        assert.equal(res.valid, true);
+      },
+    });
+    assert.equal(warm.installed, false);
+    assert.equal(inspectCalls, 1);
+    assert.equal(statSync(shimPath).mtimeMs, mtimeBefore, 'warm boot must not rewrite existing bridge shim');
+    assert.equal(existsSync(path.join(layout.coreDir, 'wp-content', 'uploads')), true);
+
+    const freePort = await findFreeLoopbackPort();
+    assert.ok(Number.isInteger(freePort) && freePort > 0);
   });
 });
 

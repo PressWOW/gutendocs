@@ -26,7 +26,7 @@ const NON_CACHEABLE_FILES = new Set([
   'tests/hygiene.test.js',
 ]);
 
-function isTruthyFlag(val) {
+export function isTruthyFlag(val) {
   if (val === true) return true;
   if (typeof val !== 'string') return false;
   const lower = val.trim().toLowerCase();
@@ -58,7 +58,7 @@ export function needsResolvedWpVersion(testFile, classified) {
   return Boolean(classified?.tier2Set?.has(testFile) || classified?.tier3Set?.has(testFile));
 }
 
-function writeJsonAtomic(targetPath, data) {
+export function writeJsonAtomic(targetPath, data) {
   mkdirSync(path.dirname(targetPath), { recursive: true });
   const tmpPath = path.join(
     path.dirname(targetPath),
@@ -150,6 +150,9 @@ export function computeFileInputHashes({
   chromeIdentity = null,
   targetFiles = [],
   env = process.env,
+  allTests = null,
+  classified = null,
+  importGraph = null,
 } = {}) {
   const hashes = {};
   const uniqueTargets = [...new Set(targetFiles)].filter((f) => typeof f === 'string' && f);
@@ -187,14 +190,20 @@ export function computeFileInputHashes({
 
   if (repoPaths.length === 0) return hashes;
 
-  let allTests;
-  let classified;
+  let resolvedClassified;
   let inputSets;
   try {
-    allTests = discoverTests(repoRoot);
-    classified = classifyTests(allTests);
-    const importGraph = buildImportGraph(repoRoot);
-    inputSets = computeTestInputSets({ repoRoot, repoPaths, allTests, importGraph });
+    const discoveredTests = allTests ?? discoverTests(repoRoot);
+    resolvedClassified = classified ?? classifyTests(discoveredTests);
+    const resolvedGraph =
+      typeof importGraph === 'function' ? importGraph() : (importGraph ?? buildImportGraph(repoRoot));
+    inputSets = computeTestInputSets({
+      repoRoot,
+      repoPaths,
+      allTests: discoveredTests,
+      classified: resolvedClassified,
+      importGraph: resolvedGraph,
+    });
   } catch {
     return hashes;
   }
@@ -206,8 +215,8 @@ export function computeFileInputHashes({
 
   for (const testFile of uniqueTargets) {
     if (!isFileCacheable(testFile)) continue;
-    const isTier3 = classified.tier3Set.has(testFile);
-    const needsWp = needsResolvedWpVersion(testFile, classified);
+    const isTier3 = resolvedClassified.tier3Set.has(testFile);
+    const needsWp = needsResolvedWpVersion(testFile, resolvedClassified);
     if (needsWp && !validWpVersion) continue;
     if (isTier3 && !chromeIdentity) continue;
     const inputPaths = inputSets.get(testFile);

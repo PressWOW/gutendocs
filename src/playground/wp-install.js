@@ -22,29 +22,28 @@ import {
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { createWordPressDownloadObserver } from './wp-version.js';
+import { createWordPressDownloadObserver, makeAbortError, writeAtomicJson } from './wp-version.js';
 
+export { makeAbortError };
 export const WP_PHP_VERSION = '8.3';
 export const WP_INSTALL_SCHEMA_VERSION = 1;
 const SQLITE_MAGIC = 'SQLite format 3\0';
 const LOOPBACK_GUARD_URL = new URL('./loopback-guard.js', import.meta.url).href;
 
-function makeError(message, { stage = 'wordpress', path: filePath = null, hint = null, cause = undefined } = {}) {
-  const err = new Error(message, cause ? { cause } : undefined);
-  err.name = 'PlaygroundRuntimeError';
-  err.stage = stage;
-  err.path = filePath;
-  err.hint = hint;
-  return err;
+export class PlaygroundRuntimeError extends Error {
+  constructor(
+    message,
+    { stage = 'playground', path: filePath = null, hint = null, cause = undefined } = {},
+  ) {
+    super(message, cause ? { cause } : undefined);
+    this.name = 'PlaygroundRuntimeError';
+    this.stage = stage;
+    this.path = filePath;
+    this.hint = hint;
+  }
 }
 
-export function makeAbortError(message = 'WordPress installation aborted.', stage = 'wordpress', cause = undefined) {
-  const err = new Error(message, cause ? { cause } : undefined);
-  err.name = 'AbortError';
-  err.code = 'ABORT_ERR';
-  err.stage = stage;
-  return err;
-}
+const makeError = (message, opts = {}) => new PlaygroundRuntimeError(message, { stage: 'wordpress', ...opts });
 
 export function waitInterruptible(ms, signal) {
   if (signal?.aborted) return Promise.resolve();
@@ -110,6 +109,7 @@ export function assertSafeProjectStateDir(projectRoot) {
   const realRoot = realpathSync(projectRoot);
   const gutendocsDir = path.join(realRoot, '.gutendocs');
   const wpDir = path.join(gutendocsDir, 'wordpress');
+  let wpDirExists = false;
   for (const dir of [gutendocsDir, wpDir]) {
     const lst = lstatSync(dir, { throwIfNoEntry: false });
     if (lst) {
@@ -123,9 +123,10 @@ export function assertSafeProjectStateDir(projectRoot) {
       if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
         throw makeError(`Local state path "${dir}" escapes project root.`, { path: dir });
       }
+      if (dir === wpDir) wpDirExists = true;
     }
   }
-  mkdirSync(wpDir, { recursive: true, mode: 0o700 });
+  if (!wpDirExists) mkdirSync(wpDir, { recursive: true, mode: 0o700 });
   return {
     gutendocsDir,
     wpDir,
@@ -267,12 +268,6 @@ export function inspectProjectWordPressInstall(layout, expectedVersion) {
   return { valid: true, reason: 'ok', installedVersion: actualVersion, marker };
 }
 
-function writeAtomicJson(targetPath, data) {
-  const tmp = `${targetPath}.${randomBytes(4).toString('hex')}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmp, targetPath);
-}
-
 function copyFileAtomic(src, dst) {
   mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
   const tmp = `${dst}.${randomBytes(4).toString('hex')}.tmp`;
@@ -291,22 +286,32 @@ function cleanInstalledWpConfig(coreDir) {
   writeFileSync(configPath, content, 'utf8');
 }
 
-function ensureBridgeShim(coreDir) {
-  const muDir = path.join(coreDir, 'wp-content', 'mu-plugins');
-  mkdirSync(muDir, { recursive: true });
-  writeFileSync(
-    path.join(muDir, '00-gutendocs-bridge.php'),
-    "<?php\ndefined( 'ABSPATH' ) || exit;\nif ( file_exists( __DIR__ . '/gutendocs-bridge/gutendocs-bridge.php' ) ) {\n\trequire_once __DIR__ . '/gutendocs-bridge/gutendocs-bridge.php';\n}\n",
-    'utf8',
-  );
+function ensureBridgeLayout(coreDir) {
+  for (const rel of [
+    ['wp-content', 'uploads'],
+    ['wp-content', 'gutendocs-client'],
+    ['wp-content', 'mu-plugins', 'gutendocs-bridge'],
+    ['wp-content', 'mu-plugins', 'gutendocs-blocks'],
+  ]) {
+    const dir = path.join(coreDir, ...rel);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  }
+  const shimPath = path.join(coreDir, 'wp-content', 'mu-plugins', '00-gutendocs-bridge.php');
+  if (!existsSync(shimPath)) {
+    writeFileSync(
+      shimPath,
+      "<?php\ndefined( 'ABSPATH' ) || exit;\nif ( file_exists( __DIR__ . '/gutendocs-bridge/gutendocs-bridge.php' ) ) {\n\trequire_once __DIR__ . '/gutendocs-bridge/gutendocs-bridge.php';\n}\n",
+      'utf8',
+    );
+  }
 }
 
-function findFreePortLoopback() {
+export function findFreeLoopbackPort(host = '127.0.0.1') {
   return new Promise((resolve, reject) => {
     const s = net.createServer();
     s.unref();
     s.on('error', reject);
-    s.listen(0, '127.0.0.1', () => {
+    s.listen(0, host, () => {
       const port = s.address()?.port || 0;
       s.close((err) => (err ? reject(err) : resolve(port)));
     });
@@ -326,13 +331,16 @@ export function getSharedWordPressCacheRoot(env = process.env, homeDir = os.home
 
 function assertSafeDirNoSymlink(targetDir, label) {
   const lst = lstatSync(targetDir, { throwIfNoEntry: false });
-  if (lst && (lst.isSymbolicLink() || !lst.isDirectory())) {
-    throw makeError(`Unsafe ${label} path "${targetDir}": must be a real directory.`, {
-      path: targetDir,
-      hint: `Remove "${targetDir}" and retry so Gutendocs can recreate its WordPress cache.`,
-    });
+  if (lst) {
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      throw makeError(`Unsafe ${label} path "${targetDir}": must be a real directory.`, {
+        path: targetDir,
+        hint: `Remove "${targetDir}" and retry so Gutendocs can recreate its WordPress cache.`,
+      });
+    }
+  } else {
+    mkdirSync(targetDir, { recursive: true, mode: 0o700 });
   }
-  mkdirSync(targetDir, { recursive: true, mode: 0o700 });
   return realpathSync(targetDir);
 }
 
@@ -391,7 +399,7 @@ export function ensureModeDatabase(layout, mode, { wpVersion = null } = {}) {
   const targetDir = mode === 'edit' ? layout.editorDbDir : layout.buildDbDir;
   const targetDb = mode === 'edit' ? layout.editorDbPath : layout.buildDbPath;
   const metaPath = path.join(targetDir, 'db-meta.json');
-  mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true, mode: 0o700 });
 
   let needsSeed = !isValidSqliteFile(targetDb);
   if (!needsSeed && wpVersion) {
@@ -459,27 +467,16 @@ function tryNativeUnzipWordPress(zipPath, targetCoreDir, signal) {
   });
 }
 
-function ensureStandardMountpoints(coreDir) {
-  for (const rel of [
-    ['wp-content', 'uploads'],
-    ['wp-content', 'gutendocs-client'],
-    ['wp-content', 'mu-plugins', 'gutendocs-bridge'],
-    ['wp-content', 'mu-plugins', 'gutendocs-blocks'],
-  ]) {
-    mkdirSync(path.join(coreDir, ...rel), { recursive: true });
-  }
-}
-
 export async function ensureProjectWordPressInstall({
   projectRoot, wpVersion, playgroundCliPath, childEnv, cacheDir,
   storage = 'shared', sharedCacheRoot = getSharedWordPressCacheRoot(),
-  cachedZip = null, progress = null, signal = undefined, startupTimeoutMs = 120_000, spawnImpl = spawn,
+  cachedZip = null, progress = null, onInspect = null, signal = undefined, startupTimeoutMs = 120_000, spawnImpl = spawn,
 }) {
   const layout = resolveWordPressStorageLayout(projectRoot, { storage, wpVersion, sharedCacheRoot });
   const initial = inspectProjectWordPressInstall(layout, wpVersion);
+  onInspect?.(initial);
   if (initial.valid) {
-    ensureBridgeShim(layout.coreDir);
-    ensureStandardMountpoints(layout.coreDir);
+    ensureBridgeLayout(layout.coreDir);
     return { layout, installed: false, wordpressVersion: initial.installedVersion };
   }
 
@@ -505,8 +502,7 @@ export async function ensureProjectWordPressInstall({
   try {
     const recheck = inspectProjectWordPressInstall(layout, wpVersion);
     if (recheck.valid) {
-      ensureBridgeShim(layout.coreDir);
-      ensureStandardMountpoints(layout.coreDir);
+      ensureBridgeLayout(layout.coreDir);
       return { layout, installed: false, wordpressVersion: recheck.installedVersion };
     }
     if (layout.storage === 'project') {
@@ -525,7 +521,7 @@ export async function ensureProjectWordPressInstall({
     const stagingTmp = path.join(stagingDir, 'tmp');
     for (const d of [stagingCore, stagingDbDir, stagingIpc, stagingTmp]) mkdirSync(d, { recursive: true, mode: 0o700 });
 
-    const port = await findFreePortLoopback();
+    const port = await findFreeLoopbackPort();
     const readyPath = path.join(stagingIpc, 'install-ready.json');
     const blueprintPath = path.join(stagingDir, 'install-blueprint.json');
     const installPhp = `<?php
@@ -627,8 +623,7 @@ rename('/gutendocs-ipc/.install-ready.tmp', '/gutendocs-ipc/install-ready.json')
     }
 
     cleanInstalledWpConfig(stagingCore);
-    ensureBridgeShim(stagingCore);
-    ensureStandardMountpoints(stagingCore);
+    ensureBridgeLayout(stagingCore);
     rmSync(path.join(stagingCore, 'wp-content', 'debug.log'), { force: true });
 
     const oldCoreBackup = path.join(layout.installDir, `.old-core-${randomBytes(4).toString('hex')}`);

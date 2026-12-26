@@ -46,6 +46,7 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
     $GLOBALS['__post_meta'] = array();
     $GLOBALS['__thumbnails'] = array();
     $GLOBALS['__attachments'] = array();
+    $GLOBALS['__get_posts_calls'] = 0;
 
     class WP_Post {
       public $ID;
@@ -74,7 +75,7 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
     function register_post_meta($pt, $key, $args) { $GLOBALS['__registered_meta'][$pt][$key] = $args; }
     function current_user_can($cap, $id = 0) { return $cap === 'edit_post' && !empty($GLOBALS['__can_edit']); }
     function get_post() { return $GLOBALS['__current_post']; }
-    function get_posts($args) { return array(); }
+    function get_posts($args) { $GLOBALS['__get_posts_calls']++; return array(); }
     function get_post_meta($id, $key, $single = false) { return $GLOBALS['__post_meta'][$id][$key] ?? ''; }
     function update_post_meta($id, $key, $val) { $GLOBALS['__post_meta'][$id][$key] = $val; return true; }
     function delete_post_meta($id, $key) { unset($GLOBALS['__post_meta'][$id][$key]); return true; }
@@ -115,6 +116,27 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
     gutendocs_apply_document_metadata_projection(42, $doc);
     $metaAfterRefresh = $GLOBALS['__post_meta'][42];
 
+    // Memoized override descriptors invalidate cleanly when config changes
+    $listPathsBefore = gutendocs_override_list_paths();
+    $GLOBALS['__gd_cfg']['metadataFields'][] = array(
+      'path' => 'tags',
+      'type' => 'string[]',
+      'binding' => array('kind' => 'override'),
+    );
+    $listPathsAfter = gutendocs_override_list_paths();
+    array_pop($GLOBALS['__gd_cfg']['metadataFields']);
+
+    // Attachment lookup cache avoids N+1 get_posts() queries across repeated and new media,
+    // and invalidates cleanly when get_post() reports a deleted cached attachment.
+    $attFirst = gutendocs_ensure_media_attachment('guides/assets/hero.png', 42);
+    $attSecond = gutendocs_ensure_media_attachment('guides/assets/second.png', 42);
+    $attSecondRepeat = gutendocs_ensure_media_attachment('guides/assets/second.png', 42);
+    $savedCurrentPost = $GLOBALS['__current_post'];
+    $GLOBALS['__current_post'] = null;
+    $attSecondAfterDelete = gutendocs_ensure_media_attachment('guides/assets/second.png', 42);
+    $GLOBALS['__current_post'] = $savedCurrentPost;
+    $getPostsCallsAfterMedia = $GLOBALS['__get_posts_calls'];
+
     $schema = gutendocs_build_overrides_rest_schema();
     $prepareCb = $GLOBALS['__registered_meta']['guide']['_gutendocs_overrides']['show_in_rest']['prepare_callback'];
     $emptyPrepared = $prepareCb(array(), new WP_REST_Request(), array());
@@ -149,6 +171,13 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
       'managedCount' => $managedCount,
       'hasLastConfirmed' => isset($metaAfterFirst['_gutendocs_last_confirmed']),
       'parityIdentical' => $metaAfterFirst === $metaAfterRefresh,
+      'listPathsBefore' => $listPathsBefore,
+      'listPathsAfter' => $listPathsAfter,
+      'attFirst' => $attFirst,
+      'attSecond' => $attSecond,
+      'attSecondRepeat' => $attSecondRepeat,
+      'attSecondAfterDelete' => $attSecondAfterDelete,
+      'getPostsCallsAfterMedia' => $getPostsCallsAfterMedia,
       'relpathValid' => gutendocs_normalize_safe_media_relpath('guides/assets/hero.png'),
       'relpathBad' => array(
         gutendocs_normalize_safe_media_relpath('../escape.png'),
@@ -173,6 +202,13 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
   assert.equal(res.authAllowed, true);
   assert.equal(res.hasLastConfirmed, false, 'Cut 2: _gutendocs_last_confirmed must be removed');
   assert.equal(res.parityIdentical, true, 'Cut 5: initial import and refresh projection must be identical');
+  assert.deepEqual(res.listPathsBefore, ['aliases']);
+  assert.deepEqual(res.listPathsAfter, ['aliases', 'tags']);
+  assert.equal(res.attFirst, 500);
+  assert.equal(res.attSecond, 501);
+  assert.equal(res.attSecondRepeat, 501);
+  assert.equal(res.attSecondAfterDelete, 502);
+  assert.equal(res.getPostsCallsAfterMedia, 1, 'media attachment lookup must preload once and avoid N+1 get_posts()');
   assert.equal(res.emptyPreparedJson, '{}');
   assert.equal(res.withEmptyAliasesJson, '{"aliases":[]}');
   assert.deepEqual(res.viewData, { key: 'guides/install', baseHash: 'h1' });
@@ -186,8 +222,11 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
 });
 
 test('document-panel.js parses cleanly, updates overrides via editPost, and never calls savePost', () => {
+  const adminCommonSource = readFileSync(path.join(BRIDGE_DIR, 'assets', 'admin-common.js'), 'utf8');
   const source = readFileSync(path.join(BRIDGE_DIR, 'assets', 'document-panel.js'), 'utf8');
+  assert.doesNotThrow(() => new vm.Script(adminCommonSource));
   assert.doesNotThrow(() => new vm.Script(source));
+  assert.doesNotMatch(adminCommonSource, /127\.0\.0\.1|localhost|\[::1\]/);
   assert.doesNotMatch(source, /127\.0\.0\.1|localhost|\[::1\]/);
 
   const registered = new Map();
@@ -231,7 +270,9 @@ test('document-panel.js parses cleanly, updates overrides via editPost, and neve
       },
     },
   };
-  vm.runInNewContext(source, sandbox, { filename: 'document-panel.js' });
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(adminCommonSource, ctx, { filename: 'admin-common.js' });
+  vm.runInContext(source, ctx, { filename: 'document-panel.js' });
   const [{ render }] = registered.values();
   const tree = render();
   findAll(tree, (n) => n.type === 'TextControl')[0].props.onChange('Updated SEO Title');

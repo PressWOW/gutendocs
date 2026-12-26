@@ -2,9 +2,27 @@
 (() => {
   'use strict';
 
-  if (typeof wp === 'undefined' || !wp.apiFetch || !wp.data || typeof gutendocsEditorState === 'undefined') {
+  if (
+    typeof wp === 'undefined' ||
+    !wp.apiFetch ||
+    !wp.data ||
+    typeof gutendocsEditorState === 'undefined' ||
+    !window.gutendocsAdmin
+  ) {
     return;
   }
+
+  const {
+    isObj,
+    isHidden,
+    sel,
+    disp,
+    notify,
+    removeNotice,
+    normalizeRestRoute,
+    fetchFsSeq,
+    createPoller,
+  } = window.gutendocsAdmin;
 
   const CONFLICT_ID = 'gutendocs-disk-conflict-notice';
   const INVALID_ID = 'gutendocs-invalid-file-notice';
@@ -37,29 +55,18 @@
     saving: false,
     reloading: false,
     recovering: false,
-    pollTimer: null,
     pollInFlight: false,
     unloading: false,
     lastFsSeq: null,
     lastPollResult: null,
   };
 
-  async function fetchFsSeq() {
-    if (!fsSeqUrl || typeof window.fetch !== 'function') return null;
-    try {
-      const res = await window.fetch(fsSeqUrl, { credentials: 'same-origin', cache: 'no-store' });
-      if (!res.ok) return null;
-      const data = await res.json();
-      return typeof data?.seq === 'number' ? data.seq : null;
-    } catch {
-      return null;
-    }
-  }
-
-  const sel = (store) => wp.data.select(store);
-  const disp = (store) => wp.data.dispatch(store);
-  const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-  const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  const poller = createPoller({
+    baseMs: baseIntervalMs,
+    minMs: 400,
+    canSchedule: () => !state.unloading && !state.retired,
+    onPoll: () => pollStatus(),
+  });
 
   const isEditorSaving = () => {
     const ed = sel('core/editor');
@@ -97,17 +104,7 @@
     const method = (options?.method || 'GET').toUpperCase();
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return false;
     const raw = typeof options?.path === 'string' ? options.path : typeof options?.url === 'string' ? options.url : '';
-    if (!raw) return false;
-    let route = raw.split('?')[0];
-    try {
-      const parsed = new URL(raw, window.location.origin);
-      const restRoute = parsed.searchParams.get('rest_route');
-      const idx = parsed.pathname.indexOf('/wp-json');
-      route = restRoute ? restRoute.split('?')[0] : idx >= 0 ? parsed.pathname.slice(idx + 8) : parsed.pathname;
-    } catch {
-      // keep raw path
-    }
-    route = route.replace(/\/+$/, '');
+    const route = normalizeRestRoute(raw);
     if (!route || route.startsWith('/gutendocs/v1/') || route.includes('/autosaves') || route.includes('/revisions') || route.startsWith('/wp/v2/media')) {
       return false;
     }
@@ -125,8 +122,6 @@
     ed?.[`${prefix}Saving`]?.(name);
     ed?.[`${prefix}Autosaving`]?.(name);
   };
-  const notify = (kind, message, opts) => disp('core/notices')?.[`create${kind}Notice`]?.(message, opts);
-  const removeNotice = (id) => disp('core/notices')?.removeNotice?.(id);
 
   function clearNoticeState() {
     state.pendingConflictHash = null;
@@ -137,26 +132,24 @@
     removeNotice(INVALID_ID);
   }
 
-  function clearPollTimer() {
-    if (state.pollTimer !== null) {
-      window.clearTimeout(state.pollTimer);
-      state.pollTimer = null;
+  function handleSyncApiError(err, { includeConflict = false } = {}) {
+    const status = err?.data ? err.data.status : err?.status;
+    const gd = err?.data?.gutendocs;
+    if (status === 409 && gd) {
+      if (gd.retired || gd.exists === false) {
+        enterDeletedState();
+      } else if (includeConflict) {
+        showConflictNotice(gd.currentHash);
+      }
+    } else if (status === 422 && gd) {
+      if (!includeConflict || Array.isArray(gd.diagnostics)) {
+        enterInvalidState(gd.diagnostics, err.message);
+      }
     }
-  }
-
-  function scheduleNextPoll(delayMs) {
-    clearPollTimer();
-    if (state.unloading || state.retired || isHidden()) return;
-    state.pollTimer = window.setTimeout(() => {
-      state.pollTimer = null;
-      pollStatus();
-    }, Math.max(400, Number(delayMs) || baseIntervalMs));
   }
 
   async function saveMyCopyAndReload() {
-    if (state.recovering || !state.postId) {
-      return false;
-    }
+    if (state.recovering || !state.postId) return false;
     const revAtStart = state.localInputRev;
     const ed = sel('core/editor');
     const rawMeta = ed?.getEditedPostAttribute?.('meta') || {};
@@ -169,7 +162,7 @@
     };
 
     state.recovering = true;
-    clearPollTimer();
+    poller.clear();
     try {
       const res = await wp.apiFetch({
         path: `/gutendocs/v1/recover/${state.postId}`,
@@ -188,18 +181,15 @@
       return false;
     } finally {
       state.recovering = false;
-      scheduleNextPoll(baseIntervalMs);
+      poller.noteActivity();
+      poller.schedule(baseIntervalMs);
     }
   }
 
   function showConflictNotice(currentHash) {
-    if (state.retired) {
-      return;
-    }
+    if (state.retired) return;
     const hash = currentHash ? String(currentHash) : 'changed';
-    if (state.pendingConflictHash === hash) {
-      return;
-    }
+    if (state.pendingConflictHash === hash) return;
     state.pendingConflictHash = hash;
     notify(
       'Warning',
@@ -208,17 +198,8 @@
         id: CONFLICT_ID,
         isDismissible: false,
         actions: [
-          {
-            label: 'Save my copy',
-            variant: 'primary',
-            className: 'gutendocs-save-copy-action',
-            onClick: saveMyCopyAndReload,
-          },
-          {
-            label: 'Reload from disk',
-            className: 'gutendocs-reload-disk-action',
-            onClick: () => applyReloadFromDisk({ isManual: true }),
-          },
+          { label: 'Save my copy', variant: 'primary', className: 'gutendocs-save-copy-action', onClick: saveMyCopyAndReload },
+          { label: 'Reload from disk', className: 'gutendocs-reload-disk-action', onClick: () => applyReloadFromDisk({ isManual: true }) },
         ],
       },
     );
@@ -247,7 +228,7 @@
 
   function enterDeletedState() {
     state.retired = true;
-    clearPollTimer();
+    poller.clear();
     clearNoticeState();
     setLock('gutendocs-deleted', true);
     notify('Error', 'File deleted or moved on disk. Save your copy to rescue your unsaved edits.', {
@@ -260,14 +241,10 @@
   function applyReceivedReloadData(data, { isManual = false, revAtStart = state.localInputRev } = {}) {
     const nextHash = data && (data.currentHash || data.baseHash) ? String(data.currentHash || data.baseHash) : '';
     if (state.localInputRev !== revAtStart || state.isComposing || (!isManual && isEditorDirty())) {
-      if (nextHash && nextHash !== state.baseHash) {
-        showConflictNotice(nextHash);
-      }
+      if (nextHash && nextHash !== state.baseHash) showConflictNotice(nextHash);
       return false;
     }
-    if (!data || !isObj(data.record)) {
-      return false;
-    }
+    if (!data || !isObj(data.record)) return false;
 
     const coreDisp = disp('core');
     const edits = sel('core')?.getEntityRecordEdits?.('postType', state.postType, state.postId);
@@ -275,16 +252,11 @@
     state.reloading = true;
     try {
       const apply = () => {
-        if (data.mediaRecord?.id) {
-          coreDisp.receiveEntityRecords('root', 'media', data.mediaRecord);
-        }
+        if (data.mediaRecord?.id) coreDisp.receiveEntityRecords('root', 'media', data.mediaRecord);
         coreDisp.receiveEntityRecords('postType', state.postType, data.record, undefined, false, edits);
       };
-      if (typeof wp.data.batch === 'function') {
-        wp.data.batch(apply);
-      } else {
-        apply();
-      }
+      if (typeof wp.data.batch === 'function') wp.data.batch(apply);
+      else apply();
     } finally {
       state.reloading = prevReloading;
     }
@@ -295,21 +267,14 @@
     state.baselineContent = safeGetContent();
     state.userTouchedDom = false;
     clearNoticeState();
-    window.dispatchEvent(
-      new CustomEvent('gutendocs:snapshot-updated', { detail: { ...data, baseHash: state.baseHash } }),
-    );
+    window.dispatchEvent(new CustomEvent('gutendocs:snapshot-updated', { detail: { ...data, baseHash: state.baseHash } }));
     return true;
   }
 
   async function applyReloadFromDisk({ isManual = false } = {}) {
     if (
-      state.reloading ||
-      state.saving ||
-      state.retired ||
-      !state.postId ||
-      !state.key ||
-      isEditorSaving() ||
-      (!isManual && isEditorDirty())
+      state.reloading || state.saving || state.retired || !state.postId || !state.key ||
+      isEditorSaving() || (!isManual && isEditorDirty())
     ) {
       return false;
     }
@@ -317,18 +282,10 @@
     state.reloading = true;
     try {
       const data = await wp.apiFetch({ path: `/gutendocs/v1/reload/${state.postId}`, method: 'POST' });
-      if (state.unloading || state.retired || state.saving) {
-        return false;
-      }
+      if (state.unloading || state.retired || state.saving) return false;
       return applyReceivedReloadData(data, { isManual, revAtStart });
     } catch (err) {
-      const status = err?.data ? err.data.status : err?.status;
-      const gd = err?.data?.gutendocs;
-      if (status === 409 && gd && (gd.retired || gd.exists === false)) {
-        enterDeletedState();
-      } else if (status === 422 && gd) {
-        enterInvalidState(gd.diagnostics, err.message);
-      }
+      handleSyncApiError(err);
       return false;
     } finally {
       state.reloading = false;
@@ -336,41 +293,28 @@
   }
 
   function withTransientMediaStamp(rawSrc, stamp) {
-    if (!rawSrc || !stamp) {
-      return rawSrc;
-    }
+    if (!rawSrc || !stamp) return rawSrc;
     try {
       const parsed = new URL(rawSrc, window.location.origin);
-      if (!parsed.pathname.includes('/wp-content/gutendocs-media/')) {
-        return rawSrc;
-      }
+      if (!parsed.pathname.includes('/wp-content/gutendocs-media/')) return rawSrc;
       parsed.searchParams.set('_gd_m', stamp);
-      return /^https?:\/\//i.test(rawSrc)
-        ? parsed.href
-        : `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      return /^https?:\/\//i.test(rawSrc) ? parsed.href : `${parsed.pathname}${parsed.search}${parsed.hash}`;
     } catch {
       return rawSrc;
     }
   }
 
   function refreshVisibleMediaImages(stamp) {
-    if (!stamp) {
-      return;
-    }
+    if (!stamp) return;
     const docs = [document];
     const frame = document.querySelector?.('iframe[name="editor-canvas"]');
-    if (frame?.contentDocument) {
-      docs.push(frame.contentDocument);
-    }
+    if (frame?.contentDocument) docs.push(frame.contentDocument);
     for (const doc of docs) {
-      const imgs = doc.querySelectorAll?.('img[src*="/wp-content/gutendocs-media/"]') || [];
-      for (const img of imgs) {
+      for (const img of doc.querySelectorAll?.('img[src*="/wp-content/gutendocs-media/"]') || []) {
         const rawSrc = img.getAttribute('src');
         if (rawSrc) {
           const nextSrc = withTransientMediaStamp(rawSrc, stamp);
-          if (nextSrc !== rawSrc) {
-            img.setAttribute('src', nextSrc);
-          }
+          if (nextSrc !== rawSrc) img.setAttribute('src', nextSrc);
         }
         const rawSrcset = img.getAttribute('srcset');
         if (rawSrcset && rawSrcset.includes('/wp-content/gutendocs-media/')) {
@@ -378,18 +322,14 @@
             /(https?:\/\/[^\s,]+|\/wp-content\/gutendocs-media\/[^\s,]+)/g,
             (match) => withTransientMediaStamp(match, stamp),
           );
-          if (nextSrcset !== rawSrcset) {
-            img.setAttribute('srcset', nextSrcset);
-          }
+          if (nextSrcset !== rawSrcset) img.setAttribute('srcset', nextSrcset);
         }
       }
     }
   }
 
   wp.apiFetch.use(async (options, next) => {
-    if (!isTargetPostMutation(options)) {
-      return next(options);
-    }
+    if (!isTargetPostMutation(options)) return next(options);
     if (state.retired) {
       const err = new Error('File deleted or moved on disk.');
       err.code = 'gutendocs_document_retired';
@@ -421,41 +361,34 @@
       }
       return result;
     } catch (err) {
-      const status = err?.data ? err.data.status : err?.status;
-      const gd = err?.data?.gutendocs;
-      if (status === 409 && gd) {
-        if (gd.retired || gd.exists === false) {
-          enterDeletedState();
-        } else {
-          showConflictNotice(gd.currentHash);
-        }
-      } else if (status === 422 && Array.isArray(gd?.diagnostics)) {
-        enterInvalidState(gd.diagnostics, err.message);
-      }
+      handleSyncApiError(err, { includeConflict: true });
       throw err;
     } finally {
       state.saving = false;
-      scheduleNextPoll(baseIntervalMs);
+      poller.noteActivity();
+      poller.schedule(baseIntervalMs);
     }
   });
 
   async function pollStatus({ force = false } = {}) {
     if (state.unloading || state.retired || state.recovering || isHidden()) {
-      clearPollTimer();
+      poller.clear();
       return;
     }
     if (state.pollInFlight || state.saving || state.reloading || isEditorSaving() || !state.postId || !state.key) {
-      scheduleNextPoll(baseIntervalMs);
+      poller.schedule(baseIntervalMs);
       return;
     }
 
     state.pollInFlight = true;
+    if (force) poller.noteActivity();
     const revAtStart = state.localInputRev;
     const cleanAtStart = !isEditorDirty() && !state.isComposing;
 
     try {
-      const seq = fsSeqUrl ? await fetchFsSeq() : null;
+      const seq = fsSeqUrl ? await fetchFsSeq(fsSeqUrl) : null;
       if (!force && seq !== null && state.lastFsSeq !== null && seq === state.lastFsSeq) {
+        poller.noteIdle();
         return;
       }
 
@@ -466,15 +399,14 @@
         headers: state.baseHash ? { 'X-Gutendocs-Base-Hash': state.baseHash } : {},
       });
       state.lastPollResult = res;
-      if (!res || state.unloading || state.saving || state.reloading || state.recovering) {
-        return;
-      }
-      if (res.status !== 'settling' && seq !== null) {
-        state.lastFsSeq = seq;
-      }
+      if (!res || state.unloading || state.saving || state.reloading || state.recovering) return;
+
+      if (res.status !== 'settling' && seq !== null) state.lastFsSeq = seq;
+      let sawChange = false;
       if (typeof res.mediaStamp === 'string') {
         if (state.mediaStamp !== null && res.mediaStamp !== state.mediaStamp) {
           refreshVisibleMediaImages(res.mediaStamp);
+          sawChange = true;
         }
         state.mediaStamp = res.mediaStamp;
       }
@@ -483,18 +415,28 @@
         return;
       }
       if (res.status === 'invalid') {
+        poller.noteActivity();
         enterInvalidState(res.diagnostics, res.message);
         return;
       }
       if (res.status === 'settling') {
-        scheduleNextPoll(400);
+        poller.noteActivity();
+        poller.schedule(400);
         return;
       }
       if (res.status === 'ok') {
-        if (state.invalidActive || state.pendingConflictHash) clearNoticeState();
+        if (state.invalidActive || state.pendingConflictHash) {
+          clearNoticeState();
+          poller.noteActivity();
+        } else if (sawChange) {
+          poller.noteActivity();
+        } else {
+          poller.noteIdle();
+        }
         return;
       }
       if (res.status === 'conflict') {
+        poller.noteActivity();
         if (state.invalidActive) {
           state.invalidActive = false;
           setLock('gutendocs-invalid', false);
@@ -513,8 +455,8 @@
       // Transient local failure; next visible poll retries automatically
     } finally {
       state.pollInFlight = false;
-      if (!state.unloading && !state.retired && !state.recovering && !isHidden() && state.pollTimer === null) {
-        scheduleNextPoll(baseIntervalMs);
+      if (!state.unloading && !state.retired && !state.recovering && !isHidden() && !poller.isScheduled()) {
+        poller.schedule();
       }
     }
   }
@@ -522,9 +464,7 @@
   let lastDirty = false;
   const unsubscribe = wp.data.subscribe(() => {
     const ed = sel('core/editor');
-    if (!ed) {
-      return;
-    }
+    if (!ed) return;
     if (!state.hydrated) {
       const post = ed.getCurrentPost?.();
       if (post?.id) {
@@ -533,13 +473,9 @@
         if (post.slug && !state.slug) state.slug = String(post.slug);
         state.baselineContent = safeGetContent();
         lastDirty = isEditorDirty();
-        if (state.retired) {
-          enterDeletedState();
-        } else if (state.invalidActive) {
-          enterInvalidState(state.invalidDiagnostics, gutendocsEditorState.initialMessage);
-        } else {
-          scheduleNextPoll(baseIntervalMs);
-        }
+        if (state.retired) enterDeletedState();
+        else if (state.invalidActive) enterInvalidState(state.invalidDiagnostics, gutendocsEditorState.initialMessage);
+        else poller.schedule(baseIntervalMs);
       }
       return;
     }
@@ -559,9 +495,7 @@
   });
 
   function bindInputListeners(doc) {
-    if (!doc || doc.__gutendocsBound) {
-      return;
-    }
+    if (!doc || doc.__gutendocsBound) return;
     doc.__gutendocsBound = true;
     doc.addEventListener('compositionstart', () => {
       state.isComposing = true;
@@ -587,42 +521,30 @@
   bindInputListeners(document);
   let boundCanvasFrame = null;
   const bindCanvasIframe = () => {
-    if (boundCanvasFrame?.isConnected && boundCanvasFrame.contentDocument?.__gutendocsBound) {
-      return;
-    }
+    if (boundCanvasFrame?.isConnected && boundCanvasFrame.contentDocument?.__gutendocsBound) return;
     boundCanvasFrame = document.querySelector?.('iframe[name="editor-canvas"]') || null;
-    if (boundCanvasFrame?.contentDocument) {
-      bindInputListeners(boundCanvasFrame.contentDocument);
-    }
+    if (boundCanvasFrame?.contentDocument) bindInputListeners(boundCanvasFrame.contentDocument);
   };
   bindCanvasIframe();
   let canvasObserver = null;
   if (typeof MutationObserver !== 'undefined' && (document.body || document.documentElement)) {
     canvasObserver = new MutationObserver(bindCanvasIframe);
-    canvasObserver.observe(document.body || document.documentElement, {
-      childList: true,
-      subtree: true,
-    });
+    canvasObserver.observe(document.body || document.documentElement, { childList: true, subtree: true });
   }
 
   function onVisibilityOrFocus(event) {
-    if (state.unloading || state.retired || state.recovering) {
-      return;
-    }
-    if (event?.type === 'focus' && state.pendingConflictHash) {
-      return;
-    }
-    clearPollTimer();
-    if (!isHidden()) {
-      pollStatus();
-    }
+    if (state.unloading || state.retired || state.recovering) return;
+    if (event?.type === 'focus' && state.pendingConflictHash) return;
+    poller.noteActivity();
+    poller.clear();
+    if (!isHidden()) pollStatus();
   }
 
   window.addEventListener('focus', onVisibilityOrFocus);
   document.addEventListener('visibilitychange', onVisibilityOrFocus);
   window.addEventListener('beforeunload', () => {
     state.unloading = true;
-    clearPollTimer();
+    poller.clear();
     canvasObserver?.disconnect?.();
     unsubscribe?.();
   });
