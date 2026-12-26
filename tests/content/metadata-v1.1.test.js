@@ -435,3 +435,113 @@ test('exact Buffer no-op and fail-closed verification on invalid updates', () =>
     /Detach synced patterns/,
   );
 });
+
+test('footnotes built-in field validates JSON shape, preserves raw formatting/extras/comments, and handles empty/clear/omit semantics', () => {
+  const field = DEFAULT_METADATA_REGISTRY.get('footnotes');
+  assert.ok(field);
+  assert.equal(field.type, 'string');
+  assert.deepEqual(field.scopes, ['entry']);
+  assert.deepEqual(field.binding, { kind: 'native', key: 'footnotes' });
+  assert.equal(field.defaultValue, undefined);
+  assert.equal(field.panel, undefined);
+
+  const schemaEntry = exportBootstrapMetadataSchema().find((f) => f.path === 'footnotes');
+  assert.deepEqual(schemaEntry, {
+    path: 'footnotes',
+    type: 'string',
+    scopes: ['entry'],
+    binding: { kind: 'native', key: 'footnotes' },
+  });
+  assert.deepEqual(
+    selectOverrides({ title: 'Doc', footnotes: '[{"id":"a","content":"Note"}]' }),
+    {},
+  );
+
+  // Absent footnotes + incoming empty array ('[]' or '[ ]') does NOT write footnotes
+  const cleanDoc = parse('title: Clean');
+  assert.strictEqual(serializeDocument(cleanDoc, { metadata: { footnotes: '[]' } }), cleanDoc.buffer);
+  assert.strictEqual(serializeDocument(cleanDoc, { metadata: { footnotes: ' [ ] ' } }), cleanDoc.buffer);
+
+  // Adding footnotes writes YAML string scalar and round-trips
+  const fnJson = '[{"id":"fn-1","content":"<em>Café</em> — note"}]';
+  const added = serializeDocument(cleanDoc, { metadata: { footnotes: fnJson } });
+  const reparsedAdded = parseDocument(added, { path: 'docs/pages/a.md' });
+  assert.equal(reparsedAdded.metadata.footnotes, fnJson);
+  assert.equal(reparsedAdded.authored.footnotes, fnJson);
+
+  // Already-authored '[]' retained verbatim on no-op or identical incoming
+  const authoredEmpty = parse("title: Empty\nfootnotes: '[ ]'");
+  assert.strictEqual(serializeDocument(authoredEmpty, { metadata: { footnotes: '[]' } }), authoredEmpty.buffer);
+
+  // Semantically identical JSON preserves original authored string formatting, extra keys, Unicode, unknown YAML, and comments
+  const richSource = [
+    '---',
+    '# Top comment',
+    'owner: docs-team # keep unknown',
+    'title: Rich Footnotes',
+    'footnotes: \'[ { "content": "<em>Café</em>", "id": "a", "extra": 42 }, { "id": "b", "content": "" } ]\' # fn note',
+    '---',
+    '<!-- wp:footnotes /-->',
+    '',
+  ].join('\n');
+  const richDoc = parseDocument(Buffer.from(richSource), { path: 'docs/pages/rich.md' });
+  const reorderedIncoming = JSON.stringify([
+    { id: 'a', content: '<em>Café</em>', extra: 42 },
+    { id: 'b', content: '' },
+  ]);
+  assert.strictEqual(
+    serializeDocument(richDoc, { metadata: { footnotes: reorderedIncoming } }),
+    richDoc.buffer,
+  );
+  // Omitted footnotes leaves existing value untouched
+  assert.strictEqual(serializeDocument(richDoc, { metadata: { title: 'Rich Footnotes' } }), richDoc.buffer);
+
+  // Changing footnotes keeps single-quote style, unknown YAML, and comments
+  const updatedJson = '[{"id":"a","content":"Updated \\"quoted\\" & café"}]';
+  const updated = serializeDocument(richDoc, { metadata: { footnotes: updatedJson } });
+  assert.ok(updated.toString().includes('# Top comment'));
+  assert.ok(updated.toString().includes('owner: docs-team # keep unknown'));
+  assert.ok(updated.toString().includes('# fn note'));
+  assert.equal(parseDocument(updated, { path: 'docs/pages/rich.md' }).metadata.footnotes, updatedJson);
+
+  // Explicit clearing to '[]' writes '[]'; undefined removes key completely (preserving comment)
+  const cleared = serializeDocument(richDoc, { metadata: { footnotes: '[]' } });
+  assert.equal(parseDocument(cleared, { path: 'docs/pages/rich.md' }).authored.footnotes, '[]');
+  const removed = serializeDocument(richDoc, { metadata: { footnotes: undefined } });
+  assert.equal(Object.hasOwn(parseDocument(removed, { path: 'docs/pages/rich.md' }).authored, 'footnotes'), false);
+  assert.ok(removed.toString().includes('# fn note'));
+
+  // Never infer footnotes from core/footnotes block markup alone
+  const blockOnly = parseDocument(
+    Buffer.from('---\ntitle: Block Only\n---\n\n<!-- wp:footnotes /-->\n'),
+    { path: 'docs/pages/block-only.md' },
+  );
+  assert.equal(Object.hasOwn(blockOnly.metadata, 'footnotes'), false);
+  assert.equal(Object.hasOwn(blockOnly.authored, 'footnotes'), false);
+
+  // Invalid footnotes shapes rejected both on parse and on serializeDocument patch
+  const invalidValues = [
+    ['not-json', /malformed JSON/i],
+    ['{}', /JSON array/i],
+    ['["str"]', /footnotes\[0\].*object/i],
+    ['[{"id":"","content":"x"}]', /footnotes\[0\]\.id/i],
+    ['[{"id":"   ","content":"x"}]', /footnotes\[0\]\.id/i],
+    ['[{"id":"a","content":"1"},{"id":"a","content":"2"}]', /footnotes\[1\]\.id.*duplicate/i],
+    ['[{"id":"a","content":123}]', /footnotes\[0\]\.content/i],
+    ['[{"id":"a"}]', /footnotes\[0\]\.content/i],
+  ];
+  for (const [badJson, pattern] of invalidValues) {
+    assert.throws(
+      () => parse(`title: Bad\nfootnotes: ${JSON.stringify(badJson)}`),
+      (err) => err instanceof SyntaxError && pattern.test(err.message),
+      `Expected parse rejection for ${badJson}`,
+    );
+    assert.throws(
+      () => serializeDocument(richDoc, { metadata: { footnotes: badJson } }),
+      (err) => err instanceof SyntaxError && pattern.test(err.message),
+      `Expected serialize rejection for ${badJson}`,
+    );
+  }
+  assert.throws(() => parse('title: Bad\nfootnotes:\n  - id: a'), SyntaxError);
+  assert.throws(() => parse('title: Bad\nfootnotes: null'), SyntaxError);
+});

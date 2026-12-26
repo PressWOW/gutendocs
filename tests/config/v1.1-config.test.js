@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -14,6 +14,7 @@ import {
   normalizeSiteUrl,
   resolveEntryMetadata,
   resolveMetadataAsset,
+  saveConfigOverrides,
   sortDiagnostics,
   stripSiteUrlPrefix,
   validateConfig,
@@ -559,5 +560,91 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
     const postOptOut = resolveEntryMetadata(postOptOutCfg, 'posts', { title: 'Post' }, { entryPath: 'posts/a.md' });
     assert.equal(postOptOut.effective.feed, false);
     assert.equal(postOptOut.provenance.feed, 'defaults');
+  });
+});
+
+test('GD-33: tagline and logo validate, persist minimally on first save, clear cleanly, support custom docs root, and surface in extractConfigAssets', async () => {
+  await withTempDir((dir) => {
+    const docsAssets = path.join(dir, 'docs', 'pages', 'assets');
+    mkdirSync(docsAssets, { recursive: true });
+    writeFileSync(path.join(docsAssets, 'logo.png'), Buffer.from('png-bytes'));
+
+    // Clearing null on a project with no gutendocs.json is a no-op (does not create gutendocs.json)
+    const noopCfg = saveConfigOverrides(dir, { tagline: null, logo: null });
+    assert.equal(noopCfg.tagline, '');
+    assert.equal(noopCfg.logo, null);
+    assert.equal(existsSync(path.join(dir, 'gutendocs.json')), false);
+
+    // First save with tagline + ./logo writes minimal gutendocs.json with normalized docs-relative logo
+    const saved1 = saveConfigOverrides(dir, {
+      tagline: 'Docs & guides — fast',
+      logo: './pages/assets/logo.png',
+    });
+    assert.equal(saved1.tagline, 'Docs & guides — fast');
+    assert.equal(saved1.logo, 'pages/assets/logo.png');
+    const raw1 = readFileSync(path.join(dir, 'gutendocs.json'), 'utf8');
+    const parsed1 = JSON.parse(raw1);
+    assert.equal(parsed1.tagline, 'Docs & guides — fast');
+    assert.equal(parsed1.logo, 'pages/assets/logo.png');
+    assert.deepEqual(Object.keys(parsed1).sort(), ['logo', 'tagline', 'title', 'version']);
+
+    // Unchanged save preserves exact file bytes; unrelated edit preserves tagline & logo
+    saveConfigOverrides(dir, { tagline: 'Docs & guides — fast', logo: 'pages/assets/logo.png' });
+    assert.equal(readFileSync(path.join(dir, 'gutendocs.json'), 'utf8'), raw1);
+
+    const withSitemap = saveConfigOverrides(dir, { sitemap: false });
+    assert.equal(withSitemap.tagline, 'Docs & guides — fast');
+    assert.equal(withSitemap.logo, 'pages/assets/logo.png');
+    assert.equal(withSitemap.sitemap, false);
+
+    // extractConfigAssets includes logo alongside defaults.seo.image
+    const loaded = loadConfig(dir);
+    assert.deepEqual(
+      extractConfigAssets(loaded).map(({ field, rawPath }) => ({ field, rawPath })),
+      [{ field: 'logo', rawPath: 'pages/assets/logo.png' }],
+    );
+
+    // Clearing via null or "" omits tagline/logo from gutendocs.json
+    const cleared = saveConfigOverrides(dir, { tagline: '', logo: null });
+    assert.equal(cleared.tagline, '');
+    assert.equal(cleared.logo, null);
+    const parsedCleared = JSON.parse(readFileSync(path.join(dir, 'gutendocs.json'), 'utf8'));
+    assert.equal(Object.hasOwn(parsedCleared, 'tagline'), false);
+    assert.equal(Object.hasOwn(parsedCleared, 'logo'), false);
+
+    // Invalid types, traversal, missing file, symlink rejected
+    const outsideImg = path.join(dir, 'outside-logo.png');
+    writeFileSync(outsideImg, Buffer.from('outside'));
+    symlinkSync(outsideImg, path.join(docsAssets, 'sym-logo.png'));
+
+    for (const badPatch of [
+      { tagline: 123 },
+      { tagline: '   ' },
+      { tagline: 'Line 1\nLine 2' },
+      { logo: 42 },
+      { logo: 'https://example.org/logo.png' },
+      { logo: '/assets/logo.png' },
+      { logo: '../outside-logo.png' },
+      { logo: 'pages/assets/missing.png' },
+      { logo: 'pages/assets/sym-logo.png' },
+      { logo: 'pages/assets/logo.txt' },
+    ]) {
+      assert.throws(
+        () => saveConfigOverrides(dir, badPatch),
+        ConfigError,
+        `Expected ConfigError for ${JSON.stringify(badPatch)}`,
+      );
+    }
+
+    // Custom docs root works with logo
+    const customDocsDir = path.join(dir, 'manual', 'media');
+    mkdirSync(customDocsDir, { recursive: true });
+    writeFileSync(path.join(customDocsDir, 'brand.svg'), '<svg/>');
+    const customSaved = saveConfigOverrides(dir, {
+      paths: { docs: 'manual' },
+      logo: 'media/brand.svg',
+    });
+    assert.equal(customSaved.relativePaths.docs, 'manual');
+    assert.equal(customSaved.logo, 'media/brand.svg');
   });
 });

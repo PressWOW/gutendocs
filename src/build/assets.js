@@ -2,15 +2,21 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { findForbiddenArtifactReason, resolveContainedRegularFile } from '../config/index.js';
+import { scanCssReferences } from '../content/css.js';
 import { parseSrcsetCandidates } from '../content/graph.js';
 import { BuildError } from './errors.js';
+
+export { scanCssReferences };
 import {
+  findElements,
   getAttr,
   getTextContent,
   hasAttr,
+  hasClass,
   normalizeRoute,
   relativeFileHref,
   relativePageHref,
+  removeAttr,
   removeNode,
   setAttr,
   siteRootRelativePath,
@@ -18,11 +24,24 @@ import {
 } from './html-utils.js';
 
 const BACKEND_ENDPOINT_RE = /(?:^|\/)(?:wp-admin(?:\/|$|\?)|wp-json(?:\/|$|\?)|xmlrpc\.php(?:\/|$|\?)|wp-login\.php(?:\/|$|\?)|wp-comments-post\.php(?:\/|$|\?)|admin-ajax\.php(?:\/|$|\?)|_gutendocs\/(?:launch|session)(?:\/|$|\?))/i;
-const REST_ROUTE_QUERY_RE = /(?:^|[?&])rest_route=/i;
+const LIVE_ACTION_ENDPOINT_RE = /(?:^|\/)(?:wp-login\.php|wp-comments-post\.php)(?:\/|$|\?)/i;
 const LEAKED_SESSION_RE = /(?:gutendocs_gateway_session|gutendocs_internal_login|gutendocs_health|x-gutendocs-(?:login|proxy)-secret)/i;
 const PRIVATE_STATE_SCRIPT_RE = /(?:gutendocsBridge|wpApiSettings|createNonceMiddleware|wp-api-fetch)/;
 const LOOPBACK_URL_RE = /^(?:https?:)?\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$|\?|#)/i;
+const LOOPBACK_IN_TEXT_RE = /(?:https?:)?\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$|\?|#)/i;
 const EXTERNAL_HTTP_RE = /^(?:https?:\/\/|\/\/)/i;
+const INTERACTIVITY_DATA_SCRIPT_ID = 'wp-script-module-data-@wordpress/interactivity';
+const AUTHOR_TEXT_BLOCK_CLASSES = [
+  'wp-block-post-author',
+  'wp-block-post-author-name',
+  'wp-block-post-author-biography',
+];
+const LIVE_ACTION_HINT =
+  'Static sites have no login or comment backend. Remove the live-only comment or login control, or link to a published contact page.';
+const BACKEND_ENDPOINT_HINT =
+  'Static builds cannot depend on /wp-admin, /wp-json, ?rest_route=, admin-ajax.php, wp-comments-post.php, xmlrpc.php, or wp-login.php.';
+const EXTERNAL_ASSET_HINT =
+  'Use an ordinary link or bundle scripts, stylesheets, fonts, and media locally under docs/, theme, or blocks/ instead of hotlinking external origins.';
 const SAFE_SCHEMES = new Set(['mailto:', 'tel:', 'sms:']);
 const CORE_NOISE_LINK_RELS = new Set(['https://api.w.org/', 'edituri', 'wlwmanifest', 'shortlink', 'pingback']);
 const RUNTIME_LINK_RELS = new Set([
@@ -69,6 +88,17 @@ function decodeSafe(str) {
 
 function buildErr(stage, filePath, target, message, extra = {}) {
   return new BuildError(message, { stage, path: filePath, target, ...extra });
+}
+
+export function createBlockedRssError(filePath, feedUrl) {
+  const targetUrl = String(feedUrl ?? '').trim() || 'core/rss';
+  return buildErr(
+    'validate',
+    filePath,
+    targetUrl,
+    `Remote RSS block ("core/rss" with feedURL "${targetUrl}") in "${filePath}" is not supported in static builds.`,
+    { hint: 'Replace the RSS block with an ordinary link to the feed URL or a static Markdown list.' },
+  );
 }
 
 function formatExcludedTargetMessage(rawHref, sourceRelPath, excludedDoc) {
@@ -121,9 +151,26 @@ function isConfiguredSiteUrl(url, siteUrl) {
   return url === norm.slice(0, -1) || url.startsWith(norm);
 }
 
+function findBackendQueryParam(query) {
+  if (!query || query === '?' || !/(?:rest_route|replytocom|%)/i.test(query)) return null;
+  for (const key of new URLSearchParams(query.startsWith('?') ? query.slice(1) : query).keys()) {
+    const lower = key.toLowerCase();
+    if (lower === 'rest_route' || lower === 'replytocom') return lower;
+  }
+  return null;
+}
+
 function hasDisallowedBackendEndpoint(urlOrPath) {
   const { pathPart, query } = splitUrlParts(urlOrPath);
-  return BACKEND_ENDPOINT_RE.test(pathPart) || REST_ROUTE_QUERY_RE.test(query);
+  return BACKEND_ENDPOINT_RE.test(pathPart) || findBackendQueryParam(query) !== null;
+}
+
+function backendEndpointHint(urlOrPath) {
+  const { pathPart, query } = splitUrlParts(urlOrPath);
+  if (LIVE_ACTION_ENDPOINT_RE.test(pathPart) || findBackendQueryParam(query) === 'replytocom') {
+    return LIVE_ACTION_HINT;
+  }
+  return BACKEND_ENDPOINT_HINT;
 }
 
 function hasDisallowedBackendPath(url) {
@@ -131,24 +178,133 @@ function hasDisallowedBackendPath(url) {
   return hasDisallowedBackendEndpoint(raw) || LEAKED_SESSION_RE.test(raw);
 }
 
+function isInteractivityDataScript(node) {
+  return (
+    node.tagName === 'script' &&
+    !hasAttr(node, 'src') &&
+    (getAttr(node, 'type') ?? '').trim().toLowerCase() === 'application/json' &&
+    (getAttr(node, 'id') ?? '').trim().toLowerCase() === INTERACTIVITY_DATA_SCRIPT_ID
+  );
+}
+
+function parseHttpUrl(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+function isUsableEmbedHref(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed || trimmed.startsWith('#')) return false;
+  const scheme = /^([a-z][a-z0-9+.-]*:)/i.exec(trimmed)?.[1]?.toLowerCase();
+  if (scheme) {
+    if (scheme === 'http:' || scheme === 'https:') return parseHttpUrl(trimmed) !== null;
+    return SAFE_SCHEMES.has(scheme);
+  }
+  return true;
+}
+
+function isGravatarUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed) return false;
+  const candidate = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    return host === 'gravatar.com' || host.endsWith('.gravatar.com');
+  } catch {
+    return false;
+  }
+}
+
+function isGravatarImg(node) {
+  if (node.tagName !== 'img') return false;
+  const src = (getAttr(node, 'src') ?? '').trim();
+  if (isGravatarUrl(src)) return true;
+  const srcset = (getAttr(node, 'srcset') ?? '').trim();
+  return Boolean(srcset && parseSrcsetCandidates(srcset).some(({ url }) => isGravatarUrl(url)));
+}
+
+function isVisuallyEmptyElement(node) {
+  if (!node?.tagName) return false;
+  for (const child of node.childNodes ?? []) {
+    if (child.tagName) return false;
+    if (child.nodeName === '#text' && child.value.trim().length > 0) return false;
+  }
+  return true;
+}
+
+function createLinkElement(href, label, parentNode) {
+  const link = {
+    nodeName: 'a',
+    tagName: 'a',
+    attrs: [],
+    namespaceURI: 'http://www.w3.org/1999/xhtml',
+    childNodes: [],
+    parentNode,
+  };
+  setAttr(link, 'href', href);
+  link.childNodes.push({
+    nodeName: '#text',
+    value: label,
+    parentNode: link,
+  });
+  return link;
+}
+
+function replaceNode(target, replacement) {
+  const parent = target?.parentNode;
+  if (!parent || !Array.isArray(parent.childNodes)) return;
+  const idx = parent.childNodes.indexOf(target);
+  if (idx === -1) return;
+  replacement.parentNode = parent;
+  parent.childNodes.splice(idx, 1, replacement);
+  target.parentNode = null;
+}
+
+function relativePageHrefWithQuery(fromOutputRelPath, toRoute, query = '', hash = '') {
+  if (!query) return relativePageHref(fromOutputRelPath, toRoute, hash);
+  const base = relativePageHref(fromOutputRelPath, toRoute, '');
+  return `${base}${query}${hash}`;
+}
+
+function isStaticCoreSearchForm(node, playgroundOrigin) {
+  if (node?.tagName !== 'form') return false;
+  const hasSearchWrapper =
+    hasClass(node, 'wp-block-search') ||
+    (node.parentNode?.tagName === 'search' && hasClass(node.parentNode, 'wp-block-search'));
+  if (!hasSearchWrapper) return false;
+
+  const method = (getAttr(node, 'method') ?? '').trim().toLowerCase();
+  if (method && method !== 'get') return false;
+
+  const action = (getAttr(node, 'action') ?? '').trim();
+  const isAllowedAction =
+    !action ||
+    action === '/' ||
+    (Boolean(playgroundOrigin) && (action === playgroundOrigin || action === `${playgroundOrigin}/`));
+  if (!isAllowedAction) return false;
+  if (findElements(node, (el) => hasAttr(el, 'formaction')).length > 0) return false;
+
+  return findElements(
+    node,
+    (el) =>
+      el.tagName === 'input' &&
+      (getAttr(el, 'type') ?? '').trim().toLowerCase() === 'search' &&
+      (getAttr(el, 'name') ?? '').trim() === 's',
+  ).length > 0;
+}
+
 function formatImportMapUrl(fromOut, toAsset) {
   const rel = relativeFileHref(fromOut, toAsset);
   return rel.startsWith('./') || rel.startsWith('../') || rel.startsWith('/') ? rel : `./${rel}`;
-}
-
-function readQuotedCssValue(cssText, startIndex, quote) {
-  let j = startIndex + 1;
-  let value = '';
-  while (j < cssText.length && cssText[j] !== quote) {
-    if (cssText[j] === '\\' && j + 1 < cssText.length) {
-      value += cssText[j + 1];
-      j += 2;
-    } else {
-      value += cssText[j];
-      j += 1;
-    }
-  }
-  return { value, endIndex: j };
 }
 
 export function stripWordPressCoreNoise(document, playgroundOrigin) {
@@ -196,7 +352,8 @@ export function stripWordPressCoreNoise(document, playgroundOrigin) {
       if (!hasAttr(node, 'src')) {
         const text = getTextContent(node);
         const isEmoji = text.includes('wpEmojiSettingsSupports') || text.includes('wp-emoji-loader');
-        const isPrivate = type !== 'importmap' && PRIVATE_STATE_SCRIPT_RE.test(text);
+        const isPrivate =
+          type !== 'importmap' && !isInteractivityDataScript(node) && PRIVATE_STATE_SCRIPT_RE.test(text);
         if (isEmoji || isPrivate) toRemove.push(node);
       }
       return;
@@ -219,83 +376,6 @@ export function stripWordPressCoreNoise(document, playgroundOrigin) {
   });
 
   for (const node of toRemove) removeNode(node);
-}
-
-export function scanCssReferences(cssText) {
-  const refs = [];
-  const len = cssText.length;
-
-  for (let i = 0; i < len; ) {
-    const ch = cssText[i];
-    if (ch === '/' && cssText[i + 1] === '*') {
-      const end = cssText.indexOf('*/', i + 2);
-      i = end === -1 ? len : end + 2;
-      continue;
-    }
-
-    if (ch === '@' && cssText.slice(i, i + 7).toLowerCase() === '@import' && /[\s"']/.test(cssText[i + 7] ?? '')) {
-      let j = i + 7;
-      while (j < len && /\s/.test(cssText[j])) j += 1;
-      if (cssText[j] === '"' || cssText[j] === "'") {
-        const quote = cssText[j];
-        const start = j;
-        const { value, endIndex } = readQuotedCssValue(cssText, j, quote);
-        if (endIndex < len && cssText[endIndex] === quote) {
-          refs.push({ kind: 'import', start, end: endIndex + 1, rawUrl: value.trim(), quote });
-          i = endIndex + 1;
-          continue;
-        }
-      }
-    }
-
-    if (ch === '"' || ch === "'") {
-      const { endIndex } = readQuotedCssValue(cssText, i, ch);
-      i = endIndex + 1;
-      continue;
-    }
-
-    const isUrlCall =
-      (ch === 'u' || ch === 'U') &&
-      cssText.slice(i, i + 4).toLowerCase() === 'url(' &&
-      (i === 0 || !/[a-z0-9_-]/i.test(cssText[i - 1]));
-
-    if (isUrlCall) {
-      const start = i;
-      let j = i + 4;
-      let quote = '';
-      let value = '';
-      while (j < len && /\s/.test(cssText[j])) j += 1;
-
-      if (cssText[j] === '"' || cssText[j] === "'") {
-        quote = cssText[j];
-        const parsed = readQuotedCssValue(cssText, j, quote);
-        value = parsed.value;
-        j = parsed.endIndex;
-        if (j < len && cssText[j] === quote) j += 1;
-        while (j < len && /\s/.test(cssText[j])) j += 1;
-      } else {
-        while (j < len && cssText[j] !== ')') {
-          if (cssText[j] === '\\' && j + 1 < len) {
-            value += cssText[j + 1];
-            j += 2;
-          } else {
-            value += cssText[j];
-            j += 1;
-          }
-        }
-      }
-
-      if (j < len && cssText[j] === ')') {
-        refs.push({ kind: 'url', start, end: j + 1, rawUrl: value.trim(), quote });
-        i = j + 1;
-        continue;
-      }
-    }
-
-    i += 1;
-  }
-
-  return refs;
 }
 
 export class AssetPipeline {
@@ -483,7 +563,7 @@ export class AssetPipeline {
         sourceFile,
         raw,
         `Forbidden WordPress backend asset endpoint "${raw}" referenced in "${sourceFile}".`,
-        { hint: 'Static builds cannot depend on /wp-admin, /wp-json, ?rest_route=, admin-ajax.php, wp-comments-post.php, xmlrpc.php, or wp-login.php.' },
+        { hint: BACKEND_ENDPOINT_HINT },
       );
     }
     if (EXTERNAL_HTTP_RE.test(raw) && !isSameOriginUrl(raw, this.playgroundOrigin)) {
@@ -498,7 +578,7 @@ export class AssetPipeline {
         {
           hint: isLoopback
             ? 'Replace hardcoded localhost/127.0.0.1 URLs with relative local paths.'
-            : 'Bundle scripts, stylesheets, fonts, and media locally under docs/, theme, or blocks/ instead of hotlinking external origins.',
+            : EXTERNAL_ASSET_HINT,
         },
       );
     }
@@ -668,18 +748,24 @@ export class AssetPipeline {
     }
 
     if (hasDisallowedBackendPath(trimmed)) {
-      throw buildErr('validate', doc.relPath, trimmed, `Forbidden WordPress backend endpoint "${trimmed}" linked from "${doc.relPath}".`);
+      throw buildErr('validate', doc.relPath, trimmed, `Forbidden WordPress backend endpoint "${trimmed}" linked from "${doc.relPath}".`, {
+        hint: backendEndpointHint(trimmed),
+      });
     }
 
     const { pathPart, query, hash } = splitUrlParts(trimmed);
+    if (!pathPart && query) return trimmed;
+
     const docRelDir = path.posix.dirname(doc.relPath);
     const excludedHint = { hint: 'Publish the target document, remove the link, or build with "--include-drafts".' };
 
     const checkRouteTarget = (normRoute) => {
       if (this.docByRoute.has(normRoute)) {
-        return relativePageHref(fromOutputRelPath, this.docByRoute.get(normRoute).route, hash);
+        return relativePageHrefWithQuery(fromOutputRelPath, this.docByRoute.get(normRoute).route, query, hash);
       }
-      if (this.aliasRoutes.has(normRoute)) return relativePageHref(fromOutputRelPath, normRoute, hash);
+      if (this.aliasRoutes.has(normRoute)) {
+        return relativePageHrefWithQuery(fromOutputRelPath, normRoute, query, hash);
+      }
       if (this.excludedByRoute.has(normRoute)) {
         const excludedDoc = this.excludedByRoute.get(normRoute);
         throw buildErr(
@@ -718,7 +804,7 @@ export class AssetPipeline {
       if (isRootStatic) return `${relativeFileHref(fromOutputRelPath, normStatic.slice(1))}${query}${hash}`;
 
       throw buildErr('validate', doc.relPath, trimmed, `Unresolved internal link "${trimmed}" in "${doc.relPath}".`, {
-        hint: 'Link to an existing published document route or relative .md file.',
+        hint: 'Link to an existing published document route or relative .md file, or remove unavailable archive/pagination controls.',
       });
     }
 
@@ -729,7 +815,7 @@ export class AssetPipeline {
         throw buildErr('validate', doc.relPath, trimmed, `Unresolved internal Markdown link "${trimmed}" in "${doc.relPath}" escapes the docs directory.`);
       }
       if (this.docByRelPath.has(targetRel)) {
-        return relativePageHref(fromOutputRelPath, this.docByRelPath.get(targetRel).route, hash);
+        return relativePageHrefWithQuery(fromOutputRelPath, this.docByRelPath.get(targetRel).route, query, hash);
       }
       if (this.excludedByRelPath.has(targetRel)) {
         const excludedDoc = this.excludedByRelPath.get(targetRel);
@@ -767,13 +853,130 @@ export class AssetPipeline {
     const routeHref = checkRouteTarget(normalizeRoute(joinedRoute));
     if (routeHref) return routeHref;
 
-    throw buildErr('validate', doc.relPath, trimmed, `Unresolved internal link "${trimmed}" in "${doc.relPath}".`);
+    throw buildErr('validate', doc.relPath, trimmed, `Unresolved internal link "${trimmed}" in "${doc.relPath}".`, {
+      hint: 'Link to an existing published document route or relative .md file, or remove unavailable archive/pagination controls.',
+    });
+  }
+
+  _assertSafeEmbedUrl(url, doc) {
+    if (isSameOriginUrl(url, this.playgroundOrigin) || LOOPBACK_URL_RE.test(url)) {
+      throw buildErr('validate', doc.relPath, url, `Leaked local session URL "${url}" in embed of "${doc.relPath}".`, {
+        hint: 'Replace the embed with an ordinary link or a local asset under docs/.',
+      });
+    }
+    if (LEAKED_SESSION_RE.test(url)) {
+      throw buildErr('validate', doc.relPath, url, `Leaked Gutendocs session token in embed URL "${url}" of "${doc.relPath}".`, {
+        hint: 'Replace the embed with an ordinary link or a local asset under docs/.',
+      });
+    }
+  }
+
+  _normalizeStaticDocument(document, { doc }) {
+    const embedWrappers = [];
+    const authorContainers = [];
+    walkElements(document, (node) => {
+      if (hasClass(node, 'wp-block-embed__wrapper')) embedWrappers.push(node);
+      if (AUTHOR_TEXT_BLOCK_CLASSES.some((cls) => hasClass(node, cls))) authorContainers.push(node);
+    });
+
+    for (const wrapper of embedWrappers) {
+      if (!wrapper.parentNode) continue;
+      const usableAnchors = [];
+      const iframes = [];
+      const scripts = [];
+      const childElements = (wrapper.childNodes ?? []).filter((child) => Boolean(child.tagName));
+      walkElements(wrapper, (node) => {
+        if (node === wrapper) return;
+        if (node.tagName === 'a' && isUsableEmbedHref(getAttr(node, 'href'))) usableAnchors.push(node);
+        else if (node.tagName === 'iframe') iframes.push(node);
+        else if (node.tagName === 'script') scripts.push(node);
+      });
+
+      if (usableAnchors.length > 0) {
+        for (const el of [...iframes, ...scripts]) removeNode(el);
+        continue;
+      }
+
+      const plainUrlContainer =
+        childElements.length === 0
+          ? wrapper
+          : childElements.length === 1 &&
+              childElements[0].tagName === 'p' &&
+              !(childElements[0].childNodes ?? []).some((child) => Boolean(child.tagName))
+            ? childElements[0]
+            : null;
+      if (plainUrlContainer) {
+        const textUrl = parseHttpUrl(getTextContent(plainUrlContainer));
+        if (textUrl) {
+          this._assertSafeEmbedUrl(textUrl, doc);
+          plainUrlContainer.childNodes = [createLinkElement(textUrl, textUrl, plainUrlContainer)];
+        }
+        continue;
+      }
+
+      if (iframes.length > 0) {
+        const iframeUrls = iframes.map((el) => parseHttpUrl(getAttr(el, 'src')));
+        const uniqueUrls = new Set(iframeUrls.filter(Boolean));
+        if (iframeUrls.every(Boolean) && uniqueUrls.size === 1) {
+          const url = [...uniqueUrls][0];
+          this._assertSafeEmbedUrl(url, doc);
+          const label = (getAttr(iframes[0], 'title') ?? '').trim() || url;
+          replaceNode(iframes[0], createLinkElement(url, label, iframes[0].parentNode));
+          for (const el of [...iframes.slice(1), ...scripts]) removeNode(el);
+          continue;
+        }
+        throw buildErr(
+          'validate',
+          doc.relPath,
+          (getAttr(iframes[0], 'src') ?? '').trim() || '<iframe in core/embed>',
+          `Unsupported embed in "${doc.relPath}": iframe does not provide a usable http(s) URL.`,
+          { hint: 'Replace the embed with an ordinary link or a local asset under docs/.' },
+        );
+      }
+
+      if (scripts.length > 0) {
+        const hasExternalScript = scripts.some((s) => EXTERNAL_HTTP_RE.test((getAttr(s, 'src') ?? '').trim()));
+        if (!hasExternalScript) {
+          throw buildErr(
+            'validate',
+            doc.relPath,
+            '<script in core/embed>',
+            `Unsupported embed script without a usable link in "${doc.relPath}".`,
+            { hint: 'Replace the embed with an ordinary link or a local asset under docs/.' },
+          );
+        }
+      }
+    }
+
+    const gravatarRemovals = [];
+    const seenImgs = new Set();
+    for (const container of authorContainers) {
+      walkElements(container, (node) => {
+        if (node === container || seenImgs.has(node) || !isGravatarImg(node)) return;
+        seenImgs.add(node);
+        gravatarRemovals.push({ img: node, container });
+      });
+    }
+
+    for (const { img, container } of gravatarRemovals) {
+      let parent = img.parentNode;
+      removeNode(img);
+      while (parent && parent !== container) {
+        const isPrunable = parent.tagName === 'a' || hasClass(parent, 'wp-block-post-author__avatar');
+        if (!isPrunable || !isVisuallyEmptyElement(parent)) break;
+        const nextParent = parent.parentNode;
+        removeNode(parent);
+        parent = nextParent;
+      }
+    }
   }
 
   async rewriteDocument(document, { doc, fromOutputRelPath }) {
+    this._normalizeStaticDocument(document, { doc });
     const docRelDir = path.posix.dirname(doc.relPath);
     const elements = [];
     walkElements(document, (node) => elements.push(node));
+    let hasBlockSearch = false;
 
     const rewriteAssetAttr = async (node, attr, forceCss = false) => {
       const val = (getAttr(node, attr) ?? '').trim();
@@ -784,7 +987,14 @@ export class AssetPipeline {
 
     for (const node of elements) {
       const tag = node.tagName;
-      if (tag === 'a' || tag === 'area') {
+      if (tag === 'form') {
+        if (isStaticCoreSearchForm(node, this.playgroundOrigin)) {
+          removeAttr(node, 'action');
+          setAttr(node, 'data-pagefind-ignore', '');
+          setAttr(node, 'data-gutendocs-search-form', '');
+          hasBlockSearch = true;
+        }
+      } else if (tag === 'a' || tag === 'area') {
         const href = getAttr(node, 'href');
         if (href !== undefined) setAttr(node, 'href', await this.rewriteHyperlink(href, { doc, fromOutputRelPath }));
       } else if (tag === 'img') {
@@ -818,6 +1028,8 @@ export class AssetPipeline {
         if (src && !/^data:/i.test(src)) await rewriteAssetAttr(node, 'src');
         else if (!src && (getAttr(node, 'type') ?? '').trim().toLowerCase() === 'importmap') {
           await this._rewriteImportMapScript(node, { doc, docRelDir, fromOutputRelPath });
+        } else if (isInteractivityDataScript(node)) {
+          await this._rewriteInteractivityScript(node, { doc, docRelDir, fromOutputRelPath });
         }
       } else if (tag === 'video' || tag === 'audio' || tag === 'embed') {
         await rewriteAssetAttr(node, 'src');
@@ -838,6 +1050,7 @@ export class AssetPipeline {
         setAttr(node, 'style', rewritten);
       }
     }
+    return { hasBlockSearch };
   }
 
   _assertImportMapOrigin(trimmed, ctx, label) {
@@ -992,6 +1205,83 @@ export class AssetPipeline {
     ];
   }
 
+  async _rewriteInteractivityScript(node, { doc, docRelDir, fromOutputRelPath }) {
+    const sourceFile = doc.relPath;
+    const scriptTarget = `<script id="${INTERACTIVITY_DATA_SCRIPT_ID}">`;
+    const raw = getTextContent(node).trim();
+    if (!raw) {
+      throw buildErr('assets', sourceFile, scriptTarget, `Empty ${scriptTarget} in "${sourceFile}".`);
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (cause) {
+      throw buildErr(
+        'assets',
+        sourceFile,
+        scriptTarget,
+        `Malformed JSON in ${scriptTarget} of "${sourceFile}": ${cause.message}`,
+        { cause },
+      );
+    }
+    if (!isPlainObject(parsed)) {
+      throw buildErr(
+        'assets',
+        sourceFile,
+        scriptTarget,
+        `Invalid ${scriptTarget} root value in "${sourceFile}": expected a JSON object.`,
+      );
+    }
+
+    const rewriteMediaUrl = async (val) => {
+      if (typeof val !== 'string') return val;
+      const trimmed = val.trim();
+      if (!trimmed || /^data:/i.test(trimmed)) return val;
+      const assetRel = await this.collectStaticAsset(trimmed, { sourceFile, docRelDir });
+      return relativeFileHref(fromOutputRelPath, assetRel);
+    };
+
+    const rewriteSubtree = async (value, namespace) => {
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) {
+          await rewriteSubtree(value[i], namespace);
+        }
+        return;
+      }
+      if (!isPlainObject(value)) return;
+      for (const [key, entry] of Object.entries(value)) {
+        if (namespace === 'core/image' && key === 'uploadedSrc' && typeof entry === 'string') {
+          value[key] = await rewriteMediaUrl(entry);
+        } else if (namespace === 'core/image' && key === 'lightboxSrcset' && typeof entry === 'string' && entry.trim()) {
+          value[key] = await this._rewriteSrcset(entry, { sourceFile, docRelDir, fromOutputRelPath });
+        } else if (namespace === 'core/playlist' && (key === 'url' || key === 'image') && typeof entry === 'string') {
+          value[key] = await rewriteMediaUrl(entry);
+        } else if (Array.isArray(entry) || isPlainObject(entry)) {
+          await rewriteSubtree(entry, namespace);
+        }
+      }
+    };
+
+    for (const sectionName of ['state', 'config']) {
+      const section = parsed[sectionName];
+      if (!isPlainObject(section)) continue;
+      for (const namespace of ['core/image', 'core/playlist']) {
+        if (Object.hasOwn(section, namespace)) {
+          await rewriteSubtree(section[namespace], namespace);
+        }
+      }
+    }
+
+    node.childNodes = [
+      {
+        nodeName: '#text',
+        value: JSON.stringify(parsed).replace(/</g, '\\u003c'),
+        parentNode: node,
+      },
+    ];
+  }
+
   async _rewriteSrcset(srcset, { sourceFile, docRelDir, fromOutputRelPath }) {
     const spans = parseSrcsetCandidates(srcset);
     if (spans.length === 0) return srcset;
@@ -1092,20 +1382,104 @@ export class AssetPipeline {
       }
     };
 
+    const playgroundOriginLower = this.playgroundOrigin ? this.playgroundOrigin.toLowerCase() : '';
+    const escapedPlaygroundOrigin = this.playgroundOrigin ? this.playgroundOrigin.replaceAll('/', '\\/') : '';
+
+    const validateInteractivityData = (text) => {
+      const scriptTarget = `<script id="${INTERACTIVITY_DATA_SCRIPT_ID}">`;
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch (cause) {
+        fail(`Malformed JSON in ${scriptTarget} of "${sourceFile}": ${cause.message}`, scriptTarget, { cause });
+      }
+      if (!isPlainObject(data)) {
+        fail(`Invalid ${scriptTarget} root value in "${sourceFile}": expected a JSON object.`, scriptTarget);
+      }
+      const checkString = (str) => {
+        if (playgroundOriginLower && str.toLowerCase().includes(playgroundOriginLower)) {
+          fail(`Leaked local Playground/session URL "${str}" in ${scriptTarget} of "${sourceFile}".`, str);
+        }
+        if (LOOPBACK_IN_TEXT_RE.test(str)) {
+          fail(`Leaked local Playground/session URL "${str}" in ${scriptTarget} of "${sourceFile}".`, str);
+        }
+        if (LEAKED_SESSION_RE.test(str)) {
+          fail(`Leaked Gutendocs session token in ${scriptTarget} of "${sourceFile}".`, str);
+        }
+      };
+      const walkJson = (val) => {
+        if (typeof val === 'string') {
+          checkString(val);
+        } else if (Array.isArray(val)) {
+          for (const item of val) walkJson(item);
+        } else if (isPlainObject(val)) {
+          for (const [k, v] of Object.entries(val)) {
+            checkString(k);
+            walkJson(v);
+          }
+        }
+      };
+      walkJson(data);
+    };
+
     walkElements(document, (node) => {
+      const blockedRssUrl = getAttr(node, 'data-gutendocs-blocked-rss');
+      if (blockedRssUrl !== undefined) {
+        throw createBlockedRssError(sourceFile, blockedRssUrl);
+      }
+
       const isAdminBar =
         getAttr(node, 'id') === 'wpadminbar' ||
         (node.tagName === 'body' && (getAttr(node, 'class') ?? '').split(/\s+/).includes('admin-bar'));
       if (isAdminBar) fail(`WordPress admin chrome detected in rendered output for "${sourceFile}".`, '#wpadminbar');
 
       const tag = node.tagName;
+      const nodeId = (getAttr(node, 'id') ?? '').trim().toLowerCase();
+      const nodeClasses = (getAttr(node, 'class') ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+      if (tag === 'form') {
+        const formName = (getAttr(node, 'name') ?? '').trim().toLowerCase();
+        const formAction = (getAttr(node, 'action') ?? '').trim();
+        const actionDetail = formAction ? ` (action "${formAction}")` : '';
+        if (nodeId === 'commentform' || nodeClasses.includes('comment-form')) {
+          fail(`Live-only WordPress comment form${actionDetail} detected in "${sourceFile}".`, nodeId ? `#${nodeId}` : '.comment-form', {
+            hint: LIVE_ACTION_HINT,
+          });
+        }
+        if (nodeId === 'loginform' || formName === 'loginform') {
+          fail(`Live-only WordPress login form${actionDetail} detected in "${sourceFile}".`, '#loginform', {
+            hint: LIVE_ACTION_HINT,
+          });
+        }
+      }
+      if (nodeClasses.includes('comment-reply-link')) {
+        fail(`Live-only WordPress comment reply control detected in "${sourceFile}".`, '.comment-reply-link', {
+          hint: LIVE_ACTION_HINT,
+        });
+      }
+      if (nodeClasses.includes('comment-edit-link')) {
+        fail(`Live-only WordPress comment edit control detected in "${sourceFile}".`, '.comment-edit-link', {
+          hint: LIVE_ACTION_HINT,
+        });
+      }
+      if ((tag === 'a' || tag === 'button') && hasAttr(node, 'data-commentid')) {
+        fail(`Live-only WordPress comment reply control detected in "${sourceFile}".`, `${tag}[data-commentid]`, {
+          hint: LIVE_ACTION_HINT,
+        });
+      }
+
       for (const attr of ['href', 'src', 'action', 'formaction', 'poster', 'data']) {
         const val = (getAttr(node, attr) ?? '').trim();
         if (!val || val.startsWith('#') || /^data:/i.test(val)) continue;
         const isSame = isSameOriginUrl(val, this.playgroundOrigin);
         const isLoop = LOOPBACK_URL_RE.test(val);
         const isExt = EXTERNAL_HTTP_RE.test(val) && !isSame && !isLoop;
-        if (isSame || isLoop) fail(`Leaked local Playground/session URL "${val}" in "${sourceFile}".`, val);
+        if (isSame || isLoop) {
+          fail(
+            `Leaked local Playground/session URL "${val}" in "${sourceFile}".`,
+            val,
+            hasDisallowedBackendEndpoint(val) ? { hint: backendEndpointHint(val) } : undefined,
+          );
+        }
         if (LEAKED_SESSION_RE.test(val)) fail(`Leaked Gutendocs session token in "${val}" in "${sourceFile}".`, val);
 
         const rels = tag === 'link'
@@ -1119,11 +1493,11 @@ export class AssetPipeline {
         const isProfile = tag === 'link' && attr === 'href' && isExt && rels.length === 1 && rels[0] === 'profile';
 
         if ((!isExt || isSiteLink) && hasDisallowedBackendEndpoint(val)) {
-          fail(`Forbidden WordPress backend endpoint "${val}" in "${sourceFile}".`, val);
+          fail(`Forbidden WordPress backend endpoint "${val}" in "${sourceFile}".`, val, { hint: backendEndpointHint(val) });
         }
         const isHyperlink = (tag === 'a' || tag === 'area') && attr === 'href';
         if (!isHyperlink && !isSiteLink && !isProfile && isExt) {
-          fail(`External runtime dependency "${val}" on <${tag}> in "${sourceFile}".`, val);
+          fail(`External runtime dependency "${val}" on <${tag}> in "${sourceFile}".`, val, { hint: EXTERNAL_ASSET_HINT });
         }
         if (isHyperlink && !isExt && splitUrlParts(val).pathPart.toLowerCase().endsWith('.md')) {
           fail(`Unresolved Markdown link "${val}" remained in "${sourceFile}".`, val);
@@ -1164,21 +1538,31 @@ export class AssetPipeline {
 
       if ((tag === 'script' || tag === 'style') && !hasAttr(node, 'src')) {
         const text = getTextContent(node);
+        const isImportMap = tag === 'script' && (getAttr(node, 'type') ?? '').trim().toLowerCase() === 'importmap';
+        const isInteractivity = isInteractivityDataScript(node);
         if (this.playgroundOrigin && text.includes(this.playgroundOrigin)) {
           fail(`Leaked Playground session origin "${this.playgroundOrigin}" inside <${tag}> in "${sourceFile}".`, this.playgroundOrigin);
         }
         if (LEAKED_SESSION_RE.test(text)) {
           fail(`Leaked Gutendocs session token reference inside <${tag}> in "${sourceFile}".`, '<inline>');
         }
-        if (tag === 'script' && (getAttr(node, 'type') ?? '').trim().toLowerCase() === 'importmap') {
+        if (isImportMap) {
           validateImportMap(text);
+        } else if (isInteractivity) {
+          validateInteractivityData(text);
+        } else if (escapedPlaygroundOrigin && text.includes(escapedPlaygroundOrigin)) {
+          fail(`Leaked Playground session origin "${this.playgroundOrigin}" inside <${tag}> in "${sourceFile}".`, this.playgroundOrigin);
         } else if (tag === 'style') {
           checkCss(text, '<style>');
         }
       }
     });
 
-    if (this.playgroundOrigin && serializedHtml.includes(this.playgroundOrigin)) {
+    if (
+      this.playgroundOrigin &&
+      (serializedHtml.includes(this.playgroundOrigin) ||
+        (escapedPlaygroundOrigin && serializedHtml.includes(escapedPlaygroundOrigin)))
+    ) {
       fail(`Leaked Playground origin "${this.playgroundOrigin}" found in rendered HTML of "${sourceFile}".`, this.playgroundOrigin);
     }
     if (LEAKED_SESSION_RE.test(serializedHtml)) {

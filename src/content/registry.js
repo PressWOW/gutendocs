@@ -371,6 +371,39 @@ export function deleteNestedLeaf(obj, dottedPath) {
   }
 }
 
+export function validateFootnotes(value) {
+  if (typeof value !== 'string') {
+    throw new SyntaxError('Invalid footnotes: expected a JSON array string.');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(value);
+  } catch (err) {
+    throw new SyntaxError(`Invalid footnotes: malformed JSON (${err.message}).`);
+  }
+  if (!Array.isArray(parsed)) {
+    throw new SyntaxError('Invalid footnotes: expected a JSON array of footnote objects.');
+  }
+  const seenIds = new Set();
+  for (let i = 0; i < parsed.length; i += 1) {
+    const item = parsed[i];
+    if (!isPlainObject(item)) {
+      throw new SyntaxError(`Invalid footnotes[${i}]: expected a JSON object.`);
+    }
+    if (typeof item.id !== 'string' || item.id.trim().length === 0) {
+      throw new SyntaxError(`Invalid footnotes[${i}].id: expected a non-blank string.`);
+    }
+    if (seenIds.has(item.id)) {
+      throw new SyntaxError(`Invalid footnotes[${i}].id: duplicate footnote id "${item.id}".`);
+    }
+    seenIds.add(item.id);
+    if (typeof item.content !== 'string') {
+      throw new SyntaxError(`Invalid footnotes[${i}].content: expected a string.`);
+    }
+  }
+  return value;
+}
+
 const BUILTIN_METADATA_FIELDS = Object.freeze([
   { path: 'title', type: 'string', scopes: ['entry'], binding: { kind: 'native', key: 'title' } },
   { path: 'order', type: 'integer', scopes: ['entry'], defaultValue: 0, binding: { kind: 'native', key: 'menu_order' } },
@@ -384,6 +417,13 @@ const BUILTIN_METADATA_FIELDS = Object.freeze([
   },
   { path: 'parent', type: 'string', scopes: ['entry'], nullable: true, binding: { kind: 'native', key: 'parent' } },
   { path: 'featuredImage', type: 'string', scopes: ['entry'], binding: { kind: 'native', key: 'featured_media' } },
+  {
+    path: 'footnotes',
+    type: 'string',
+    scopes: ['entry'],
+    binding: { kind: 'native', key: 'footnotes' },
+    validate: validateFootnotes,
+  },
   {
     path: 'seo.title',
     type: 'string',

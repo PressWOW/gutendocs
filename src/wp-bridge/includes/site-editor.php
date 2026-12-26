@@ -29,6 +29,8 @@ function gutendocs_register_site_editor_hooks(): void {
 	add_action( 'save_post_wp_template_part', 'gutendocs_on_save_site_editor_template_part', 20, 3 );
 	add_action( 'save_post_wp_global_styles', 'gutendocs_on_save_site_editor_global_styles', 20, 3 );
 	add_action( 'save_post_wp_navigation', 'gutendocs_on_save_site_editor_navigation', 20, 3 );
+	add_filter( 'rest_dispatch_request', 'gutendocs_capture_site_settings_snapshot', 10, 4 );
+	add_filter( 'rest_request_after_callbacks', 'gutendocs_persist_site_settings_after_rest', 50, 3 );
 }
 
 function gutendocs_is_active_block_theme(): bool {
@@ -176,32 +178,186 @@ function gutendocs_sanitize_theme_file_slug( string $slug ): ?string {
 	return preg_match( '/^[a-z0-9][a-z0-9_-]*$/', $clean ) ? $clean : null;
 }
 
-function gutendocs_persist_theme_files( array $files ): bool {
-	if ( empty( $files ) ) {
+function gutendocs_record_theme_or_settings_error( string $code, string $message, int $http_status, array $extra = array() ) {
+	if ( function_exists( 'gutendocs_record_sync_error' ) && function_exists( 'gutendocs_sync_error' ) ) {
+		$err = gutendocs_sync_error( $code, $message, $http_status, $extra );
+		gutendocs_record_sync_error( $err );
+		return $err;
+	}
+	if ( class_exists( 'WP_Error' ) ) {
+		$data = array( 'status' => $http_status );
+		if ( ! empty( $extra ) ) {
+			$data['gutendocs'] = $extra;
+		}
+		$err                                  = new WP_Error( $code, $message, $data );
+		$GLOBALS['gutendocs_last_sync_error'] = $err;
+		return $err;
+	}
+	return null;
+}
+
+function gutendocs_persist_theme_files( array $files, array $settings = array() ): bool {
+	if ( empty( $files ) && empty( $settings ) ) {
 		return true;
 	}
 	$theme_slug = function_exists( 'get_stylesheet' ) ? (string) get_stylesheet() : 'gutendocs';
-	$reply      = gutendocs_ipc_request( 'save-theme', null, null, array( 'themeSlug' => $theme_slug, 'files' => $files ), 15000 );
-	$status     = is_array( $reply ) ? (string) ( $reply['status'] ?? 'error' ) : 'error';
+	$payload    = array( 'themeSlug' => $theme_slug, 'files' => $files );
+	if ( ! empty( $settings ) ) {
+		$payload['settings'] = $settings;
+	}
+	$reply  = gutendocs_ipc_request( 'save-theme', null, null, $payload, 15000 );
+	$status = is_array( $reply ) ? (string) ( $reply['status'] ?? 'error' ) : 'error';
 	if ( 'ok' === $status ) {
+		if ( ! empty( $settings ) && empty( $reply['settingsSaved'] ) ) {
+			gutendocs_record_theme_or_settings_error(
+				'gutendocs_settings_save_failed',
+				'Site settings could not be saved: runtime IPC did not confirm settings persistence.',
+				500,
+				array( 'themeSlug' => $theme_slug, 'status' => 'unconfirmed' )
+			);
+			return false;
+		}
 		return true;
 	}
 
 	$message     = is_array( $reply ) && ! empty( $reply['message'] )
 		? (string) $reply['message']
-		: 'Failed to save theme files to the project directory.';
+		: ( ! empty( $settings )
+			? 'Failed to save site settings to gutendocs.json.'
+			: 'Failed to save theme files to the project directory.' );
 	$http_status = 'invalid' === $status ? 422 : ( 'timeout' === $status ? 503 : 500 );
-	$extra       = array( 'themeSlug' => $theme_slug, 'status' => $status );
-	if ( function_exists( 'gutendocs_record_sync_error' ) && function_exists( 'gutendocs_sync_error' ) ) {
-		gutendocs_record_sync_error( gutendocs_sync_error( 'gutendocs_theme_save_failed', $message, $http_status, $extra ) );
-	} elseif ( class_exists( 'WP_Error' ) ) {
-		$GLOBALS['gutendocs_last_sync_error'] = new WP_Error(
-			'gutendocs_theme_save_failed',
-			$message,
-			array( 'status' => $http_status, 'gutendocs' => $extra )
+	$error_code  = ! empty( $settings ) ? 'gutendocs_settings_save_failed' : 'gutendocs_theme_save_failed';
+	gutendocs_record_theme_or_settings_error(
+		$error_code,
+		$message,
+		$http_status,
+		array( 'themeSlug' => $theme_slug, 'status' => $status )
+	);
+	return false;
+}
+
+function gutendocs_decode_site_setting_text( string $value ): string {
+	return function_exists( 'wp_specialchars_decode' )
+		? wp_specialchars_decode( $value, ENT_QUOTES )
+		: html_entity_decode( $value, ENT_QUOTES, 'UTF-8' );
+}
+
+function gutendocs_restore_site_settings_options( array $changed_options ): void {
+	if ( isset( $changed_options['description'] ) ) {
+		update_option( 'blogdescription', (string) $changed_options['description']['raw'] );
+	}
+	if ( isset( $changed_options['site_logo'] ) ) {
+		if ( ! empty( $changed_options['site_logo']['exists'] ) ) {
+			update_option( 'site_logo', (int) $changed_options['site_logo']['value'] );
+		} else {
+			delete_option( 'site_logo' );
+		}
+	}
+}
+
+function gutendocs_capture_site_settings_snapshot( $dispatch_result, WP_REST_Request $request, string $route = '', array $handler = array() ) {
+	unset( $route, $handler );
+	if (
+		null !== $dispatch_result ||
+		! gutendocs_is_active_block_theme() ||
+		( function_exists( 'gutendocs_is_importing' ) && gutendocs_is_importing() )
+	) {
+		return $dispatch_result;
+	}
+	if ( '/wp/v2/settings' !== rtrim( (string) $request->get_route(), '/' ) ) {
+		return $dispatch_result;
+	}
+	if ( ! in_array( strtoupper( (string) $request->get_method() ), array( 'POST', 'PUT', 'PATCH' ), true ) ) {
+		return $dispatch_result;
+	}
+	$has_desc = $request->has_param( 'description' );
+	$has_logo = $request->has_param( 'site_logo' );
+	if ( ! $has_desc && ! $has_logo ) {
+		return $dispatch_result;
+	}
+
+	$snapshot = array();
+	if ( $has_desc ) {
+		$raw_desc                = (string) get_option( 'blogdescription', '' );
+		$snapshot['description'] = array(
+			'raw'     => $raw_desc,
+			'decoded' => gutendocs_decode_site_setting_text( $raw_desc ),
 		);
 	}
-	return false;
+	if ( $has_logo ) {
+		$raw_logo              = get_option( 'site_logo', false );
+		$snapshot['site_logo'] = array(
+			'exists' => false !== $raw_logo,
+			'value'  => false !== $raw_logo ? (int) $raw_logo : 0,
+		);
+	}
+	$GLOBALS['gutendocs_site_settings_snapshots'][ spl_object_id( $request ) ] = $snapshot;
+	return $dispatch_result;
+}
+
+function gutendocs_persist_site_settings_after_rest( $response, array $handler, WP_REST_Request $request ) {
+	unset( $handler );
+	$req_id = spl_object_id( $request );
+	if ( ! isset( $GLOBALS['gutendocs_site_settings_snapshots'][ $req_id ] ) ) {
+		return $response;
+	}
+	$snapshot = $GLOBALS['gutendocs_site_settings_snapshots'][ $req_id ];
+	unset( $GLOBALS['gutendocs_site_settings_snapshots'][ $req_id ] );
+
+	$is_err = ( function_exists( 'is_wp_error' ) && is_wp_error( $response ) )
+		|| ( is_object( $response ) && method_exists( $response, 'is_error' ) && $response->is_error() )
+		|| ( is_object( $response ) && method_exists( $response, 'get_status' ) && (int) $response->get_status() >= 400 );
+	if ( $is_err ) {
+		return $response;
+	}
+
+	$settings_patch  = array();
+	$changed_options = array();
+
+	if ( isset( $snapshot['description'] ) ) {
+		$after_raw     = (string) get_option( 'blogdescription', '' );
+		$after_decoded = gutendocs_decode_site_setting_text( $after_raw );
+		if ( $after_decoded !== $snapshot['description']['decoded'] ) {
+			$changed_options['description'] = $snapshot['description'];
+			$settings_patch['tagline']      = '' === trim( $after_decoded ) ? null : $after_decoded;
+		}
+	}
+
+	if ( isset( $snapshot['site_logo'] ) ) {
+		$after_logo = (int) get_option( 'site_logo', 0 );
+		if ( $after_logo !== (int) $snapshot['site_logo']['value'] ) {
+			$changed_options['site_logo'] = $snapshot['site_logo'];
+			if ( $after_logo <= 0 ) {
+				$settings_patch['logo'] = null;
+			} else {
+				$logo_rel = function_exists( 'gutendocs_resolve_managed_image_attachment_relpath' )
+					? gutendocs_resolve_managed_image_attachment_relpath( $after_logo )
+					: null;
+				if ( null === $logo_rel ) {
+					gutendocs_restore_site_settings_options( $changed_options );
+					$err = gutendocs_record_theme_or_settings_error(
+						'gutendocs_invalid_site_logo',
+						'Site logo must be a local image file managed by Gutendocs.',
+						400
+					);
+					return null !== $err ? $err : $response;
+				}
+				$settings_patch['logo'] = $logo_rel;
+			}
+		}
+	}
+
+	if ( empty( $settings_patch ) ) {
+		return $response;
+	}
+
+	if ( ! gutendocs_persist_theme_files( array(), $settings_patch ) ) {
+		gutendocs_restore_site_settings_options( $changed_options );
+		if ( ! empty( $GLOBALS['gutendocs_last_sync_error'] ) && $GLOBALS['gutendocs_last_sync_error'] instanceof WP_Error ) {
+			return $GLOBALS['gutendocs_last_sync_error'];
+		}
+	}
+	return $response;
 }
 
 function gutendocs_persist_template_post( int $post_id, WP_Post $post, string $dir ): void {

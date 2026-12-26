@@ -138,11 +138,15 @@ function gutendocs_upsert_projected_document( array $doc, array &$key_to_id_map,
 		$post_id = (int) $key_to_id_map[ $key ];
 	}
 
-	$existing = $post_id > 0 ? get_post( $post_id ) : null;
+	$projected_footnotes = ( array_key_exists( 'footnotes', $metadata ) && is_string( $metadata['footnotes'] ) )
+		? $metadata['footnotes']
+		: '';
+	$existing            = $post_id > 0 ? get_post( $post_id ) : null;
 	if ( $post_id > 0 && empty( $options['force'] ) ) {
 		if (
 			$existing instanceof WP_Post &&
 			(string) get_post_meta( $post_id, '_gutendocs_base_hash', true ) === $base_hash &&
+			(string) get_post_meta( $post_id, 'footnotes', true ) === $projected_footnotes &&
 			$existing->post_title === $post_title &&
 			$existing->post_content === $post_content &&
 			(int) $existing->post_parent === $post_parent &&

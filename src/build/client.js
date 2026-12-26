@@ -181,7 +181,14 @@ export function buildClientScriptSource() {
     return false;
   }
 
-  var trigger = document.querySelector('[data-gutendocs-search-trigger]');
+  var triggers =
+    typeof document.querySelectorAll === 'function'
+      ? Array.prototype.slice.call(document.querySelectorAll('[data-gutendocs-search-trigger]'))
+      : [];
+  var trigger = triggers[0] || document.querySelector('[data-gutendocs-search-trigger]');
+  if (trigger && triggers.indexOf(trigger) === -1) {
+    triggers.unshift(trigger);
+  }
   var dialog = document.querySelector('[data-gutendocs-search-modal]');
 
   function isDialogOpen() {
@@ -702,7 +709,7 @@ export function buildClientScriptSource() {
   }
 
   // On-demand Pagefind search modal
-  if (!trigger || !dialog) {
+  if (!dialog || (isLocalFrontend && !trigger)) {
     return;
   }
 
@@ -716,15 +723,23 @@ export function buildClientScriptSource() {
   );
   var pagefindPromise = null;
   var lastFocused = null;
+  var lastFallbackFocus = null;
   var openedModally = false;
   var openGeneration = 0;
   var pendingRestoreGen = 0;
   var activeQuerySeq = 0;
 
   // Adapt shortcut label for non-Apple platforms
-  var kbd = trigger.querySelector('kbd');
-  if (kbd && typeof navigator !== 'undefined' && !/Mac|iPhone|iPad|iPod/i.test(navigator.platform || '')) {
-    kbd.textContent = 'Ctrl K';
+  if (typeof navigator !== 'undefined' && !/Mac|iPhone|iPad|iPod/i.test(navigator.platform || '')) {
+    for (var ki = 0; ki < triggers.length; ki += 1) {
+      var kbd =
+        triggers[ki] && typeof triggers[ki].querySelector === 'function'
+          ? triggers[ki].querySelector('kbd')
+          : null;
+      if (kbd) {
+        kbd.textContent = 'Ctrl K';
+      }
+    }
   }
 
   function loadPagefind() {
@@ -750,23 +765,34 @@ export function buildClientScriptSource() {
     return pagefindPromise;
   }
 
-  function restoreFocus() {
-    var target =
-      lastFocused &&
-      lastFocused.isConnected !== false &&
-      typeof lastFocused.focus === 'function'
-        ? lastFocused
-        : trigger;
-    lastFocused = null;
-    if (target && target.isConnected !== false && typeof target.focus === 'function') {
-      target.focus();
+  function isFocusableElement(el) {
+    if (!el || el.isConnected === false || typeof el.focus !== 'function') return false;
+    if (el.disabled) return false;
+    if (typeof el.hasAttribute === 'function' && (el.hasAttribute('hidden') || el.hasAttribute('disabled'))) {
+      return false;
     }
-    if (
-      document.activeElement !== target &&
-      trigger &&
-      trigger.isConnected !== false &&
-      typeof trigger.focus === 'function'
-    ) {
+    if (typeof el.getAttribute === 'function') {
+      if (el.getAttribute('aria-hidden') === 'true') return false;
+      if (el.getAttribute('tabindex') === '-1') return false;
+    }
+    return true;
+  }
+
+  function restoreFocus() {
+    var primary = lastFocused;
+    var fallback = lastFallbackFocus;
+    lastFocused = null;
+    lastFallbackFocus = null;
+    var candidates = [primary, fallback, trigger];
+    for (var fi = 0; fi < candidates.length; fi += 1) {
+      var candidate = candidates[fi];
+      if (!isFocusableElement(candidate)) continue;
+      candidate.focus();
+      if (document.activeElement === candidate) {
+        return;
+      }
+    }
+    if (trigger && trigger.isConnected !== false && typeof trigger.focus === 'function') {
       trigger.focus();
     }
   }
@@ -804,20 +830,27 @@ export function buildClientScriptSource() {
     }
   }
 
-  function openSearch() {
+  function openSearch(returnTarget, fallbackTarget, skipPreload) {
     if (isDialogOpen()) return;
     if (isSidebarDrawerOpen()) {
       closeSidebarDrawer({ restoreFocus: false });
     }
     var active = document.activeElement;
-    lastFocused =
-      active &&
-      active !== document.body &&
-      active !== document.documentElement &&
-      !(sidebarDialog && isNodeInside(sidebarDialog, active)) &&
-      typeof active.focus === 'function'
-        ? active
-        : trigger;
+    if (returnTarget && typeof returnTarget.focus === 'function') {
+      lastFocused = returnTarget;
+      lastFallbackFocus =
+        fallbackTarget && typeof fallbackTarget.focus === 'function' ? fallbackTarget : trigger;
+    } else {
+      lastFocused =
+        active &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        !(sidebarDialog && isNodeInside(sidebarDialog, active)) &&
+        typeof active.focus === 'function'
+          ? active
+          : trigger;
+      lastFallbackFocus = trigger;
+    }
     openGeneration += 1;
     pendingRestoreGen = openGeneration;
     if (typeof dialog.showModal === 'function') {
@@ -831,7 +864,7 @@ export function buildClientScriptSource() {
       input.focus();
       if (typeof input.select === 'function') input.select();
     }
-    if (!isNativeSearch) {
+    if (!isNativeSearch && !skipPreload) {
       loadPagefind().catch(function () {
         renderStatus('Search index is unavailable.');
       });
@@ -851,7 +884,13 @@ export function buildClientScriptSource() {
     }
   }
 
-  trigger.addEventListener('click', openSearch);
+  for (var tri = 0; tri < triggers.length; tri += 1) {
+    if (triggers[tri] && typeof triggers[tri].addEventListener === 'function') {
+      triggers[tri].addEventListener('click', function () {
+        openSearch();
+      });
+    }
+  }
 
   if (closeBtn) {
     closeBtn.addEventListener('click', closeSearch);
@@ -950,19 +989,22 @@ export function buildClientScriptSource() {
     }
   });
 
-  if (!isNativeSearch && input && resultsContainer) {
-    input.addEventListener('input', function () {
+  if (!isLocalFrontend && !isNativeSearch && input && resultsContainer) {
+    function runQuery(immediate) {
       var query = input.value.trim();
       var seq = ++activeQuerySeq;
       if (!query) {
         renderStatus('');
         return;
       }
+      if (immediate) {
+        clearResults();
+      }
 
       loadPagefind()
         .then(async function (pf) {
           var searchRes =
-            typeof pf.debouncedSearch === 'function'
+            !immediate && typeof pf.debouncedSearch === 'function'
               ? await pf.debouncedSearch(query, {}, 120)
               : await pf.search(query);
           if (seq !== activeQuerySeq || !searchRes) return;
@@ -1003,7 +1045,54 @@ export function buildClientScriptSource() {
             renderStatus('Search failed to load.');
           }
         });
+    }
+
+    input.addEventListener('input', function () {
+      runQuery(false);
     });
+
+    var blockSearchForms =
+      typeof document.querySelectorAll === 'function'
+        ? Array.prototype.slice.call(document.querySelectorAll('form[data-gutendocs-search-form]'))
+        : [];
+    for (var bi = 0; bi < blockSearchForms.length; bi += 1) {
+      (function (form) {
+        if (!form || typeof form.addEventListener !== 'function') return;
+        form.addEventListener('submit', function (event) {
+          if (event && typeof event.preventDefault === 'function') {
+            event.preventDefault();
+          }
+          var formInput =
+            typeof form.querySelector === 'function'
+              ? form.querySelector('.wp-block-search__input') ||
+                form.querySelector('input[type="search"][name="s"]')
+              : null;
+          var formButton =
+            typeof form.querySelector === 'function'
+              ? form.querySelector('.wp-block-search__button') ||
+                form.querySelector('button[type="submit"], input[type="submit"]')
+              : null;
+          var typedQuery = formInput && typeof formInput.value === 'string' ? formInput.value : '';
+          var active = document.activeElement;
+          var submitter = event && event.submitter ? event.submitter : null;
+          var returnTarget =
+            active && isNodeInside(form, active) && isFocusableElement(active)
+              ? active
+              : submitter && isFocusableElement(submitter)
+                ? submitter
+                : formInput || formButton;
+          var fallbackTarget = formButton && formButton !== returnTarget ? formButton : trigger;
+
+          input.value = typedQuery;
+          if (!isDialogOpen()) {
+            openSearch(returnTarget, fallbackTarget, Boolean(typedQuery.trim()));
+          } else if (typeof input.focus === 'function') {
+            input.focus();
+          }
+          runQuery(true);
+        });
+      })(blockSearchForms[bi]);
+    }
   }
 })();
 `;

@@ -627,3 +627,34 @@ test('inline gutendocs/since edge cases: consecutive, leading/trailing, quotes/s
   }).toString('utf8');
   assert.ok(removedSpan.includes('\nPlain text now.\n'));
 });
+
+test('explicit wp:freeform (multiline HTML wrapper & multiple tags) and footnotes round-trip cleanly with bare-HTML no-op identity', () => {
+  const source = [
+    '---',
+    'title: Classic & Footnotes',
+    'footnotes: \'[{"id":"fn-1","content":"See <em>Appendix A</em>."}]\'',
+    '---',
+    '',
+    'Intro paragraph with **Markdown**.',
+    '',
+    '<!-- wp:freeform -->',
+    '<div>',
+    '  <p>Classic **literal** wrapper</p>',
+    '</div>',
+    '<p>Second classic tag</p>',
+    '<!-- /wp:freeform -->',
+    '',
+    '<!-- wp:footnotes /-->',
+    '',
+  ].join('\r\n');
+
+  const doc = parseWithBlocks(source, 'docs/pages/classic-footnotes.md');
+  assert.deepEqual(verifyDocumentRoundTrip(doc), []);
+  assert.strictEqual(serializeDocument(doc), doc.buffer);
+
+  // Bare HTML submitted by Gutenberg for the freeform block still matches byte-for-byte
+  const barePostContent = doc.postContent
+    .replace('<!-- wp:freeform -->\n', '')
+    .replace('\n<!-- /wp:freeform -->', '');
+  assert.strictEqual(serializeDocument(doc, { postContent: barePostContent }), doc.buffer);
+});

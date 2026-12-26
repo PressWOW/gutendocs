@@ -118,3 +118,85 @@ test('inferred H1 body edits add/remove blocks cleanly without duplicating or al
   const cleared = serializeDocument(withBody, { postContent: '' });
   assert.equal(cleared.toString(), '# Title Only\n');
 });
+
+test('bare Classic block (core/freeform) saves, no-ops, edits, reverses preview URLs, and rejects non-element gaps', () => {
+  // First, middle, last positions + multiple tags + multiline wrapper with adjacent Markdown preserved verbatim
+  const base = parse('__First__\n\n**Last**\n');
+  const [first, last] = blocks(base);
+  const multiTag = '<p>Classic one</p>\n<p>Classic two</p>';
+  const multiLineWrap = '<div>\n  <p>**Literal** wrapper</p>\n</div>';
+
+  assert.equal(
+    save(base, [multiTag, first, last].join('\n\n')),
+    header + `<!-- wp:freeform -->\n${multiTag}\n<!-- /wp:freeform -->\n\n__First__\n\n**Last**\n`,
+  );
+  assert.equal(
+    save(base, [first, multiLineWrap, last].join('\n\n')),
+    header + `__First__\n\n<!-- wp:freeform -->\n${multiLineWrap}\n<!-- /wp:freeform -->\n\n**Last**\n`,
+  );
+  assert.equal(
+    save(base, [first, last, multiTag].join('\n\n')),
+    header + `__First__\n\n**Last**\n\n<!-- wp:freeform -->\n${multiTag}\n<!-- /wp:freeform -->\n`,
+  );
+
+  // Explicit wp:freeform <-> bare HTML submission is an exact Buffer identity no-op (including CRLF + multiline wrapper)
+  const explicitSource =
+    '---\r\ntitle: Classic\r\n---\r\n\r\n__Before__\r\n\r\n<!-- wp:freeform -->\r\n<div>\r\n  <p>Keep **raw**</p>\r\n</div>\r\n<!-- /wp:freeform -->\r\n\r\n**After**\r\n';
+  const explicitDoc = parseDocument(Buffer.from(explicitSource), { path: 'docs/pages/classic.md' });
+  const bareSubmitted = explicitDoc.postContent.replace(
+    '<!-- wp:freeform -->\n<div>\n  <p>Keep **raw**</p>\n</div>\n<!-- /wp:freeform -->',
+    '<div>\n  <p>Keep **raw**</p>\n</div>',
+  );
+  assert.strictEqual(serializeDocument(explicitDoc, { postContent: bareSubmitted }), explicitDoc.buffer);
+  assert.strictEqual(serializeDocument(explicitDoc), explicitDoc.buffer);
+
+  // Editing bare Classic block preserves surrounding CRLF Markdown verbatim
+  const editedClassic = serializeDocument(explicitDoc, {
+    postContent: bareSubmitted.replace('Keep **raw**', 'Updated **raw**'),
+  });
+  assert.equal(editedClassic.toString(), explicitSource.replace('Keep **raw**', 'Updated **raw**'));
+
+  // H1-origin document accepts bare Classic block without altering H1 bytes
+  const h1Doc = parseDocument(Buffer.from('# Classic Title\n\nIntro paragraph.\n'), { path: 'docs/pages/h1-classic.md' });
+  const h1WithClassic = serializeDocument(h1Doc, {
+    postContent: `${h1Doc.postContent}\n\n<p>Legacy note</p>`,
+  });
+  assert.equal(
+    h1WithClassic.toString(),
+    '# Classic Title\n\nIntro paragraph.\n\n<!-- wp:freeform -->\n<p>Legacy note</p>\n<!-- /wp:freeform -->\n',
+  );
+
+  // Preview URL reversal works on bare Classic block HTML
+  const previewSource =
+    '---\ntitle: Media Classic\n---\n\n<!-- wp:freeform -->\n<p><a href="other.md">Other</a> <img src="pic.png" alt="Pic"></p>\n<!-- /wp:freeform -->\n';
+  const previewDoc = parseDocument(Buffer.from(previewSource), {
+    path: 'docs/pages/media-classic.md',
+    resolveAssetUrl: (url, _file, target) => `/preview/${target}`,
+  });
+  assert.match(previewDoc.postContent, /href="\/preview\/docs\/pages\/other\.md"/);
+  assert.match(previewDoc.postContent, /src="\/preview\/docs\/pages\/pic\.png"/);
+  const barePreviewEdit = previewDoc.postContent
+    .replace('<!-- wp:freeform -->\n', '')
+    .replace('\n<!-- /wp:freeform -->', '')
+    .replace('>Other<', '>Updated<');
+  assert.equal(
+    serializeDocument(previewDoc, { postContent: barePreviewEdit }).toString(),
+    previewSource.replace('>Other<', '>Updated<'),
+  );
+
+  // Reject plain text, comment-only, stray text outside elements, malformed tag-only, and broken Gutenberg delimiters
+  for (const invalid of [
+    'plain text only',
+    '<!-- comment only -->',
+    'stray <p>text</p>',
+    '<p>text</p> trailing',
+    '</p>',
+    '<div',
+    '<>',
+    '<p>ok</p><bad',
+    '<!-- wp:paragraph {oops} -->\n<p>bad</p>\n<!-- /wp:paragraph -->',
+    '<!-- /wp:group -->',
+  ]) {
+    assert.throws(() => save(base, invalid), SyntaxError, `Expected rejection for ${JSON.stringify(invalid)}`);
+  }
+});

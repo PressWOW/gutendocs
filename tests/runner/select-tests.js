@@ -32,6 +32,7 @@ export const TIER2_LPT_ORDER = Object.freeze([
 
 export const TIER3_LPT_ORDER = Object.freeze([
   'tests/playground/site-editor-browser.test.js',
+  'tests/playground/core-blocks-browser.test.js',
   'tests/blocks/editor-blocks-browser.test.js',
   'tests/playground/editor-browser.test.js',
   'tests/playground/page-ordering-browser.test.js',
@@ -171,6 +172,7 @@ const THEME_TEMPLATE_OR_PART_RE = /^src\/theme\/(?:templates|parts)\/[a-z0-9-]+\
 
 const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/site-editor-browser.test.js': 'editor-browser',
+  'tests/playground/core-blocks-browser.test.js': 'editor-browser',
   'tests/playground/gd29-refresh-handoff-browser.test.js': 'editor-browser',
   'tests/playground/gd29-admin-network-browser.test.js': 'editor-browser',
   'tests/playground/gd29-dirty-guards-browser.test.js': 'editor-browser',
@@ -1542,6 +1544,7 @@ function matchManifestRule(file) {
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
           'tests/blocks/code-copy-browser.test.js',
+          'tests/playground/core-blocks-browser.test.js',
           ...THEME_COMPAT_TESTS,
         ]);
       },
@@ -1559,6 +1562,7 @@ function matchManifestRule(file) {
           'tests/public-docs/docs-build.e2e.test.js',
           'tests/public-docs/marketing-build.e2e.test.js',
           'tests/cli/e2e-check-preview.test.js',
+          'tests/playground/core-blocks-browser.test.js',
         ]);
       },
     };
@@ -1675,6 +1679,7 @@ function matchManifestRule(file) {
           'tests/skill/skill-build.e2e.test.js',
           ...THEME_COMPAT_TESTS,
           'tests/playground/plugin-compat.e2e.test.js',
+          'tests/playground/core-blocks-browser.test.js',
         ]);
         if (file === 'src/build/html-utils.js') {
           addResolved(selected, classified.allSet, [
@@ -1733,6 +1738,20 @@ function matchManifestRule(file) {
           ) {
             addResolved(selected, classified.allSet, [
               'tests/playground/site-editor-browser.test.js',
+            ]);
+          }
+          if (
+            file === 'src/playground/documents.js' ||
+            file === 'src/playground/ipc.js' ||
+            file === 'src/wp-bridge/includes/site-editor.php' ||
+            file === 'src/wp-bridge/includes/document-metadata.php' ||
+            file === 'src/wp-bridge/includes/sync.php' ||
+            file === 'src/wp-bridge/includes/reconcile.php' ||
+            file === 'src/wp-bridge/includes/ipc.php' ||
+            file === 'src/wp-bridge/includes/auth.php'
+          ) {
+            addResolved(selected, classified.allSet, [
+              'tests/playground/core-blocks-browser.test.js',
             ]);
           }
           if (file === 'src/wp-bridge/includes/document-metadata.php') {

@@ -22,7 +22,13 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import * as parse5 from 'parse5';
-import { getContentTypes, getReservedOutputPaths, resolveEntryMetadata } from '../config/index.js';
+import {
+  getContentTypes,
+  getReservedOutputPaths,
+  resolveEntryMetadata,
+  saveConfigOverrides,
+} from '../config/index.js';
+import { scanCssReferences } from '../content/css.js';
 import { parseSrcsetCandidates } from '../content/graph.js';
 import * as content from '../content/index.js';
 import {
@@ -304,34 +310,102 @@ function rebaseRelativeAssetUrl(rawUrl, { docsDir, srcDir, dstDir }) {
   return `${rel}${asset.suffix}`;
 }
 
+const BLOCK_COMMENT_EXTRA_URL_KEYS = Object.freeze({
+  file: ['href'],
+  'playlist-track': ['image'],
+  'media-text': ['mediaLink'],
+});
+
+function detectAttrQuote(rawAttr) {
+  const eqIdx = rawAttr.indexOf('=');
+  if (eqIdx === -1) return '"';
+  const afterEq = rawAttr.slice(eqIdx + 1).trimStart();
+  if (afterEq.startsWith("'")) return "'";
+  if (afterEq.startsWith('"')) return '"';
+  return '"';
+}
+
+function escapeAttrValue(value, quote) {
+  const withAmp = String(value).replace(/&/g, '&amp;');
+  return quote === "'" ? withAmp.replace(/'/g, '&#39;') : withAmp.replace(/"/g, '&quot;');
+}
+
+function rewriteCssStyleUrls(styleText, urlMapper) {
+  if (!styleText || !/url\s*\(/i.test(styleText)) return styleText;
+  const refs = scanCssReferences(styleText);
+  if (refs.length === 0) return styleText;
+  let out = styleText;
+  let changed = false;
+  for (let i = refs.length - 1; i >= 0; i -= 1) {
+    const ref = refs[i];
+    if (ref.kind !== 'url' || !ref.rawUrl || /^data:/i.test(ref.rawUrl) || ref.rawUrl.startsWith('#')) continue;
+    const nextUrl = urlMapper(ref.rawUrl);
+    if (nextUrl === ref.rawUrl) continue;
+    changed = true;
+    const rawToken = styleText.slice(ref.start, ref.end);
+    if (ref.quote) {
+      const openIdx = rawToken.indexOf(ref.quote);
+      const closeIdx = rawToken.lastIndexOf(ref.quote);
+      if (openIdx !== -1 && closeIdx > openIdx) {
+        const escapedUrl = nextUrl.replace(/\\/g, '\\\\').replaceAll(ref.quote, `\\${ref.quote}`);
+        out = out.slice(0, ref.start) + rawToken.slice(0, openIdx + 1) + escapedUrl + rawToken.slice(closeIdx) + out.slice(ref.end);
+        continue;
+      }
+    }
+    const openParen = rawToken.indexOf('(');
+    const inner = rawToken.slice(openParen + 1, -1);
+    const leadWs = inner.slice(0, inner.length - inner.trimStart().length);
+    const trailWs = inner.slice(inner.trimEnd().length);
+    const needsQuotes = /[\s"'()]/.test(nextUrl);
+    const formatted = needsQuotes ? `"${nextUrl.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : nextUrl;
+    out = out.slice(0, ref.start) + `${rawToken.slice(0, openParen + 1)}${leadWs}${formatted}${trailWs})` + out.slice(ref.end);
+  }
+  return changed ? out : styleText;
+}
+
+function hasElementClass(node, className) {
+  const cls = node.attrs?.find((a) => a.name.toLowerCase() === 'class')?.value;
+  return Boolean(cls && cls.split(/\s+/).includes(className));
+}
+
 function rewriteHtmlUrls(html, urlMapper) {
   if (!html || typeof html !== 'string') return html;
   const fragment = parse5.parseFragment(html, { sourceCodeLocationInfo: true });
   const edits = [];
 
-  function walk(node) {
+  function walk(node, ancestorInFile = false) {
+    const inFile = ancestorInFile || (Boolean(node.tagName) && hasElementClass(node, 'wp-block-file'));
     if (node.attrs && node.sourceCodeLocation?.attrs) {
+      const tag = (node.tagName || '').toLowerCase();
       for (const attr of node.attrs) {
         const name = attr.name.toLowerCase();
-        if (name !== 'src' && name !== 'poster' && name !== 'srcset') continue;
+        const isDirectUrl = name === 'src' || name === 'poster' || (inFile && ((tag === 'a' && name === 'href') || (tag === 'object' && name === 'data')));
+        if (!isDirectUrl && name !== 'srcset' && name !== 'style') continue;
         const loc = node.sourceCodeLocation.attrs[name];
         if (!loc) continue;
-        const nextVal = name === 'srcset' ? rewriteSrcsetUrls(attr.value, urlMapper) : urlMapper(attr.value);
+        const nextVal =
+          name === 'srcset'
+            ? rewriteSrcsetUrls(attr.value, urlMapper)
+            : name === 'style'
+              ? rewriteCssStyleUrls(attr.value, urlMapper)
+              : urlMapper(attr.value);
         if (nextVal !== attr.value) {
           const rawAttr = html.slice(loc.startOffset, loc.endOffset);
-          const quote = rawAttr.includes('"') ? '"' : rawAttr.includes("'") ? "'" : '"';
-          const escaped = quote === '"' ? nextVal.replace(/"/g, '&quot;') : nextVal.replace(/'/g, '&#39;');
+          const quote = detectAttrQuote(rawAttr);
+          const escaped = escapeAttrValue(nextVal, quote);
           edits.push({ start: loc.startOffset, end: loc.endOffset, text: `${attr.name}=${quote}${escaped}${quote}` });
         }
       }
     }
-    if (node.nodeName === '#comment' && node.sourceCodeLocation && /^ wp:[a-z0-9/-]+\s+\{/.test(node.data || '')) {
-      const m = /^(\s*wp:[a-z0-9/-]+\s+)(\{[\s\S]*?\})(\s*\/?\s*)$/.exec(node.data);
+    if (node.nodeName === '#comment' && node.sourceCodeLocation && /^\s*wp:[a-z0-9/-]+\s+\{/.test(node.data || '')) {
+      const m = /^(\s*wp:([a-z0-9/-]+)\s+)(\{[\s\S]*?\})(\s*\/?\s*)$/.exec(node.data);
       if (m) {
         try {
-          const obj = JSON.parse(m[2]);
+          const blockName = m[2].replace(/^core\//, '');
+          const obj = JSON.parse(m[3]);
           let touched = false;
-          for (const key of ['url', 'src', 'poster']) {
+          const keys = ['url', 'src', 'poster', ...(BLOCK_COMMENT_EXTRA_URL_KEYS[blockName] ?? [])];
+          for (const key of keys) {
             if (typeof obj[key] === 'string') {
               const next = urlMapper(obj[key]);
               if (next !== obj[key]) {
@@ -341,18 +415,33 @@ function rewriteHtmlUrls(html, urlMapper) {
             }
           }
           if (touched) {
-            const json = JSON.stringify(obj).replace(/--/g, '\\u002d\\u002d').replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
-            edits.push({ start: node.sourceCodeLocation.startOffset, end: node.sourceCodeLocation.endOffset, text: `<!--${m[1]}${json}${m[3]}-->` });
+            const json = JSON.stringify(obj)
+              .replace(/--/g, '\\u002d\\u002d')
+              .replace(/</g, '\\u003c')
+              .replace(/>/g, '\\u003e')
+              .replace(/&/g, '\\u0026');
+            edits.push({ start: node.sourceCodeLocation.startOffset, end: node.sourceCodeLocation.endOffset, text: `<!--${m[1]}${json}${m[4]}-->` });
           }
         } catch {
           // Non-JSON block comment
         }
       }
     }
-    for (const child of node.childNodes ?? []) walk(child);
+    let fileCommentDepth = 0;
+    for (const child of node.childNodes ?? []) {
+      if (child.nodeName === '#comment') {
+        const data = child.data || '';
+        if (/^\s*wp:(?:core\/)?file(?:\s|\s*$)/.test(data) && !/\/\s*$/.test(data)) {
+          fileCommentDepth += 1;
+        } else if (/^\s*\/wp:(?:core\/)?file\s*$/.test(data)) {
+          fileCommentDepth = Math.max(0, fileCommentDepth - 1);
+        }
+      }
+      walk(child, inFile || fileCommentDepth > 0);
+    }
   }
 
-  walk(fragment);
+  walk(fragment, false);
   if (edits.length === 0) return html;
   edits.sort((a, b) => b.start - a.start);
   let out = html;
@@ -360,6 +449,14 @@ function rewriteHtmlUrls(html, urlMapper) {
     out = out.slice(0, e.start) + e.text + out.slice(e.end);
   }
   return out;
+}
+
+export function projectPostContentMediaUrls(postContent, { docsDir, docAbsPath }) {
+  if (!postContent || !docsDir || !docAbsPath) return postContent || '';
+  const srcDir = path.dirname(docAbsPath);
+  return rewriteHtmlUrls(postContent, (url) =>
+    toMediaEditorUrl(url, { docsDir, srcDir }),
+  );
 }
 
 function collectOriginalAssetSpellings(html, { docsDir, srcDir }) {
@@ -453,6 +550,18 @@ function validateCopyableThemeDir(dirPath, slug) {
     }
   }
   return { ok: true };
+}
+
+function applyNormalizedFootnotesPatch(target, incomingFn, existingFn) {
+  if (typeof incomingFn === 'string' && (incomingFn === '' || /^\s*\[\s*\]\s*$/.test(incomingFn))) {
+    if (existingFn !== null && !/^\s*\[\s*\]\s*$/.test(existingFn)) {
+      target.footnotes = undefined;
+    } else {
+      delete target.footnotes;
+    }
+  } else {
+    target.footnotes = incomingFn;
+  }
 }
 
 export class DocumentStore {
@@ -653,10 +762,10 @@ export class DocumentStore {
   }
 
   _projectDocForEdit(doc) {
-    const srcDir = path.dirname(doc.absPath);
-    const postContent = rewriteHtmlUrls(doc.postContent || '', (url) =>
-      toMediaEditorUrl(url, { docsDir: this.config.paths.docs, srcDir }),
-    );
+    const postContent = projectPostContentMediaUrls(doc.postContent || '', {
+      docsDir: this.config.paths.docs,
+      docAbsPath: doc.absPath,
+    });
     return {
       key: doc.key,
       folder: doc.folder,
@@ -704,7 +813,10 @@ export class DocumentStore {
       if (doc.featuredImage) {
         paths.add(path.resolve(this.config.paths.docs, doc.featuredImage.replace(/^\/+/, '')));
       }
-      if (doc.postContent && /(?:src|poster|srcset)\s*=/i.test(doc.postContent)) {
+      if (
+        doc.postContent &&
+        /(?:src|poster|srcset|href|data|style)\s*=|wp:(?:core\/)?(?:file|playlist-track|media-text)\b/i.test(doc.postContent)
+      ) {
         const srcDir = path.dirname(doc.absPath);
         rewriteHtmlUrls(doc.postContent, (url) => {
           const asset = resolveLocalDocAsset(url, this.config.paths.docs, srcDir);
@@ -1008,6 +1120,11 @@ export class DocumentStore {
       patch.parent = incomingMetadata.parent;
     }
 
+    if (Object.prototype.hasOwnProperty.call(incomingMetadata, 'footnotes')) {
+      const existingFn = typeof authored.footnotes === 'string' ? authored.footnotes : null;
+      applyNormalizedFootnotesPatch(patch, incomingMetadata.footnotes, existingFn);
+    }
+
     if (hasOverrides && isPlainObject(overrides)) {
       const prevOverrides = selectOverrides(authored);
       const mergeKeys = new Set([...Object.keys(prevOverrides), ...Object.keys(overrides)]);
@@ -1198,7 +1315,12 @@ export class DocumentStore {
           featuredImage,
           dst: src,
         });
-        const nextBuffer = content.serializeDocument(seedParsed, { postContent: cleanContent, metadata: patch });
+        let nextBuffer;
+        try {
+          nextBuffer = content.serializeDocument(seedParsed, { postContent: cleanContent, metadata: patch });
+        } catch (err) {
+          return { status: 'invalid', currentHash: null, message: err?.message || 'Failed to serialize Markdown.' };
+        }
         const parentError = this._validateParentChange(src, src, patch.parent, null);
         if (parentError) return parentError;
         try {
@@ -1248,15 +1370,29 @@ export class DocumentStore {
 
       const srcDir = path.dirname(src.absPath);
       const dstDir = path.dirname(dst.absPath);
-      const originalSpellings = collectOriginalAssetSpellings(diskParsed.postContent, { docsDir: this.config.paths.docs, srcDir });
+      const projectedOriginal = !isMove
+        ? projectPostContentMediaUrls(diskParsed.postContent, {
+            docsDir: this.config.paths.docs,
+            docAbsPath: src.absPath,
+          })
+        : null;
 
-      let cleanContent = rewriteHtmlUrls(postContent, (url) =>
-        fromMediaEditorUrl(url, {
+      let cleanContent;
+      if (!isMove && postContent === projectedOriginal) {
+        cleanContent = diskParsed.postContent;
+      } else {
+        const originalSpellings = collectOriginalAssetSpellings(diskParsed.postContent, {
           docsDir: this.config.paths.docs,
-          dstDir: isMove ? srcDir : dstDir,
-          existingSpellings: originalSpellings,
-        }),
-      );
+          srcDir,
+        });
+        cleanContent = rewriteHtmlUrls(postContent, (url) =>
+          fromMediaEditorUrl(url, {
+            docsDir: this.config.paths.docs,
+            dstDir: isMove ? srcDir : dstDir,
+            existingSpellings: originalSpellings,
+          }),
+        );
+      }
 
       if (isMove) {
         const destCheck = checkNoSymlinkPath(this.config.paths.docs, dst.absPath);
@@ -1458,6 +1594,10 @@ export class DocumentStore {
       let outBuf = null;
       const title = String(metadata.title || baseDoc?.metadata?.title || 'Recovered draft').trim();
       const recoveryMeta = { ...metadata, title, status: 'draft' };
+      if (Object.prototype.hasOwnProperty.call(recoveryMeta, 'footnotes')) {
+        const baseFn = typeof baseDoc?.authored?.footnotes === 'string' ? baseDoc.authored.footnotes : null;
+        applyNormalizedFootnotesPatch(recoveryMeta, recoveryMeta.footnotes, baseFn);
+      }
       const minimalMeta = { title, status: 'draft' };
       if (baseDoc?.parsedDocument) {
         for (const metaPatch of [recoveryMeta, minimalMeta]) {
@@ -1538,13 +1678,56 @@ export class DocumentStore {
    * Copies bundled `gutendocs` or stock WordPress block theme into `config.paths.themes/<slug>/` on first
    * customization without mutating installed/core files or clobbering an existing project theme.
    */
-  async saveThemeFiles({ files = [], themeSlug = null }) {
+  async saveThemeFiles({ files = [], themeSlug = null, settings = null }) {
     return this.enqueue(async () => {
+      const hasFiles = Array.isArray(files) && files.length > 0;
+      if (settings !== null && settings !== undefined && !isPlainObject(settings)) {
+        return { status: 'invalid', message: 'Site settings payload must be a plain object.' };
+      }
+      const hasSettings = isPlainObject(settings) && Object.keys(settings).length > 0;
+      if (hasFiles && hasSettings) {
+        return { status: 'invalid', message: 'Cannot mix theme files and site settings in a single save request.' };
+      }
+      if (hasSettings) {
+        const allowedKeys = new Set(['tagline', 'logo']);
+        const patch = {};
+        for (const [k, v] of Object.entries(settings)) {
+          if (!allowedKeys.has(k)) {
+            return { status: 'invalid', message: `Unknown site setting "${k}".` };
+          }
+          if (v !== null && typeof v !== 'string') {
+            return {
+              status: 'invalid',
+              message:
+                k === 'tagline'
+                  ? 'Invalid "tagline": expected a string or null.'
+                  : 'Invalid "logo": expected a local image path under docs or null.',
+            };
+          }
+          patch[k] = v;
+        }
+        try {
+          const updatedConfig = saveConfigOverrides(this.config.projectRoot, patch);
+          this.config = updatedConfig;
+          return {
+            status: 'ok',
+            ok: true,
+            settingsSaved: true,
+            settings: { tagline: updatedConfig.tagline, logo: updatedConfig.logo },
+          };
+        } catch (err) {
+          const isInvalid =
+            err?.name === 'ConfigError' &&
+            (err.code === 'config-invalid' || err.code === 'unsafe-asset' || err.code === 'missing-asset');
+          return { status: isInvalid ? 'invalid' : 'error', message: err?.message || 'Failed to save site settings.' };
+        }
+      }
+
       const slug = String(themeSlug || this.config.theme || 'gutendocs').trim();
       if (!/^[a-z0-9][a-z0-9_-]*$/i.test(slug)) {
         return { status: 'invalid', message: `Invalid theme slug "${slug}".` };
       }
-      if (!Array.isArray(files) || files.length === 0) {
+      if (!hasFiles) {
         return { status: 'ok', written: [] };
       }
 

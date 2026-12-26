@@ -12,7 +12,11 @@ function gutendocs_register_document_metadata_hooks(): void {
 	add_action( 'after_setup_theme', static fn() => add_theme_support( 'post-thumbnails' ), 20 );
 	add_action( 'init', 'gutendocs_enable_managed_post_type_supports', 100 );
 	add_action( 'init', 'gutendocs_register_override_post_meta', 101 );
+	add_action( 'init', 'gutendocs_register_footnotes_post_meta', 101 );
 	add_filter( 'wp_get_attachment_url', 'gutendocs_filter_staged_attachment_url', 20, 2 );
+	if ( function_exists( 'gutendocs_register_runtime_block_guards' ) ) {
+		gutendocs_register_runtime_block_guards();
+	}
 
 	if ( 'edit' === gutendocs_bridge_mode() ) {
 		add_action( 'enqueue_block_editor_assets', 'gutendocs_enqueue_document_panel_assets' );
@@ -152,6 +156,27 @@ function gutendocs_register_override_post_meta(): void {
 	}
 }
 
+function gutendocs_register_footnotes_post_meta(): void {
+	foreach ( gutendocs_managed_post_types() as $post_type ) {
+		if ( ! post_type_exists( $post_type ) ) {
+			continue;
+		}
+		if ( function_exists( 'registered_meta_key_exists' ) && registered_meta_key_exists( 'post', 'footnotes', $post_type ) ) {
+			continue;
+		}
+		register_post_meta(
+			$post_type,
+			'footnotes',
+			array(
+				'show_in_rest'      => true,
+				'single'            => true,
+				'type'              => 'string',
+				'revisions_enabled' => function_exists( 'post_type_supports' ) ? post_type_supports( $post_type, 'revisions' ) : true,
+			)
+		);
+	}
+}
+
 function gutendocs_encode_media_relpath( string $rel_path ): string {
 	$normalized = ltrim( str_replace( '\\', '/', $rel_path ), '/' );
 	return implode( '/', array_map( 'rawurlencode', explode( '/', $normalized ) ) );
@@ -189,7 +214,22 @@ function gutendocs_filter_staged_attachment_url( string $url, int $attachment_id
 	return home_url( $base . '/' . gutendocs_encode_media_relpath( $rel ) );
 }
 
-function gutendocs_ensure_featured_media_attachment( string $docs_rel_path, int $parent_post_id = 0 ): int {
+function gutendocs_resolve_managed_image_attachment_relpath( int $attachment_id ): ?string {
+	if ( $attachment_id <= 0 ) {
+		return null;
+	}
+	$att      = get_post( $attachment_id );
+	$is_image = $att instanceof WP_Post &&
+		'attachment' === $att->post_type &&
+		( ( function_exists( 'wp_attachment_is_image' ) && wp_attachment_is_image( $attachment_id ) )
+			|| 0 === strpos( (string) $att->post_mime_type, 'image/' ) );
+	if ( ! $is_image ) {
+		return null;
+	}
+	return gutendocs_normalize_safe_media_relpath( (string) get_post_meta( $attachment_id, '_gutendocs_media_relpath', true ) );
+}
+
+function gutendocs_ensure_media_attachment( string $docs_rel_path, int $parent_post_id = 0 ): int {
 	$safe_rel = gutendocs_normalize_safe_media_relpath( $docs_rel_path );
 	if ( null === $safe_rel ) {
 		return 0;
@@ -245,6 +285,10 @@ function gutendocs_ensure_featured_media_attachment( string $docs_rel_path, int 
 	return (int) $att;
 }
 
+function gutendocs_ensure_featured_media_attachment( string $docs_rel_path, int $parent_post_id = 0 ): int {
+	return gutendocs_ensure_media_attachment( $docs_rel_path, $parent_post_id );
+}
+
 function gutendocs_extract_snapshot_from_doc( array $doc ): array {
 	$featured = is_string( $doc['featuredImage'] ?? null ) && '' !== $doc['featuredImage'] ? $doc['featuredImage'] : null;
 	return array(
@@ -285,7 +329,22 @@ function gutendocs_apply_document_metadata_projection( int $post_id, array $doc_
 		update_post_meta( $post_id, '_gutendocs_base_hash', (string) $doc_data['baseHash'] );
 	}
 	if ( is_array( $doc_data['metadata'] ?? null ) ) {
-		update_post_meta( $post_id, '_gutendocs_metadata', wp_json_encode( $doc_data['metadata'] ) );
+		$encoded_meta = wp_json_encode( $doc_data['metadata'] );
+		update_post_meta(
+			$post_id,
+			'_gutendocs_metadata',
+			function_exists( 'wp_slash' ) ? wp_slash( $encoded_meta ) : $encoded_meta
+		);
+		if ( array_key_exists( 'footnotes', $doc_data['metadata'] ) && is_string( $doc_data['metadata']['footnotes'] ) ) {
+			$fn_val = $doc_data['metadata']['footnotes'];
+			update_post_meta(
+				$post_id,
+				'footnotes',
+				function_exists( 'wp_slash' ) ? wp_slash( $fn_val ) : $fn_val
+			);
+		} else {
+			delete_post_meta( $post_id, 'footnotes' );
+		}
 	}
 
 	$snapshot = gutendocs_extract_snapshot_from_doc( $doc_data );
@@ -487,6 +546,10 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 		}
 	}
 
+	if ( ! empty( $options['has_footnotes'] ) ) {
+		$metadata['footnotes'] = is_string( $options['footnotes'] ?? null ) ? $options['footnotes'] : '';
+	}
+
 	$payload = array( 'newKey' => $new_key, 'metadata' => $metadata, 'postContent' => (string) $post->post_content );
 	if ( ! empty( $options['has_overrides'] ) ) {
 		$payload['overrides'] = $options['overrides'];
@@ -581,6 +644,7 @@ function gutendocs_on_rest_after_insert( WP_Post $post, WP_REST_Request $request
 		'requested_slug'     => $pending['requested_slug'] ?? null,
 		'has_overrides'      => false,
 		'has_featured_image' => false,
+		'has_footnotes'      => false,
 	);
 
 	$meta = $request->get_param( 'meta' );
@@ -589,6 +653,11 @@ function gutendocs_on_rest_after_insert( WP_Post $post, WP_REST_Request $request
 		$options['has_overrides'] = true;
 		$options['overrides']     = gutendocs_encode_map_for_json( $clean, gutendocs_override_list_paths() );
 	}
+	if ( is_array( $meta ) && array_key_exists( 'footnotes', $meta ) ) {
+		$stored_footnotes         = get_post_meta( $fresh->ID, 'footnotes', true );
+		$options['has_footnotes'] = true;
+		$options['footnotes']     = is_string( $stored_footnotes ) ? $stored_footnotes : '';
+	}
 
 	if ( $request->has_param( 'featured_media' ) ) {
 		$att_id = (int) $request->get_param( 'featured_media' );
@@ -596,14 +665,8 @@ function gutendocs_on_rest_after_insert( WP_Post $post, WP_REST_Request $request
 			$options['has_featured_image'] = true;
 			$options['featured_image']     = null;
 		} else {
-			$att      = get_post( $att_id );
-			$is_image = $att instanceof WP_Post &&
-				'attachment' === $att->post_type &&
-				( wp_attachment_is_image( $att_id ) || 0 === strpos( (string) $att->post_mime_type, 'image/' ) );
-			$safe_rel = $is_image
-				? gutendocs_normalize_safe_media_relpath( (string) get_post_meta( $att_id, '_gutendocs_media_relpath', true ) )
-				: null;
-			if ( ! $is_image || null === $safe_rel ) {
+			$safe_rel = gutendocs_resolve_managed_image_attachment_relpath( $att_id );
+			if ( null === $safe_rel ) {
 				gutendocs_restore_post_from_disk_after_failure( $fresh->ID, ! empty( $pending['is_create'] ) );
 				gutendocs_record_sync_error(
 					gutendocs_sync_error( 'gutendocs_invalid_featured_media', 'Featured image must be a local image file managed by Gutendocs.', 400 )

@@ -9,7 +9,7 @@ import { diagnoseRenderedLinks } from '../content/graph.js';
 import { checkInputInventoryFreshness, collectInputInventory } from '../deploy/manifest.js';
 import { compareSiblings } from '../playground/page-ordering.js';
 import { startPlaygroundSession } from '../playground/runner.js';
-import { AssetPipeline, stripWordPressCoreNoise } from './assets.js';
+import { AssetPipeline, createBlockedRssError, stripWordPressCoreNoise } from './assets.js';
 import {
   attachPlainCodeCopyScript,
   emitClientScript,
@@ -30,9 +30,11 @@ import {
   applySlotsAndPagefind,
   escapeAttr,
   escapeHtml,
+  findElements,
   getAttr,
   relativeFileHref,
   relativePageHref,
+  renderSearchDialogHtml,
   renderSearchSlotHtml,
   routeToOutputRelPath,
   siteRootRelativePath,
@@ -149,6 +151,27 @@ function throwIfAborted(signal) {
   throw err;
 }
 
+function findConfiguredRssBlock(node) {
+  for (const child of node?.children ?? []) {
+    if (child?.name === 'core/rss') {
+      const feedUrl = typeof child.attrs?.feedURL === 'string' ? child.attrs.feedURL.trim() : '';
+      if (feedUrl) return feedUrl;
+    }
+    const nested = findConfiguredRssBlock(child);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function validateNoRemoteRssBlocks(documents) {
+  for (const doc of documents) {
+    const feedUrl = findConfiguredRssBlock(doc?.parsedDocument?.tree);
+    if (feedUrl) {
+      throw createBlockedRssError(doc.relPath, feedUrl);
+    }
+  }
+}
+
 export async function runBuild({
   config,
   includeDrafts = false,
@@ -243,6 +266,7 @@ export async function runBuild({
   validateReservedOutputCollisions(config, allDocuments);
   validateStaticFileCollisions(config, allDocuments, activeRedirects);
   resolveStaticFiles(config);
+  validateNoRemoteRssBlocks(includedDocuments);
 
   const resolvedByKey = new Map(includedDocuments.map((doc) => [doc.key, getResolvedMetadata(config, doc)]));
   const discoveryPlan = planDiscovery(config, includedDocuments);
@@ -448,7 +472,8 @@ export async function runBuild({
         indexable: true,
       });
 
-      await assetPipeline.rewriteDocument(ast, { doc, fromOutputRelPath: outputRelPath });
+      const rewriteRes = (await assetPipeline.rewriteDocument(ast, { doc, fromOutputRelPath: outputRelPath })) ?? {};
+      const hasBlockSearch = Boolean(rewriteRes.hasBlockSearch);
       await applyDocumentHead(ast, {
         config,
         doc,
@@ -458,12 +483,20 @@ export async function runBuild({
         outputRelPath,
       });
 
-      if (slotRes.hasSearchSlot || slotRes.hasSidebarToggle) {
+      const htmlEl = ast.childNodes?.find((n) => n.tagName === 'html') ?? null;
+      const bodyTarget = htmlEl?.childNodes?.find((n) => n.tagName === 'body') ?? htmlEl ?? ast;
+      if (
+        hasBlockSearch &&
+        !slotRes.hasSearchSlot &&
+        findElements(ast, (n) => getAttr(n, 'id') === 'gd-search-dialog').length === 0
+      ) {
+        appendHtmlFragment(bodyTarget, `\n${renderSearchDialogHtml()}\n`);
+      }
+
+      if (slotRes.hasSearchSlot || hasBlockSearch || slotRes.hasSidebarToggle) {
         const scriptHref = relativeFileHref(outputRelPath, ensureClientScript());
-        const htmlEl = ast.childNodes?.find((n) => n.tagName === 'html') ?? null;
-        const target = htmlEl?.childNodes?.find((n) => n.tagName === 'body') ?? htmlEl ?? ast;
         appendHtmlFragment(
-          target,
+          bodyTarget,
           `\n<script defer src="${escapeAttr(scriptHref)}" data-gutendocs-root="${escapeAttr(rootRel)}"></script>\n`,
         );
       }
@@ -633,6 +666,7 @@ export {
   isGeneratedRedirectStub,
   planDiscovery,
   renderRedirectStub,
+  renderSearchDialogHtml,
   renderSearchSlotHtml,
   resolveSearchResultUrl,
   ResponsiveImageProcessor,

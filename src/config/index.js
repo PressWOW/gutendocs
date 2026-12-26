@@ -23,7 +23,7 @@ export const RESERVED_STATIC_FILENAMES = new Set([
   'index.html', '404.html', 'sitemap.xml', 'robots.txt', 'feed.xml', 'assets', 'pagefind',
 ]);
 export const ALLOWED_TOP_LEVEL_KEYS = Object.freeze([
-  'version', 'title', 'siteUrl', 'wordpress', 'theme', 'paths', 'staticFiles',
+  'version', 'title', 'tagline', 'logo', 'siteUrl', 'wordpress', 'theme', 'paths', 'staticFiles',
   'postTypes', 'defaults', 'sitemap', 'robots', 'deploy',
 ]);
 export const ALLOWED_PATH_KEYS = Object.freeze(['docs', 'plugins', 'themes', 'blocks', 'output']);
@@ -809,6 +809,32 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
   }
   const title = rawConfig.title.trim();
 
+  let tagline = '';
+  if (rawConfig.tagline !== undefined) {
+    const check = validateSeoText(rawConfig.tagline, 'tagline', { allowEmpty: true });
+    if (!check.ok) fail('tagline', check.message, { hint: check.fix });
+    tagline = check.value;
+  }
+
+  let logo = null;
+  if (rawConfig.logo !== undefined) {
+    if (typeof rawConfig.logo !== 'string' || rawConfig.logo.trim().length === 0) {
+      fail('logo', 'Invalid "logo": expected a nonblank local image path under your docs directory.', {
+        target: typeof rawConfig.logo === 'string' ? rawConfig.logo : String(rawConfig.logo),
+        hint: 'Set "logo" to a relative local image path under paths.docs, such as "pages/assets/logo.png", or omit it.',
+      });
+    }
+    const check = computeDocsRelativeAssetPath(rawConfig.logo, null, 'logo');
+    if (!check.ok) {
+      fail('logo', check.message, {
+        code: check.code === 'unsafe-asset' ? 'unsafe-asset' : 'config-invalid',
+        target: rawConfig.logo,
+        hint: check.fix,
+      });
+    }
+    logo = check.docsRelativePath;
+  }
+
   let siteUrl = null;
   if (rawConfig.siteUrl !== undefined) {
     try {
@@ -994,7 +1020,7 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
   const staticFiles = validateStaticFilesList(rawConfig.staticFiles, cfgPath, locations);
   const resolvedPaths = resolveProjectPaths(rawConfig.paths, projectRoot, cfgPath, locations);
   const config = {
-    version: 1, title, siteUrl, wordpress, theme, staticFiles, postTypes, defaults,
+    version: 1, title, tagline, logo, siteUrl, wordpress, theme, staticFiles, postTypes, defaults,
     sitemap, robots, deploy, projectRoot: resolvedPaths.realProjectRoot, configPath: cfgPath,
     configExists: Boolean(configExists), paths: resolvedPaths.absolute, relativePaths: resolvedPaths.relative,
   };
@@ -1074,6 +1100,8 @@ function mergeConfigPatch(base, patch) {
 function stripDefaultOverrides(merged, validated, defaultTitle) {
   const minimal = { version: 1, title: validated.title };
   const checks = [
+    ['tagline', validated.tagline !== '', validated.tagline],
+    ['logo', validated.logo !== null, validated.logo],
     ['siteUrl', validated.siteUrl !== null, merged.siteUrl],
     ['wordpress', validated.wordpress !== 'latest', validated.wordpress],
     ['theme', validated.theme !== 'gutendocs', validated.theme],
@@ -1105,6 +1133,14 @@ export function saveConfigOverrides(projectRoot, patch) {
     throw new ConfigError('saveConfigOverrides requires a plain object patch.');
   }
 
+  const normalizedPatch = { ...patch };
+  if (hasOwn(normalizedPatch, 'tagline') && (normalizedPatch.tagline === null || normalizedPatch.tagline === '')) {
+    normalizedPatch.tagline = undefined;
+  }
+  if (hasOwn(normalizedPatch, 'logo') && normalizedPatch.logo === null) {
+    normalizedPatch.logo = undefined;
+  }
+
   const absRoot = path.resolve(projectRoot);
   const configPath = path.join(absRoot, CONFIG_FILENAME);
   const existing = readExistingConfigRaw(configPath);
@@ -1112,8 +1148,13 @@ export function saveConfigOverrides(projectRoot, patch) {
 
   if (!existing) {
     const defaultTitle = deriveTitle(absRoot);
-    const merged = mergeConfigPatch({ version: 1, title: defaultTitle }, patch);
+    const merged = mergeConfigPatch({ version: 1, title: defaultTitle }, normalizedPatch);
     const validated = validateConfig(merged, { projectRoot: absRoot, configPath, configExists: false });
+    if (hasOwn(normalizedPatch, 'logo') && normalizedPatch.logo !== undefined) {
+      const resolvedLogo = resolveMetadataAsset(validated, normalizedPatch.logo, { field: 'logo', file: configPath });
+      merged.logo = resolvedLogo;
+      validated.logo = resolvedLogo;
+    }
     const { minimal, isNoOp } = stripDefaultOverrides(merged, validated, defaultTitle);
     if (isNoOp) return validated;
     try {
@@ -1141,8 +1182,11 @@ export function saveConfigOverrides(projectRoot, patch) {
   if (!isPlainObject(existing.value)) {
     throw new ConfigError(`${CONFIG_FILENAME} must contain a JSON object at the top level.`, { path: configPath });
   }
-  const nextRaw = mergeConfigPatch(existing.value, patch);
+  const nextRaw = mergeConfigPatch(existing.value, normalizedPatch);
   const validated = validateConfig(nextRaw, { projectRoot: absRoot, configPath, configExists: true });
+  if (hasOwn(normalizedPatch, 'logo') && normalizedPatch.logo !== undefined) {
+    nextRaw.logo = resolveMetadataAsset(validated, normalizedPatch.logo, { field: 'logo', file: configPath });
+  }
   if (isDeepStrictEqual(existing.value, nextRaw)) return validated;
 
   try {
@@ -1187,6 +1231,13 @@ export function extractConfigAssets(config) {
   const assets = [];
   if (!config) return assets;
   const locations = configLocationsMap.get(config) ?? null;
+  if (typeof config.logo === 'string') {
+    assets.push({
+      field: 'logo',
+      rawPath: config.logo,
+      ...lookupLoc(locations, 'logo'),
+    });
+  }
   if (typeof config.defaults?.seo?.image === 'string') {
     assets.push({
       field: 'defaults.seo.image',

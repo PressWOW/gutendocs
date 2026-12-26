@@ -16,7 +16,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { validateConfig } from '../../src/config/index.js';
-import { DocumentStore, rewriteSrcsetUrls, sha256Hex, writeFileAtomic } from '../../src/playground/documents.js';
+import {
+  DocumentStore,
+  projectPostContentMediaUrls,
+  rewriteSrcsetUrls,
+  sha256Hex,
+  writeFileAtomic,
+} from '../../src/playground/documents.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -363,5 +369,265 @@ test('GD-49: saveThemeFiles copies stock WordPress block theme from coreThemesDi
     });
     assert.equal(customRes.status, 'ok');
     assert.equal(existsSync(path.join(cfg.paths.themes, 'customblock', 'style.css')), true);
+  });
+});
+
+test('GD-33: media URL projection/reversal handles core/cover style, core/file, core/playlist-track, core/media-text, no-op bytes, sibling edits, and moves', async () => {
+  await withTempProject(async (dir, cfg) => {
+    const assetsDir = path.join(cfg.paths.docs, 'pages', 'guide', 'assets');
+    mkdirSync(assetsDir, { recursive: true });
+    for (const file of ['bg.jpg', 'spec.pdf', 'track.mp3', 'cover.png', 'side.png']) {
+      writeFileSync(path.join(assetsDir, file), Buffer.from(file));
+    }
+    const pagePath = path.join(cfg.paths.docs, 'pages', 'guide', 'media.md');
+    const initialSource = [
+      '---',
+      'title: Media Mix',
+      '---',
+      '',
+      'Read [Home](../index.md) or [Docs](/guide/).',
+      '',
+      '<!-- wp:cover {"url":"./assets/bg.jpg?v=1"} -->',
+      `<div class="wp-block-cover" style='background-image:url("./assets/bg.jpg?v=1&amp;fit=cover")'><div class="wp-block-cover__inner-container">`,
+      '<!-- wp:paragraph --><p>Cover text</p><!-- /wp:paragraph -->',
+      '</div></div>',
+      '<!-- /wp:cover -->',
+      '',
+      '<!-- wp:file {"href":"./assets/spec.pdf#page=2"} -->',
+      '<div class="wp-block-file"><a href="./assets/spec.pdf#page=2">Spec PDF</a><a href="./assets/spec.pdf?dl=1" class="wp-block-file__button" download>Download</a><object class="wp-block-file__embed" data="./assets/spec.pdf#page=2" type="application/pdf"></object></div>',
+      '<!-- /wp:file -->',
+      '',
+      '<!-- wp:playlist-track {"src":"./assets/track.mp3","image":"./assets/cover.png?w=200"} /-->',
+      '',
+      '<!-- wp:media-text {"mediaLink":"./assets/side.png?x=1"} -->',
+      '<div class="wp-block-media-text"><figure class="wp-block-media-text__media"><img src="./assets/side.png" alt="Side"/></figure></div>',
+      '<!-- /wp:media-text -->',
+      '',
+    ].join('\n');
+    writeFileSync(pagePath, initialSource, 'utf8');
+
+    const store = new DocumentStore({ config: cfg });
+    store.initialize();
+    const doc = store.byKey.get('pages/guide/media');
+    const projected = store._projectDocForEdit(doc);
+    assert.equal(
+      projectPostContentMediaUrls(doc.postContent, { docsDir: cfg.paths.docs, docAbsPath: doc.absPath }),
+      projected.postContent,
+      'build-mode media projection must match edit-mode projection verbatim',
+    );
+
+    // Projected edit HTML rewrites all media refs while leaving ordinary links untouched
+    assert.match(projected.postContent, /href="\.\.\/index\.md"/);
+    assert.match(projected.postContent, /href="\/guide\/"/);
+    assert.match(
+      projected.postContent,
+      /style='background-image:url\("\/wp-content\/gutendocs-media\/pages\/guide\/assets\/bg\.jpg\?v=1&amp;fit=cover"\)'/,
+    );
+    assert.match(projected.postContent, /"href":"\/wp-content\/gutendocs-media\/pages\/guide\/assets\/spec\.pdf#page=2"/);
+    assert.match(projected.postContent, /<a href="\/wp-content\/gutendocs-media\/pages\/guide\/assets\/spec\.pdf#page=2">Spec PDF<\/a>/);
+    assert.match(projected.postContent, /<a href="\/wp-content\/gutendocs-media\/pages\/guide\/assets\/spec\.pdf\?dl=1"/);
+    assert.match(projected.postContent, /data="\/wp-content\/gutendocs-media\/pages\/guide\/assets\/spec\.pdf#page=2"/);
+    assert.match(projected.postContent, /"image":"\/wp-content\/gutendocs-media\/pages\/guide\/assets\/cover\.png\?w=200"/);
+    assert.match(projected.postContent, /"mediaLink":"\/wp-content\/gutendocs-media\/pages\/guide\/assets\/side\.png\?x=1"/);
+
+    // 1. Exact no-op save preserves every original byte verbatim
+    const noopRes = await store.save({
+      key: 'pages/guide/media',
+      baseHash: doc.baseHash,
+      metadata: doc.metadata,
+      postContent: projected.postContent,
+    });
+    assert.equal(noopRes.status, 'ok');
+    assert.equal(readFileSync(pagePath, 'utf8'), initialSource);
+
+    // 2. Sibling edit + transient _gd_m cache-buster strips _gd_m and preserves untouched media quotes/entities/queries
+    const editedPost = projected.postContent
+      .replace('Cover text', 'Updated cover text')
+      .replace('/assets/cover.png?w=200', '/assets/cover.png?w=200&_gd_m=abc123');
+    const editRes = await store.save({
+      key: 'pages/guide/media',
+      baseHash: noopRes.currentHash,
+      metadata: doc.metadata,
+      postContent: editedPost,
+    });
+    assert.equal(editRes.status, 'ok');
+    const afterEdit = readFileSync(pagePath, 'utf8');
+    assert.equal(afterEdit, initialSource.replace('Cover text', 'Updated cover text'));
+    assert.doesNotMatch(afterEdit, /_gd_m=/);
+
+    // 3. Move to a shallower folder rebases every media reference cleanly
+    const movedRes = await store.save({
+      key: 'pages/guide/media',
+      newKey: 'pages/moved-media',
+      baseHash: editRes.currentHash,
+      metadata: doc.metadata,
+      postContent: editRes.postContent,
+    });
+    assert.equal(movedRes.status, 'ok');
+    const movedText = readFileSync(path.join(cfg.paths.docs, 'pages', 'moved-media.md'), 'utf8');
+    assert.match(movedText, /style='background-image:url\("\.\/guide\/assets\/bg\.jpg\?v=1&amp;fit=cover"\)'/);
+    assert.match(movedText, /"href":"\.\/guide\/assets\/spec\.pdf#page=2"/);
+    assert.match(movedText, /<a href="\.\/guide\/assets\/spec\.pdf#page=2">Spec PDF<\/a>/);
+    assert.match(movedText, /data="\.\/guide\/assets\/spec\.pdf#page=2"/);
+    assert.match(movedText, /"image":"\.\/guide\/assets\/cover\.png\?w=200"/);
+    assert.match(movedText, /"mediaLink":"\.\/guide\/assets\/side\.png\?x=1"/);
+  });
+});
+
+test('GD-33: DocumentStore persists footnotes across create, update, empty/default echoes, clear, invalid JSON, and recovery', async () => {
+  await withTempProject(async (dir, cfg) => {
+    const store = new DocumentStore({ config: cfg });
+    store.initialize();
+
+    // 1. Create with empty '' / '[]' omits footnotes; invalid JSON returns invalid cleanly
+    const badCreate = await store.save({
+      key: 'pages/bad-fn',
+      baseHash: null,
+      metadata: { title: 'Bad Fn', footnotes: '{not-json' },
+      postContent: '<!-- wp:paragraph --><p>Hi</p><!-- /wp:paragraph -->',
+    });
+    assert.equal(badCreate.status, 'invalid');
+    assert.equal(existsSync(path.join(cfg.paths.docs, 'pages', 'bad-fn.md')), false);
+
+    const cleanCreate = await store.save({
+      key: 'pages/clean-fn',
+      baseHash: null,
+      metadata: { title: 'Clean Fn', footnotes: '' },
+      postContent: '<!-- wp:paragraph --><p>No notes</p><!-- /wp:paragraph -->',
+    });
+    assert.equal(cleanCreate.status, 'ok');
+    assert.doesNotMatch(readFileSync(path.join(cfg.paths.docs, 'pages', 'clean-fn.md'), 'utf8'), /footnotes:/);
+
+    // 2. Create with valid footnotes
+    const fnJson = '[{"id":"fn1","content":"<em>First</em> note"}]';
+    const created = await store.save({
+      key: 'pages/with-fn',
+      baseHash: null,
+      metadata: { title: 'With Fn', footnotes: fnJson },
+      postContent: '<!-- wp:paragraph --><p>Body</p><!-- /wp:paragraph -->',
+    });
+    assert.equal(created.status, 'ok');
+    assert.equal(created.metadata.footnotes, fnJson);
+
+    // 3. Omitted footnotes (e.g. Quick Edit) leaves footnotes untouched
+    const quickEdited = await store.save({
+      key: 'pages/with-fn',
+      baseHash: created.currentHash,
+      metadata: { title: 'With Fn Renamed', status: 'publish', order: 0 },
+      postContent: created.document.postContent,
+    });
+    assert.equal(quickEdited.status, 'ok');
+    assert.equal(quickEdited.metadata.footnotes, fnJson);
+
+    // 4. Invalid footnotes on update fails cleanly as invalid
+    const badUpdate = await store.save({
+      key: 'pages/with-fn',
+      baseHash: quickEdited.currentHash,
+      metadata: { title: 'With Fn Renamed', footnotes: '[{"id":"","content":"x"}]' },
+      postContent: quickEdited.postContent,
+    });
+    assert.equal(badUpdate.status, 'invalid');
+
+    // 5. Explicit clear via '' removes footnotes key from frontmatter
+    const cleared = await store.save({
+      key: 'pages/with-fn',
+      baseHash: quickEdited.currentHash,
+      metadata: { title: 'With Fn Renamed', footnotes: '' },
+      postContent: quickEdited.postContent,
+    });
+    assert.equal(cleared.status, 'ok');
+    assert.equal(cleared.metadata.footnotes, undefined);
+    assert.doesNotMatch(readFileSync(path.join(cfg.paths.docs, 'pages', 'with-fn.md'), 'utf8'), /footnotes:/);
+
+    // 6. Explicitly authored empty footnotes: '[]' stays preserved on default WP '' / '[]' echoes
+    const authoredEmptyPath = path.join(cfg.paths.docs, 'pages', 'empty-fn.md');
+    const authoredEmptyRaw = "---\ntitle: Empty Authored\nfootnotes: '[]'\n---\n\nBody.\n";
+    writeFileSync(authoredEmptyPath, authoredEmptyRaw, 'utf8');
+    store.rescan();
+    const emptyDoc = store.byKey.get('pages/empty-fn');
+    const echoed = await store.save({
+      key: 'pages/empty-fn',
+      baseHash: emptyDoc.baseHash,
+      metadata: { title: 'Empty Authored', footnotes: '' },
+      postContent: emptyDoc.postContent,
+    });
+    assert.equal(echoed.status, 'ok');
+    assert.equal(readFileSync(authoredEmptyPath, 'utf8'), authoredEmptyRaw);
+
+    // 7. Recovery preserves valid footnotes and normalizes empty WP '' without dropping metadata
+    const recValid = await store.saveRecoveryCopy({
+      key: 'pages/clean-fn',
+      baseHash: cleanCreate.currentHash,
+      metadata: { title: 'Recovered Notes', footnotes: fnJson },
+      postContent: '<!-- wp:paragraph --><p>Unsaved</p><!-- /wp:paragraph -->',
+    });
+    assert.equal(recValid.status, 'ok');
+    assert.match(readFileSync(recValid.recoveryPath, 'utf8'), /footnotes:/);
+
+    const recEmpty = await store.saveRecoveryCopy({
+      key: 'pages/clean-fn',
+      baseHash: cleanCreate.currentHash,
+      metadata: { title: 'Recovered Clean', footnotes: '' },
+      postContent: '<!-- wp:paragraph --><p>Unsaved</p><!-- /wp:paragraph -->',
+    });
+    assert.equal(recEmpty.status, 'ok');
+    assert.doesNotMatch(readFileSync(recEmpty.recoveryPath, 'utf8'), /footnotes:/);
+  });
+});
+
+test('GD-33: saveThemeFiles persists tagline and logo via settings-only payload without theme dir and rejects invalid/mixed payloads', async () => {
+  await withTempProject(async (dir, cfg) => {
+    const store = new DocumentStore({ config: cfg });
+    store.initialize();
+
+    // Stage logo media via stageMedia, then persist tagline + logo via settings-only saveThemeFiles (no themes/ dir)
+    const staged = await store.stageMedia({
+      ownerKey: 'pages/index',
+      filename: 'site-logo.png',
+      base64Data: Buffer.from('fake-png-logo').toString('base64'),
+    });
+    assert.equal(staged.status, 'ok');
+
+    const saved = await store.saveThemeFiles({
+      files: [],
+      settings: { tagline: 'Built with Gutendocs', logo: staged.docsRelativePath },
+    });
+    assert.equal(saved.status, 'ok');
+    assert.equal(saved.settingsSaved, true);
+    assert.equal(existsSync(cfg.paths.themes), false, 'settings-only save must not create themes/ dir');
+
+    const { loadConfig } = await import('../../src/config/index.js');
+    const reloaded = loadConfig(dir);
+    assert.equal(reloaded.tagline, 'Built with Gutendocs');
+    assert.equal(reloaded.logo, staged.docsRelativePath);
+
+    // Clear both via null
+    const cleared = await store.saveThemeFiles({
+      files: [],
+      settings: { tagline: null, logo: null },
+    });
+    assert.equal(cleared.status, 'ok');
+    assert.equal(cleared.settingsSaved, true);
+    const reloadedCleared = loadConfig(dir);
+    assert.equal(reloadedCleared.tagline, '');
+    assert.equal(reloadedCleared.logo, null);
+    const rawJson = JSON.parse(readFileSync(path.join(dir, 'gutendocs.json'), 'utf8'));
+    assert.equal(Object.hasOwn(rawJson, 'tagline'), false);
+    assert.equal(Object.hasOwn(rawJson, 'logo'), false);
+
+    // Reject unknown keys, numeric IDs, unsafe paths, missing files, and mixed files + settings
+    const badPayloads = [
+      { files: [], settings: { title: 'Disallowed' } },
+      { files: [], settings: { unknown: 'x' } },
+      { files: [], settings: { logo: 42 } },
+      { files: [], settings: { logo: 'https://example.org/logo.png' } },
+      { files: [], settings: { logo: '../escape.png' } },
+      { files: [], settings: { logo: 'pages/assets/missing.png' } },
+      { files: [{ path: 'theme.json', content: '{}' }], settings: { tagline: 'Mixed' } },
+    ];
+    for (const payload of badPayloads) {
+      const res = await store.saveThemeFiles(payload);
+      assert.equal(res.status, 'invalid', `Expected invalid for ${JSON.stringify(payload)}`);
+    }
   });
 });

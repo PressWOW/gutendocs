@@ -87,6 +87,7 @@ const POST_SPLIT_TESTS = [
   'tests/installer/install-ps1.test.js',
   'tests/installer/install-sh.test.js',
   'tests/installer/website-ui.test.js',
+  'tests/playground/core-blocks-browser.test.js',
   'tests/playground/editor-browser.test.js',
   'tests/playground/gd14-live-e2e.test.js',
   'tests/playground/gd29-admin-network-browser.test.js',
@@ -124,6 +125,7 @@ const PRE_SPLIT_TESTS = POST_SPLIT_TESTS.filter(
     t !== 'tests/hygiene.test.js' &&
     t !== 'tests/blocks/code-copy-browser.test.js' &&
     t !== 'tests/blocks/editor-blocks-browser.test.js' &&
+    t !== 'tests/playground/core-blocks-browser.test.js' &&
     t !== 'tests/playground/site-editor-browser.test.js' &&
     t !== 'tests/cli/help.test.js' &&
     t !== 'tests/cli/progress.test.js' &&
@@ -159,10 +161,10 @@ function makeBufStream() {
 
 test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
-  assert.equal(post.all.length, 73);
+  assert.equal(post.all.length, 74);
   assert.equal(post.tier1.length, 48);
   assert.equal(post.tier2.length, 16);
-  assert.equal(post.tier3.length, 9);
+  assert.equal(post.tier3.length, 10);
   assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
   assert.deepEqual(post.tier2, [...TIER2_LPT_ORDER]);
   assert.deepEqual(post.tier3, [...TIER3_LPT_ORDER]);
@@ -223,8 +225,8 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   assert.deepEqual(tier2.tier3, []);
   assert.deepEqual(tier3.tier1, []);
   assert.deepEqual(tier3.tier2, []);
-  assert.equal(tier3.tier3.length, 9);
-  assert.equal(full.selected.length, 73);
+  assert.equal(tier3.tier3.length, 10);
+  assert.equal(full.selected.length, 74);
   assert.equal(sel.mode, 'select');
   assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
   assert.deepEqual(sel.tier2, []);
@@ -478,7 +480,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/build/e2e.test.js',
     'tests/public-docs/marketing-build.e2e.test.js',
   ]);
-  assert.deepEqual(search.tier3, []);
+  assert.deepEqual(search.tier3, ['tests/playground/core-blocks-browser.test.js']);
 
   const images = sel(['src/build/images.js']);
   assert.equal(images.mode, 'select');
@@ -569,6 +571,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   ]);
   assert.deepEqual(pgNarrow.tier3, [
     'tests/playground/site-editor-browser.test.js',
+    'tests/playground/core-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/playground/page-ordering-browser.test.js',
     'tests/playground/gd29-refresh-handoff-browser.test.js',
@@ -588,6 +591,55 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(siteEditorSelf.tier2, []);
   assert.deepEqual(siteEditorSelf.tier3, ['tests/playground/site-editor-browser.test.js']);
 
+  const coreBlocksSelf = sel(['tests/playground/core-blocks-browser.test.js']);
+  assert.deepEqual(coreBlocksSelf.tier2, []);
+  assert.deepEqual(coreBlocksSelf.tier3, ['tests/playground/core-blocks-browser.test.js']);
+
+  const contentCssSel = sel(['src/content/css.js']);
+  assert.equal(contentCssSel.mode, 'select');
+  assert.equal(contentCssSel.tier3.length, TIER3_LPT_ORDER.length);
+  assert.equal(contentCssSel.tier3.includes('tests/playground/core-blocks-browser.test.js'), true);
+
+  for (const relevantPath of [
+    'src/build/assets.js',
+    'src/build/html-utils.js',
+    'src/build/index.js',
+    'src/build/client.js',
+    'src/build/search.js',
+    'src/playground/documents.js',
+    'src/playground/ipc.js',
+    'src/wp-bridge/includes/site-editor.php',
+    'src/wp-bridge/includes/document-metadata.php',
+    'src/wp-bridge/includes/sync.php',
+    'src/wp-bridge/includes/reconcile.php',
+    'src/wp-bridge/includes/ipc.php',
+    'src/wp-bridge/includes/auth.php',
+  ]) {
+    assert.equal(
+      sel([relevantPath]).tier3.includes('tests/playground/core-blocks-browser.test.js'),
+      true,
+      `expected ${relevantPath} to select tests/playground/core-blocks-browser.test.js`,
+    );
+  }
+
+  for (const narrowUnrelatedPath of [
+    'src/wp-bridge/includes/local-frontend.php',
+    'src/playground/page-ordering.js',
+    'src/wp-bridge/includes/page-ordering.php',
+    'src/build/images.js',
+    'src/build/static-files.js',
+    'src/build/redirects.js',
+    'src/build/discovery.js',
+    'src/build/head.js',
+    'src/build/toc.js',
+  ]) {
+    assert.equal(
+      sel([narrowUnrelatedPath]).tier3.includes('tests/playground/core-blocks-browser.test.js'),
+      false,
+      `expected narrow rule ${narrowUnrelatedPath} not to select tests/playground/core-blocks-browser.test.js`,
+    );
+  }
+
   const docMeta = sel(['src/wp-bridge/includes/document-metadata.php']);
   assert.equal(docMeta.mode, 'select');
   assert.deepEqual(docMeta.tier2, [
@@ -603,6 +655,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/playground/page-ordering-live.e2e.test.js',
   ]);
   assert.deepEqual(docMeta.tier3, [
+    'tests/playground/core-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/playground/page-ordering-browser.test.js',
     'tests/playground/gd29-refresh-handoff-browser.test.js',
@@ -1844,6 +1897,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   const indexSel = sel(['src/blocks/index.js']);
   assert.deepEqual(indexSel.tier3, [
     'tests/playground/site-editor-browser.test.js',
+    'tests/playground/core-blocks-browser.test.js',
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/playground/page-ordering-browser.test.js',
@@ -1878,6 +1932,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/public-docs/marketing-build.e2e.test.js',
   ]);
   assert.deepEqual(clientSel.tier3, [
+    'tests/playground/core-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/blocks/code-copy-browser.test.js',
   ]);

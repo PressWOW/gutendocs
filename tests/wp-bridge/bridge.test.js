@@ -1418,6 +1418,516 @@ test('GD-49: theme.json CSS merge follows native WP 7.2 semantics without duplic
   assert.equal(out.blockEditedCss, '& { font-weight: 700; }');
 });
 
+test('GD-33: footnotes PHP bridge registers missing meta, slashes projection, repairs stale reconcile rows, and forwards REST meta cleanly', () => {
+  const expectedFnRaw = JSON.stringify([{ id: 'fn1', content: '<em>Café</em> "quoted" &amp; C:\\path' }]);
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    class WP_Post {
+      public $ID, $post_type, $post_name, $post_title, $post_content, $post_status, $menu_order = 0, $post_parent = 0, $post_date = '', $post_date_gmt = '';
+      public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+    }
+    class WP_REST_Request implements ArrayAccess {
+      private $params;
+      public function __construct($params = array()) { $this->params = $params; }
+      public function get_route() { return '/wp/v2/guides/10'; }
+      public function get_param($k) { return $this->params[$k] ?? null; }
+      public function has_param($k) { return array_key_exists($k, $this->params); }
+      public function get_header($k) { return null; }
+      public function offsetExists($k): bool { return array_key_exists($k, $this->params); }
+      #[\ReturnTypeWillChange]
+      public function offsetGet($k) { return $this->params[$k] ?? null; }
+      public function offsetSet($k, $v): void { $this->params[$k] = $v; }
+      public function offsetUnset($k): void { unset($this->params[$k]); }
+    }
+    class WP_REST_Response {
+      public $data, $status;
+      public function __construct($d, $s = 200) { $this->data = $d; $this->status = $s; }
+    }
+    class WP_Error {
+      public $code, $message, $data;
+      public function __construct($c, $m, $d = array()) { $this->code = $c; $this->message = $m; $this->data = $d; }
+      public function get_error_message() { return $this->message; }
+    }
+
+    $GLOBALS['__registered_meta'] = array();
+    $GLOBALS['__existing_meta'] = array('post' => array('footnotes' => true));
+    $GLOBALS['__post_meta'] = array();
+    $GLOBALS['__posts'] = array();
+    $GLOBALS['__ipc_calls'] = array();
+    $GLOBALS['__thumbnails'] = array();
+
+    function gutendocs_bridge_config() {
+      return array(
+        'mode' => 'edit',
+        'contentTypes' => array(
+          array('folder' => 'pages', 'type' => 'page', 'hierarchical' => true),
+          array('folder' => 'posts', 'type' => 'post', 'hierarchical' => false),
+          array('folder' => 'guides', 'type' => 'guide', 'hierarchical' => true),
+        ),
+      );
+    }
+    function gutendocs_bridge_mode() { return 'edit'; }
+    function gutendocs_is_importing() { return !empty($GLOBALS['gutendocs_importing']); }
+    function gutendocs_valid_document_statuses() { return array('publish', 'draft', 'private', 'pending', 'future'); }
+    function gutendocs_normalize_post_status($s) { return is_string($s) && $s !== '' ? $s : 'publish'; }
+    function gutendocs_apply_status_date_fields(&$postarr, $status, $existing = null) {}
+    function post_type_exists($pt) { return in_array($pt, array('page', 'post', 'guide'), true); }
+    function registered_meta_key_exists($obj, $key, $pt) { return !empty($GLOBALS['__existing_meta'][$pt][$key]); }
+    function post_type_supports($pt, $f) { return $pt !== 'guide' ? true : ($f === 'revisions'); }
+    function register_post_meta($pt, $key, $args) { $GLOBALS['__registered_meta'][$pt][$key] = $args; }
+    function wp_json_encode($v) { return json_encode($v); }
+    function wp_slash($v) {
+      if (is_array($v)) return array_map('wp_slash', $v);
+      return is_string($v) ? addslashes($v) : $v;
+    }
+    function wp_unslash($v) {
+      if (is_array($v)) return array_map('wp_unslash', $v);
+      return is_string($v) ? stripslashes($v) : $v;
+    }
+    function update_post_meta($id, $k, $v) {
+      // Simulate real WordPress update_post_meta() calling wp_unslash() on incoming value
+      $GLOBALS['__post_meta'][$id][$k] = wp_unslash($v);
+      return true;
+    }
+    function get_post_meta($id, $k, $single = false) { return $GLOBALS['__post_meta'][$id][$k] ?? ''; }
+    function delete_post_meta($id, $k) { unset($GLOBALS['__post_meta'][$id][$k]); return true; }
+    function get_post_thumbnail_id($id) { return $GLOBALS['__thumbnails'][$id] ?? 0; }
+    function set_post_thumbnail($id, $t) { $GLOBALS['__thumbnails'][$id] = $t; return true; }
+    function delete_post_thumbnail($id) { unset($GLOBALS['__thumbnails'][$id]); return true; }
+    function get_post($id) { return $GLOBALS['__posts'][$id] ?? null; }
+    function wp_is_post_revision($id) { return false; }
+    function wp_is_post_autosave($id) { return false; }
+    function is_post_type_hierarchical($pt) { return $pt !== 'post'; }
+    function sanitize_title($s) { return strtolower(preg_replace('/[^a-z0-9-]+/i', '-', trim($s))); }
+    function kses_remove_filters() {}
+    function kses_init_filters() {}
+    function is_wp_error($v) { return $v instanceof WP_Error; }
+    function wp_update_post($arr, $wp_err = false) {
+      $arr = wp_unslash($arr);
+      $id = (int) $arr['ID'];
+      foreach ($arr as $k => $v) { $GLOBALS['__posts'][$id]->$k = $v; }
+      return $id;
+    }
+    function gutendocs_ipc_request($op, $key, $hash, $payload, $timeout) {
+      $GLOBALS['__ipc_calls'][] = array('op' => $op, 'key' => $key, 'payload' => $payload);
+      return array('status' => 'ok', 'key' => $key, 'currentHash' => str_repeat('b', 64), 'document' => array('metadata' => $payload['metadata'], 'postContent' => $payload['postContent'] ?? ''));
+    }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'reconcile.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'sync.php'))};
+
+    // 1. Footnotes registration registers only on missing managed types (page, guide; skips post)
+    gutendocs_register_footnotes_post_meta();
+
+    // 2. Projection slashes quotes, backslashes, HTML, Unicode cleanly so WP wp_unslash preserves exact string
+    $fnRaw = ${JSON.stringify(expectedFnRaw)};
+    $doc = array(
+      'key' => 'guides/install',
+      'wpType' => 'guide',
+      'slug' => 'install',
+      'route' => '/guides/install/',
+      'baseHash' => str_repeat('a', 64),
+      'postContent' => '<p>Body</p>',
+      'metadata' => array('title' => 'Install', 'status' => 'publish', 'order' => 0, 'footnotes' => $fnRaw),
+    );
+    $GLOBALS['__posts'][10] = new WP_Post(array(
+      'ID' => 10, 'post_type' => 'guide', 'post_name' => 'install',
+      'post_title' => 'Install', 'post_content' => '<p>Body</p>', 'post_status' => 'publish',
+    ));
+    gutendocs_apply_document_metadata_projection(10, $doc);
+    $storedFn = get_post_meta(10, 'footnotes', true);
+    $storedMetaDecoded = json_decode(get_post_meta(10, '_gutendocs_metadata', true), true);
+
+    // 3. Reconcile skips when footnotes matches, but repairs same-hash post when footnotes meta is stale
+    $map = array('guides/install' => 10);
+    $reconcileSame = gutendocs_upsert_projected_document($doc, $map);
+    $GLOBALS['__post_meta'][10]['footnotes'] = '[{"id":"stale","content":"old"}]';
+    $reconcileStale = gutendocs_upsert_projected_document($doc, $map);
+    $repairedFn = get_post_meta(10, 'footnotes', true);
+
+    // Clearing footnotes on authoritative absence deletes post meta
+    $docNoFn = $doc;
+    unset($docNoFn['metadata']['footnotes']);
+    gutendocs_apply_document_metadata_projection(10, $docNoFn);
+    $clearedFn = get_post_meta(10, 'footnotes', true);
+
+    // 4. REST after-insert forwards meta.footnotes ONLY when key is present in request meta
+    $GLOBALS['__post_meta'][10]['footnotes'] = $fnRaw;
+    gutendocs_begin_pending_rest_write(array('post_id' => 10, 'post_type' => 'guide', 'base_hash' => str_repeat('a', 64)));
+    gutendocs_on_rest_after_insert($GLOBALS['__posts'][10], new WP_REST_Request(array('meta' => array('footnotes' => $fnRaw))), false);
+    $saveWithFn = end($GLOBALS['__ipc_calls']);
+
+    gutendocs_begin_pending_rest_write(array('post_id' => 10, 'post_type' => 'guide', 'base_hash' => str_repeat('b', 64)));
+    gutendocs_on_rest_after_insert($GLOBALS['__posts'][10], new WP_REST_Request(array('title' => 'Quick')), false);
+    $saveWithoutFn = end($GLOBALS['__ipc_calls']);
+
+    // 5. Recovery forwards supplied meta.footnotes without inferring clear on omission
+    gutendocs_rest_recover_document(new WP_REST_Request(array('id' => 10, 'title' => 'Rec1', 'meta' => array('footnotes' => $fnRaw))));
+    $recWithFn = end($GLOBALS['__ipc_calls']);
+    gutendocs_rest_recover_document(new WP_REST_Request(array('id' => 10, 'title' => 'Rec2')));
+    $recWithoutFn = end($GLOBALS['__ipc_calls']);
+
+    echo json_encode(array(
+      'registeredTypes' => array_keys($GLOBALS['__registered_meta']),
+      'guideFnArgs' => $GLOBALS['__registered_meta']['guide']['footnotes'],
+      'storedFnMatches' => $storedFn === $fnRaw,
+      'storedMetaFnMatches' => ($storedMetaDecoded['footnotes'] ?? null) === $fnRaw,
+      'reconcileSameSkipped' => $reconcileSame['skipped'],
+      'reconcileStaleSkipped' => $reconcileStale['skipped'],
+      'repairedFnMatches' => $repairedFn === $fnRaw,
+      'clearedFn' => $clearedFn,
+      'saveWithFnHasKey' => array_key_exists('footnotes', $saveWithFn['payload']['metadata']),
+      'saveWithFnVal' => $saveWithFn['payload']['metadata']['footnotes'] ?? null,
+      'saveWithoutFnHasKey' => array_key_exists('footnotes', $saveWithoutFn['payload']['metadata']),
+      'recWithFnVal' => $recWithFn['payload']['metadata']['footnotes'] ?? null,
+      'recWithoutFnHasKey' => array_key_exists('footnotes', $recWithoutFn['payload']['metadata']),
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.deepEqual(out.registeredTypes.sort(), ['guide', 'page']);
+  assert.equal(out.guideFnArgs.show_in_rest, true);
+  assert.equal(out.guideFnArgs.single, true);
+  assert.equal(out.guideFnArgs.type, 'string');
+  assert.equal(out.guideFnArgs.revisions_enabled, true);
+  assert.equal(out.storedFnMatches, true);
+  assert.equal(out.storedMetaFnMatches, true);
+  assert.equal(out.reconcileSameSkipped, true);
+  assert.equal(out.reconcileStaleSkipped, false);
+  assert.equal(out.repairedFnMatches, true);
+  assert.equal(out.clearedFn, '');
+  assert.equal(out.saveWithFnHasKey, true);
+  assert.equal(out.saveWithFnVal, expectedFnRaw);
+  assert.equal(out.saveWithoutFnHasKey, false);
+  assert.equal(out.recWithFnVal, expectedFnRaw);
+  assert.equal(out.recWithoutFnHasKey, false);
+});
+
+test('GD-33: core/image lightbox render_block_data fallback and build-mode remote fetch guards work cleanly without affecting edit mode', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    class WP_Error {
+      public $code, $message;
+      public function __construct($c, $m) { $this->code = $c; $this->message = $m; }
+    }
+    $GLOBALS['__mode'] = 'build';
+    $GLOBALS['__att_urls'] = array(
+      10 => 'http://127.0.0.1:41999/wp-content/gutendocs-media/pages/assets/logo.png',
+      20 => 'http://127.0.0.1:41999/wp-content/gutendocs-media/pages/assets/diagram.png',
+    );
+    $GLOBALS['__post_meta'] = array(
+      10 => array('_gutendocs_media_relpath' => 'pages/assets/logo.png'),
+      20 => array('_gutendocs_media_relpath' => 'pages/assets/diagram.png'),
+    );
+    function gutendocs_bridge_config() { return array('mode' => $GLOBALS['__mode'], 'mediaBasePath' => '/wp-content/gutendocs-media'); }
+    function gutendocs_bridge_mode() { return $GLOBALS['__mode']; }
+    function home_url($p = '') { return 'http://127.0.0.1:41999' . $p; }
+    function wp_get_attachment_url($id) { return $GLOBALS['__att_urls'][$id] ?? false; }
+    function get_post_meta($id, $k, $s = false) { return $GLOBALS['__post_meta'][$id][$k] ?? ''; }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
+
+    // 1. core/image render_block_data: missing ID -> unset; colliding ID -> unset; matching ID -> preserved
+    $missingId = gutendocs_filter_image_lightbox_block_data(array(
+      'blockName' => 'core/image',
+      'attrs' => array('id' => 999, 'lightbox' => array('enabled' => true)),
+      'innerHTML' => '<figure><img src="/wp-content/gutendocs-media/pages/assets/diagram.png"/></figure>',
+    ));
+    $collidingId = gutendocs_filter_image_lightbox_block_data(array(
+      'blockName' => 'core/image',
+      'attrs' => array('id' => 10, 'lightbox' => array('enabled' => true)),
+      'innerHTML' => '<figure><img data-src="https://example.org/ignored.png" src="http://127.0.0.1:41999/wp-content/gutendocs-media/pages/assets/diagram.png"/></figure>',
+    ));
+    $validId = gutendocs_filter_image_lightbox_block_data(array(
+      'blockName' => 'core/image',
+      'attrs' => array('id' => 20, 'lightbox' => array('enabled' => true), 'metadata' => array('bindings' => array('url' => array('source' => 'core/post-meta')))),
+      'innerHTML' => '<figure><img src="/wp-content/gutendocs-media/pages/assets/diagram.png"/></figure>',
+    ));
+
+    // 2. Build-mode guards
+    $oembedBuild = gutendocs_guard_build_pre_oembed_result(null, 'https://youtube.com/watch?v=1', array());
+    $httpExtBuild = gutendocs_guard_build_pre_http_request(false, array(), 'https://example.org/feed.xml');
+    $httpLocalBuild = gutendocs_guard_build_pre_http_request(false, array(), 'http://127.0.0.1:41999/wp-content/a.css');
+    $httpPreempted = gutendocs_guard_build_pre_http_request(array('body' => 'ok'), array(), 'https://example.org/x');
+    $rssConfiguredBuild = gutendocs_guard_build_pre_render_rss_block(null, array('blockName' => 'core/rss', 'attrs' => array('feedURL' => 'https://example.org/feed.xml?a=1&b=2')));
+    $rssUnconfiguredBuild = gutendocs_guard_build_pre_render_rss_block(null, array('blockName' => 'core/rss', 'attrs' => array()));
+
+    // 3. Edit mode is unaffected by build-mode guards
+    $GLOBALS['__mode'] = 'edit';
+    $oembedEdit = gutendocs_guard_build_pre_oembed_result(null, 'https://youtube.com/watch?v=1', array());
+    $httpExtEdit = gutendocs_guard_build_pre_http_request(false, array(), 'https://example.org/feed.xml');
+    $rssConfiguredEdit = gutendocs_guard_build_pre_render_rss_block(null, array('blockName' => 'core/rss', 'attrs' => array('feedURL' => 'https://example.org/feed.xml')));
+
+    echo json_encode(array(
+      'missingIdUnset' => !array_key_exists('id', $missingId['attrs']) && $missingId['attrs']['lightbox']['enabled'] === true,
+      'collidingIdUnset' => !array_key_exists('id', $collidingId['attrs']) && $collidingId['attrs']['lightbox']['enabled'] === true,
+      'validIdPreserved' => ($validId['attrs']['id'] ?? null) === 20 && isset($validId['attrs']['metadata']['bindings']),
+      'oembedBuild' => $oembedBuild,
+      'httpExtBuildCode' => $httpExtBuild instanceof WP_Error ? $httpExtBuild->code : null,
+      'httpLocalBuild' => $httpLocalBuild,
+      'httpPreempted' => $httpPreempted,
+      'rssConfiguredBuild' => $rssConfiguredBuild,
+      'rssUnconfiguredBuild' => $rssUnconfiguredBuild,
+      'oembedEdit' => $oembedEdit,
+      'httpExtEdit' => $httpExtEdit,
+      'rssConfiguredEdit' => $rssConfiguredEdit,
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.equal(out.missingIdUnset, true);
+  assert.equal(out.collidingIdUnset, true);
+  assert.equal(out.validIdPreserved, true);
+  assert.equal(out.oembedBuild, false);
+  assert.equal(out.httpExtBuildCode, 'gutendocs_build_offline');
+  assert.equal(out.httpLocalBuild, false);
+  assert.deepEqual(out.httpPreempted, { body: 'ok' });
+  assert.equal(out.rssConfiguredBuild, '<div data-gutendocs-blocked-rss="https://example.org/feed.xml?a=1&amp;b=2"></div>');
+  assert.equal(out.rssUnconfiguredBuild, null);
+  assert.equal(out.oembedEdit, null);
+  assert.equal(out.httpExtEdit, false);
+  assert.equal(out.rssConfiguredEdit, null);
+});
+
+test('GD-33: site-editor.php persists tagline & site_logo via /wp/v2/settings with guards, rollback, and bootstrap restore', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    class WP_Post {
+      public $ID, $post_type, $post_mime_type;
+      public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+    }
+    class WP_REST_Request {
+      private $method, $route, $params;
+      public function __construct($method, $route, $params = array()) {
+        $this->method = $method; $this->route = $route; $this->params = $params;
+      }
+      public function get_method() { return $this->method; }
+      public function get_route() { return $this->route; }
+      public function has_param($k) { return array_key_exists($k, $this->params); }
+      public function get_param($k) { return $this->params[$k] ?? null; }
+    }
+    class WP_REST_Response {
+      public $status;
+      public function __construct($status = 200) { $this->status = $status; }
+      public function get_status() { return $this->status; }
+      public function is_error() { return $this->status >= 400; }
+    }
+    class WP_Error {
+      public $code, $message, $data;
+      public function __construct($c, $m, $d = array()) { $this->code = $c; $this->message = $m; $this->data = $d; }
+    }
+
+    $GLOBALS['__block_theme'] = true;
+    $GLOBALS['__importing'] = false;
+    $GLOBALS['__options'] = array('blogdescription' => 'Initial tagline');
+    $GLOBALS['__posts'] = array(
+      50 => new WP_Post(array('ID' => 50, 'post_type' => 'attachment', 'post_mime_type' => 'image/png')),
+      51 => new WP_Post(array('ID' => 51, 'post_type' => 'attachment', 'post_mime_type' => 'image/png')),
+    );
+    $GLOBALS['__post_meta'] = array(
+      50 => array('_gutendocs_media_relpath' => 'pages/assets/logo.png'),
+      // 51 is unmanaged (no _gutendocs_media_relpath)
+    );
+    $GLOBALS['__ipc_calls'] = array();
+    $GLOBALS['__ipc_reply'] = array('status' => 'ok', 'settingsSaved' => true);
+
+    function wp_is_block_theme() { return $GLOBALS['__block_theme']; }
+    function gutendocs_is_importing() { return $GLOBALS['__importing']; }
+    function get_stylesheet() { return 'gutendocs'; }
+    function get_option($k, $default = false) { return array_key_exists($k, $GLOBALS['__options']) ? $GLOBALS['__options'][$k] : $default; }
+    function update_option($k, $v) { $GLOBALS['__options'][$k] = $v; return true; }
+    function delete_option($k) { unset($GLOBALS['__options'][$k]); return true; }
+    function get_post($id) { return $GLOBALS['__posts'][$id] ?? null; }
+    function wp_attachment_is_image($id) { return isset($GLOBALS['__posts'][$id]); }
+    function get_post_meta($id, $k, $s = false) { return $GLOBALS['__post_meta'][$id][$k] ?? ''; }
+    function is_wp_error($v) { return $v instanceof WP_Error; }
+    function wp_specialchars_decode($s, $q = ENT_QUOTES) { return html_entity_decode($s, $q, 'UTF-8'); }
+    function gutendocs_ipc_request($op, $key, $hash, $payload, $timeout) {
+      $GLOBALS['__ipc_calls'][] = $payload;
+      return $GLOBALS['__ipc_reply'];
+    }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'site-editor.php'))};
+
+    // 1. GET, classic theme, importing, failed REST response, and no-op all send ZERO IPC
+    $rGet = new WP_REST_Request('GET', '/wp/v2/settings', array('description' => 'X'));
+    gutendocs_capture_site_settings_snapshot(null, $rGet);
+    gutendocs_persist_site_settings_after_rest(new WP_REST_Response(200), array(), $rGet);
+
+    $GLOBALS['__block_theme'] = false;
+    $rClassic = new WP_REST_Request('POST', '/wp/v2/settings', array('description' => 'X'));
+    gutendocs_capture_site_settings_snapshot(null, $rClassic);
+    gutendocs_persist_site_settings_after_rest(new WP_REST_Response(200), array(), $rClassic);
+    $GLOBALS['__block_theme'] = true;
+
+    $GLOBALS['__importing'] = true;
+    $rImp = new WP_REST_Request('POST', '/wp/v2/settings', array('description' => 'X'));
+    gutendocs_capture_site_settings_snapshot(null, $rImp);
+    gutendocs_persist_site_settings_after_rest(new WP_REST_Response(200), array(), $rImp);
+    $GLOBALS['__importing'] = false;
+
+    $rErr = new WP_REST_Request('POST', '/wp/v2/settings', array('description' => 'Changed'));
+    gutendocs_capture_site_settings_snapshot(null, $rErr);
+    update_option('blogdescription', 'Changed');
+    gutendocs_persist_site_settings_after_rest(new WP_REST_Response(403), array(), $rErr);
+    update_option('blogdescription', 'Initial tagline');
+
+    $rNoop = new WP_REST_Request('POST', '/wp/v2/settings', array('description' => 'Initial tagline'));
+    gutendocs_capture_site_settings_snapshot(null, $rNoop);
+    gutendocs_persist_site_settings_after_rest(new WP_REST_Response(200), array(), $rNoop);
+
+    $callsAfterIgnored = count($GLOBALS['__ipc_calls']);
+
+    // 2. Combined description (entity-encoded in WP option) + managed site_logo persists in ONE IPC call
+    $rCombined = new WP_REST_Request('POST', '/wp/v2/settings', array('description' => 'Fast & clean', 'site_logo' => 50));
+    gutendocs_capture_site_settings_snapshot(null, $rCombined);
+    update_option('blogdescription', 'Fast &amp; clean');
+    update_option('site_logo', 50);
+    $resCombined = gutendocs_persist_site_settings_after_rest(new WP_REST_Response(200), array(), $rCombined);
+    $combinedPayload = end($GLOBALS['__ipc_calls']);
+
+    // 3. Explicit clearing to '' and null/0 sends null clears
+    $rClear = new WP_REST_Request('POST', '/wp/v2/settings', array('description' => '', 'site_logo' => null));
+    gutendocs_capture_site_settings_snapshot(null, $rClear);
+    update_option('blogdescription', '');
+    update_option('site_logo', 0);
+    gutendocs_persist_site_settings_after_rest(new WP_REST_Response(200), array(), $rClear);
+    $clearPayload = end($GLOBALS['__ipc_calls']);
+
+    // 4. Unmanaged attachment ID rejects with WP_Error and rolls back both options
+    update_option('blogdescription', 'Keep me');
+    delete_option('site_logo');
+    $rBadLogo = new WP_REST_Request('POST', '/wp/v2/settings', array('description' => 'Should rollback', 'site_logo' => 51));
+    gutendocs_capture_site_settings_snapshot(null, $rBadLogo);
+    update_option('blogdescription', 'Should rollback');
+    update_option('site_logo', 51);
+    $resBadLogo = gutendocs_persist_site_settings_after_rest(new WP_REST_Response(200), array(), $rBadLogo);
+    $afterBadLogoDesc = get_option('blogdescription');
+    $afterBadLogoExists = false !== get_option('site_logo', false);
+
+    // 5. Unconfirmed IPC reply (pre-Phase-2B runner without settingsSaved) fails and rolls back option
+    $GLOBALS['__ipc_reply'] = array('status' => 'ok', 'written' => array());
+    $rUnconfirmed = new WP_REST_Request('POST', '/wp/v2/settings', array('description' => 'Unconfirmed'));
+    gutendocs_capture_site_settings_snapshot(null, $rUnconfirmed);
+    update_option('blogdescription', 'Unconfirmed');
+    $resUnconfirmed = gutendocs_persist_site_settings_after_rest(new WP_REST_Response(200), array(), $rUnconfirmed);
+    $afterUnconfirmedDesc = get_option('blogdescription');
+
+    echo json_encode(array(
+      'callsAfterIgnored' => $callsAfterIgnored,
+      'combinedOk' => $resCombined instanceof WP_REST_Response,
+      'combinedPayload' => $combinedPayload,
+      'clearPayload' => $clearPayload,
+      'badLogoCode' => $resBadLogo instanceof WP_Error ? $resBadLogo->code : null,
+      'afterBadLogoDesc' => $afterBadLogoDesc,
+      'afterBadLogoExists' => $afterBadLogoExists,
+      'unconfirmedCode' => $resUnconfirmed instanceof WP_Error ? $resUnconfirmed->code : null,
+      'afterUnconfirmedDesc' => $afterUnconfirmedDesc,
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.equal(out.callsAfterIgnored, 0);
+  assert.equal(out.combinedOk, true);
+  assert.deepEqual(out.combinedPayload, {
+    themeSlug: 'gutendocs',
+    files: [],
+    settings: { tagline: 'Fast & clean', logo: 'pages/assets/logo.png' },
+  });
+  assert.deepEqual(out.clearPayload, {
+    themeSlug: 'gutendocs',
+    files: [],
+    settings: { tagline: null, logo: null },
+  });
+  assert.equal(out.badLogoCode, 'gutendocs_invalid_site_logo');
+  assert.equal(out.afterBadLogoDesc, 'Keep me');
+  assert.equal(out.afterBadLogoExists, false);
+  assert.equal(out.unconfirmedCode, 'gutendocs_settings_save_failed');
+  assert.equal(out.afterUnconfirmedDesc, 'Keep me');
+});
+
+test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears stale site_logo, and fails on unresolvable logo', () => {
+  const ipcDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-boot-settings-'));
+  try {
+    const phpScript = `
+      define('ABSPATH', '/tmp/');
+      class WP_Post { public $ID, $post_type; public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; } }
+      class WP_Rewrite { public function set_permalink_structure($s) {} public function flush_rules($h = false) {} }
+      $GLOBALS['wp_rewrite'] = new WP_Rewrite();
+      $GLOBALS['__options'] = array('site_logo' => 777);
+      $GLOBALS['__cfg'] = array('mode' => 'edit', 'ipcDir' => ${JSON.stringify(ipcDir)}, 'theme' => 'gutendocs', 'title' => 'Docs', 'tagline' => 'Tagline v1', 'logo' => 'pages/assets/brand.png', 'documents' => array());
+      $GLOBALS['__attachments'] = array();
+      $GLOBALS['__post_meta'] = array();
+
+      function gutendocs_bridge_config() { return $GLOBALS['__cfg']; }
+      function gutendocs_bridge_mode() { return 'edit'; }
+      function gutendocs_find_local_admin_id() { return 1; }
+      function get_current_user_id() { return 1; }
+      function wp_set_current_user($id) {}
+      function kses_remove_filters() {}
+      function kses_init_filters() {}
+      function get_stylesheet() { return 'gutendocs'; }
+      function get_template() { return 'gutendocs'; }
+      function get_bloginfo($k) { return '7.2'; }
+      function get_option($k, $d = false) { return array_key_exists($k, $GLOBALS['__options']) ? $GLOBALS['__options'][$k] : $d; }
+      function update_option($k, $v, $a = null) { $GLOBALS['__options'][$k] = $v; return true; }
+      function delete_option($k) { unset($GLOBALS['__options'][$k]); return true; }
+      function get_posts($args) { return array(); }
+      function home_url($p = '') { return 'http://127.0.0.1:41999' . $p; }
+      function sanitize_text_field($s) { return trim((string) $s); }
+      function is_wp_error($v) { return false; }
+      function wp_insert_attachment($arr, $file, $parent, $wp_err = false) {
+        $id = 600 + count($GLOBALS['__attachments']);
+        $GLOBALS['__attachments'][$id] = $file;
+        return $id;
+      }
+      function update_post_meta($id, $k, $v) { $GLOBALS['__post_meta'][$id][$k] = $v; return true; }
+      function wp_update_attachment_metadata($id, $m) {}
+      function gutendocs_write_atomic_json($path, $data) { file_put_contents($path, json_encode($data)); }
+
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+      require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
+
+      // 1. Configured tagline + logo restored
+      gutendocs_bootstrap_import();
+      $run1 = array(
+        'desc' => get_option('blogdescription'),
+        'logo' => get_option('site_logo'),
+        'status' => json_decode(file_get_contents(${JSON.stringify(ipcDir)} . '/bootstrap-status.json'), true),
+      );
+
+      // 2. Unconfigured tagline + logo deletes stale site_logo option and resets blogdescription
+      @unlink(${JSON.stringify(ipcDir)} . '/bootstrap-status.json');
+      $GLOBALS['__cfg']['tagline'] = '';
+      $GLOBALS['__cfg']['logo'] = null;
+      gutendocs_bootstrap_import();
+      $run2 = array(
+        'desc' => get_option('blogdescription'),
+        'logoExists' => false !== get_option('site_logo', false),
+      );
+
+      // 3. Invalid/unresolvable configured logo fails bootstrap cleanly
+      @unlink(${JSON.stringify(ipcDir)} . '/bootstrap-status.json');
+      $GLOBALS['__cfg']['logo'] = '../escape.png';
+      gutendocs_bootstrap_import();
+      $run3 = json_decode(file_get_contents(${JSON.stringify(ipcDir)} . '/bootstrap-status.json'), true);
+
+      echo json_encode(array('run1' => $run1, 'run2' => $run2, 'run3' => $run3));
+    `;
+    const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+    assert.equal(out.run1.desc, 'Tagline v1');
+    assert.equal(out.run1.logo, 600);
+    assert.equal(out.run1.status.ok, true);
+    assert.equal(out.run2.desc, '');
+    assert.equal(out.run2.logoExists, false);
+    assert.equal(out.run3.ok, false);
+    assert.match(out.run3.error, /site logo/i);
+  } finally {
+    rmSync(ipcDir, { recursive: true, force: true });
+  }
+});
+
 test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped core/page-list, display-only .md#fragment links, page prev-next hierarchy, adjacent post WHERE, and client enqueue', () => {
   const phpScript = `
     define('ABSPATH', '/tmp/');

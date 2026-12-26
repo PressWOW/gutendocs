@@ -3055,6 +3055,491 @@ test('AssetPipeline and runBuild report exact status for excluded draft, pending
   });
 });
 
+test('AssetPipeline rewrites Interactivity API JSON media (root + nested), escapes <, preserves unrelated data, and rejects leaks/malformed JSON', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig({ version: 1, title: 'Interactivity Test' }, { projectRoot: dir });
+    const mediaDir = path.join(dir, 'docs', 'pages', 'assets');
+    mkdirSync(mediaDir, { recursive: true });
+    writeFileSync(path.join(mediaDir, 'hero.jpg'), Buffer.from('hero-image-bytes'));
+    writeFileSync(path.join(mediaDir, 'hero-sm.jpg'), Buffer.from('hero-sm-bytes'));
+    writeFileSync(path.join(mediaDir, 'track.mp3'), Buffer.from('mp3-bytes'));
+    writeFileSync(path.join(mediaDir, 'cover.jpg'), Buffer.from('cover-bytes'));
+
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+    const origin = 'http://127.0.0.1:42999';
+    const docs = [
+      { key: 'pages/index', relPath: 'pages/index.md', route: '/', absPath: path.join(dir, 'docs', 'pages', 'index.md') },
+      { key: 'pages/guide/install', relPath: 'pages/guide/install.md', route: '/guide/install/', absPath: path.join(dir, 'docs', 'pages', 'guide', 'install.md') },
+    ];
+    const makePipeline = () =>
+      new AssetPipeline({
+        config,
+        stagingDir,
+        playgroundOrigin: origin,
+        documents: docs,
+        imageProcessor: new ResponsiveImageProcessor({ stagingDir }),
+      });
+
+    const dataObj = {
+      state: {
+        'core/image': {
+          metadata: {
+            img1: {
+              uploadedSrc: `${origin}/wp-content/gutendocs-media/pages/assets/hero.jpg`,
+              lightboxSrcset: `${origin}/wp-content/gutendocs-media/pages/assets/hero-sm.jpg 480w, ${origin}/wp-content/gutendocs-media/pages/assets/hero.jpg 1200w`,
+              emptySrc: '',
+              nullSrc: null,
+              dataUrl: 'data:image/png;base64,AAAA',
+              caption: 'Demo </script><script>alert(1)</script> wpApiSettings',
+            },
+          },
+        },
+        'core/playlist': {
+          tracks: [
+            {
+              url: `${origin}/wp-content/gutendocs-media/pages/assets/track.mp3`,
+              image: `${origin}/wp-content/gutendocs-media/pages/assets/cover.jpg`,
+              fallbackImage: null,
+              inlineIcon: 'data:image/svg+xml,<svg/>',
+            },
+          ],
+        },
+        'other/plugin': {
+          url: 'https://example.com/unrelated',
+          uploadedSrc: 'https://example.com/keep-me',
+        },
+      },
+      config: {
+        'core/image': {
+          uploadedSrc: `${origin}/wp-content/gutendocs-media/pages/assets/hero.jpg`,
+        },
+      },
+    };
+
+    const rawHtml = `<!doctype html><html><body><script type="application/json" id="wp-script-module-data-@wordpress/interactivity">${JSON.stringify(dataObj).replace(/</g, '\\u003c')}</script></body></html>`;
+
+    // 1. Root page: stripWordPressCoreNoise preserves script despite incidental "wpApiSettings" text, assets deduplicated
+    const rootAst = parse5.parse(rawHtml);
+    stripWordPressCoreNoise(rootAst, origin);
+    const pipeline = makePipeline();
+    await pipeline.rewriteDocument(rootAst, { doc: docs[0], fromOutputRelPath: 'index.html' });
+    const rootOut = parse5.serialize(rootAst);
+    pipeline.validateFinalPage(rootAst, rootOut, { doc: docs[0] });
+
+    const rootScript = findElements(
+      rootAst,
+      (n) => n.tagName === 'script' && getAttr(n, 'id') === 'wp-script-module-data-@wordpress/interactivity',
+    )[0];
+    assert.ok(rootScript, 'interactivity data script must survive stripWordPressCoreNoise');
+    const rootRawJson = rootScript.childNodes[0].value;
+    assert.doesNotMatch(rootRawJson, /<\/script>/i);
+    assert.match(rootRawJson, /\\u003c\/script>/);
+
+    const rootParsed = JSON.parse(rootRawJson);
+    const rootImgMeta = rootParsed.state['core/image'].metadata.img1;
+    assert.match(rootImgMeta.uploadedSrc, /^assets\/hero-[a-f0-9]+\.jpg$/);
+    assert.equal(rootParsed.config['core/image'].uploadedSrc, rootImgMeta.uploadedSrc, 'deduplicates identical asset');
+    assert.match(rootImgMeta.lightboxSrcset, /^assets\/hero-sm-[a-f0-9]+\.jpg 480w, assets\/hero-[a-f0-9]+\.jpg 1200w$/);
+    assert.ok(rootImgMeta.lightboxSrcset.includes(`${rootImgMeta.uploadedSrc} 1200w`));
+    assert.equal(rootImgMeta.nullSrc, null);
+    assert.equal(rootImgMeta.dataUrl, 'data:image/png;base64,AAAA');
+    assert.match(rootParsed.state['core/playlist'].tracks[0].url, /^assets\/track-[a-f0-9]+\.mp3$/);
+    assert.match(rootParsed.state['core/playlist'].tracks[0].image, /^assets\/cover-[a-f0-9]+\.jpg$/);
+    assert.equal(rootParsed.state['core/playlist'].tracks[0].fallbackImage, null);
+    assert.equal(rootParsed.state['core/playlist'].tracks[0].inlineIcon, 'data:image/svg+xml,<svg/>');
+    assert.equal(rootParsed.state['other/plugin'].url, 'https://example.com/unrelated');
+    assert.equal(rootParsed.state['other/plugin'].uploadedSrc, 'https://example.com/keep-me');
+
+    // 2. Nested subpath page (guide/install/index.html) emits ../../assets/...
+    const nestedAst = parse5.parse(rawHtml);
+    await pipeline.rewriteDocument(nestedAst, { doc: docs[1], fromOutputRelPath: 'guide/install/index.html' });
+    const nestedOut = parse5.serialize(nestedAst);
+    pipeline.validateFinalPage(nestedAst, nestedOut, { doc: docs[1] });
+    const nestedScript = findElements(
+      nestedAst,
+      (n) => n.tagName === 'script' && getAttr(n, 'id') === 'wp-script-module-data-@wordpress/interactivity',
+    )[0];
+    const nestedParsed = JSON.parse(nestedScript.childNodes[0].value);
+    assert.match(nestedParsed.state['core/image'].metadata.img1.uploadedSrc, /^\.\.\/\.\.\/assets\/hero-[a-f0-9]+\.jpg$/);
+    assert.match(
+      nestedParsed.state['core/image'].metadata.img1.lightboxSrcset,
+      /^\.\.\/\.\.\/assets\/hero-sm-[a-f0-9]+\.jpg 480w, \.\.\/\.\.\/assets\/hero-[a-f0-9]+\.jpg 1200w$/,
+    );
+    assert.match(nestedParsed.state['core/playlist'].tracks[0].url, /^\.\.\/\.\.\/assets\/track-[a-f0-9]+\.mp3$/);
+    assert.match(nestedParsed.state['core/playlist'].tracks[0].image, /^\.\.\/\.\.\/assets\/cover-[a-f0-9]+\.jpg$/);
+
+    // 3. Rejects malformed JSON and leaked escaped/raw origin, loopback, and session tokens (including unknown fields)
+    const malformedAst = parse5.parse(
+      '<!doctype html><html><body><script type="application/json" id="wp-script-module-data-@wordpress/interactivity">{bad</script></body></html>',
+    );
+    await assert.rejects(
+      () => makePipeline().rewriteDocument(malformedAst, { doc: docs[0], fromOutputRelPath: 'index.html' }),
+      (err) => err instanceof BuildError && /Malformed JSON/i.test(err.message),
+    );
+
+    const escapedOriginJson = `{"state":{"unknown/store":{"leak":"http:\\/\\/127.0.0.1:42999\\/wp-content\\/a.js"}}}`;
+    const leakedCases = [
+      [escapedOriginJson, /Leaked (?:Playground session origin|local Playground\/session URL)/i],
+      ['{"state":{"unknown/store":{"leak":"http://localhost:8080/x"}}}', /Leaked local Playground\/session URL/i],
+      ['{"state":{"unknown/store":{"token":"gutendocs_gateway_session=123"}}}', /Leaked Gutendocs session token/i],
+    ];
+    for (const [json, pattern] of leakedCases) {
+      const ast = parse5.parse(
+        `<!doctype html><html><body><script type="application/json" id="wp-script-module-data-@wordpress/interactivity">${json}</script></body></html>`,
+      );
+      const p = makePipeline();
+      await p.rewriteDocument(ast, { doc: docs[0], fromOutputRelPath: 'index.html' });
+      assert.throws(
+        () => p.validateFinalPage(ast, parse5.serialize(ast), { doc: docs[0] }),
+        (err) => err instanceof BuildError && pattern.test(err.message),
+        `Expected leak rejection for ${json}`,
+      );
+    }
+    // Directly test validateFinalPage on JSON-escaped origin (`\/`) bypassing rewriteDocument (both interactivity script and data-wp-context)
+    const directEscapedAst = parse5.parse(
+      `<!doctype html><html><body><script type="application/json" id="wp-script-module-data-@wordpress/interactivity">${escapedOriginJson}</script></body></html>`,
+    );
+    assert.throws(
+      () => makePipeline().validateFinalPage(directEscapedAst, parse5.serialize(directEscapedAst), { doc: docs[0] }),
+      (err) => err instanceof BuildError && /Leaked local Playground\/session URL/i.test(err.message),
+    );
+    const escapedContextAst = parse5.parse(
+      `<!doctype html><html><body><div data-wp-context='{"url":"http:\\/\\/127.0.0.1:42999\\/wp-content\\/a.js"}'></div></body></html>`,
+    );
+    assert.throws(
+      () => makePipeline().validateFinalPage(escapedContextAst, parse5.serialize(escapedContextAst), { doc: docs[0] }),
+      (err) => err instanceof BuildError && /Leaked Playground origin/i.test(err.message),
+    );
+  });
+});
+
+test('AssetPipeline preserves core/embed ordinary links, strips author Gravatar without breaking local portraits, and enforces standalone remote/embed boundaries', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig({ version: 1, title: 'Embed & Author Test' }, { projectRoot: dir });
+    const mediaDir = path.join(dir, 'docs', 'pages', 'assets');
+    mkdirSync(mediaDir, { recursive: true });
+    writeFileSync(path.join(mediaDir, 'portrait.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"></svg>');
+
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+    const origin = 'http://127.0.0.1:43999';
+    const doc = { key: 'pages/index', relPath: 'pages/index.md', route: '/', absPath: path.join(dir, 'docs', 'pages', 'index.md') };
+    const makePipeline = () =>
+      new AssetPipeline({
+        config,
+        stagingDir,
+        playgroundOrigin: origin,
+        documents: [doc],
+        imageProcessor: new ResponsiveImageProcessor({ stagingDir }),
+      });
+
+    // 1. core/embed: text-only URL (bare and <p>-wrapped), iframe src, existing anchor + provider script/iframe, all preserve figure/figcaption
+    const embedHtml = `<!doctype html><html><body>
+      <figure class="wp-block-embed"><div class="wp-block-embed__wrapper">\n  https://example.org/watch?v=123\n</div><figcaption>Text URL</figcaption></figure>
+      <figure class="wp-block-embed"><div class="wp-block-embed__wrapper"><p>https://example.org/watch?v=456</p></div><figcaption>Wrapped Text URL</figcaption></figure>
+      <figure class="wp-block-embed"><div class="wp-block-embed__wrapper"><iframe title="Demo Video" src="https://video.example.org/embed/42"></iframe><script src="https://video.example.org/embed.js"></script></div><figcaption>Iframe Caption</figcaption></figure>
+      <figure class="wp-block-embed"><div class="wp-block-embed__wrapper"><blockquote><a href="https://social.example.org/post/9">Original Post</a></blockquote><iframe src="https://social.example.org/embed/9"></iframe><script async src="https://social.example.org/widgets.js"></script></div><figcaption>Permalink</figcaption></figure>
+    </body></html>`;
+    const embedAst = parse5.parse(embedHtml);
+    const p1 = makePipeline();
+    await p1.rewriteDocument(embedAst, { doc, fromOutputRelPath: 'index.html' });
+    const embedOut = parse5.serialize(embedAst);
+    p1.validateFinalPage(embedAst, embedOut, { doc });
+
+    assert.doesNotMatch(embedOut, /<iframe|<script/i);
+    assert.match(embedOut, /<a href="https:\/\/example\.org\/watch\?v=123">https:\/\/example\.org\/watch\?v=123<\/a>/);
+    assert.match(embedOut, /<figcaption>Text URL<\/figcaption>/);
+    assert.match(embedOut, /<p><a href="https:\/\/example\.org\/watch\?v=456">https:\/\/example\.org\/watch\?v=456<\/a><\/p>/);
+    assert.match(embedOut, /<figcaption>Wrapped Text URL<\/figcaption>/);
+    assert.match(embedOut, /<a href="https:\/\/video\.example\.org\/embed\/42">Demo Video<\/a>/);
+    assert.match(embedOut, /<figcaption>Iframe Caption<\/figcaption>/);
+    assert.match(embedOut, /<a href="https:\/\/social\.example\.org\/post\/9">Original Post<\/a>/);
+    assert.match(embedOut, /<figcaption>Permalink<\/figcaption>/);
+
+    // 2. Unusable, ambiguous, or loopback/origin core/embed iframe / script-only embed rejected with actionable hint
+    for (const badEmbed of [
+      '<figure class="wp-block-embed"><div class="wp-block-embed__wrapper"><iframe src="about:blank"></iframe></div></figure>',
+      '<figure class="wp-block-embed"><div class="wp-block-embed__wrapper"><iframe srcdoc="<p>hi</p>"></iframe></div></figure>',
+      '<figure class="wp-block-embed"><div class="wp-block-embed__wrapper"><iframe src="https://a.example/1"></iframe><iframe src="https://b.example/2"></iframe></div></figure>',
+      `<figure class="wp-block-embed"><div class="wp-block-embed__wrapper"><iframe title="Local" src="${origin}/"></iframe></div></figure>`,
+      '<figure class="wp-block-embed"><div class="wp-block-embed__wrapper">http://localhost:8080/embed</div></figure>',
+      '<figure class="wp-block-embed"><div class="wp-block-embed__wrapper"><script src="https://cdn.example.org/embed.js"></script></div></figure>',
+    ]) {
+      const badAst = parse5.parse(`<!doctype html><html><body>${badEmbed}</body></html>`);
+      const p = makePipeline();
+      await assert.rejects(
+        async () => {
+          await p.rewriteDocument(badAst, { doc, fromOutputRelPath: 'index.html' });
+          p.validateFinalPage(badAst, parse5.serialize(badAst), { doc });
+        },
+        (err) => err instanceof BuildError && /ordinary link/i.test(err.hint || ''),
+        `Expected actionable BuildError for ${badEmbed}`,
+      );
+    }
+
+    // 3. Author text blocks strip remote Gravatar <img> (exact, subdomain, protocol-relative, srcset) & prune empty wrappers,
+    //    while preserving local portrait, author name/byline/bio, and non-empty links
+    const authorHtml = `<!doctype html><html><body>
+      <div class="wp-block-post-author">
+        <div class="wp-block-post-author__avatar"><a href="/"><img src="https://secure.gravatar.com/avatar/abc?s=48" srcset="https://0.gravatar.com/avatar/abc?s=96 2x" alt=""></a></div>
+        <div class="wp-block-post-author__content"><p class="wp-block-post-author__byline">Written by</p><p class="wp-block-post-author__name">Jane Doe</p><p class="wp-block-post-author__bio">Technical writer.</p></div>
+      </div>
+      <div class="wp-block-post-author-name"><a href="/"><img src="//gravatar.com/avatar/def" alt=""> Jane Link</a></div>
+      <div class="wp-block-post-author">
+        <div class="wp-block-post-author__avatar"><img src="./assets/portrait.svg" alt="Local portrait"></div>
+        <div class="wp-block-post-author__content"><p class="wp-block-post-author__name">Local Author</p></div>
+      </div>
+    </body></html>`;
+    const authorAst = parse5.parse(authorHtml);
+    const p2 = makePipeline();
+    await p2.rewriteDocument(authorAst, { doc, fromOutputRelPath: 'index.html' });
+    const authorOut = parse5.serialize(authorAst);
+    p2.validateFinalPage(authorAst, authorOut, { doc });
+
+    assert.doesNotMatch(authorOut, /gravatar\.com/i);
+    assert.match(authorOut, /Jane Doe/);
+    assert.match(authorOut, /Technical writer\./);
+    assert.match(authorOut, /<a href="\.\/"> Jane Link<\/a>/);
+    assert.match(authorOut, /assets\/portrait-[a-f0-9]+\.svg/);
+    // Empty .wp-block-post-author__avatar pruned from first author block, retained for local portrait block
+    const avatarWrappers = findElements(authorAst, (n) => (getAttr(n, 'class') ?? '').includes('wp-block-post-author__avatar'));
+    assert.equal(avatarWrappers.length, 1);
+
+    // 4. Standalone remote Gravatar core/avatar fails via existing validation with ordinary-link/local-asset hint
+    const standaloneAvatarAst = parse5.parse(
+      '<!doctype html><html><body><div class="wp-block-avatar"><img src="https://secure.gravatar.com/avatar/abc?s=48" alt="Avatar"></div></body></html>',
+    );
+    await assert.rejects(
+      () => makePipeline().rewriteDocument(standaloneAvatarAst, { doc, fromOutputRelPath: 'index.html' }),
+      (err) => err instanceof BuildError && /External runtime dependency/i.test(err.message) && /ordinary link/i.test(err.hint || ''),
+    );
+  });
+});
+
+test('AssetPipeline rejects live-only comment/login forms and reply/edit controls, preserves read-only output & core/search, and preserves queries for diagnoseRenderedLinks', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig({ version: 1, title: 'Boundary & Query Test' }, { projectRoot: dir });
+    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+    writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n## Welcome\n');
+    writeFileSync(path.join(dir, 'docs', 'pages', 'guide.md'), '---\ntitle: Guide\n---\n## Section\n');
+
+    const { buildContentGraph, diagnoseRenderedLinks, DIAGNOSTIC_CODES } = await import('../../src/content/index.js');
+    const graph = buildContentGraph(config);
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+    const origin = 'http://127.0.0.1:44999';
+    const makePipeline = () =>
+      new AssetPipeline({
+        config,
+        stagingDir,
+        playgroundOrigin: origin,
+        documents: graph.documents,
+        imageProcessor: new ResponsiveImageProcessor({ stagingDir }),
+      });
+
+    const homeDoc = graph.byKey.get('pages/index');
+
+    // 1. Live-only forms & controls rejected (including real WP Playground-origin actions, missing action, or #respond)
+    for (const [label, snippet, expectedMsgRe = null] of [
+      ['comment form WP origin action', `<form id="commentform" class="comment-form" action="${origin}/wp-comments-post.php" method="post"><textarea name="comment"></textarea></form>`, /wp-comments-post\.php/i],
+      ['comment form no action', '<form id="commentform" method="post"><textarea name="comment"></textarea></form>', /^Live-only WordPress comment form detected in /],
+      ['comment form #respond', '<form class="comment-form" action="#respond" method="post"><button>Post</button></form>', /\(action "#respond"\)/],
+      ['login form WP origin action', `<form id="loginform" name="loginform" action="${origin}/wp-login.php" method="post"><input name="log"></form>`, /wp-login\.php/i],
+      ['custom form WP origin wp-login action', `<form action="${origin}/wp-login.php" method="post"><button type="submit">Log in</button></form>`, /wp-login\.php/i],
+      ['login form no action', '<form id="loginform" name="loginform" method="post"><input name="log"></form>', /^Live-only WordPress login form detected in /],
+      ['replytocom query link', '<a href="?replytocom=12#respond">Reply</a>'],
+      ['encoded replytocom query', `<a href="${origin}/guide/?%72eplytocom=4">Reply</a>`],
+      ['comment-reply-link class', '<a class="comment-reply-link" href="#respond">Reply</a>'],
+      ['comment-edit-link class', '<a class="comment-edit-link" href="#comment-1">Edit</a>'],
+      ['button with data-commentid', '<button type="button" data-commentid="9">Reply</button>'],
+    ]) {
+      const ast = parse5.parse(`<!doctype html><html><body>${snippet}</body></html>`);
+      const p = makePipeline();
+      await assert.rejects(
+        async () => {
+          await p.rewriteDocument(ast, { doc: homeDoc, fromOutputRelPath: 'index.html' });
+          p.validateFinalPage(ast, parse5.serialize(ast), { doc: homeDoc });
+        },
+        (err) =>
+          err instanceof BuildError &&
+          /live-only|contact page/i.test(err.hint || '') &&
+          (!expectedMsgRe || expectedMsgRe.test(err.message)),
+        `Expected live-only rejection for ${label}`,
+      );
+    }
+
+    // 2. Read-only comment counts/text, valid #comments anchor, and non-leaked core/search form survive
+    const okHtml = `<!doctype html><html><body>
+      <div id="comments" class="wp-block-comments"><h2 class="wp-block-comments-title">2 Comments</h2><div class="wp-block-post-comments-count">2</div><p class="wp-block-comment-content">Helpful guide.</p></div>
+      <a href="#comments">Jump to comments</a>
+      <form role="search" method="get" class="wp-block-search"><input type="search" name="s"><button type="submit">Search</button></form>
+      <a href="./guide.md?utm_source=docs#section">Tracked Guide</a>
+    </body></html>`;
+    const okAst = parse5.parse(okHtml);
+    const pOk = makePipeline();
+    await pOk.rewriteDocument(okAst, { doc: homeDoc, fromOutputRelPath: 'index.html' });
+    const okOut = parse5.serialize(okAst);
+    pOk.validateFinalPage(okAst, okOut, { doc: homeDoc });
+    assert.match(okOut, /href="guide\/\?utm_source=docs#section"/);
+    assert.deepEqual(
+      diagnoseRenderedLinks(graph, {
+        key: 'pages/index',
+        html: okOut,
+        allRenderedAnchors: new Map([
+          ['pages/index', new Set(['welcome', 'comments'])],
+          ['pages/guide', new Set(['section'])],
+        ]),
+      }),
+      [],
+    );
+
+    // 3. Query preservation through rewriteDocument -> diagnoseRenderedLinks catches query-only & route pagination
+    const queryHtml = `<!doctype html><html><body>
+      <a href="?query-0-page=2">Query only</a>
+      <a href="${origin}/?query-0-page=2#top">Origin query</a>
+      <a href="${origin}/guide/?paged=2#section">Origin route paged</a>
+      <a href="guide.md?paged=2">Markdown paged</a>
+    </body></html>`;
+    const queryAst = parse5.parse(queryHtml);
+    const pQuery = makePipeline();
+    await pQuery.rewriteDocument(queryAst, { doc: homeDoc, fromOutputRelPath: 'index.html' });
+    const queryOut = parse5.serialize(queryAst);
+    pQuery.validateFinalPage(queryAst, queryOut, { doc: homeDoc });
+
+    assert.match(queryOut, /href="\?query-0-page=2"/);
+    assert.match(queryOut, /href="\.\/\?query-0-page=2#top"/);
+    assert.match(queryOut, /href="guide\/\?paged=2#section"/);
+    assert.match(queryOut, /href="guide\/\?paged=2"/);
+
+    const queryDiags = diagnoseRenderedLinks(graph, { key: 'pages/index', html: queryOut });
+    assert.equal(queryDiags.length, 4, JSON.stringify(queryDiags, null, 2));
+    for (const d of queryDiags) {
+      assert.equal(d.code, DIAGNOSTIC_CODES.BROKEN_LINK);
+      assert.equal(d.fix, 'Link to a published page or remove the archive/pagination control.');
+    }
+  });
+});
+
+test('runBuild rejects configured core/rss blocks (top-level and nested) before startSession or any fetch', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig({ version: 1, title: 'RSS Preflight Test' }, { projectRoot: dir });
+    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+
+    let startSessionCalls = 0;
+    let fetchCalls = 0;
+    const throwingSession = async () => {
+      startSessionCalls += 1;
+      throw new Error('startSession must not be called');
+    };
+    const throwingFetch = async () => {
+      fetchCalls += 1;
+      throw new Error('fetchImpl must not be called');
+    };
+
+    // 1. Top-level configured core/rss
+    writeFileSync(
+      path.join(dir, 'docs', 'pages', 'index.md'),
+      '---\ntitle: Home\n---\n\n<!-- wp:rss {"feedURL":"https://example.org/feed.xml"} /-->\n',
+    );
+    await assert.rejects(
+      () =>
+        runBuild({
+          config,
+          startSession: throwingSession,
+          fetchImpl: throwingFetch,
+          stdout: null,
+        }),
+      (err) =>
+        err instanceof BuildError &&
+        err.stage === 'validate' &&
+        err.path === 'pages/index.md' &&
+        err.target === 'https://example.org/feed.xml' &&
+        /core\/rss/i.test(err.message) &&
+        /ordinary link/i.test(err.hint || ''),
+    );
+    assert.equal(startSessionCalls, 0);
+    assert.equal(fetchCalls, 0);
+
+    // 2. Nested configured core/rss inside core/group
+    writeFileSync(
+      path.join(dir, 'docs', 'pages', 'index.md'),
+      [
+        '---',
+        'title: Home',
+        '---',
+        '',
+        '<!-- wp:group -->',
+        '<div class="wp-block-group">',
+        '<!-- wp:rss {"feedURL":"https://example.org/nested.xml"} /-->',
+        '</div>',
+        '<!-- /wp:group -->',
+        '',
+      ].join('\n'),
+    );
+    await assert.rejects(
+      () =>
+        runBuild({
+          config,
+          startSession: throwingSession,
+          fetchImpl: throwingFetch,
+          stdout: null,
+        }),
+      (err) =>
+        err instanceof BuildError &&
+        err.stage === 'validate' &&
+        err.target === 'https://example.org/nested.xml',
+    );
+    assert.equal(startSessionCalls, 0);
+    assert.equal(fetchCalls, 0);
+
+    // 3. Unconfigured placeholder core/rss (no feedURL) and draft-only configured core/rss do NOT fail preflight
+    writeFileSync(
+      path.join(dir, 'docs', 'pages', 'index.md'),
+      '---\ntitle: Home\n---\n\n<!-- wp:rss /-->\n',
+    );
+    writeFileSync(
+      path.join(dir, 'docs', 'pages', 'draft-rss.md'),
+      '---\ntitle: Draft RSS\nstatus: draft\n---\n\n<!-- wp:rss {"feedURL":"https://example.org/draft.xml"} /-->\n',
+    );
+    await assert.rejects(
+      () =>
+        runBuild({
+          config,
+          includeDrafts: false,
+          startSession: throwingSession,
+          fetchImpl: throwingFetch,
+          stdout: null,
+        }),
+      /startSession must not be called/,
+    );
+    assert.equal(startSessionCalls, 1, 'preflight passes when only unconfigured/draft RSS blocks exist');
+    assert.equal(fetchCalls, 0);
+
+    // 4. Build-mode inert core/rss marker from templates/parts fails validateFinalPage with matching BuildError & hint
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+    const markerPipeline = new AssetPipeline({
+      config,
+      stagingDir,
+      playgroundOrigin: 'http://127.0.0.1:45999',
+      documents: [{ key: 'pages/index', relPath: 'pages/index.md', route: '/', absPath: path.join(dir, 'docs', 'pages', 'index.md') }],
+      imageProcessor: new ResponsiveImageProcessor({ stagingDir }),
+    });
+    const markerHtml = '<!doctype html><html><body><div data-gutendocs-blocked-rss="https://example.org/template-feed.xml"></div></body></html>';
+    const markerAst = parse5.parse(markerHtml);
+    assert.throws(
+      () => markerPipeline.validateFinalPage(markerAst, markerHtml, { doc: { relPath: 'pages/index.md' } }),
+      (err) =>
+        err instanceof BuildError &&
+        err.stage === 'validate' &&
+        err.target === 'https://example.org/template-feed.xml' &&
+        /core\/rss/i.test(err.message) &&
+        /ordinary link/i.test(err.hint || ''),
+    );
+  });
+});
+
 test('GD-45: renderSearchSlotHtml({ native: true }) reuses dialog shell with native GET form and client.js handles native search + edit-only ToC/heading IDs/hash scroll without affecting static builds', () => {
   // 1. Default static markup is byte-identical to { native: false } and keeps static placeholder
   const defaultHtml = renderSearchSlotHtml();
@@ -3395,4 +3880,371 @@ test('GD-45: renderSearchSlotHtml({ native: true }) reuses dialog shell with nat
   nativeRun.mockDoc.dispatch('keydown', { key: 'Escape' });
   assert.equal(nativeRun.dialogEl.open, false);
   assert.equal(nativeRun.mockDoc.activeElement, nativeRun.triggerEl);
+});
+
+test('GD-33: static core/search rewrites both block shapes, injects fallback dialog without duplicates, and reuses Pagefind across multiple forms under a subpath', async () => {
+  await withTempDir(async (dir) => {
+    const config = validateConfig({ version: 1, title: 'Core Search Test' }, { projectRoot: dir });
+    mkdirSync(path.join(dir, 'docs', 'pages', 'guide'), { recursive: true });
+    writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHome body.\n');
+    writeFileSync(path.join(dir, 'docs', 'pages', 'guide', 'config.md'), '---\ntitle: Config\n---\n\nConfig body.\n');
+
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+    const origin = 'http://127.0.0.1:46999';
+    const doc = { key: 'pages/index', relPath: 'pages/index.md', route: '/', absPath: path.join(dir, 'docs', 'pages', 'index.md') };
+    const makePipeline = () =>
+      new AssetPipeline({
+        config,
+        stagingDir,
+        playgroundOrigin: origin,
+        documents: [doc],
+        imageProcessor: new ResponsiveImageProcessor({ stagingDir }),
+      });
+
+    // 1. Both WP 7.2 core/search shapes rewrite cleanly and preserve attributes & data-wp-* interactivity hooks
+    const bothShapesHtml = [
+      '<!doctype html><html><body><main>',
+      `<form role="search" method="get" action="${origin}/" class="wp-block-search__button-outside wp-block-search__text-button wp-block-search" data-wp-interactive="core/search">`,
+      '<label class="wp-block-search__label" for="wp-block-search__input-1">Search</label>',
+      '<div class="wp-block-search__inside-wrapper">',
+      '<input class="wp-block-search__input" id="wp-block-search__input-1" type="search" name="s" required>',
+      '<button class="wp-block-search__button" type="submit" data-wp-on--click="actions.openSearchInput">Search</button>',
+      '</div></form>',
+      `<search class="wp-block-search"><form method="GET" action="${origin}"><input type="search" name="s"><input type="hidden" name="post_type" value="page"><button type="submit">Go</button></form></search>`,
+      '</main></body></html>',
+    ].join('');
+    const shapesAst = parse5.parse(bothShapesHtml);
+    const p1 = makePipeline();
+    const rewriteRes = await p1.rewriteDocument(shapesAst, { doc, fromOutputRelPath: 'index.html' });
+    assert.equal(rewriteRes.hasBlockSearch, true);
+    const shapesOut = parse5.serialize(shapesAst);
+    p1.validateFinalPage(shapesAst, shapesOut, { doc });
+
+    const markedForms = findElements(shapesAst, (n) => n.tagName === 'form' && hasAttr(n, 'data-gutendocs-search-form'));
+    assert.equal(markedForms.length, 2);
+    for (const form of markedForms) {
+      assert.equal(hasAttr(form, 'action'), false, 'action must be removed from recognized static core/search');
+      assert.equal(hasAttr(form, 'data-pagefind-ignore'), true);
+    }
+    assert.equal(getAttr(markedForms[0], 'data-wp-interactive'), 'core/search');
+    assert.match(shapesOut, /name="post_type" value="page"/);
+
+    // 2. Unsupported actions, POST, formaction, and generic non-block search forms still fail validation
+    for (const badForm of [
+      `<form class="wp-block-search" method="get" action="${origin}/?s=pre"><input type="search" name="s"></form>`,
+      `<form class="wp-block-search" method="get" action="${origin}/search/"><input type="search" name="s"></form>`,
+      '<form class="wp-block-search" method="get" action="https://evil.example/"><input type="search" name="s"></form>',
+      `<form class="wp-block-search" method="post" action="${origin}/"><input type="search" name="s"></form>`,
+      `<form class="wp-block-search" method="get" action="${origin}/"><input type="search" name="s"><button formaction="/wp-admin/admin-ajax.php">Go</button></form>`,
+      `<form role="search" method="get" action="${origin}/"><input type="search" name="s"></form>`,
+    ]) {
+      const badAst = parse5.parse(`<!doctype html><html><body>${badForm}</body></html>`);
+      const p = makePipeline();
+      await assert.rejects(
+        async () => {
+          await p.rewriteDocument(badAst, { doc, fromOutputRelPath: 'index.html' });
+          p.validateFinalPage(badAst, parse5.serialize(badAst), { doc });
+        },
+        BuildError,
+        `Expected BuildError for ${badForm}`,
+      );
+    }
+
+    // 3. Multiple data-gutendocs="search" slots emit only ONE #gd-search-dialog
+    const multiSlotAst = parse5.parse(
+      '<!doctype html><html><body><div data-gutendocs="search"></div><main><p>Body</p></main><div data-gutendocs="search"></div></body></html>',
+    );
+    applySlotsAndPagefind(multiSlotAst, { slots: { search: renderSearchSlotHtml() }, indexable: true });
+    assert.equal(findElements(multiSlotAst, (n) => getAttr(n, 'id') === 'gd-search-dialog').length, 1);
+    assert.equal(findElements(multiSlotAst, (n) => hasAttr(n, 'data-gutendocs-search-trigger')).length, 2);
+
+    // 4. runBuild injects single fallback #gd-search-dialog + client.js on themes with NO search slot,
+    //    and zero duplicate #gd-search-dialog on themes WITH data-gutendocs="search" + core/search
+    let modeHtml = 'no-slot';
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      const searchBlock = `<form role="search" method="get" action="http://127.0.0.1:${server.address().port}/" class="wp-block-search"><input class="wp-block-search__input" type="search" name="s"><button class="wp-block-search__button" type="submit">Search</button></form>`;
+      const header = modeHtml === 'with-slot' ? '<header><div data-gutendocs="search"></div></header>' : '<header><h1>Bare Theme</h1></header>';
+      res.end(`<!doctype html><html><head><title>Doc</title></head><body>${header}<main><h1>Page</h1>${searchBlock}<p>Searchable body.</p></main></body></html>`);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const srvOrigin = `http://127.0.0.1:${server.address().port}`;
+    const mockSession = async () => ({
+      mode: 'build',
+      loginSecret: null,
+      playgroundOrigin: srvOrigin,
+      wordpressVersion: '7.2',
+      stop: async () => {},
+    });
+
+    try {
+      for (const variant of ['no-slot', 'with-slot']) {
+        modeHtml = variant;
+        await runBuild({ config, startSession: mockSession, stdout: null });
+        const builtHtml = readFileSync(path.join(config.paths.output, 'index.html'), 'utf8');
+        const builtAst = parse5.parse(builtHtml);
+        const dialogs = findElements(builtAst, (n) => getAttr(n, 'id') === 'gd-search-dialog');
+        assert.equal(dialogs.length, 1, `expected exactly one #gd-search-dialog for ${variant}`);
+        assert.equal(hasAttr(dialogs[0], 'data-pagefind-ignore'), true);
+        const clientScripts = findElements(builtAst, (n) => n.tagName === 'script' && hasAttr(n, 'data-gutendocs-root'));
+        assert.equal(clientScripts.length, 1, `expected client.js script for ${variant}`);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+
+    // 5. Static VM runtime: no header trigger + multiple core/search forms (standard + button-only collapsed)
+    //    submits prevent default, run immediate Pagefind search, resolve subpath URLs, and restore focus
+    const createVmEl = (tag, attrs = {}) => {
+      const listeners = new Map();
+      const attrMap = new Map(Object.entries(attrs));
+      const el = {
+        tagName: tag.toUpperCase(),
+        attrs: attrMap,
+        children: [],
+        parentNode: null,
+        isConnected: true,
+        className: attrs.class || '',
+        value: attrs.value || '',
+        href: attrs.href || '',
+        open: false,
+        get textContent() {
+          return this._text ?? this.children.map((c) => c.textContent ?? '').join('');
+        },
+        set textContent(v) {
+          this._text = String(v);
+          this.children = [];
+        },
+        getAttribute(k) {
+          return attrMap.has(k) ? attrMap.get(k) : null;
+        },
+        setAttribute(k, v) {
+          attrMap.set(k, String(v));
+          if (k === 'class') this.className = String(v);
+        },
+        removeAttribute(k) {
+          attrMap.delete(k);
+        },
+        hasAttribute(k) {
+          return attrMap.has(k);
+        },
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        dispatch(type, event = {}) {
+          let defaultPrevented = false;
+          const ev = {
+            target: this,
+            preventDefault() {
+              defaultPrevented = true;
+            },
+            get defaultPrevented() {
+              return defaultPrevented;
+            },
+            ...event,
+          };
+          for (const fn of listeners.get(type) ?? []) fn(ev);
+          return ev;
+        },
+        appendChild(child) {
+          if (child && typeof child === 'object') child.parentNode = this;
+          this.children.push(child);
+          return child;
+        },
+        contains(other) {
+          let cur = other;
+          while (cur) {
+            if (cur === this) return true;
+            cur = cur.parentNode;
+          }
+          return false;
+        },
+        focus() {
+          vmDoc.activeElement = this;
+        },
+        select() {},
+        querySelector(sel) {
+          return this.querySelectorAll(sel)[0] ?? null;
+        },
+        querySelectorAll(sel) {
+          const out = [];
+          const visit = (node) => {
+            for (const c of node.children ?? []) {
+              if (!c?.tagName) continue;
+              const classes = String(c.className || '').split(/\s+/);
+              const hit =
+                (sel === '.gd-search-input' && classes.includes('gd-search-input')) ||
+                (sel === '.gd-search-close' && classes.includes('gd-search-close')) ||
+                (sel === '.gd-search-results' && classes.includes('gd-search-results')) ||
+                (sel === '.wp-block-search__input' && classes.includes('wp-block-search__input')) ||
+                (sel === '.wp-block-search__button' && classes.includes('wp-block-search__button')) ||
+                (sel === 'input[type="search"][name="s"]' && c.tagName === 'INPUT' && c.getAttribute('type') === 'search' && c.getAttribute('name') === 's') ||
+                (sel === 'form[data-gutendocs-search-form]' && c.tagName === 'FORM' && c.hasAttribute('data-gutendocs-search-form')) ||
+                (sel === 'a.gd-search-result-link[href]' && c.tagName === 'A' && classes.includes('gd-search-result-link') && Boolean(c.href));
+              if (hit) out.push(c);
+              visit(c);
+            }
+          };
+          visit(this);
+          return out;
+        },
+      };
+      if (tag === 'dialog') {
+        el.showModal = function showModal() {
+          this.open = true;
+        };
+        el.close = function close() {
+          this.open = false;
+          this.dispatch('close');
+        };
+      }
+      return el;
+    };
+
+    const body = createVmEl('body');
+    const form1 = createVmEl('form', { class: 'wp-block-search', 'data-gutendocs-search-form': '' });
+    const form1Input = createVmEl('input', { type: 'search', name: 's', class: 'wp-block-search__input' });
+    const form1Btn = createVmEl('button', { type: 'submit', class: 'wp-block-search__button' });
+    form1.appendChild(form1Input);
+    form1.appendChild(form1Btn);
+
+    const form2 = createVmEl('form', { class: 'wp-block-search wp-block-search__button-only', 'data-gutendocs-search-form': '' });
+    const form2Input = createVmEl('input', { type: 'search', name: 's', class: 'wp-block-search__input' });
+    const form2Btn = createVmEl('button', { type: 'submit', class: 'wp-block-search__button' });
+    form2.appendChild(form2Input);
+    form2.appendChild(form2Btn);
+
+    const dialog = createVmEl('dialog', { id: 'gd-search-dialog', 'data-gutendocs-search-modal': '' });
+    const controls = createVmEl('div', { class: 'gd-search-controls' });
+    const dialogInput = createVmEl('input', { type: 'search', class: 'gd-search-input' });
+    const dialogClose = createVmEl('button', { type: 'button', class: 'gd-search-close' });
+    const dialogResults = createVmEl('div', { class: 'gd-search-results' });
+    controls.appendChild(dialogInput);
+    controls.appendChild(dialogClose);
+    dialog.appendChild(controls);
+    dialog.appendChild(dialogResults);
+
+    body.appendChild(form1);
+    body.appendChild(form2);
+    body.appendChild(dialog);
+
+    const docListeners = new Map();
+    const vmDoc = {
+      body,
+      documentElement: createVmEl('html'),
+      currentScript: { getAttribute: (k) => (k === 'data-gutendocs-root' ? '../../' : null) },
+      activeElement: body,
+      querySelector(sel) {
+        if (sel === '[data-gutendocs-search-trigger]') return null;
+        if (sel === '[data-gutendocs-search-modal]') return dialog;
+        if (sel === '[data-gutendocs-toggle="sidebar"]') return null;
+        return body.querySelector(sel);
+      },
+      querySelectorAll(sel) {
+        if (sel === '[data-gutendocs-search-trigger]') return [];
+        return body.querySelectorAll(sel);
+      },
+      getElementById() {
+        return null;
+      },
+      createElement(tag) {
+        return createVmEl(tag);
+      },
+      createTextNode(text) {
+        return { nodeName: '#text', textContent: String(text) };
+      },
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+      dispatch(type, event = {}) {
+        let defaultPrevented = false;
+        const ev = {
+          preventDefault() {
+            defaultPrevented = true;
+          },
+          get defaultPrevented() {
+            return defaultPrevented;
+          },
+          ...event,
+        };
+        for (const fn of docListeners.get(type) ?? []) fn(ev);
+        return ev;
+      },
+    };
+
+    const immediateQueries = [];
+    const debouncedQueries = [];
+    const mockPf = {
+      async options() {},
+      async init() {},
+      async debouncedSearch(q) {
+        debouncedQueries.push(q);
+        return { results: [] };
+      },
+      async search(q) {
+        immediateQueries.push(q);
+        return {
+          results: [
+            {
+              async data() {
+                return {
+                  url: '/sub/docs/guide/config/',
+                  meta: { title: `Result for ${q}` },
+                  excerpt: `Matched <mark>${q}</mark> in docs`,
+                };
+              },
+            },
+          ],
+        };
+      },
+    };
+
+    const clientSrc = buildClientScriptSource().replace('import(entryUrl)', '__mockImport(entryUrl)');
+    vm.runInContext(
+      clientSrc,
+      vm.createContext({
+        URL,
+        navigator: { platform: 'Linux' },
+        window: { location: { href: 'https://example.com/sub/docs/guide/install/' } },
+        document: vmDoc,
+        __mockImport: async () => mockPf,
+      }),
+    );
+
+    // Submit form 1: prevents navigation, opens dialog, copies typed query, runs immediate pf.search (not debounced), resolves subpath URL, Escape restores focus to form1Input
+    form1Input.focus();
+    form1Input.value = 'config setup';
+    const ev1 = form1.dispatch('submit', { submitter: form1Btn });
+    assert.equal(ev1.defaultPrevented, true);
+    assert.equal(dialog.open, true);
+    assert.equal(dialogInput.value, 'config setup');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(immediateQueries, ['config setup']);
+    assert.deepEqual(debouncedQueries, []);
+    assert.equal(dialogResults.children.length, 1);
+    assert.equal(dialogResults.children[0].href, 'https://example.com/sub/docs/guide/config/');
+    assert.equal(dialogResults.children[0].children[0].textContent, 'Result for config setup');
+    vmDoc.dispatch('keydown', { key: 'Escape' });
+    assert.equal(dialog.open, false);
+    assert.equal(vmDoc.activeElement, form1Input);
+
+    // Submit form 2 (button-only expandable): input collapses with aria-hidden="true" & tabindex="-1", Escape falls back to visible form2Btn
+    form2Input.focus();
+    form2Input.value = 'deploy steps';
+    const ev2 = form2.dispatch('submit', { submitter: form2Btn });
+    assert.equal(ev2.defaultPrevented, true);
+    assert.equal(dialog.open, true);
+    assert.equal(dialogInput.value, 'deploy steps');
+    form2Input.setAttribute('aria-hidden', 'true');
+    form2Input.setAttribute('tabindex', '-1');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(immediateQueries, ['config setup', 'deploy steps']);
+    assert.equal(dialogResults.children[0].children[0].textContent, 'Result for deploy steps');
+    vmDoc.dispatch('keydown', { key: 'Escape' });
+    assert.equal(dialog.open, false);
+    assert.equal(vmDoc.activeElement, form2Btn, 'collapsed button-only search input must fall back to .wp-block-search__button');
+  });
 });

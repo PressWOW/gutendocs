@@ -24,7 +24,7 @@ import { renderSearchSlotHtml } from '../build/html-utils.js';
 import { getContentTypes } from '../config/index.js';
 import * as content from '../content/index.js';
 import { exportBootstrapMetadataSchema } from '../content/metadata.js';
-import { DocumentStore } from './documents.js';
+import { DocumentStore, projectPostContentMediaUrls } from './documents.js';
 import { FileIpcServer, IPC_PROTOCOL_VERSION } from './ipc.js';
 import { isTailscaleIp, normalizeIp } from './loopback-guard.js';
 import { discoverPlugins, discoverThemes } from './plugins.js';
@@ -395,7 +395,11 @@ function createEditIpcHandler(store, config, mode) {
         postContent: p.postContent ?? '',
       }),
     'save-theme': (_env, p) =>
-      store.saveThemeFiles({ files: p.files ?? [], themeSlug: p.themeSlug ?? config.theme }),
+      store.saveThemeFiles({
+        files: p.files ?? [],
+        themeSlug: p.themeSlug ?? config.theme,
+        settings: p.settings ?? null,
+      }),
   };
 
   return async (env) => {
@@ -575,31 +579,36 @@ export async function startPlaygroundSession({
       });
       ipcServer.start();
     } else {
-      bridgeDocuments = resolvedDocs.map((doc) => ({
-        key: doc.key,
-        folder: doc.folder,
-        wpType: doc.wpType,
-        hierarchical: doc.hierarchical,
-        stem: doc.stem,
-        slug: doc.slug,
-        route: doc.route,
-        postId: doc.postId,
-        parentKey: doc.parentKey,
-        baseHash: doc.baseHash,
-        metadata: doc.metadata,
-        overrides: doc.overrides ?? {},
-        inherited: doc.inherited ?? {},
-        effective: doc.effective ?? {},
-        provenance: doc.provenance ?? {},
-        featuredImage: doc.featuredImage ?? null,
-        postContent: doc.parsedDocument?.tree
+      const docsDir = config.paths?.docs ?? null;
+      bridgeDocuments = resolvedDocs.map((doc) => {
+        const rawPostContent = doc.parsedDocument?.tree
           ? buildPostContent(doc.parsedDocument, {
               blocks: resolvedBlockRegistry.blocks,
               documentPath: doc.relPath,
               onWarning: recordWarning,
             })
-          : doc.postContent,
-      }));
+          : doc.postContent;
+        const docAbsPath = doc.absPath ?? (docsDir && doc.relPath ? path.resolve(docsDir, doc.relPath) : null);
+        return {
+          key: doc.key,
+          folder: doc.folder,
+          wpType: doc.wpType,
+          hierarchical: doc.hierarchical,
+          stem: doc.stem,
+          slug: doc.slug,
+          route: doc.route,
+          postId: doc.postId,
+          parentKey: doc.parentKey,
+          baseHash: doc.baseHash,
+          metadata: doc.metadata,
+          overrides: doc.overrides ?? {},
+          inherited: doc.inherited ?? {},
+          effective: doc.effective ?? {},
+          provenance: doc.provenance ?? {},
+          featuredImage: doc.featuredImage ?? null,
+          postContent: projectPostContentMediaUrls(rawPostContent, { docsDir, docAbsPath }),
+        };
+      });
     }
 
     let localFrontend = null;
@@ -621,6 +630,8 @@ export async function startPlaygroundSession({
       includeDrafts: Boolean(includeDrafts),
       siteUrl: effectiveSiteUrl,
       title: config.title,
+      tagline: config.tagline ?? '',
+      logo: config.logo ?? null,
       theme: themeDiscovery.activeTheme.slug,
       wordpressVersion: wpVersionInfo.resolved,
       ipcDir: '/gutendocs-ipc',

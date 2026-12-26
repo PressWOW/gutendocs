@@ -759,6 +759,10 @@ function gutendocs_rest_recover_document( WP_REST_Request $request ) {
 	if ( is_array( $overrides ) ) {
 		$metadata = array_merge( $metadata, gutendocs_sanitize_overrides_meta( $overrides ) );
 	}
+	$req_meta = $request->get_param( 'meta' );
+	if ( is_array( $req_meta ) && array_key_exists( 'footnotes', $req_meta ) && is_string( $req_meta['footnotes'] ) ) {
+		$metadata['footnotes'] = $req_meta['footnotes'];
+	}
 	$content = $request->get_param( 'content' );
 	$key     = (string) get_post_meta( $post_id, '_gutendocs_key', true );
 

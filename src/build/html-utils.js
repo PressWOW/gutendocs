@@ -122,7 +122,15 @@ export function relativeFileHref(fromOutputRelPath, toAssetRelPath) {
   return path.posix.relative(path.posix.dirname(fromOutputRelPath), toAssetRelPath) || path.posix.basename(toAssetRelPath);
 }
 
-export function renderSearchSlotHtml({ native = false } = {}) {
+function renderSearchTriggerHtml() {
+  return [
+    '<button type="button" class="gd-search-trigger" aria-haspopup="dialog" aria-controls="gd-search-dialog" data-gutendocs-search-trigger>',
+    '<span>Search docs</span><kbd>⌘K</kbd>',
+    '</button>',
+  ].join('');
+}
+
+export function renderSearchDialogHtml({ native = false } = {}) {
   const body = native
     ? [
         '<form class="gd-search-controls" method="get" action="/">',
@@ -139,13 +147,14 @@ export function renderSearchSlotHtml({ native = false } = {}) {
         '<div class="gd-search-results" role="region" aria-label="Search results" aria-live="polite"></div>',
       ];
   return [
-    '<button type="button" class="gd-search-trigger" aria-haspopup="dialog" aria-controls="gd-search-dialog" data-gutendocs-search-trigger>',
-    '<span>Search docs</span><kbd>⌘K</kbd>',
-    '</button>',
-    '<dialog id="gd-search-dialog" class="gd-search-dialog" aria-label="Search documentation" data-gutendocs-search-modal>',
+    '<dialog id="gd-search-dialog" class="gd-search-dialog" aria-label="Search documentation" data-gutendocs-search-modal data-pagefind-ignore>',
     ...body,
     '</dialog>',
   ].join('');
+}
+
+export function renderSearchSlotHtml({ native = false } = {}) {
+  return `${renderSearchTriggerHtml()}${renderSearchDialogHtml({ native })}`;
 }
 
 function isDescendantOf(node, ancestor) {
@@ -207,11 +216,19 @@ export function applyPagefindMarkers(document, { indexable = true } = {}) {
 export function applySlotsAndPagefind(document, { slots = {}, indexable = true } = {}) {
   const populated = [];
   const omitted = [];
+  let emittedSearchDialog = findElements(document, (n) => getAttr(n, 'id') === 'gd-search-dialog').length > 0;
   walkElements(document, (node) => {
     const slotName = getAttr(node, 'data-gutendocs');
     if (!slotName) return;
-    const value = slots[slotName];
+    let value = slots[slotName];
     if (typeof value === 'string' && value.trim().length > 0) {
+      if (slotName === 'search') {
+        if (emittedSearchDialog) {
+          value = renderSearchTriggerHtml();
+        } else if (value.includes('id="gd-search-dialog"')) {
+          emittedSearchDialog = true;
+        }
+      }
       replaceElementChildren(node, value);
       removeAttr(node, 'hidden');
       populated.push(slotName);

@@ -1,3 +1,4 @@
+import { parseFragment } from 'parse5';
 import { block, escape, literalHTML, rewrite, surround } from './blocks.js';
 import { markdown } from './markdown.js';
 import { fromMarkdown } from 'mdast-util-from-markdown';
@@ -157,6 +158,7 @@ function scan(ctx, start, editor) {
 // Keep inline and opaque plugin HTML intact when no slot can be identified.
 const leafBlocks = new Set([
   'html',
+  'freeform',
   'code',
   'preformatted',
   'verse',
@@ -168,6 +170,31 @@ const leafBlocks = new Set([
   'button',
   'shortcode',
 ]);
+
+const FATAL_FREEFORM_HTML_ERRORS = new Set(['eof-in-tag', 'eof-in-comment', 'eof-before-tag-name']);
+
+function isFreeformHtmlFragment(html) {
+  let hasFatalError = false;
+  const fragment = parseFragment(html, {
+    sourceCodeLocationInfo: true,
+    onParseError(err) {
+      if (FATAL_FREEFORM_HTML_ERRORS.has(err.code)) hasFatalError = true;
+    },
+  });
+  if (hasFatalError) return false;
+  let hasElement = false;
+  for (const child of fragment.childNodes ?? []) {
+    if (child.tagName) {
+      if (!child.sourceCodeLocation?.startTag) return false;
+      hasElement = true;
+    } else if (child.nodeName === '#text') {
+      if (child.value.trim().length > 0) return false;
+    } else if (child.nodeName !== '#comment') {
+      return false;
+    }
+  }
+  return hasElement;
+}
 
 function slot(ctx, start, end) {
   const raw = ctx.source.slice(start, end);
@@ -213,8 +240,22 @@ export function parseTree(ctx, start = 0, editor = false) {
     let cursor = node.openEnd;
     const gap = (end) => {
       if (editor) {
-        if (node === root && ctx.source.slice(cursor, end).trim())
-          ctx.error(cursor, 'Expected serialized Gutenberg blocks');
+        if (node === root) {
+          const raw = ctx.source.slice(cursor, end);
+          const html = raw.trim();
+          if (!html) return;
+          const fragStart = cursor + (raw.length - raw.trimStart().length);
+          const fragEnd = fragStart + html.length;
+          if (!isFreeformHtmlFragment(html)) ctx.error(fragStart, 'Expected serialized Gutenberg blocks');
+          children.push({
+            ...block('freeform', {}, [html]),
+            kind: 'block',
+            start: fragStart,
+            openEnd: fragStart,
+            closeStart: fragEnd,
+            end: fragEnd,
+          });
+        }
       } else if (node.kind !== 'block') children.push(...markdown(ctx, cursor, end));
       else if (!leafBlocks.has(node.name.replace(/^core\//, ''))) children.push(...slot(ctx, cursor, end));
     };

@@ -1374,3 +1374,184 @@ test('mixed post types (pages, posts, configured custom type) filter non-publish
     },
   );
 });
+
+test('core/file, core/playlist, and core/playlist-track media discovery respects .md links, uncommon assets, safety, and plugin isolation', () => {
+  withProject(
+    {
+      'docs/pages/assets/manual.pdf': Buffer.from('pdf'),
+      'docs/pages/assets/firmware.bin': Buffer.from('bin'),
+      'docs/pages/assets/track.mp3': Buffer.from('mp3'),
+      'docs/pages/assets/cover.jpg': Buffer.from('jpg'),
+      'docs/pages/guide.md': '---\ntitle: Guide\n---\n## Top\n\nGuide body.\n',
+      'docs/pages/media.md': [
+        '---',
+        'title: Media Blocks',
+        '---',
+        '',
+        '<!-- wp:file {"href":"./assets/manual.pdf"} -->',
+        '<div class="wp-block-file"><a href="./assets/manual.pdf">Manual</a></div>',
+        '<!-- /wp:file -->',
+        '',
+        '<!-- wp:file -->',
+        '<div class="wp-block-file"><a href="./assets/firmware.bin">Firmware</a></div>',
+        '<!-- /wp:file -->',
+        '',
+        '<!-- wp:file {"href":"./guide.md?v=1#top"} -->',
+        '<div class="wp-block-file"><a href="./guide.md">Guide MD</a></div>',
+        '<!-- /wp:file -->',
+        '',
+        '<!-- wp:file {"href":"https://example.org/ext.pdf"} -->',
+        '<div class="wp-block-file"><a href="https://example.org/ext.pdf">External</a></div>',
+        '<!-- /wp:file -->',
+        '',
+        '<!-- wp:playlist -->',
+        '<figure class="wp-block-playlist">',
+        '<!-- wp:playlist-track {"src":"./assets/track.mp3","image":"./assets/cover.jpg","title":"Track 1"} /-->',
+        '</figure>',
+        '<!-- /wp:playlist -->',
+        '',
+        '<!-- wp:vendor/card {"image":"not-a-media-path"} /-->',
+        '',
+      ].join('\n'),
+      'docs/pages/broken-media.md': [
+        '---',
+        'title: Broken Media',
+        '---',
+        '',
+        '<!-- wp:file {"href":"./assets/missing.bin"} -->',
+        '<div class="wp-block-file"><a href="./assets/missing.bin">Missing</a></div>',
+        '<!-- /wp:file -->',
+        '',
+        '<!-- wp:playlist-track {"src":"./assets/missing.mp3","image":"../../outside.jpg"} /-->',
+        '',
+      ].join('\n'),
+    },
+    {},
+    ({ config }) => {
+      const graph = buildContentGraph(config);
+      const mediaDoc = graph.byKey.get('pages/media');
+      assert.equal(mediaDoc.assets.has('pages/assets/manual.pdf'), true);
+      assert.equal(mediaDoc.assets.has('pages/assets/firmware.bin'), true);
+      assert.equal(mediaDoc.assets.has('pages/assets/track.mp3'), true);
+      assert.equal(mediaDoc.assets.has('pages/assets/cover.jpg'), true);
+
+      const mediaRefs = graph.references.filter((r) => r.sourceKey === 'pages/media');
+      assert.ok(mediaRefs.some((r) => r.rawTarget === './guide.md?v=1#top' && r.kind === 'markdown' && r.resolvedTarget === 'pages/guide'));
+      assert.ok(!mediaRefs.some((r) => r.rawTarget === 'not-a-media-path'));
+      assert.ok(!mediaRefs.some((r) => r.rawTarget.includes('example.org')));
+
+      const res = validateContentGraph(graph, { config });
+      const mediaErrs = res.errors.filter((d) => d.file === 'pages/media.md');
+      assert.deepEqual(mediaErrs, []);
+
+      const brokenErrs = res.errors.filter((d) => d.file === 'pages/broken-media.md');
+      assert.ok(brokenErrs.some((d) => d.code === DIAGNOSTIC_CODES.MISSING_ASSET && d.target === './assets/missing.bin'));
+      assert.ok(brokenErrs.some((d) => d.code === DIAGNOSTIC_CODES.MISSING_ASSET && d.target === './assets/missing.mp3'));
+      assert.ok(brokenErrs.some((d) => d.code === DIAGNOSTIC_CODES.UNSAFE_ASSET && d.target === '../../outside.jpg'));
+    },
+  );
+});
+
+test('unavailable WordPress archive/pagination queries are caught in authored and rendered links while preserving valid routes, assets, and harmless queries', () => {
+  const expectedFix = 'Link to a published page or remove the archive/pagination control.';
+  withProject(
+    {
+      'docs/pages/assets/manual.pdf': Buffer.from('pdf'),
+      'docs/pages/index.md': [
+        '---',
+        'title: Home',
+        '---',
+        '## Top',
+        '',
+        '[Tracking](/guide/?utm_source=docs#section)',
+        '[PDF page](./assets/manual.pdf?page=2)',
+        '[External paged](https://example.org/?paged=2)',
+        '[Built page 2](/2/)',
+        '',
+      ].join('\n'),
+      'docs/pages/guide.md': [
+        '---',
+        'title: Guide',
+        'aliases:',
+        '  - /old-guide/',
+        '---',
+        '## Section',
+        'Body',
+        '',
+      ].join('\n'),
+      'docs/pages/2.md': '---\ntitle: Page Two\n---\nReal page at /2/.\n',
+      'docs/pages/bad-queries.md': [
+        '---',
+        'title: Bad Queries',
+        '---',
+        '[Q0](?query-0-page=2)',
+        '[Q12](/guide/?utm_source=docs&query-12-page=3#section)',
+        '[Paged](?paged=2#top)',
+        '[Encoded](?%70aged=2)',
+        '[Month](/?m=)',
+        '[Cat](/guide/?cat=1)',
+        '[Tag](./guide.md?tag=release)',
+        '[Author](?author=1)',
+        '[Page](?page=2)',
+        '[Cpage](?cpage=2)',
+        '[QueryPage](?query-page=2)',
+        '',
+      ].join('\n'),
+    },
+    { staticFiles: ['humans.txt'] },
+    ({ dir, config }) => {
+      writeFileSync(path.join(dir, 'humans.txt'), 'Built with Gutendocs\n');
+      const graph = buildContentGraph(config);
+      const res = validateContentGraph(graph, { config });
+
+      // index.md has zero errors
+      assert.deepEqual(res.errors.filter((d) => d.file === 'pages/index.md'), []);
+
+      // All 11 archive/pagination queries in bad-queries.md report BROKEN_LINK with actionable fix
+      const badQueryErrs = res.errors.filter((d) => d.file === 'pages/bad-queries.md');
+      assert.equal(badQueryErrs.length, 11, JSON.stringify(badQueryErrs, null, 2));
+      for (const diag of badQueryErrs) {
+        assert.equal(diag.code, DIAGNOSTIC_CODES.BROKEN_LINK);
+        assert.equal(diag.fix, expectedFix);
+      }
+
+      // diagnoseRenderedLinks catches all archive/pagination query variants (including query+fragment)
+      // while preserving assets, static files, harmless tracking queries, aliases, external links, and built /2/
+      const renderedHtml = `
+        <!doctype html><html><body>
+          <h2 id="top">Top</h2>
+          <a href="?query-0-page=2">Next query</a>
+          <a href="?query-0-page=2#top">Next query hash</a>
+          <a href="./guide/?paged=2#section">Paged guide</a>
+          <a href="./?%70aged=2">Encoded paged</a>
+          <a href="?m=">Empty m</a>
+          <a href="./?utm_source=docs&cat=4">Mixed cat</a>
+          <a href="?tag=news">Tag</a>
+          <a href="?author=1">Author</a>
+          <a href="?page=2">Page</a>
+          <a href="?cpage=2">Cpage</a>
+          <a href="?query-page=2">Query page</a>
+          <a href="./3/">Missing nextpage /3/</a>
+          <a href="./2/">Real built /2/</a>
+          <a href="./guide/?utm_source=docs#section">Harmless query</a>
+          <a href="./assets/manual-abc.pdf?page=2">Asset query</a>
+          <a href="./humans.txt?m=1">Static query</a>
+          <a href="https://example.org/?query-0-page=2">External query</a>
+          <a href="#top">Own fragment</a>
+        </body></html>
+      `;
+      const renderedDiags = diagnoseRenderedLinks(graph, { key: 'pages/index', html: renderedHtml });
+      assert.equal(renderedDiags.length, 12, JSON.stringify(renderedDiags, null, 2));
+      for (const diag of renderedDiags) {
+        assert.equal(diag.code, DIAGNOSTIC_CODES.BROKEN_LINK);
+        assert.equal(diag.fix, expectedFix);
+      }
+      assert.ok(!renderedDiags.some((d) => d.target === './2/'));
+      assert.ok(!renderedDiags.some((d) => d.target === './guide/?utm_source=docs#section'));
+      assert.ok(!renderedDiags.some((d) => d.target === './assets/manual-abc.pdf?page=2'));
+      assert.ok(!renderedDiags.some((d) => d.target === './humans.txt?m=1'));
+      assert.ok(!renderedDiags.some((d) => d.target === 'https://example.org/?query-0-page=2'));
+      assert.ok(!renderedDiags.some((d) => d.target === '#top'));
+    },
+  );
+});

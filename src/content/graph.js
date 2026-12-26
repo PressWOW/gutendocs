@@ -28,9 +28,32 @@ const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const EXTERNAL_SCHEMES = new Set(['http:', 'https:', 'mailto:', 'tel:', 'sms:']);
 const SKIP_HTML_TAGS = new Set(['pre', 'code', 'script', 'style', 'textarea']);
 const SKIP_CODE_BLOCKS = new Set(['core/code', 'core/preformatted', 'core/verse', 'gutendocs/code']);
-const MEDIA_BLOCK_NAMES = new Set(['core/image', 'core/cover', 'core/video', 'core/audio', 'core/media-text', 'core/gallery']);
+const MEDIA_BLOCK_NAMES = new Set([
+  'core/image',
+  'core/cover',
+  'core/video',
+  'core/audio',
+  'core/media-text',
+  'core/gallery',
+  'core/file',
+  'core/playlist',
+  'core/playlist-track',
+]);
+const PLAYLIST_BLOCK_NAMES = new Set(['core/playlist', 'core/playlist-track']);
 const MEDIA_ATTR_KEYS = new Set(['src', 'poster', 'mediaUrl', 'imageUrl', 'backgroundImage', 'iconUrl']);
 const LINK_ATTR_KEYS = new Set(['href', 'url']);
+const WP_ARCHIVE_PAGINATION_QUERY_KEYS = new Set([
+  'query-page',
+  'paged',
+  'page',
+  'cpage',
+  'm',
+  'cat',
+  'tag',
+  'author',
+]);
+const WP_QUERY_BLOCK_PAGE_RE = /^query-\d+-page$/;
+const ARCHIVE_PAGINATION_FIX = 'Link to a published page or remove the archive/pagination control.';
 const FORBIDDEN_EXTS = new Set(['.md', '.php', '.pem', '.key', '.p12', '.pfx']);
 const ASSET_HINT_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg', '.ico', '.pdf',
@@ -62,6 +85,23 @@ function offsetToLineCol(lineStarts, offset) {
     else hi = mid - 1;
   }
   return { line: lo + 1, column: clamped - lineStarts[lo] + 1 };
+}
+
+function findUnavailableArchiveQueryParam(query) {
+  if (!query || query === '?') return null;
+  const params = new URLSearchParams(query.startsWith('?') ? query.slice(1) : query);
+  for (const key of params.keys()) {
+    const lower = key.toLowerCase();
+    if (WP_ARCHIVE_PAGINATION_QUERY_KEYS.has(lower) || WP_QUERY_BLOCK_PAGE_RE.test(lower)) {
+      return key;
+    }
+  }
+  return null;
+}
+
+function isNonMarkdownFileHref(rawUrl) {
+  const { pathPart } = splitUrlParts(rawUrl);
+  return pathPart.length > 0 && !/\.md$/i.test(pathPart);
 }
 
 function splitUrlParts(rawUrl) {
@@ -190,7 +230,7 @@ function getAttrValueOffset(html, attrLoc) {
   return attrLoc.startOffset + pos;
 }
 
-function extractHtmlReferences(html, baseOffset, addRef) {
+function extractHtmlReferences(html, baseOffset, addRef, { treatAnchorAsMedia = false } = {}) {
   if (!html || !/(?:href|src|poster|data|srcset)\s*=/i.test(html)) return;
   const fragment = parse5.parseFragment(html, { sourceCodeLocationInfo: true });
 
@@ -205,14 +245,15 @@ function extractHtmlReferences(html, baseOffset, addRef) {
 
         if (name === 'href') {
           if (tag === 'base') continue;
-          const isMedia =
+          const isLinkAsset =
             tag === 'link' &&
             node.attrs.some(
               (a) =>
                 a.name.toLowerCase() === 'rel' &&
                 /\b(?:stylesheet|icon|preload|modulepreload|manifest|apple-touch-icon)\b/i.test(a.value),
             );
-          addRef({ rawTarget: attr.value, offset: valueOffset, isMedia, origin: 'html' });
+          const isFileAnchor = tag === 'a' && treatAnchorAsMedia && isNonMarkdownFileHref(attr.value);
+          addRef({ rawTarget: attr.value, offset: valueOffset, isMedia: isLinkAsset || isFileAnchor, origin: 'html' });
         } else if (name === 'src' || name === 'poster' || (name === 'data' && tag === 'object')) {
           addRef({ rawTarget: attr.value, offset: valueOffset, isMedia: true, origin: 'html' });
         } else if (name === 'srcset') {
@@ -324,6 +365,8 @@ function extractBlockAttributes(node, source, addRef) {
   if (!node.attrs || SKIP_CODE_BLOCKS.has(node.name)) return;
   const openSlice = source.slice(node.start, node.openEnd);
   const isMediaBlock = MEDIA_BLOCK_NAMES.has(node.name);
+  const isPlaylistBlock = PLAYLIST_BLOCK_NAMES.has(node.name);
+  const isFileBlock = node.name === 'core/file';
 
   function visitAttrs(obj) {
     if (!obj || typeof obj !== 'object') return;
@@ -333,15 +376,17 @@ function extractBlockAttributes(node, source, addRef) {
     }
     for (const [key, val] of Object.entries(obj)) {
       if (typeof val === 'string') {
-        const isMediaKey = MEDIA_ATTR_KEYS.has(key);
+        const isPlaylistImage = isPlaylistBlock && key === 'image';
+        const isMediaKey = MEDIA_ATTR_KEYS.has(key) || isPlaylistImage;
         if ((!isMediaKey && !LINK_ATTR_KEYS.has(key)) || val.trim().length === 0) continue;
+        const isFileHrefMedia = isFileBlock && key === 'href' && isNonMarkdownFileHref(val);
         const encoded = JSON.stringify(val);
         let relOff = openSlice.indexOf(encoded);
         relOff = relOff >= 0 ? relOff + 1 : Math.max(0, openSlice.indexOf(`"${key}"`));
         addRef({
           rawTarget: val,
           offset: node.start + relOff,
-          isMedia: isMediaKey || (key === 'url' && isMediaBlock),
+          isMedia: isMediaKey || isFileHrefMedia || (key === 'url' && isMediaBlock),
           origin: 'block-attr',
         });
       } else if (val && typeof val === 'object') {
@@ -412,9 +457,10 @@ function collectRawDocumentReferences(doc) {
         return;
       }
 
+      const htmlRefOpts = { treatAnchorAsMedia: node.name === 'core/file' };
       for (let i = 0; i < children.length; i += 1) {
         const child = children[i];
-        if (child.start > cursor) extractHtmlReferences(source.slice(cursor, child.start), cursor, addRef);
+        if (child.start > cursor) extractHtmlReferences(source.slice(cursor, child.start), cursor, addRef, htmlRefOpts);
         if (child.kind === 'markdown') {
           const slotStart = child.start;
           let slotEnd = child.end;
@@ -429,7 +475,7 @@ function collectRawDocumentReferences(doc) {
           cursor = child.end;
         }
       }
-      if (node.closeStart > cursor) extractHtmlReferences(source.slice(cursor, node.closeStart), cursor, addRef);
+      if (node.closeStart > cursor) extractHtmlReferences(source.slice(cursor, node.closeStart), cursor, addRef, htmlRefOpts);
     }
 
     walkTree(tree);
@@ -598,26 +644,39 @@ function classifyAndResolveReference({
         : missingFix,
     );
 
-  if (decodedPath === '' && fragmentRaw !== null) {
-    if (isMedia) {
-      return issueRef(
-        { kind: 'asset', fragment: decodedFragment },
-        DIAGNOSTIC_CODES.INVALID_TARGET,
-        `Media target "${rawTarget}" cannot be a fragment-only reference.`,
-        'Point media attributes to a local asset file.',
-      );
+  const archiveQueryParam = !isMedia ? findUnavailableArchiveQueryParam(query) : null;
+  const archiveQueryIssueRef = (extra) =>
+    issueRef(
+      extra,
+      DIAGNOSTIC_CODES.BROKEN_LINK,
+      `Unavailable archive or pagination query "${archiveQueryParam}" in link "${rawTarget}".`,
+      ARCHIVE_PAGINATION_FIX,
+    );
+  if (decodedPath === '') {
+    if (archiveQueryParam) {
+      return archiveQueryIssueRef({ kind: 'url', fragment: decodedFragment, _query: query, _matchedSiteUrl: matchedSiteUrl });
     }
-    return {
-      ref: {
-        ...baseRef,
-        kind: 'url',
-        resolvedTarget: doc.key,
-        fragment: decodedFragment,
-        _fragmentOnly: true,
-        _query: query,
-        _matchedSiteUrl: matchedSiteUrl,
-      },
-    };
+    if (fragmentRaw !== null) {
+      if (isMedia) {
+        return issueRef(
+          { kind: 'asset', fragment: decodedFragment },
+          DIAGNOSTIC_CODES.INVALID_TARGET,
+          `Media target "${rawTarget}" cannot be a fragment-only reference.`,
+          'Point media attributes to a local asset file.',
+        );
+      }
+      return {
+        ref: {
+          ...baseRef,
+          kind: 'url',
+          resolvedTarget: doc.key,
+          fragment: decodedFragment,
+          _fragmentOnly: true,
+          _query: query,
+          _matchedSiteUrl: matchedSiteUrl,
+        },
+      };
+    }
   }
 
   if (isMedia) {
@@ -662,6 +721,15 @@ function classifyAndResolveReference({
       );
     }
     const targetDoc = byPath.get(norm.relDocsPath) ?? null;
+    if (archiveQueryParam) {
+      return archiveQueryIssueRef({
+        kind: 'markdown',
+        resolvedTarget: targetDoc?.key ?? null,
+        fragment: decodedFragment,
+        _query: query,
+        _expectedRelPath: norm.relDocsPath,
+      });
+    }
     return {
       ref: {
         ...baseRef,
@@ -707,6 +775,17 @@ function classifyAndResolveReference({
     );
   }
   if (hasRouteMatch) {
+    if (archiveQueryParam) {
+      return archiveQueryIssueRef({
+        kind: 'url',
+        resolvedTarget: routeDoc ? routeDoc.key : aliasInfo.ownerKey,
+        fragment: decodedFragment,
+        viaAlias: aliasInfo ? aliasInfo.from : null,
+        _query: query,
+        _matchedSiteUrl: matchedSiteUrl,
+        _resolvedRoute: candidateRoute,
+      });
+    }
     return {
       ref: {
         ...baseRef,
@@ -1210,18 +1289,29 @@ export function diagnoseRenderedLinks(graph, { key, html, ast, allRenderedAnchor
     if (parsed.kind !== 'internal') return;
 
     const { decodedPath, decodedFragment, fragmentRaw, query, hash, matchedSiteUrl } = parsed;
-    if (decodedPath === '' && fragmentRaw !== null) {
-      if (decodedFragment.length > 0) {
-        const ownAnchors = allRenderedAnchors?.get(doc.key) ?? graph.anchors.get(doc.key);
-        if (!ownAnchors?.has(decodedFragment)) {
-          pushDiag(
-            DIAGNOSTIC_CODES.BROKEN_ANCHOR,
-            `Broken anchor "#${decodedFragment}" in rendered page "${doc.route}".`,
-            `Ensure element id="${decodedFragment}" exists on "${doc.route}".`,
-          );
-        }
+    const archiveQueryParam = findUnavailableArchiveQueryParam(query);
+    if (decodedPath === '') {
+      if (archiveQueryParam) {
+        pushDiag(
+          DIAGNOSTIC_CODES.BROKEN_LINK,
+          `Unavailable archive or pagination query "${archiveQueryParam}" in link "${rawHref}" on rendered page "${doc.route}".`,
+          ARCHIVE_PAGINATION_FIX,
+        );
+        return;
       }
-      return;
+      if (fragmentRaw !== null) {
+        if (decodedFragment.length > 0) {
+          const ownAnchors = allRenderedAnchors?.get(doc.key) ?? graph.anchors.get(doc.key);
+          if (!ownAnchors?.has(decodedFragment)) {
+            pushDiag(
+              DIAGNOSTIC_CODES.BROKEN_ANCHOR,
+              `Broken anchor "#${decodedFragment}" in rendered page "${doc.route}".`,
+              `Ensure element id="${decodedFragment}" exists on "${doc.route}".`,
+            );
+          }
+        }
+        return;
+      }
     }
 
     const routeCheck = resolveRoutePath(decodedPath, doc.route);
@@ -1239,6 +1329,15 @@ export function diagnoseRenderedLinks(graph, { key, html, ast, allRenderedAnchor
       matchConfiguredStaticFile(decodedPath, normPath, staticFiles) !== null;
     if (skipStatic) return;
 
+    if (archiveQueryParam) {
+      pushDiag(
+        DIAGNOSTIC_CODES.BROKEN_LINK,
+        `Unavailable archive or pagination query "${archiveQueryParam}" in link "${rawHref}" on rendered page "${doc.route}".`,
+        ARCHIVE_PAGINATION_FIX,
+      );
+      return;
+    }
+
     const candidateRoute = routeCheck.route;
     const routeDoc = byRouteLower.get(candidateRoute.toLowerCase()) ?? null;
     const aliasInfo = !routeDoc ? (graph.aliasMap?.get(candidateRoute) ?? null) : null;
@@ -1247,7 +1346,7 @@ export function diagnoseRenderedLinks(graph, { key, html, ast, allRenderedAnchor
       pushDiag(
         DIAGNOSTIC_CODES.BROKEN_LINK,
         `Broken link "${rawHref}" (resolved to "${candidateRoute}") in rendered page "${doc.route}".`,
-        'Update the link to an existing route.',
+        ARCHIVE_PAGINATION_FIX,
       );
       return;
     }

@@ -222,6 +222,14 @@ function restoreUrls(doc, previewTree, sourceTree, submitted, editor, restore) {
   else visit(submitted, restoreNode);
 }
 
+function tryParseJson(raw) {
+  try {
+    return { ok: true, value: JSON.parse(raw) };
+  } catch {
+    return { ok: false, value: undefined };
+  }
+}
+
 function mergeAuthoredPatch(document, patch, registry) {
   const currentAuthored = document.authored ?? document.header?.authored ?? {};
   const nextAuthored = structuredClone(currentAuthored);
@@ -250,6 +258,18 @@ function mergeAuthoredPatch(document, patch, registry) {
       }
       const wasAuthored = getNestedLeaf(currentAuthored, fullPath).found;
       if ((fullPath === 'order' || fullPath === 'status') && !wasAuthored && incoming === child.field.defaultValue) continue;
+      if (fullPath === 'footnotes' && typeof incoming === 'string') {
+        const parsedIncoming = tryParseJson(incoming);
+        if (parsedIncoming.ok) {
+          if (!wasAuthored) {
+            if (Array.isArray(parsedIncoming.value) && parsedIncoming.value.length === 0) continue;
+          } else {
+            const existingVal = getNestedLeaf(currentAuthored, fullPath).value;
+            const parsedExisting = typeof existingVal === 'string' ? tryParseJson(existingVal) : { ok: false };
+            if (parsedExisting.ok && isDeepStrictEqual(parsedExisting.value, parsedIncoming.value)) continue;
+          }
+        }
+      }
       setNestedLeaf(nextAuthored, fullPath, Array.isArray(incoming) ? [...incoming] : incoming);
     }
   }

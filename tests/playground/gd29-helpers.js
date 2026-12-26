@@ -144,7 +144,7 @@ export async function clickVisibleElement(page, selectorOrTextRe, { label = 'ele
           ) || null;
       }
       if (!el) return null;
-      el.scrollIntoView({ block: 'center', inline: 'center' });
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       const rect = el.getBoundingClientRect();
       const x = rect.left + rect.width / 2;
       const y = rect.top + rect.height / 2;
