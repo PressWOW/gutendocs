@@ -17,7 +17,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { after, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const INSTALL_SH = path.join(REPO_ROOT, 'public-docs', 'marketing', 'static', 'install.sh');
@@ -26,7 +26,7 @@ const INSTALL_BYTES = readFileSync(INSTALL_SH);
 
 const SHA_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const SHA_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
-const REPO_HTTPS_URL = 'https://github.com/PressWOW/gutendocs.git';
+const ARCHIVE_URL = 'https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main';
 const REAL_BASH = findHostExecutable('bash');
 const REAL_SH = findHostExecutable('sh');
 
@@ -34,13 +34,11 @@ const FORBIDDEN_TOOLS = [
   'sudo', 'su', 'doas', 'apt', 'apt-get', 'brew', 'dnf', 'yum', 'pacman', 'apk', 'zypper',
 ];
 const POSIX_UTILS = [
-  'bash', 'sh', 'tr', 'sed', 'grep', 'head', 'tail', 'dirname', 'basename', 'readlink',
-  'cat', 'mkdir', 'rm', 'chmod', 'mktemp', 'uname', 'dd', 'pwd', 'env', 'printf',
-  'test', '[', 'true', 'false', 'ln',
+  'bash', 'sh', 'tr', 'grep', 'head', 'readlink',
+  'mkdir', 'rm', 'chmod', 'mktemp', 'ln',
 ];
 const SPY_ENV_KEYS = [
-  'GIT_TERMINAL_PROMPT', 'GIT_SSH_COMMAND', 'npm_config_update_notifier', 'npm_config_fund',
-  'npm_config_allow_git', 'npm_config_allow_scripts', 'npm_config_omit', 'npm_config_unsafe_perm',
+  'npm_config_update_notifier', 'npm_config_fund',
 ];
 
 function findHostExecutable(name) {
@@ -86,36 +84,13 @@ function restoreWritableRecursive(target) {
 }
 
 async function runPool(items, concurrency, fn) {
-  const results = new Array(items.length);
   let next = 0;
-  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (true) {
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
       const idx = next++;
-      if (idx >= items.length) break;
-      results[idx] = await fn(items[idx], idx);
+      await fn(items[idx], idx);
     }
-  });
-  await Promise.all(workers);
-  return results;
-}
-
-function writeVerifiedInstall(prefixDir, sha) {
-  const pkgDir = path.join(prefixDir, 'lib', 'node_modules', '@presswow', 'gutendocs');
-  const cliDir = path.join(pkgDir, 'src', 'cli');
-  const binDir = path.join(prefixDir, 'bin');
-  mkdirSync(cliDir, { recursive: true });
-  mkdirSync(binDir, { recursive: true });
-  writeFileSync(
-    path.join(pkgDir, 'package.json'),
-    `${JSON.stringify({ name: '@presswow/gutendocs', version: '0.0.0', bin: { gutendocs: 'src/cli/index.js' } }, null, 2)}\n`,
-  );
-  writeExec(
-    path.join(cliDir, 'index.js'),
-    `#!/bin/sh\nif [ "\${1:-}" = "--version" ]; then printf '0.0.0 (github PressWOW/gutendocs#%s)\\n' ${shQuote(sha)}; exit 0; fi\nexit 64\n`,
-  );
-  const launcher = path.join(binDir, 'gutendocs');
-  rmSync(launcher, { force: true });
-  symlinkSync('../lib/node_modules/@presswow/gutendocs/src/cli/index.js', launcher);
+  }));
 }
 
 function readSpyRecords(spyLog) {
@@ -146,23 +121,14 @@ function assertGlobalSafetyInvariants(records) {
   const banned = new Set([...FORBIDDEN_TOOLS, 'bun']);
   for (const rec of records) {
     assert.equal(banned.has(rec.tool), false, `Forbidden tool called: ${rec.tool}`);
-    if (rec.tool === 'git') {
-      assert.equal(rec.env.GIT_TERMINAL_PROMPT, '0');
-      assert.equal(rec.env.GIT_SSH_COMMAND, '/bin/false');
-    }
     if (rec.tool === 'npm') {
       const joined = rec.argv.join(' ');
-      assert.equal(/--(?:allow-scripts|allow-git=all|omit=optional|unsafe-perm)\b/.test(joined), false, joined);
-      if (rec.argv[0] === 'config' && rec.argv[1] === 'set') {
-        assert.equal(rec.argv.slice(2).some((a) => /^(?:allow-git|allow-scripts)(?:=|$)/.test(a)), false, joined);
-      }
-      for (const k of ['npm_config_allow_git', 'npm_config_allow_scripts', 'npm_config_omit', 'npm_config_unsafe_perm']) {
-        assert.equal(rec.env[k], null, `npm must not set ${k}`);
+      assert.equal(/--allow-remote(?!=root\b)|--(?:allow-scripts|allow-git|omit=optional|unsafe-perm)\b/i.test(joined), false, joined);
+      if ((rec.argv[0] === 'config' && rec.argv[1] === 'set') || rec.argv[0] === 'set') {
+        assert.equal(rec.argv.slice(1).some((a) => /^(?:allow-remote|allow-git|allow-scripts)(?:=|$)/i.test(a)), false, joined);
       }
       if (rec.argv[0] === 'install') {
-        assert.deepEqual(rec.argv, ['install', '-g', '--allow-git=root', 'github:PressWOW/gutendocs']);
-        assert.equal(rec.env.GIT_TERMINAL_PROMPT, '0');
-        assert.equal(rec.env.GIT_SSH_COMMAND, '/bin/false');
+        assert.deepEqual(rec.argv, ['install', '-g', '--allow-remote=root', ARCHIVE_URL]);
         assert.equal(rec.env.npm_config_update_notifier, 'false');
         assert.equal(rec.env.npm_config_fund, 'false');
       }
@@ -178,14 +144,23 @@ const STUB_HELPER_SH = [
   'if [ "$_t" = "id" ] && [ "${1:-}" = "-u" ]; then printf "%s\\n" "$CFG_UID"; exit 0; fi',
   'if [ "$_t" = "node" ]; then',
   '  if [ "${1:-}" = "-v" ]; then [ "$CFG_NODE_MODE" = "bun-v" ] && printf "bun v1.2.0\\n" || printf "%s\\n" "$CFG_NODE_VERSION"; exit 0; fi',
-  '  if [ "${1:-}" = "-p" ]; then [ "$CFG_NODE_MODE" = "bun-p" ] && printf "bun\\n" || printf "\\n"; exit 0; fi',
+  '  if [ "${1:-}" = "-p" ]; then',
+  '    case "$CFG_NODE_MODE" in',
+  '      bun-p) printf "bun\\n" ;;',
+  '      bun-v) ;;',
+  '      *) printf "%s\\n" "$CFG_NODE_VERSION" ;;',
+  '    esac',
+  '    exit 0',
+  '  fi',
   '  exit 0',
   'fi',
   'if [ "$_t" = "npm" ]; then',
+  '  if export -p | "$CFG_POSIX_BIN/grep" -iEq "^(export|declare -x) npm_config_(allow_remote|allow_git|allow_scripts|omit|unsafe_perm)="; then',
+  '    printf "FORBIDDEN NPM POLICY ENV\\n" >&2; exit 98',
+  '  fi',
   '  case "$*" in',
   '    "-v") printf "%s\\n" "$CFG_NPM_VERSION"; exit 0 ;;',
   '    "prefix -g") printf "%s\\n" "$CFG_PREFIX"; exit 0 ;;',
-  '    "root -g") printf "%s/lib/node_modules\\n" "$CFG_PREFIX"; exit 0 ;;',
   '  esac',
   '  if [ "${1:-}" = "install" ]; then',
   '    if [ "$CFG_NPM_INSTALL_MODE" = "fail-partial" ]; then',
@@ -208,13 +183,6 @@ const STUB_HELPER_SH = [
   '  fi',
   '  printf "unexpected npm args: %s\\n" "$*" >&2; exit 64',
   'fi',
-  'if [ "$_t" = "git" ]; then',
-  '  if [ "${1:-}" = "--exec-path" ]; then printf "%s\\n" "$CFG_GIT_EXEC_PATH"; exit 0; fi',
-  '  if [ "${1:-}" = "ls-remote" ] && [ "${2:-}" = "--get-url" ] && [ "${3:-}" = "$CFG_EXPECTED_REPO_URL" ]; then',
-  '    printf "%s\\n" "$CFG_GIT_URL"; exit 0',
-  '  fi',
-  '  printf "unexpected git args: %s\\n" "$*" >&2; exit 64',
-  'fi',
   'exit 0',
 ].join('\n') + '\n';
 
@@ -223,19 +191,16 @@ const SHARED_ROOT = mkdtempSync(path.join(os.tmpdir(), 'gd-install-sh-shared-'))
 const SHARED_POSIX_BIN = path.join(SHARED_ROOT, 'posix-bin');
 const SHARED_STUBS_BIN = path.join(SHARED_ROOT, 'stubs');
 const SHARED_FORBIDDEN_BIN = path.join(SHARED_ROOT, 'forbidden-bin');
-const SHARED_GIT_EXEC_OK = path.join(SHARED_ROOT, 'git-exec-ok');
-const SHARED_GIT_EXEC_EMPTY = path.join(SHARED_ROOT, 'git-exec-empty');
 const SHARED_HELPER = path.join(SHARED_ROOT, 'stub-helper.sh');
 
-for (const d of [SHARED_POSIX_BIN, SHARED_STUBS_BIN, SHARED_FORBIDDEN_BIN, SHARED_GIT_EXEC_OK, SHARED_GIT_EXEC_EMPTY]) {
+for (const d of [SHARED_POSIX_BIN, SHARED_STUBS_BIN, SHARED_FORBIDDEN_BIN]) {
   mkdirSync(d, { recursive: true });
 }
 for (const util of POSIX_UTILS) {
   symlinkSync(findHostExecutable(util), path.join(SHARED_POSIX_BIN, util));
 }
 writeFileSync(SHARED_HELPER, STUB_HELPER_SH, 'utf8');
-writeExec(path.join(SHARED_GIT_EXEC_OK, 'git-remote-https'), '#!/bin/sh\nexit 0\n');
-for (const name of ['id', 'node', 'npm', 'git', 'bun']) {
+for (const name of ['id', 'node', 'npm', 'bun']) {
   writeExec(
     path.join(SHARED_STUBS_BIN, name),
     `#!${REAL_SH}\nset -eu\n_t=${shQuote(name)}\n. ${shQuote(SHARED_HELPER)}\n`,
@@ -265,7 +230,6 @@ function createSandbox(options = {}) {
 
   const spyLog = path.join(root, 'spy.log');
   const cfgPath = path.join(root, 'stub-cfg.sh');
-  const gitExec = options.hasGitRemoteHttps === false ? SHARED_GIT_EXEC_EMPTY : SHARED_GIT_EXEC_OK;
 
   const cfg = {
     uid: options.uid ?? '1000',
@@ -274,7 +238,6 @@ function createSandbox(options = {}) {
     npmVersion: options.npmVersion ?? '11.16.0',
     npmInstallMode: options.npmInstallMode ?? 'ok',
     installSha: options.installSha ?? SHA_A,
-    gitUrl: options.gitUrl ?? REPO_HTTPS_URL,
   };
   const writeCfg = () => writeFileSync(
     cfgPath,
@@ -288,9 +251,6 @@ function createSandbox(options = {}) {
       `CFG_PREFIX=${shQuote(prefix)}`,
       `CFG_NPM_INSTALL_MODE=${shQuote(cfg.npmInstallMode)}`,
       `CFG_INSTALL_SHA=${shQuote(cfg.installSha)}`,
-      `CFG_GIT_EXEC_PATH=${shQuote(gitExec)}`,
-      `CFG_EXPECTED_REPO_URL=${shQuote(REPO_HTTPS_URL)}`,
-      `CFG_GIT_URL=${shQuote(cfg.gitUrl)}`,
     ].join('\n') + '\n',
     'utf8',
   );
@@ -300,13 +260,15 @@ function createSandbox(options = {}) {
   linkStub('id');
   if (options.hasNode !== false) linkStub('node');
   if (options.hasNpm !== false) linkStub('npm');
-  if (options.hasGit !== false) linkStub('git');
   if (options.hasBun) linkStub('bun');
 
   const pathParts = [];
   if (options.includeShadowOnPath) pathParts.push(shadowBin);
   if (options.includePrefixOnPath !== false) pathParts.push(path.join(prefix, 'bin'));
   pathParts.push(fakeBin, SHARED_FORBIDDEN_BIN, SHARED_POSIX_BIN);
+  for (const dir of pathParts) {
+    assert.equal(existsSync(path.join(dir, 'git')), false, `sandbox PATH must not contain git (${dir})`);
+  }
 
   const baseEnv = {
     HOME: home,
@@ -386,6 +348,7 @@ function stripCommentsAndSingleQuotes(source) {
   return outLines.join('\n');
 }
 
+describe('install.sh', { concurrency: 4 }, () => {
 test('install.sh hygiene, mode 0644, Bash 3.2 portability, policy bans, and no revision-pin env vars', () => {
   const st = lstatSync(INSTALL_SH);
   assert.equal(st.isFile(), true);
@@ -409,16 +372,18 @@ test('install.sh hygiene, mode 0644, Bash 3.2 portability, policy bans, and no r
   execFileSync(REAL_BASH, ['-n', INSTALL_SH], { stdio: 'pipe' });
 
   const code = stripCommentsAndSingleQuotes(INSTALL_SOURCE);
-  for (const [label, re] of [
-    ['declare/local/typeset -A/-g/-n', /\b(?:declare|local|typeset)\s+-[A-Za-z]*[Agn]/],
-    ['mapfile/readarray', /\b(?:mapfile|readarray)\b/],
-    ['Bash 4+ operators', /\|&|&>>|;;&|;&|\$\{[^}]*(?:,,|\^\^|@[QqEePpAaKk])/],
-    ['GNU-only flags', /\b(?:sed\s+(?:-[A-Za-z]+\s+)*-r|grep\s+(?:-[A-Za-z]+\s+)*-P|readlink\s+-f|realpath|stat\s+-c)\b/],
-    ['policy weakening', /--(?:allow-scripts|allow-git=all|omit=optional|unsafe-perm)\b|npm_config_(?:allow_git|allow_scripts|omit|unsafe_perm)/],
-    ['absolute-path forbidden tool', /(?:^|[\s;|&(])\/(?:usr\/)?(?:local\/)?s?bin\/(?:sudo|su|doas|apt|apt-get|brew|dnf|yum|pacman|apk|zypper)\b/],
-    ['removed pin/replace env vars', /\bGUTENDOCS_(?:COMMIT|REPLACE_SHA)\b/],
+  const nonCommentSource = INSTALL_SOURCE.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  for (const [label, re, text] of [
+    ['declare/local/typeset -A/-g/-n', /\b(?:declare|local|typeset)\s+-[A-Za-z]*[Agn]/, code],
+    ['mapfile/readarray', /\b(?:mapfile|readarray)\b/, code],
+    ['Bash 4+ operators', /\|&|&>>|;;&|;&|\$\{[^}]*(?:,,|\^\^|@[QqEePpAaKk])/, code],
+    ['GNU-only flags', /\b(?:sed\s+(?:-[A-Za-z]+\s+)*-r|grep\s+(?:-[A-Za-z]+\s+)*-P|readlink\s+-f|realpath|stat\s+-c)\b/, code],
+    ['policy weakening', /--allow-remote(?!=root\b)|--(?:allow-scripts|allow-git|omit=optional|unsafe-perm)\b|npm_config_(?:allow_remote|allow_git|allow_scripts|omit|unsafe_perm)\b|\b(?:config\s+set|npm[^\n]*\bset)\b[^\n]*\ballow-(?:remote|git|scripts)\b/i, nonCommentSource],
+    ['obsolete Git transport', /\b(?:git-remote-https|EALLOWGIT|GIT_TERMINAL_PROMPT|GIT_SSH_COMMAND|insteadOf)\b|github:PressWOW\/gutendocs|https:\/\/github\.com\/PressWOW\/gutendocs\.git/i, nonCommentSource],
+    ['absolute-path forbidden tool', /(?:^|[\s;|&(])\/(?:usr\/)?(?:local\/)?s?bin\/(?:git|sudo|su|doas|apt|apt-get|brew|dnf|yum|pacman|apk|zypper)\b/, code],
+    ['removed pin/replace env vars', /\bGUTENDOCS_(?:COMMIT|REPLACE_SHA)\b/, nonCommentSource],
   ]) {
-    assert.equal(re.test(code), false, `disallowed construct: ${label}`);
+    assert.equal(re.test(text), false, `disallowed construct: ${label}`);
   }
 });
 
@@ -446,21 +411,18 @@ test('install.sh executes nothing when truncated and succeeds without trailing n
   );
 });
 
-test('install.sh enforces root refusal, tool prerequisites, Bun rejection, Git URL redaction, and safety invariants', async () => {
+test('install.sh enforces root refusal, tool prerequisites, Bun rejection, and safety invariants without git', async () => {
   const cases = [
     ['root UID 0', { uid: '0' }, /root/i, true],
     ['missing node', { hasNode: false }, /node\.js/i, false],
     ['missing npm', { hasNpm: false }, /\bnpm\b/i, false],
-    ['missing git', { hasGit: false }, /\bgit\b/i, false],
     ['old node', { nodeVersion: 'v24.17.9' }, /node\.js/i, false],
     ['prerelease node', { nodeVersion: 'v26.0.0-rc.1' }, /node\.js/i, false],
     ['old npm', { npmVersion: '11.15.9' }, /\bnpm\b/i, false],
     ['Node 25 + npm 12', { nodeVersion: 'v25.1.0', npmVersion: '12.2.3' }, /25.*12/i, false],
-    ['missing git-remote-https', { hasGitRemoteHttps: false }, /git-remote-https/i, false],
     ['Bun only', { hasNode: false, hasBun: true }, /\bbun\b/i, false],
     ['Bun node -v', { nodeMode: 'bun-v' }, /\bbun\b/i, false],
     ['Bun process.versions.bun', { nodeMode: 'bun-p' }, /\bbun\b/i, false],
-    ['Git insteadOf credentials', { gitUrl: 'https://alice:topsecret@git.example/repo.git?token=tok999' }, /\[redacted\]/, false],
     ['Bun wrapper script', {}, /\bbun\b/i, false],
     ['Bun beside real Node', { hasBun: true }, null, false],
   ];
@@ -481,10 +443,6 @@ test('install.sh enforces root refusal, tool prerequisites, Bun rejection, Git U
       assertGlobalSafetyInvariants(res.spy);
       assert.equal(res.spy.some((r) => r.tool === 'npm' && r.argv[0] === 'install'), false, `${label} must not install`);
       if (rootOnly) assert.deepEqual(res.spy.map((r) => r.tool), ['id']);
-      if (label === 'Git insteadOf credentials') {
-        assert.equal(res.stderr.includes('topsecret'), false);
-        assert.equal(res.stderr.includes('tok999'), false);
-      }
     }),
   );
 });
@@ -523,8 +481,22 @@ test('install.sh protects unrelated launchers, shell shadows, and linked checkou
       const hashBefore = sha256File(rogue);
       const res = await shadow.runPiped();
       assert.notEqual(res.status, 0);
+      assert.match(res.stderr, /shadowing gutendocs binary/i);
+      assertGlobalSafetyInvariants(res.spy);
       assert.equal(existsSync(sentinel), false, 'must not execute unknown shadowing binary');
       assert.equal(sha256File(rogue), hashBefore);
+    }),
+
+    withSandbox({ includeShadowOnPath: true }, async (shadowCheckout) => {
+      const checkout = path.join(shadowCheckout.root, 'worktree-checkout');
+      const checkoutBin = path.join(checkout, 'src', 'cli', 'index.js');
+      writeExec(checkoutBin, '#!/bin/sh\nexit 0\n');
+      writeFileSync(path.join(checkout, '.git'), 'gitdir: /tmp/fake-worktree\n', 'utf8');
+      symlinkSync(checkoutBin, path.join(shadowCheckout.shadowBin, 'gutendocs'));
+      const res = await shadowCheckout.runPiped();
+      assert.notEqual(res.status, 0);
+      assert.match(res.stderr, /npm unlink -g/i);
+      assertGlobalSafetyInvariants(res.spy);
     }),
 
     withSandbox({}, async (foreign) => {
@@ -533,6 +505,8 @@ test('install.sh protects unrelated launchers, shell shadows, and linked checkou
       const hashBefore = sha256File(launcher);
       const res = await foreign.runPiped();
       assert.notEqual(res.status, 0);
+      assert.match(res.stderr, /does not link to/i);
+      assertGlobalSafetyInvariants(res.spy);
       assert.equal(sha256File(launcher), hashBefore);
     }),
 
@@ -547,6 +521,15 @@ test('install.sh protects unrelated launchers, shell shadows, and linked checkou
       assert.notEqual(res.status, 0);
       assert.match(res.stderr, /npm unlink -g/i);
       assert.equal(lstatSync(pkgLink).isSymbolicLink(), true);
+    }),
+
+    withSandbox({}, async (dotGitDir) => {
+      const pkgDir = path.join(dotGitDir.prefix, 'lib', 'node_modules', '@presswow', 'gutendocs');
+      mkdirSync(path.join(pkgDir, '.git'), { recursive: true });
+      const res = await dotGitDir.runPiped();
+      assert.notEqual(res.status, 0);
+      assert.match(res.stderr, /npm unlink -g/i);
+      assert.equal(existsSync(path.join(pkgDir, '.git')), true);
     }),
 
     withSandbox({}, async (fnShadow) => {
@@ -598,9 +581,27 @@ test('install.sh runs fresh and repeat installs directly via npm and verifies fr
   ]);
 });
 
-test('install.sh exits non-zero with actionable error on forced npm failure, does no restore, and retries cleanly', async () => {
-  await withSandbox({ installSha: SHA_A, npmInstallMode: 'fail-partial' }, async (sb) => {
-    writeVerifiedInstall(sb.prefix, SHA_A);
+test('install.sh handles forced npm failure without restore, retries cleanly, and preserves user project, customized SKILL.md, and dotfiles', async () => {
+  await withSandbox({ installSha: SHA_A }, async (sb) => {
+    const files = [
+      [path.join(sb.project, 'gutendocs.json'), '{"version":1,"title":"My Docs"}\n'],
+      [path.join(sb.project, 'docs', 'pages', 'index.md'), '# Home\n'],
+      [path.join(sb.project, '.agents', 'skills', 'gutendocs', 'SKILL.md'), '# Custom team skill\n'],
+      [path.join(sb.home, '.bashrc'), '# existing bashrc\n'],
+      [path.join(sb.home, '.npmrc'), 'fund=false\n'],
+    ];
+    for (const [f, content] of files) {
+      mkdirSync(path.dirname(f), { recursive: true });
+      writeFileSync(f, content, 'utf8');
+    }
+    const hashesBefore = files.map(([f]) => sha256File(f));
+
+    const initial = await sb.runPiped();
+    assert.equal(initial.status, 0, initial.stderr);
+    assertGlobalSafetyInvariants(initial.spy);
+
+    sb.clearSpy();
+    sb.updateConfig({ npmInstallMode: 'fail-partial' });
     const failed = await sb.runPiped();
     assert.notEqual(failed.status, 0);
     assert.match(failed.stderr, /npm install failed/i);
@@ -616,30 +617,8 @@ test('install.sh exits non-zero with actionable error on forced npm failure, doe
     assert.equal(retried.status, 0, retried.stderr);
     assertGlobalSafetyInvariants(retried.spy);
     assert.match(retried.stdout, new RegExp(`0\\.0\\.0 \\(github PressWOW/gutendocs#${SHA_B}\\)`));
-  });
-});
-
-test('install.sh preserves user project, customized SKILL.md, and dotfiles across install, failure, and retry', async () => {
-  await withSandbox({ installSha: SHA_A }, async (sb) => {
-    const files = [
-      [path.join(sb.project, 'gutendocs.json'), '{"version":1,"title":"My Docs"}\n'],
-      [path.join(sb.project, 'docs', 'pages', 'index.md'), '# Home\n'],
-      [path.join(sb.project, '.agents', 'skills', 'gutendocs', 'SKILL.md'), '# Custom team skill\n'],
-      [path.join(sb.home, '.bashrc'), '# existing bashrc\n'],
-      [path.join(sb.home, '.npmrc'), 'fund=false\n'],
-    ];
-    for (const [f, content] of files) {
-      mkdirSync(path.dirname(f), { recursive: true });
-      writeFileSync(f, content, 'utf8');
-    }
-    const hashesBefore = files.map(([f]) => sha256File(f));
-
-    assert.equal((await sb.runPiped()).status, 0);
-    sb.updateConfig({ npmInstallMode: 'fail-partial' });
-    assert.notEqual((await sb.runPiped()).status, 0);
-    sb.updateConfig({ npmInstallMode: 'ok', installSha: SHA_B });
-    assert.equal((await sb.runPiped()).status, 0);
 
     assert.deepEqual(files.map(([f]) => sha256File(f)), hashesBefore);
   });
+});
 });

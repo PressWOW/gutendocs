@@ -21,6 +21,7 @@ import {
   repoRoot,
   resolveSitePageMetadata,
   SITES,
+  STALE_GIT_INSTALL_RE,
 } from './helpers.js';
 
 for (const site of SITES) {
@@ -223,22 +224,32 @@ test('assertCleanBuiltHtmlAndLinks verifies cross-page #fragment targets', () =>
 const PS_ONE_LINER_RE =
   /\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[\s\S]{0,160}(?:\||`|\n|\)\s*)\s*(?:iex|Invoke-Expression)\b|\b(?:iex|Invoke-Expression)\b[\s\S]{0,160}\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString)\b|install\.ps1[\s\S]{0,80}\|\s*(?:iex|pwsh|powershell)/i;
 
+const DIRECT_NPM_INSTALL_CMD =
+  'npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main';
+
 test('README, skill, and public docs obey unpublished-npm, Windows gate, security-setting, deploy-leak, and ticket-ID invariants', () => {
   const readmePath = path.join(repoRoot, 'README.md');
   const skillPath = path.join(repoRoot, 'skills', 'gutendocs', 'SKILL.md');
-  const changelog = readFileSync(
-    path.join(SITES[1].root, 'docs', 'pages', 'changelog', 'index.md'),
-    'utf8',
-  );
-  assert.doesNotMatch(
-    changelog,
-    /\bGD-\d+\b/,
-    'changelog must not leak internal ticket IDs',
-  );
+  const changelogPath = path.join(SITES[1].root, 'docs', 'pages', 'changelog', 'index.md');
+  const docsMdFiles = listFiles(SITES[1].root, '.md');
+  const docsMdSet = new Set(docsMdFiles);
+  let docsHasDirectCmd = false;
 
-  const mdFiles = [readmePath, skillPath, ...SITES.flatMap((site) => listFiles(site.root, '.md'))];
+  const mdFiles = [readmePath, skillPath, ...listFiles(SITES[0].root, '.md'), ...docsMdFiles];
   for (const file of mdFiles) {
     const content = readFileSync(file, 'utf8');
+    if (file === changelogPath) {
+      assert.doesNotMatch(content, /\bGD-\d+\b/, 'changelog must not leak internal ticket IDs');
+    }
+    if (file === readmePath || file === skillPath) {
+      assert.equal(
+        content.includes(DIRECT_NPM_INSTALL_CMD),
+        true,
+        `${path.basename(file)} must include verified direct npm install command: ${DIRECT_NPM_INSTALL_CMD}`,
+      );
+    } else if (docsMdSet.has(file) && content.includes(DIRECT_NPM_INSTALL_CMD)) {
+      docsHasDirectCmd = true;
+    }
     assert.doesNotMatch(
       content,
       /\b(?:npm\s+(?:i|install)|npx)\b(?:(?!\bnpm\b|[`;,\n]|\.(?:\s|$)|&&|\|\|).)*@presswow\/gutendocs/i,
@@ -264,7 +275,12 @@ test('README, skill, and public docs obey unpublished-npm, Windows gate, securit
       /\bgutendocs\s+deploy\s+live\b/i,
       `${file}: must not show "gutendocs deploy live" in copyable examples`,
     );
-    if (!file.endsWith(path.join('changelog', 'index.md'))) {
+    assert.doesNotMatch(
+      content,
+      STALE_GIT_INSTALL_RE,
+      `${file}: must not contain stale Git-over-HTTPS install advice`,
+    );
+    if (file !== changelogPath) {
       let fenceInfo = null;
       for (const line of content.split('\n')) {
         const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(line);
@@ -284,6 +300,11 @@ test('README, skill, and public docs obey unpublished-npm, Windows gate, securit
       }
     }
   }
+  assert.equal(
+    docsHasDirectCmd,
+    true,
+    `public-docs/docs must document verified direct npm install command: ${DIRECT_NPM_INSTALL_CMD}`,
+  );
 });
 
 function collectDefinedThemeVars(themeJson) {
@@ -685,7 +706,7 @@ test('assertCleanBuiltHtmlAndLinks allows documented endpoint names in code span
     writeFileSync(
       path.join(workDir, 'index.html'),
       makePage(
-        '<p>Rejected: <code>/wp-admin/</code>, <code>/wp-json/</code>, <code>xmlrpc.php</code>, <code>wp-login.php</code>.</p>',
+        '<p>Rejected: <code>/wp-admin/</code>, <code>/wp-json/</code>, <code>xmlrpc.php</code>, <code>wp-login.php</code>. Optional checkout: <code>git clone https://github.com/PressWOW/gutendocs.git</code>.</p>',
       ),
       'utf8',
     );
@@ -700,6 +721,9 @@ test('assertCleanBuiltHtmlAndLinks allows documented endpoint names in code span
       ['loopback 127.0.0.1 code span', '<code>http://127.0.0.1:8080/</code>', /leaked session\/WP URL in index\.html/i],
       ['loopback localhost code span', '<code>http://localhost:8080/</code>', /leaked session\/WP URL in index\.html/i],
       ['gutendocs-media code span', '<code>/wp-content/gutendocs-media/pic.png</code>', /leaked session\/WP URL in index\.html/i],
+      ['stale --allow-git flag', '<code>npm install -g --allow-git=root</code>', /stale Git-over-HTTPS install advice in index\.html/i],
+      ['stale github shorthand', '<code>github:PressWOW/gutendocs</code>', /stale Git-over-HTTPS install advice in index\.html/i],
+      ['stale tag-split Git over HTTPS', '<p>Requires <code>Git</code> over HTTPS.</p>', /stale Git-over-HTTPS install advice in rendered text of index\.html/i],
     ]) {
       writeFileSync(path.join(workDir, 'index.html'), makePage(snippet), 'utf8');
       assert.throws(

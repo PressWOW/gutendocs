@@ -29,7 +29,6 @@ Global flags: `-h` or `--help` (prints usage to `stdout` with no side effects, s
 | --- | --- |
 | Node.js | `>=24.18.0` (required by WordPress Playground and PHP-WASM; Bun alone cannot run Gutendocs). |
 | npm | `>=11.16.0`, paired compatibly with Node.js (for example, npm 12.2.x works with Node.js 24 and 26, not Node.js 25). |
-| Git | On `PATH` with HTTPS support (`git-remote-https`). |
 | Global npm prefix | User-writable and on `PATH` (do not use `sudo`). |
 | PHP / database / WordPress | Not required. WordPress runs through WordPress Playground inside Node.js. |
 
@@ -52,14 +51,14 @@ The installer checks prerequisites and npm prefix permissions, leaves unrelated 
 ### Direct npm install
 
 ```sh title="Install directly with npm"
-npm install -g --allow-git=root github:PressWOW/gutendocs
+npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main
 ```
 
-`--allow-git=root` applies only to this command (required by npm 12 for direct Git installs; accepted by npm `>=11.16.0`). Do not change global npm `allow-git` or `allow-scripts` settings, and do not use `sudo`. On npm 12, blocked install-script warnings for optional packages such as `fs-ext-extra-prebuilt` are expected; builds and search work without approving them.
+`--allow-remote=root` applies only to this command. It permits the remote tarball for the top-level package only. npm 12 defaults `allow-remote` to `none` and fails with `EALLOWREMOTE` without the flag; npm `>=11.15.0` accepts the flag, which covers the `>=11.16.0` minimum above. Do not change global npm `allow-remote` or `allow-scripts` settings, and do not use `sudo`. On npm 12, blocked install-script warnings for optional packages such as `fs-ext-extra-prebuilt` are expected; builds and search work without approving them.
 
 ### Windows
 
-Install Node.js `>=24.18.0`, a compatible npm `>=11.16.0`, and Git for Windows manually, and add your global npm prefix to your Windows user `Path`. Then run the direct npm install command above. Open a fresh terminal and verify `node -v`, `npm -v`, `git --version`, and `gutendocs --version`. Do not weaken PowerShell execution policy to work around local script restrictions.
+Install Node.js `>=24.18.0` and a compatible npm `>=11.16.0` manually, and add your global npm prefix to your Windows user `Path`. You do not need Git. Then run the direct npm install command above. Open a fresh terminal and verify `node -v`, `npm -v`, and `gutendocs --version`. Do not weaken PowerShell execution policy to work around local script restrictions.
 
 ### Check installed version
 

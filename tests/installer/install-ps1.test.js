@@ -75,6 +75,8 @@ function scanPowerShell(source) {
   return { text: out, depth, minDepth, maxDepth, zeroTransitions };
 }
 
+const PS1_SCAN = scanPowerShell(PS1_TEXT);
+
 test('install.ps1 metadata, LF-only, no BOM, ASCII-only, and single complete-download wrapper', () => {
   const st = lstatSync(INSTALL_PS1);
   assert.equal(st.isFile(), true);
@@ -100,25 +102,25 @@ test('install.ps1 metadata, LF-only, no BOM, ASCII-only, and single complete-dow
     assert.ok(b === 0x09 || b === 0x0a || (b >= 0x20 && b <= 0x7e), `non-ASCII byte 0x${b.toString(16)} at ${i}`);
   }
 
-  const scan = scanPowerShell(PS1_TEXT);
-  const codeLines = scan.text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const codeLines = PS1_SCAN.text.split('\n').map((l) => l.trim()).filter(Boolean);
   assert.match(codeLines[0], /^&\s*\{$/);
   assert.equal(codeLines.at(-1), '}');
-  assert.equal(scan.depth, 0);
-  assert.equal(scan.minDepth, 0);
-  assert.ok(scan.maxDepth >= 2);
-  assert.equal(scan.zeroTransitions, 1, 'top-level wrapper must close once at EOF so truncated transfers execute nothing');
+  assert.equal(PS1_SCAN.depth, 0);
+  assert.equal(PS1_SCAN.minDepth, 0);
+  assert.ok(PS1_SCAN.maxDepth >= 2);
+  assert.equal(PS1_SCAN.zeroTransitions, 1, 'top-level wrapper must close once at EOF so truncated transfers execute nothing');
 });
 
-test('install.ps1 bans execution-policy bypass, global npm weakening, elevation, TLS bypass, and removed pin env vars', () => {
+test('install.ps1 bans execution-policy bypass, global npm weakening, obsolete Git transport, elevation, TLS bypass, and removed pin env vars', () => {
   for (const [label, re] of [
     ['-ExecutionPolicy Bypass/Unrestricted', /-(?:executionpolicy|ep|ex|exec)[\s:]+['"]?(?:bypass|unrestricted)/i],
     ['Set-ExecutionPolicy', /\bSet-ExecutionPolicy\b/i],
     ['PSExecutionPolicyPreference', /\bPSExecutionPolicyPreference\b/i],
-    ['npm config set allow-git/allow-scripts', /config\s+['"]?set['"]?\s+(?:--[\w-]+(?:=[\w-]+)?\s+)*['"]?allow-(?:git|scripts)\b/i],
-    ['npm config set array args', /'config'\s*,\s*'set'[\s\S]{0,80}'allow-(?:git|scripts)\b/i],
-    ['npm_config policy override', /\bnpm_config_(?:allow_git|allow_scripts|omit|unsafe_perm)\b/i],
-    ['policy weakening flags', /--(?:allow-scripts|allow-git=all|omit=optional|unsafe-perm)\b/i],
+    ['npm config set allow-remote/allow-git/allow-scripts', /(?:config\s+['"]?set['"]?|npm(?:\.cmd)?\s+set)\s+(?:--?[\w-]+(?:=[\w-]+)?\s+)*['"]?allow-(?:remote|git|scripts)\b/i],
+    ['npm config set array args', /['"]config['"]\s*,\s*['"]set['"][\s\S]{0,80}['"]allow-(?:remote|git|scripts)\b/i],
+    ['npm_config policy override', /\bnpm_config_(?:allow_remote|allow_git|allow_scripts|omit|unsafe_perm)\b/i],
+    ['policy weakening flags', /--allow-remote(?!=root\b)|--(?:allow-scripts|allow-git|omit=optional|unsafe-perm)\b/i],
+    ['obsolete Git transport', /\b(?:git-remote-https|EALLOWGIT|GIT_TERMINAL_PROMPT|GIT_SSH_COMMAND|insteadOf)\b|github:PressWOW\/gutendocs|https:\/\/github\.com\/PressWOW\/gutendocs\.git|\bGet-Command\s+git(?:\.exe)?\b|&\s*['"]?git(?:\.exe)?\b/i],
     ['elevation', /-Verb\s+['"]?RunAs\b/i],
     ['TLS bypass', /\b(?:SkipCertificateCheck|ServerCertificateValidationCallback)\b/i],
     ['curl insecure', /\bcurl(?:\.exe)?\b[^\n]*(?:\s-[A-Za-z]*k[A-Za-z]*\b|--insecure\b)/i],
@@ -129,10 +131,16 @@ test('install.ps1 bans execution-policy bypass, global npm weakening, elevation,
 });
 
 test('install.ps1 enforces PowerShell safety contract and version/package parity with install.sh', () => {
-  const code = scanPowerShell(PS1_TEXT).text;
+  const code = PS1_SCAN.text;
 
-  // Shared release/package minimums stay aligned with install.sh.
-  for (const token of ['PressWOW/gutendocs', 'https://github.com/PressWOW/gutendocs.git', '@presswow/gutendocs', '24.18.0', '11.16.0']) {
+  // Shared release/package minimums and archive URL stay aligned with install.sh.
+  for (const token of [
+    'PressWOW/gutendocs',
+    'https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main',
+    '@presswow/gutendocs',
+    '24.18.0',
+    '11.16.0',
+  ]) {
     assert.equal(SH_TEXT.includes(token), true, `expected ${token} in install.sh`);
     assert.equal(code.includes(token), true, `expected ${token} in install.ps1`);
   }
@@ -146,15 +154,16 @@ test('install.ps1 enforces PowerShell safety contract and version/package parity
   assert.match(code, /\$ErrorActionPreference\s*=\s*'Continue'[\s\S]{0,160}2>&1/, 'PS 5.1 2>&1 stderr safety');
   assert.match(code, /PSSecurityException/);
   assert.match(code, /SecurityProtocol[\s\S]{0,40}3072/);
-  assert.match(code, /'GIT_TERMINAL_PROMPT'\s*=\s*'0'/);
-  assert.match(code, /'GIT_SSH_COMMAND'/);
   assert.match(code, /'npm_config_update_notifier'\s*=\s*'false'/);
   assert.match(code, /'npm_config_fund'\s*=\s*'false'/);
-  assert.match(code, /install\s+-g\s+--allow-git=root\b/);
+  const urlVar = code.match(/(\$[A-Za-z_][A-Za-z0-9_]*)\s*=\s*['"]https:\/\/codeload\.github\.com\/PressWOW\/gutendocs\/tar\.gz\/refs\/heads\/main['"]/);
+  assert.ok(urlVar, 'install.ps1 must assign the verified codeload archive URL');
+  assert.match(code, new RegExp(`&\\s*\\$[A-Za-z_][A-Za-z0-9_]*\\s+install\\s+-g\\s+--allow-remote=root\\s+\\${urlVar[1]}\\b`));
   assert.match(code, /WindowsBuiltInRole\]::Administrator/);
   assert.match(code, /process\.versions\.bun/);
   assert.match(code, /\bGet-Acl\b/);
   assert.match(code, /Get-Command\s+gutendocs/);
+  assert.ok([...code.matchAll(/Join-Path\s+\$\w+\s+'\.git'/g)].length >= 2, 'install.ps1 must check .git on both shadowing paths and package dir');
   assert.match(code, /\bgutendocs\s+init\b/);
 });
 

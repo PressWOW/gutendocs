@@ -98,17 +98,17 @@ gutendocs preview [--host HOST] [--port N] [--no-open] [-q|--quiet]
 
 `@presswow/gutendocs` is not published on npm yet. Both commands install the current public GitHub `main` snapshot from `PressWOW/gutendocs` (the website installer runs the first-party script from `gutendocs.com`).
 
-Prerequisites: Node.js `>=24.18.0`, compatible npm `>=11.16.0` (for example npm 12.2.x excludes Node.js 25), Git on `PATH` with anonymous HTTPS access, and a user-writable global npm prefix on `PATH`. No PHP, database, or WordPress install is needed. On Bun-only hosts, install Node.js first. Never use `sudo`, and ask before editing user npm config or shell profiles.
+Prerequisites: Node.js `>=24.18.0`, compatible npm `>=11.16.0` (for example npm 12.2.x excludes Node.js 25), and a user-writable global npm prefix on `PATH`. No Git, PHP, database, or WordPress install is needed. On Bun-only hosts, install Node.js first. Never use `sudo`, and ask before editing user npm config or shell profiles.
 
 ```sh
 # macOS and Linux (bash or zsh)
 curl -fsSL https://gutendocs.com/install.sh | bash
 
 # Direct npm install (same public main snapshot)
-npm install -g --allow-git=root github:PressWOW/gutendocs
+npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main
 ```
 
-`--allow-git=root` applies only to that command; never weaken global npm `allow-git` or `allow-scripts`. On Windows, set up manually: install Node.js, compatible npm, and Git for Windows, add the global npm prefix to user `Path`, and run the direct npm command without weakening PowerShell execution policy.
+`--allow-remote=root` applies only to that command (without it, npm 12 fails with `EALLOWREMOTE`); never weaken global npm `allow-remote` or `allow-scripts`. On Windows, set up manually: install Node.js and compatible npm, add the global npm prefix to user `Path`, and run the direct npm command without weakening PowerShell execution policy.
 
 - Verify: in a fresh terminal, run `gutendocs --version` (`0.0.0 (github PressWOW/gutendocs#<sha>)` for GitHub installs, or `0.0.0 (checkout <sha>)` in a Git checkout) and `gutendocs --help`.
 - Update or reinstall: stop active sessions and rerun the same install command. npm installs directly with no automatic or manual rollback; on failure, report the error and retry with the same command. Existing projects and customized or untracked `.agents/skills/gutendocs/SKILL.md` files stay untouched (tracked unmodified bundled skills refresh automatically on `gutendocs init`, `gutendocs edit`, or `gutendocs preview`).
@@ -472,7 +472,7 @@ Place each plugin in `plugins/<slug>/` with one top-level PHP file declaring `Pl
 - Do not write database IDs, inherited `gutendocs.json` defaults, redundant inferred or default frontmatter (`status: publish`, `order: 0`, directory-inferred `parent`, or filename-derived `title` on create), loopback/session/absolute URLs, external runtime assets, `core/block`, `core/navigation` with `ref`, or MDX/JSX into Markdown.
 - Do not create `llms.txt`, `llms-full.txt`, or `.md` output twins in the build output; static HTML is the only output.
 - Do not edit or commit `dist/` (or `paths.output`) or `.gutendocs/`.
-- Do not weaken global npm `allow-git`/`allow-scripts`, use `sudo`, or relax PowerShell execution policy.
+- Do not weaken global npm `allow-remote`/`allow-scripts`, use `sudo`, or relax PowerShell execution policy.
 
 ## Done when
 

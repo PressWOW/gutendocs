@@ -14,8 +14,7 @@ Match the symptom below for the cause, the direct fix, and the page with the ful
 ## Install fails or `gutendocs` is not found
 
 - **Incompatible Node.js and npm**: Gutendocs requires Node.js `>=24.18.0` and a compatible npm `>=11.16.0` (npm 12.2.x excludes Node.js 25). Run `node -v` and `npm -v`. On Bun-only machines, install Node.js first.
-- **npm 12 `EALLOWGIT` error**: Pass `--allow-git=root` on the direct install command (`npm install -g --allow-git=root github:PressWOW/gutendocs`). Never weaken global npm `allow-git` or `allow-scripts` settings.
-- **Git rewrites HTTPS to SSH**: If a `url.<...>.insteadOf` rule in your Git configuration rewrites `https://github.com/PressWOW/gutendocs.git` to SSH, the anonymous HTTPS install fails. Find which file sets the rule with `git config --show-origin --get-regexp '^url\..*\.insteadof$'`. To install without changing your Git config for other repositories, run the direct npm install with Git config bypassed for that single command (`GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null npm install -g --allow-git=root github:PressWOW/gutendocs`). If you instead remove the rule from your global Git config, all repositories matched by that rule will stop rewriting HTTPS URLs to SSH.
+- **npm `EALLOWREMOTE` error**: Pass `--allow-remote=root` on the direct install command (`npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main`). npm 12 defaults `allow-remote` to `none`, so the flag is required for this remote tarball; it applies to the top-level package only. Never weaken global npm `allow-remote` or `allow-scripts` settings.
 - **Global npm prefix not writable or missing from `PATH`**: Do not use `sudo`. Follow the user-local prefix steps printed by the installer, open a fresh terminal, and check `gutendocs --version`.
 - **Failed install**: The installer reports the error with no rollback. Fix the reported blocker and rerun the same install command.
 

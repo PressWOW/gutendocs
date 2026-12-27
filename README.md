@@ -11,7 +11,7 @@ Edit pages visually in Gutenberg or edit the same local Markdown files directly 
 
 ## Install
 
-Gutendocs is not published as a stable npm package yet. You need Node.js `>=24.18.0`, npm `>=11.16.0` as a compatible pair, and Git with HTTPS support. You do not need PHP, a database, or a WordPress installation.
+Gutendocs is not published as a stable npm package yet. You need Node.js `>=24.18.0`, npm `>=11.16.0` as a compatible pair. You do not need Git, PHP, a database, or a WordPress installation.
 
 On macOS and Linux (in `bash` or `zsh`), run:
 
@@ -21,7 +21,7 @@ curl -fsSL https://gutendocs.com/install.sh | bash
 
 The installer checks prerequisites and runs npm directly to install the current public GitHub `main` snapshot. Check the install with `gutendocs --version`, which prints `0.0.0 (github PressWOW/gutendocs#<sha>)`.
 
-For Windows setup, direct npm install (`npm install -g --allow-git=root github:PressWOW/gutendocs`), updates, uninstall steps (`npm uninstall -g @presswow/gutendocs`), and contributor checkout installs, see [Getting started](https://docs.gutendocs.com/getting-started/) and the [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/).
+For Windows setup, direct npm install (`npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main`), updates, uninstall steps (`npm uninstall -g @presswow/gutendocs`), and contributor checkout installs, see [Getting started](https://docs.gutendocs.com/getting-started/) and the [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/).
 
 ## Quick start
 

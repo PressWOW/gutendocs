@@ -7,7 +7,7 @@
   $ErrorActionPreference = 'Stop'
 
   $RepoSlug = 'PressWOW/gutendocs'
-  $RepoHttpsUrl = 'https://github.com/PressWOW/gutendocs.git'
+  $ArchiveUrl = 'https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main'
   $PkgName = '@presswow/gutendocs'
   $ScriptUrl = 'https://gutendocs.com/install.ps1'
   $RetryCmd = 'irm ' + $ScriptUrl + ' | iex'
@@ -17,7 +17,6 @@
   $ShimNames = @('gutendocs', 'gutendocs.cmd', 'gutendocs.ps1')
   $VersionPattern = '\A0\.0\.0 \(github ' + [regex]::Escape($RepoSlug) + '#[0-9a-fA-F]{40}\)\z'
   $IsWin = ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
-  $SshBlocker = if ($IsWin) { 'cmd.exe /c exit 1' } else { '/bin/false' }
 
   function Set-ProcessEnv {
     param([hashtable]$Overrides)
@@ -27,13 +26,6 @@
       [Environment]::SetEnvironmentVariable($k, $Overrides[$k], 'Process')
     }
     return $saved
-  }
-
-  function Redact-Url {
-    param([string]$UrlText)
-    if ([string]::IsNullOrEmpty($UrlText)) { return '<empty>' }
-    $out = [regex]::Replace($UrlText, '://[^/@\s]+@', '://[redacted]@')
-    return [regex]::Replace($out, '([?&][^=&\s]*(?:token|key|pass|secret|auth)[^=&\s]*)=[^&\s]*', '$1=[redacted]', 'IgnoreCase')
   }
 
   function Parse-StrictVersion {
@@ -87,7 +79,6 @@
     $baseRights = [int]($fsr::CreateFiles -bor $fsr::CreateDirectories -bor $fsr::Traverse)
     $deleteRight = [int]$fsr::Delete
     $deleteAny = [int]($fsr::Delete -bor $fsr::DeleteSubdirectoriesAndFiles)
-    $modifyRight = [int]$fsr::Modify
     $traverseInt = [int]$fsr::Traverse
     $sids = $null
     $checkedAncestors = @{}
@@ -134,7 +125,7 @@
         $curMasks = Get-DirectoryAccessMasks -DirToCheck $cur
         if (($curMasks.Deny -band ($baseRights -bor $deleteRight)) -ne 0) { return $false }
         if (($curMasks.Allow -band $baseRights) -ne $baseRights) { return $false }
-        if ((($curMasks.Allow -band $deleteAny) -eq 0) -and (($curMasks.Allow -band $modifyRight) -ne $modifyRight)) { return $false }
+        if (($curMasks.Allow -band $deleteAny) -eq 0) { return $false }
 
         $anc = Split-Path -Parent $cur
         while (-not [string]::IsNullOrEmpty($anc) -and $anc -ne $cur) {
@@ -311,7 +302,7 @@
       }
     }
 
-    # 1. Tool preflight (Node, npm, Git).
+    # 1. Tool preflight (Node, npm).
     $blockers = New-Object System.Collections.Generic.List[string]
     $nodeCmd = Get-Command node.exe, node -ErrorAction SilentlyContinue | Select-Object -First 1
     $nodeVer = $null
@@ -325,22 +316,25 @@
       $nodeExe = $nodeCmd.Source
       $leaf = ([System.IO.Path]::GetFileNameWithoutExtension((Get-CanonicalPath $nodeExe))).ToLowerInvariant()
       $isBun = ($leaf -eq 'bun' -or $leaf -eq 'bunx' -or $leaf.StartsWith('bun-'))
-      $nodeRes = $null
+      $nodeVersionRaw = ''
       if (-not $isBun) {
-        $nodeRes = Invoke-NativeWithEnv -Executable $nodeExe -Arguments @('-v')
+        $nodeRes = Invoke-NativeWithEnv -Executable $nodeExe -Arguments @('-p', "process.versions && process.versions.bun ? 'bun' : process.version")
         if ($nodeRes.Combined -match '(?i)bun') {
           $isBun = $true
+        } elseif ($nodeRes.ExitCode -eq 0 -and -not [string]::IsNullOrEmpty($nodeRes.FirstLine)) {
+          $nodeVersionRaw = $nodeRes.FirstLine
         } else {
-          $bunProbe = Invoke-NativeWithEnv -Executable $nodeExe -Arguments @('-p', "process.versions && process.versions.bun ? 'bun' : ''")
-          $isBun = ($bunProbe.ExitCode -eq 0 -and $bunProbe.Text -eq 'bun')
+          $verRes = Invoke-NativeWithEnv -Executable $nodeExe -Arguments @('-v')
+          if ($verRes.Combined -match '(?i)bun') { $isBun = $true }
+          elseif ($verRes.ExitCode -eq 0) { $nodeVersionRaw = $verRes.FirstLine }
         }
       }
       if ($isBun) {
         $blockers.Add(('The node command at ' + $nodeExe + ' points to Bun. ' + $NodeDownloadHint))
       } else {
-        $parsedNode = if ($nodeRes.ExitCode -eq 0) { Parse-StrictVersion -Raw $nodeRes.FirstLine -RequireV $true } else { $null }
+        $parsedNode = Parse-StrictVersion -Raw $nodeVersionRaw -RequireV $true
         if ($null -eq $parsedNode -or $parsedNode -lt ([version]$NodeMin)) {
-          $blockers.Add(('Unsupported Node.js version (' + $nodeRes.FirstLine + '). Requires stable Node.js >=' + $NodeMin + ' (https://nodejs.org/en/download).'))
+          $blockers.Add(('Unsupported Node.js version (' + $nodeVersionRaw + '). Requires stable Node.js >=' + $NodeMin + ' (https://nodejs.org/en/download).'))
         } else {
           $nodeVer = $parsedNode
         }
@@ -378,26 +372,6 @@
       $blockers.Add(('Node.js 25.x is incompatible with npm 12.x. Install Node.js 24 LTS (>=' + $NodeMin + ') or 26+ with its bundled npm.'))
     }
 
-    $gitEnv = @{ 'GIT_TERMINAL_PROMPT' = '0'; 'GIT_SSH_COMMAND' = $SshBlocker }
-    $gitCmd = Get-Command git.exe, git -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $gitCmd) {
-      $blockers.Add('Git is not installed or not on Path (requires Git with HTTPS support; https://git-scm.com/downloads).')
-    } else {
-      $hasHttps = ($null -ne (Get-Command git-remote-https -ErrorAction SilentlyContinue))
-      if (-not $hasHttps) {
-        $execRes = Invoke-NativeWithEnv -Executable $gitCmd.Source -Arguments @('--exec-path') -EnvOverrides $gitEnv
-        if ($execRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($execRes.FirstLine)) {
-          $hasHttps = (Test-Path -LiteralPath (Join-Path $execRes.FirstLine 'git-remote-https.exe') -PathType Leaf) -or
-                      (Test-Path -LiteralPath (Join-Path $execRes.FirstLine 'git-remote-https') -PathType Leaf)
-        }
-      }
-      if (-not $hasHttps) { $blockers.Add('Git HTTPS transport helper (git-remote-https) was not found.') }
-      $urlRes = Invoke-NativeWithEnv -Executable $gitCmd.Source -Arguments @('ls-remote', '--get-url', $RepoHttpsUrl) -EnvOverrides $gitEnv
-      if ($urlRes.ExitCode -ne 0 -or $urlRes.FirstLine -ne $RepoHttpsUrl) {
-        $blockers.Add(('Git rewrites ' + $RepoHttpsUrl + ' to ' + (Redact-Url $urlRes.FirstLine) + ' (inspect: git config --show-origin --get-regexp "^url\..*\.insteadOf$").'))
-      }
-    }
-
     if ($blockers.Count -gt 0) {
       Write-Host 'Preflight failed before making any changes:'
       foreach ($b in $blockers) { Write-Host ('- ' + $b) }
@@ -407,12 +381,11 @@
 
     # 2. Resolve npm prefix and check writability without probe files.
     $prefixRes = Invoke-NativeWithEnv -Executable $npmExe -Arguments @('prefix', '-g') -EnvOverrides $npmProbeEnv
-    $rootRes = Invoke-NativeWithEnv -Executable $npmExe -Arguments @('root', '-g') -EnvOverrides $npmProbeEnv
-    if ($prefixRes.ExitCode -ne 0 -or $rootRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($prefixRes.FirstLine) -or [string]::IsNullOrWhiteSpace($rootRes.FirstLine)) {
-      throw 'Unable to read global npm prefix or root.'
+    if ($prefixRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($prefixRes.FirstLine)) {
+      throw 'Unable to read global npm prefix.'
     }
     $npmPrefix = $prefixRes.FirstLine.TrimEnd('\', '/')
-    $npmRoot = $rootRes.FirstLine.TrimEnd('\', '/')
+    $npmRoot = if ($IsWin) { Join-Path $npmPrefix 'node_modules' } else { Join-Path (Join-Path $npmPrefix 'lib') 'node_modules' }
     $scopeDir = Join-Path $npmRoot '@presswow'
     $pkgDir = Join-Path $scopeDir 'gutendocs'
     $launcherCmd = Join-Path $npmPrefix 'gutendocs.cmd'
@@ -437,15 +410,13 @@
     [void](New-Item -ItemType Directory -Path $workDir -Force)
     try {
       $savedEnv = Set-ProcessEnv -Overrides @{
-        'GIT_TERMINAL_PROMPT'        = '0'
-        'GIT_SSH_COMMAND'            = $SshBlocker
         'npm_config_update_notifier' = 'false'
         'npm_config_fund'            = 'false'
       }
       Push-Location -LiteralPath $workDir
       try {
         $global:LASTEXITCODE = 0
-        & $npmExe install -g --allow-git=root ('github:' + $RepoSlug)
+        & $npmExe install -g --allow-remote=root $ArchiveUrl
         if ($LASTEXITCODE -ne 0) {
           throw ('npm install failed with exit code ' + $LASTEXITCODE + '. Retry with: ' + $RetryCmd)
         }

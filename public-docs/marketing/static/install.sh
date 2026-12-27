@@ -9,14 +9,13 @@ main() {
   set -u
 
   REPO_SLUG="PressWOW/gutendocs"
-  REPO_HTTPS_URL="https://github.com/PressWOW/gutendocs.git"
+  ARCHIVE_URL="https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main"
   PKG_NAME="@presswow/gutendocs"
   SCRIPT_URL="https://gutendocs.com/install.sh"
   RETRY_CMD="curl -fsSL ${SCRIPT_URL} | bash"
   NODE_MIN="24.18.0"
   NPM_MIN="11.16.0"
   BLOCKERS=""
-  NODE_V_HINT=""
 
   log_err() {
     printf 'Error: %s\n' "$1" >&2
@@ -33,12 +32,6 @@ main() {
 
   npm_line() {
     first_line "$(npm_config_update_notifier=false npm_config_logs_max=0 npm_config_loglevel=silent "$NPM_BIN" "$@" 2>/dev/null || true)"
-  }
-
-  redact_url() {
-    printf '%s' "$1" | sed -E \
-      -e 's#://[^/@[:space:]]*@#://[redacted]@#g' \
-      -e 's#([?&][^=&[:space:]]*([Tt][Oo][Kk][Ee][Nn]|[Kk][Ee][Yy]|[Pp][Aa][Ss][Ss]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Aa][Uu][Tt][Hh])[^=&[:space:]]*)=[^&[:space:]]*#\1=[redacted]#g'
   }
 
   version_at_least() {
@@ -154,58 +147,64 @@ main() {
   }
 
   node_is_bun_shim() {
-    local _resolved _magic _nv
+    local _resolved _magic="" _probe
     resolve_canon "$1"
     _resolved="$REPLY"
     case "${_resolved##*/}" in
       [Bb][Uu][Nn]|[Bb][Uu][Nn]-*|[Bb][Uu][Nn][Xx]) return 0 ;;
     esac
     if [ -r "$_resolved" ] && [ -f "$_resolved" ]; then
-      _magic="$(LC_ALL=C dd if="$_resolved" bs=2 count=1 2>/dev/null | LC_ALL=C tr -d '\0' || true)"
+      LC_ALL=C IFS= read -r -n 2 _magic < "$_resolved" 2>/dev/null || true
       if [ "$_magic" = "#!" ] && head -n 15 "$_resolved" 2>/dev/null | grep -Eq '^[[:space:]]*(exec[[:space:]]+)?("([^"]*/)?bun"([[:space:]]|$)|'\''([^'\'']*/)?bun'\''([[:space:]]|$)|([^[:space:]"'\'']*/)?bun([[:space:]]|$))'; then
         return 0
       fi
     fi
-    _nv="$("$1" -v 2>&1 || true)"
-    case "$_nv" in
-      *[Bb][Uu][Nn]*) return 0 ;;
-    esac
-    first_line "$_nv"
-    NODE_V_HINT="$FIRST_LINE"
-    [ "$("$1" -p "process.versions && process.versions.bun ? 'bun' : ''" 2>/dev/null || true)" = "bun" ]
+    _probe="$("$1" -p "process.versions && process.versions.bun ? 'bun' : process.version" 2>&1 || true)"
+    case "$_probe" in *[Bb][Uu][Nn]*) return 0 ;; esac
+    first_line "$_probe"
+    if [ -z "$FIRST_LINE" ] || [ "$FIRST_LINE" != "$_probe" ]; then
+      _probe="$("$1" -v 2>&1 || true)"
+      case "$_probe" in *[Bb][Uu][Nn]*) return 0 ;; esac
+      first_line "$_probe"
+      [ "$FIRST_LINE" != "$_probe" ] && first_line "$("$1" -v 2>/dev/null || true)"
+    fi
+    NODE_VERSION_OUT="$FIRST_LINE"
+    return 1
   }
 
   check_existing_install() {
     local _tk _launcher_exists=0 _cand _d _pjson _pkg_ok _compact
 
-    while IFS= read -r _tk; do
-      case "$_tk" in
-        alias|function)
-          log_err "A shell ${_tk} named 'gutendocs' shadows the CLI binary. Remove it and retry: ${RETRY_CMD}"
-          return 1
-          ;;
-      esac
-    done <<< "$(type -at gutendocs 2>/dev/null || true)"
-
     [ -e "$LAUNCHER_PATH" ] || [ -L "$LAUNCHER_PATH" ] && _launcher_exists=1
 
-    while IFS= read -r _cand; do
-      [ -n "$_cand" ] || continue
-      if ! matches_launcher "$_cand" || [ "$_launcher_exists" -eq 0 ]; then
-        parent_of "$LAST_CAND_CANON"
-        _d="$PARENT_DIR"
-        while [ "$_d" != "/" ] && [ "$_d" != "." ]; do
-          if [ -e "${_d}/.git" ] || [ -L "${_d}/.git" ]; then
-            log_err "Found a linked or checkout gutendocs at ${_cand}. Unlink it first: npm unlink -g ${PKG_NAME}"
+    if type -t gutendocs >/dev/null 2>&1; then
+      while IFS= read -r _tk; do
+        case "$_tk" in
+          alias|function)
+            log_err "A shell ${_tk} named 'gutendocs' shadows the CLI binary. Remove it and retry: ${RETRY_CMD}"
             return 1
-          fi
-          parent_of "$_d"
+            ;;
+        esac
+      done <<< "$(type -at gutendocs 2>/dev/null || true)"
+
+      while IFS= read -r _cand; do
+        [ -n "$_cand" ] || continue
+        if ! matches_launcher "$_cand" || [ "$_launcher_exists" -eq 0 ]; then
+          parent_of "$LAST_CAND_CANON"
           _d="$PARENT_DIR"
-        done
-        log_err "Found a shadowing gutendocs binary at ${_cand} (expected ${LAUNCHER_PATH}). Leaving it untouched."
-        return 1
-      fi
-    done <<< "$(type -aP gutendocs 2>/dev/null || true)"
+          while [ "$_d" != "/" ] && [ "$_d" != "." ]; do
+            if [ -e "${_d}/.git" ] || [ -L "${_d}/.git" ]; then
+              log_err "Found a linked or checkout gutendocs at ${_cand}. Unlink it first: npm unlink -g ${PKG_NAME}"
+              return 1
+            fi
+            parent_of "$_d"
+            _d="$PARENT_DIR"
+          done
+          log_err "Found a shadowing gutendocs binary at ${_cand} (expected ${LAUNCHER_PATH}). Leaving it untouched."
+          return 1
+        fi
+      done <<< "$(type -aP gutendocs 2>/dev/null || true)"
+    fi
 
     if [ -L "$PKG_DIR" ] || [ -e "${PKG_DIR}/.git" ] || [ -L "${PKG_DIR}/.git" ]; then
       log_err "Existing package at ${PKG_DIR} is a linked checkout. Unlink it first: npm unlink -g ${PKG_NAME}"
@@ -246,7 +245,8 @@ main() {
       _sh="bash"
       [ "$SHELL_RC" = "${HOME:-~}/.bashrc" ] && _flag="-ic"
     fi
-    _fb="$("$_sh" "$_flag" 'command -v gutendocs 2>/dev/null || true' </dev/null 2>/dev/null | tail -n 1 || true)"
+    _fb="$("$_sh" "$_flag" 'command -v gutendocs 2>/dev/null || true' </dev/null 2>/dev/null || true)"
+    _fb="${_fb##*$'\n'}"
     matches_launcher "$_fb"
   }
 
@@ -260,14 +260,16 @@ main() {
     return 1
   fi
 
-  OS_NAME="$(uname -s 2>/dev/null || printf 'unknown')"
-  if [ "$OS_NAME" = "Darwin" ]; then
-    SHELL_KIND="zsh"
-    SHELL_RC="${HOME:-~}/.zshrc"
-  else
-    SHELL_KIND="sh"
-    SHELL_RC="${HOME:-~}/.profile"
-  fi
+  case "${OSTYPE:-}" in
+    darwin*)
+      SHELL_KIND="zsh"
+      SHELL_RC="${HOME:-~}/.zshrc"
+      ;;
+    *)
+      SHELL_KIND="sh"
+      SHELL_RC="${HOME:-~}/.profile"
+      ;;
+  esac
   case "${SHELL:-}" in
     */zsh)
       SHELL_KIND="zsh"
@@ -276,12 +278,13 @@ main() {
     */bash)
       SHELL_KIND="bash"
       SHELL_RC="${HOME:-~}/.bashrc"
-      [ "$OS_NAME" = "Darwin" ] && SHELL_RC="${HOME:-~}/.bash_profile"
+      case "${OSTYPE:-}" in darwin*) SHELL_RC="${HOME:-~}/.bash_profile" ;; esac
       ;;
   esac
 
-  # 2. Tool preflight (Node, npm, Git).
+  # 2. Tool preflight (Node, npm).
   NODE_BIN="$(command -v node 2>/dev/null || true)"
+  NODE_VERSION_OUT=""
   _node_maj=0
   if [ -z "$NODE_BIN" ]; then
     if command -v bun >/dev/null 2>&1; then
@@ -291,15 +294,10 @@ main() {
     fi
   elif node_is_bun_shim "$NODE_BIN"; then
     add_blocker "The 'node' command at ${NODE_BIN} points to Bun. WordPress Playground and PHP-WASM require real Node.js >=${NODE_MIN} (https://nodejs.org/en/download)."
-  elif version_at_least "$NODE_V_HINT" 1 24 18 0; then
+  elif version_at_least "$NODE_VERSION_OUT" 1 24 18 0; then
     _node_maj="$PARSED_MAJOR"
   else
-    first_line "$("$NODE_BIN" -v 2>/dev/null || true)"
-    if version_at_least "$FIRST_LINE" 1 24 18 0; then
-      _node_maj="$PARSED_MAJOR"
-    else
-      add_blocker "Unsupported Node.js version (${FIRST_LINE:-<empty>}). Requires stable Node.js >=${NODE_MIN} (https://nodejs.org/en/download)."
-    fi
+    add_blocker "Unsupported Node.js version (${NODE_VERSION_OUT:-<empty>}). Requires stable Node.js >=${NODE_MIN} (https://nodejs.org/en/download)."
   fi
 
   NPM_BIN="$(command -v npm 2>/dev/null || true)"
@@ -319,20 +317,6 @@ main() {
     add_blocker "Node.js 25.x is incompatible with npm 12.x. Install Node.js 24 LTS (>=${NODE_MIN}) or 26+ with its bundled npm."
   fi
 
-  GIT_BIN="$(command -v git 2>/dev/null || true)"
-  if [ -z "$GIT_BIN" ]; then
-    add_blocker "Git is not installed or not on PATH (requires Git with HTTPS support; see https://git-scm.com/downloads)."
-  else
-    first_line "$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=/bin/false "$GIT_BIN" --exec-path 2>/dev/null || true)"
-    if ! command -v git-remote-https >/dev/null 2>&1 && { [ -z "$FIRST_LINE" ] || [ ! -x "${FIRST_LINE}/git-remote-https" ]; }; then
-      add_blocker "Git HTTPS transport helper (git-remote-https) was not found."
-    fi
-    first_line "$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=/bin/false "$GIT_BIN" ls-remote --get-url "$REPO_HTTPS_URL" 2>&1 || true)"
-    if [ "$FIRST_LINE" != "$REPO_HTTPS_URL" ]; then
-      add_blocker "Git rewrites ${REPO_HTTPS_URL} to $(redact_url "${FIRST_LINE:-<empty>}") (inspect: git config --show-origin --get-regexp '^url\\..*\\.insteadOf$')."
-    fi
-  fi
-
   if [ -n "$BLOCKERS" ]; then
     log_err "Preflight failed before making any changes:"
     printf '%s\n\nThen retry:\n  %s\n' "$BLOCKERS" "$RETRY_CMD" >&2
@@ -343,14 +327,12 @@ main() {
   npm_line prefix -g
   strip_slash "$FIRST_LINE"
   NPM_PREFIX="$REPLY"
-  npm_line root -g
-  strip_slash "$FIRST_LINE"
-  NPM_ROOT="$REPLY"
-  if [ -z "$NPM_PREFIX" ] || [ -z "$NPM_ROOT" ]; then
-    log_err "Unable to read global npm prefix or root."
+  if [ -z "$NPM_PREFIX" ]; then
+    log_err "Unable to read global npm prefix."
     return 1
   fi
-  BIN_DIR="${NPM_PREFIX}/bin"
+  NPM_ROOT="${NPM_PREFIX%/}/lib/node_modules"
+  BIN_DIR="${NPM_PREFIX%/}/bin"
   SCOPE_DIR="${NPM_ROOT}/@presswow"
   PKG_DIR="${SCOPE_DIR}/gutendocs"
   LAUNCHER_PATH="${BIN_DIR}/gutendocs"
@@ -370,8 +352,12 @@ main() {
   # 4. Destination safety check and direct npm install.
   resolve_canon "$BIN_DIR"
   CANON_BIN_DIR="$REPLY"
-  resolve_canon "$LAUNCHER_PATH"
-  CANON_LAUNCHER="$REPLY"
+  if [ -L "$LAUNCHER_PATH" ]; then
+    resolve_canon "$LAUNCHER_PATH"
+    CANON_LAUNCHER="$REPLY"
+  else
+    CANON_LAUNCHER="${CANON_BIN_DIR%/}/gutendocs"
+  fi
   check_existing_install || return 1
 
   WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gutendocs-install.XXXXXX" 2>/dev/null || true)"
@@ -380,16 +366,13 @@ main() {
     return 1
   fi
   trap 'rm -rf "$WORK_DIR" 2>/dev/null || true' EXIT
-  chmod 700 "$WORK_DIR" 2>/dev/null || true
 
   _rc=0
   (
     cd "$WORK_DIR" || exit 1
-    GIT_TERMINAL_PROMPT=0 \
-    GIT_SSH_COMMAND=/bin/false \
     npm_config_update_notifier=false \
     npm_config_fund=false \
-    exec "$NPM_BIN" install -g --allow-git=root "github:${REPO_SLUG}"
+    exec "$NPM_BIN" install -g --allow-remote=root "$ARCHIVE_URL"
   ) || _rc=$?
 
   if [ "$_rc" -ne 0 ]; then
@@ -406,7 +389,7 @@ main() {
   CANON_LAUNCHER="$REPLY"
 
   _ver_rc=0
-  _raw_ver="$(cd / && "$LAUNCHER_PATH" --version 2>/dev/null)" || _ver_rc=$?
+  _raw_ver="$("$LAUNCHER_PATH" --version 2>/dev/null)" || _ver_rc=$?
   first_line "$_raw_ver"
   _ver="$FIRST_LINE"
   _ver_prefix="0.0.0 (github ${REPO_SLUG}#"

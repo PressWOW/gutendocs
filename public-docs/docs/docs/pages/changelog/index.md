@@ -41,6 +41,7 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Changed
 
+- Installing and updating Gutendocs no longer requires Git. The website installer and the direct npm install now fetch the public archive with `--allow-remote=root`, so Node.js and npm are the only prerequisites. See [CLI reference](../getting-started/cli-reference.md#install-update-and-uninstall).
 - Rewrote the documentation, README, and marketing home page for one person working on local files with coding agents. [Getting started](../getting-started/index.md) runs on one page from an empty folder through a starter edit, check, build, and local preview, and [Create a custom block](../customize/create-a-custom-block.md) gives a standalone `block.json` walkthrough.
 - Retired the Try Gutendocs, Your first build, and Work as a team pages with redirect aliases to their surviving pages, and aligned reference pages with optional configuration and frontmatter, inline tooltips and internal comments, output selection, and **Save my copy** conflict recovery.
 - The installer runs npm directly for first and repeat installs. Run the same command again to update, or uninstall and reinstall. If an install fails, it reports the error so you can run the same command again. Updates change only the CLI and leave project files and a customized agent skill untouched.

@@ -158,6 +158,9 @@ function closestTabsAncestor(node) {
 export const DISCOVERY_LEAK_RE =
   /(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|\/wp-admin|\/wp-json|xmlrpc\.php|wp-login\.php|playground\.wordpress\.net|gutendocs_login|x-gutendocs-(?:internal|login|proxy)-secret)/i;
 
+export const STALE_GIT_INSTALL_RE =
+  /\b(?:git-remote-https|EALLOWGIT|insteadOf|allow-git)\b|github:PressWOW\/gutendocs|git\+https:\/\/github\.com\/PressWOW\/gutendocs|\bgit\s+for\s+windows\b|\bgit\s+(?:over|with)\s+https\b|\bgit-over-https\b|\bgit\b[^\n.]{0,30}\banonymous\s+https\b/i;
+
 export function extractXmlTagValues(xml, tagName) {
   const re = new RegExp(`<${tagName}\\b[^>]*>([^<]*)</${tagName}>`, 'g');
   return [...xml.matchAll(re)].map((match) => match[1]);
@@ -353,6 +356,11 @@ export function assertCleanBuiltHtmlAndLinks(distDir, siteName, { requireSearchD
         leakRe,
         `${siteName}: leaked session/WP URL outside code blocks in ${rel}`,
       );
+      assert.doesNotMatch(
+        content,
+        STALE_GIT_INSTALL_RE,
+        `${siteName}: stale Git-over-HTTPS install advice in ${rel}`,
+      );
     } else if (
       rel.endsWith('.css') ||
       rel.endsWith('.js') ||
@@ -377,6 +385,11 @@ export function assertCleanBuiltHtmlAndLinks(distDir, siteName, { requireSearchD
     }
     const ast = parse5.parse(rawHtml);
     astByAbsPath.set(abs, ast);
+    assert.doesNotMatch(
+      textContent(ast),
+      STALE_GIT_INSTALL_RE,
+      `${siteName}: stale Git-over-HTTPS install advice in rendered text of ${rel}`,
+    );
     const isRedirectStub = isGeneratedRedirectStub(rawHtml);
     if (isRedirectStub) {
       redirectStubAbsPaths.add(abs);

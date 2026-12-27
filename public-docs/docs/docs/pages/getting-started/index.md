@@ -15,7 +15,7 @@ Go from an empty folder to an edited starter site, a static export, and a local 
 
 ## Install Gutendocs
 
-You need Node.js `>=24.18.0`, npm `>=11.16.0`, and Git with HTTPS support. You do not need PHP, a database, or a WordPress installation.
+You need Node.js `>=24.18.0` and npm `>=11.16.0`. You do not need Git, PHP, a database, or a WordPress installation.
 
 For Windows setup, direct npm install, updates, uninstall steps, or Node/npm compatibility notes, see [CLI reference](cli-reference.md#install-update-and-uninstall) before installing.
 
