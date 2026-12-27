@@ -1,6 +1,6 @@
 ---
 # docs-goal: Show how to use Gutendocs Steps blocks (steps) for numbered procedures in Gutenberg and directives.
-# docs-audience: Writers and developers
+# docs-audience: Single reader
 # docs-proficiency: beginner
 title: Steps
 order: 220
@@ -11,7 +11,7 @@ seo:
 
 ## What it is for
 
-Use the Steps block (`gutendocs/steps`) when readers must follow a sequence of actions in order. The built page keeps standard ordered-list numbering and semantics for screen readers.
+Use the Steps block (`gutendocs/steps`) for a sequence of actions that must run in order. The built page keeps standard ordered-list numbering and semantics for screen readers.
 
 ## Example
 

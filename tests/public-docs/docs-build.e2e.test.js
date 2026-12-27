@@ -349,9 +349,23 @@ test(
       assert.ok(copyPage, 'expected at least one docs page with prose word "copy"');
       assert.ok(search.Copy.length >= 1, 'Pagefind search for "Copy" must return results when docs prose contains "copy"');
       for (const item of search.Copy) {
+        const hitRel = String(item.url || '').replace(/^\/+/, '') || 'index.html';
+        const resolvedHit = resolveBuiltTarget(distDir, 'index.html', hitRel);
+        assert.ok(
+          resolvedHit && existsSync(resolvedHit.absPath),
+          `Pagefind "Copy" hit URL "${item.url}" must resolve to a built page`,
+        );
+        const hitAst = astByAbsPath.get(resolvedHit.absPath);
+        assert.ok(hitAst, `${item.url}: parsed AST must be present`);
+        const hitBody = findElements(hitAst, (n) => n.tagName === 'body')[0] ?? hitAst;
+        assert.equal(
+          hasIndexableWord(hitBody, /\bcop(?:y|ies|ied|ying)\b/i),
+          true,
+          `Pagefind "Copy" hit on ${item.url} must come from indexable prose, not copy-button chrome: ${item.excerpt}`,
+        );
         assert.doesNotMatch(
           item.excerpt || '',
-          /\b(?:sh|bash|md|json|text|js|ts|html|css|php)\s+<mark>Copy<\/mark>/,
+          /(?<![./_-])\b(?:sh|bash|md|json|text|js|ts|html|css|php)\s+<mark>Copy<\/mark>/,
           `Pagefind "Copy" excerpt on ${item.url} must not include copy-button/language-badge chrome: ${item.excerpt}`,
         );
       }

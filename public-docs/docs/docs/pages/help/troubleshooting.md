@@ -1,74 +1,79 @@
 ---
-# docs-goal: Resolve common install, launch-token, link-check, image-build, conflict, and stale-preview problems
-# docs-audience: All readers
-# docs-proficiency: beginner
+# docs-goal: Diagnose and fix common installation, link, image, conflict, and preview symptoms.
+# docs-audience: Single reader
+# docs-proficiency: Beginner to Gutendocs
 title: Troubleshooting
 order: 10
 parent: help/index
 seo:
-  description: Fix common Gutendocs problems by symptom, including install failures, used launch tokens, broken links, image errors, edit conflicts, and outdated previews.
+  description: Diagnose and fix common Gutendocs errors by symptom, including install failures, broken links, image build errors, editor conflicts, and outdated previews.
 ---
 
-Find the symptom below for the direct fix and a link to the full reference.
+Match the symptom below for the cause, the direct fix, and the page with the full procedure.
 
-## Install fails or gutendocs is not found
+## Install fails or `gutendocs` is not found
 
-Check these four causes first:
+- **Incompatible Node.js and npm**: Gutendocs requires Node.js `>=24.18.0` and a compatible npm `>=11.16.0` (npm 12.2.x excludes Node.js 25). Run `node -v` and `npm -v`. On Bun-only machines, install Node.js first.
+- **npm 12 `EALLOWGIT` error**: Pass `--allow-git=root` on the direct install command (`npm install -g --allow-git=root github:PressWOW/gutendocs`). Never weaken global npm `allow-git` or `allow-scripts` settings.
+- **Git rewrites HTTPS to SSH**: If a `url.<...>.insteadOf` rule in your Git configuration rewrites `https://github.com/PressWOW/gutendocs.git` to SSH, the anonymous HTTPS install fails. Find which file sets the rule with `git config --show-origin --get-regexp '^url\..*\.insteadof$'`. To install without changing your Git config for other repositories, run the direct npm install with Git config bypassed for that single command (`GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null npm install -g --allow-git=root github:PressWOW/gutendocs`). If you instead remove the rule from your global Git config, all repositories matched by that rule will stop rewriting HTTPS URLs to SSH.
+- **Global npm prefix not writable or missing from `PATH`**: Do not use `sudo`. Follow the user-local prefix steps printed by the installer, open a fresh terminal, and check `gutendocs --version`.
+- **Failed install**: The installer reports the error with no rollback. Fix the reported blocker and rerun the same install command.
 
-- **Incompatible Node.js and npm versions**: Gutendocs requires Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair (for example, npm 12.2.x excludes Node.js 25). Run `node -v` and `npm -v`. If only Bun is installed, install Node.js first.
-- **npm 12 `EALLOWGIT` error**: When installing directly with npm, pass `--allow-git=root` on that command (`npm install -g --allow-git=root github:PressWOW/gutendocs`). Do not change global npm `allow-git` or `allow-scripts` settings.
-- **Git HTTPS rewrite**: If your Git config rewrites HTTPS URLs to SSH, the public install cannot use anonymous HTTPS. List the setting with the key in lowercase, as Git prints it: `git config --list | grep -i insteadof`. To fix it for the install, remove the entry that rewrites the Gutendocs address: run `git config --global --get-regexp 'url\..*\.insteadof'` to see the full key, then `git config --global --unset <full-key>` for that key. If you need the rewrite for other work, add it back after the install.
-- **Unwritable global npm prefix or stale shell `PATH`**: Do not use `sudo`. Configure a user-local npm prefix. The installer prints the manual steps and does not change your configuration itself. Then open a new terminal window and run `gutendocs --version` there.
-- **Install fails**: The installer reports the error and provides no rollback. Fix the cause and run the same install command again.
+Full install, Windows, update, and uninstall steps live in [CLI reference](../getting-started/cli-reference.md#install-update-and-uninstall).
 
-For install, update, and uninstall steps, see [CLI reference](../getting-started/cli-reference.md#install-upgrade-and-source-fallback).
+## `gutendocs check` reports a broken link or anchor
 
-## "Launch token has already been used"
-
-The launch URL printed by `gutendocs edit` works only once. This message appears if you reload the original launch URL, open a link copied from an already-open browser address bar, or share a link that someone else already opened.
-
-**Fix for writers with only a browser**: ask the person who runs the project for a new link. Each launch link works once, so ask for a fresh unused `Network:` link and open that one. **Fix if you run the project**: run `gutendocs edit` again (or `gutendocs edit --no-open` when you share the link) and use the new `Local:` or `Network:` link printed in the terminal. See [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#if-you-only-have-a-browser) and [CLI reference](../getting-started/cli-reference.md#launch-token-has-already-been-used).
-
-## gutendocs check reports a broken link or anchor
-
-`gutendocs check` prints the exact file, line, column, error code (such as `[broken-link]` or `[broken-anchor]`), and fix hint:
-
-```text title="check-error.txt"
-docs/pages/guide.md:10:25: error [broken-link] target="missing.md" Broken internal link "missing.md": destination document does not exist. Fix: Update the link to an existing document route or relative Markdown file.
-```
-
-**Fix**:
+`gutendocs check` prints the file, line, column, code (`[broken-link]`, `[broken-anchor]`, `[draft-link]`), and fix hint.
 
 - Update the relative `.md` path or `#heading-id` fragment to match an existing file or heading.
-- If the target page was moved, remember that `aliases` preserve published URL links (`/old-route/`) but cannot repair relative `.md` file links or `parent` keys. Update those manually.
-- If a link points to a draft (`[draft-link]`), publish the target or remove the link from the published page.
+- After renaming or moving a page, remember that `aliases` redirect published URLs (`/old-route/`) only; update relative `.md` links and `parent` keys manually.
+- If a published page links to a `draft`, `pending`, `private`, or `future` entry, remove the link or publish the target.
 
-See [Moving or renaming a page](../authoring/index.md#moving-or-renaming-a-page) and [CLI reference](../getting-started/cli-reference.md#troubleshooting).
+See [Rename or move a page](../authoring/index.md#rename-or-move-a-page) and [CLI reference](../getting-started/cli-reference.md#exit-codes-and-running-gutendocs-check-in-ci).
 
-## gutendocs build fails on an image
+## `gutendocs build` fails on an image
 
-The build stops with an error that names the Markdown file and image reference when an image cannot be bundled:
+- **Missing local file**: Save the image beside the page (or in `./assets/` beside it) and match the relative path exactly.
+- **External `http://` or `https://` image URL**: Download the image into `docs/` and replace the remote URL with a relative path.
+- **Local editor URL**: Replace any temporary session URL with the relative path to the image on disk.
 
-- **Missing file on disk**: save the image beside the page (or in `./assets/` beside it) and match the filename and relative path exactly.
-- **External `https://` or `http://` image URL**: Gutendocs does not hotlink remote images. Download the image into your `docs/` folder and use a relative path.
-- **Local editor address**: replace any temporary editor URL with the relative path to the image file on disk.
+See [Images and assets](../authoring/images.md#references-that-fail-check-and-build).
 
-See [Images and assets](../authoring/images.md#image-references-that-fail-the-build).
+## Editor shows a file conflict
 
-## Editor shows a file conflict or file error
+This happens when a Markdown file changes on disk while you have unsaved edits in Gutenberg.
 
-If a Markdown file changes on disk while you have unsaved edits in Gutenberg, Gutendocs refuses to overwrite either version silently and shows a conflict warning:
+- Click **Save my copy** to write your unsaved edits as an unpublished draft under `.gutendocs/recovery/` and reload the disk version so you keep both copies.
+- Click **Reload from disk** to discard your unsaved editor edits and load the disk version.
 
-- **Reload from disk** discards your unsaved editor edits and loads the disk file.
-- **Overwrite file on disk** discards the external disk change and writes your editor edits (if no newer edit arrived first).
-- **Keep both**: copy your unsaved editor edits somewhere safe, choose **Reload from disk**, and reapply them.
+See [When the file changes on disk](../authoring/index.md#when-the-file-changes-on-disk) for exact notices and recovery steps.
 
-If the file on disk became invalid YAML or Markdown, Gutenberg blocks saving until the syntax error is fixed on disk. If the file was deleted or moved while open, copy your unsaved text from the editor before closing the tab. See [When the Markdown file changes on disk](../authoring/index.md#when-the-markdown-file-changes-on-disk).
+## Editor says the file on disk is invalid or deleted
 
-## Preview looks outdated or dist/ is missing
+This happens when an external edit introduces invalid Markdown/YAML syntax or deletes/moves the open file on disk. Saving locks to prevent data loss.
 
-- **Inside WordPress View, Gutenberg Preview, or `gutendocs preview`**: all three open the same local WordPress frontend directly from disk without needing `dist/`. If you have unsaved edits in Gutenberg, click **Save** first, then reload the preview page.
-- **Updating `dist/` (or `paths.output` / `--output <folder>`)**: `gutendocs build` writes static HTML for hosting. If `dist/` is empty, missing, or outdated after Markdown, image, or config edits, run `gutendocs build`.
-- **Opened `dist/index.html` directly as a file**: page links and Pagefind search expect an HTTP web root rather than `file://`. Use `gutendocs preview` for local viewing or serve the built folder over HTTP.
+- If you have unsaved edits in Gutenberg, click **Save my copy** to rescue them to `.gutendocs/recovery/`.
+- For an invalid file, fix the reported file and line error on disk so saving unlocks.
 
-See [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#save-preview-and-publish-states) and [Your first build](../getting-started/first-build.md#rebuild-after-an-edit).
+See [When the file changes on disk](../authoring/index.md#when-the-file-changes-on-disk).
+
+## Local preview looks outdated
+
+WordPress **View**, Gutenberg **Preview**, and `gutendocs preview` all read saved files from disk directly with no build required.
+
+- Click **Save** in Gutenberg first, then reload the preview page.
+
+See [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#save-preview-and-publish-states) and [Getting started](../getting-started/index.md#check-build-and-preview).
+
+## `dist/` is missing, outdated, or links break over `file://`
+
+`gutendocs build` writes static HTML and Pagefind search to `dist/` (or `paths.output` / `--output <folder>`).
+
+- Run `gutendocs build` after editing Markdown, images, or `gutendocs.json` to regenerate static output.
+- Serve the built folder over HTTP (for example `python3 -m http.server 8000 --bind 127.0.0.1 --directory dist`) instead of opening `dist/index.html` over `file://`, because relative routes and Pagefind search expect a web root. (`gutendocs preview` opens the local WordPress site rather than `dist/`.)
+
+See [Host the built site](../run-your-site/host-the-built-site.md).
+
+## Cannot reach `gutendocs edit` from another device
+
+By default, `gutendocs edit` binds `127.0.0.1` (loopback only). Stop the session and restart with `--host <private-ip>` or `--host 0.0.0.0` so Gutendocs prints a `Network:` URL reachable on your private network. See [CLI reference](../getting-started/cli-reference.md#editor-and-preview-options).

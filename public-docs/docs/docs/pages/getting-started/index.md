@@ -1,116 +1,117 @@
 ---
-# docs-goal: Install the CLI, create a starter project, and make a first visual edit in Gutenberg.
-# docs-audience: First-time users setting up a project
-# docs-proficiency: beginner
+# docs-goal: Take you from an empty folder to an edited starter site, static build, and local preview.
+# docs-audience: Single reader, first run
+# docs-proficiency: Knows WordPress, Markdown, and a terminal; new to Gutendocs
 title: Getting started
-order: 20
-parent: try-gutendocs/index
+order: 10
+parent: null
+aliases:
+  - /getting-started/first-build/
 seo:
-  description: Install Gutendocs in one command, create a project, make a first edit in Gutenberg, and preview it.
+  description: Install Gutendocs, create a starter project, edit a page in Gutenberg, inspect the saved Markdown, check, build, and preview locally.
 ---
 
-If you only have a browser and someone else runs the project, go to [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#if-you-only-have-a-browser). If you already have a Gutendocs project, go to [Edit visually](#edit-visually). If you want to edit Markdown in a text editor, see [Authoring in Markdown](../authoring/index.md). If you want to use a coding agent, see [Agent skill](../agent-skill/index.md).
+Go from an empty folder to an edited starter site, a static export, and a local WordPress preview.
 
-## Install the CLI
+## Install Gutendocs
 
-Gutendocs is not published as a stable npm package yet. All Gutendocs-owned work is dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`).
+You need Node.js `>=24.18.0`, npm `>=11.16.0`, and Git with HTTPS support. You do not need PHP, a database, or a WordPress installation.
 
-### Prerequisites
+For Windows setup, direct npm install, updates, uninstall steps, or Node/npm compatibility notes, see [CLI reference](cli-reference.md#install-update-and-uninstall) before installing.
 
-You need Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair (for example, npm 12.2.x works with Node.js 24 and 26, and does not work with Node.js 25), plus Git on `PATH` with HTTPS support. The global npm prefix must be user-writable and its bin folder must be on `PATH`. You do not need PHP, a database, or a WordPress installation. If only Bun is installed, install Node.js first, because WordPress Playground and PHP-WASM need Node.js. Run `node -v`, `npm -v`, and `git --version` to check the tools before you install.
+On macOS and Linux (in `bash` or `zsh`), install the current public GitHub `main` snapshot:
 
-### macOS and Linux
-
-In `bash` or `zsh` (the script runs Bash), run:
-
-```sh title="install.sh"
+```sh title="Install Gutendocs"
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-The installer checks the prerequisites, then runs npm directly to install the current GitHub `main` snapshot from [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs). If the global npm prefix is not writable, it prints the steps for a user-local prefix and does not change your npm or shell configuration itself. It leaves unrelated launchers untouched. If the install fails, it reports the error. Fix the cause and run the same command again.
+Check the install in a fresh terminal:
 
-### Direct npm install
-
-If you prefer not to run the website script, install the same public source directly:
-
-```sh title="install-direct.sh"
-npm install -g --allow-git=root github:PressWOW/gutendocs
-```
-
-`--allow-git=root` applies only to this invocation. Do not change the global npm `allow-git` or `allow-scripts` settings, and do not use `sudo`. On npm 12, blocked-script warnings during the install are expected and you do not need to approve the scripts. See [CLI reference](cli-reference.md#install-upgrade-and-source-fallback) for the warning details.
-
-### Windows
-
-On Windows, install the prerequisites first: Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair, and Git for Windows. Add the global npm prefix to the user `Path`. Then install with the direct npm command above. After the install, open a new terminal window and check `node -v`, `npm -v`, `git --version`, and `gutendocs --version`. Do not change the default PowerShell execution policy to work around local script restrictions.
-
-### Check the install
-
-```sh title="check-install.sh"
+```sh title="Check installed version"
 gutendocs --version
-gutendocs --help
 ```
 
-A website or direct install prints `0.0.0 (github PressWOW/gutendocs#<sha>)`. To update, run the same install command again. Existing projects and a customized `.agents/skills/gutendocs/SKILL.md` stay untouched. For update and uninstall steps, see [CLI reference](cli-reference.md#install-upgrade-and-source-fallback).
+A standalone install prints `0.0.0 (github PressWOW/gutendocs#<sha>)`.
 
-## Create a project
+## Create a starter project
 
-```sh title="create-project.sh"
+Create a new project folder and enter it:
+
+```sh title="Create starter project"
 gutendocs init my-docs && cd my-docs
 ```
 
-Run `gutendocs init` with no folder name to use the current folder. [CLI reference](cli-reference.md#what-gutendocs-init-creates) lists every file `gutendocs init` creates.
+This creates the starter home page at `docs/pages/index.md` along with the default project folders and agent skill (see [CLI reference](cli-reference.md#what-gutendocs-init-creates) for the full list). Defaults apply until you add an optional `gutendocs.json`.
 
-## Edit visually
+If you are already inside an empty folder, running `gutendocs edit` sets up the same starter automatically.
 
-Open a terminal in the project folder and run:
+## Edit the starter page in Gutenberg
 
-```sh title="edit.sh"
+Start the local editor:
+
+```sh title="Open WordPress admin"
 gutendocs edit
 ```
 
-Gutendocs starts the editor and opens it in your browser. You are already signed in. Keep the terminal window open while you edit.
+`gutendocs edit` opens WordPress Pages in your browser signed in automatically. Keep this terminal window open while you edit.
 
-If someone else runs the project and sent you a browser-only editor link, you do not need a terminal or local files; see [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#if-you-only-have-a-browser).
+1. Open **My Docs**.
+2. Select the note block titled `Next steps`.
+3. Change the note title to `Before you begin`.
+4. Change the note text to `Create a project folder.`
+5. Click **Save**.
 
-`gutendocs edit` opens WordPress admin at Pages (`/wp-admin/edit.php?post_type=page`). Open any page or post to edit it in Gutenberg.
+Saving updates the Markdown file on disk. It does not publish the site.
 
-If you have an existing project, open your page, make a small change, and click **Save**. You can open the local site frontend directly from WordPress **View**, Gutenberg **Preview**, or `gutendocs preview` without stopping `gutendocs edit`. See [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md) for the full visual editing and local preview guide.
+![Gutenberg editor with the My Docs home page open. The Callout block is selected and shows the title Before you begin and the text Create a project folder, with the Page updated notice at the bottom.](editor-note-before-you-begin.png)
 
-### First edit in a starter project
+## Inspect the saved Markdown
 
-Do this edit in a project created with `gutendocs init my-docs`. The home page opens in Gutenberg.
+Open `docs/pages/index.md` in your editor. The note now reads:
 
-1. Select the note with the title `Next steps`.
-2. Change the note title to `Before you begin`.
-3. Change the note text to `Create a project folder.`
-4. Click **Save**.
-
-When you save a page in Gutenberg, Gutendocs updates its Markdown file. Saving does not publish the page to your website.
-
-![Gutenberg editor with the My Docs home page open. The note block is selected and shows the title Before you begin and the text Create a project folder.](editor-note-before-you-begin.png)
-
-After you save, open `docs/pages/index.md` in a text editor or file viewer. The note is:
-
-```md title="docs/pages/index.md (note after saving)"
+```md title="docs/pages/index.md"
 :::note[Before you begin]
 Create a project folder.
 :::
 ```
 
-The rest of the page keeps its text.
+The rest of the page stays unchanged. You can edit this same file directly in a text editor or with a coding agent. Always click **Save** in Gutenberg before editing the file elsewhere; see [Authoring in Markdown](../authoring/index.md#when-the-file-changes-on-disk) for disk changes and conflicts.
 
-Stop the editor before the next command. In the terminal that runs `gutendocs edit`, press `Ctrl+C`. Or open a second terminal in the project folder and run the next commands there.
+## Check, build, and preview
 
-Go to [Your first build](first-build.md) to run `gutendocs check`, `gutendocs build`, and `gutendocs preview`. On the local site frontend, the home page shows the note title `Before you begin` and the note text `Create a project folder.`
+Open a second terminal in `my-docs` (leave `gutendocs edit` running in the first terminal, or stop it with `Ctrl+C` first).
 
-Gutendocs does not merge simultaneous edits. Save in Gutenberg before a developer or coding agent edits the same file. See [Authoring in Markdown](../authoring/index.md#when-the-markdown-file-changes-on-disk) for how Gutenberg handles disk changes and conflicts, and [Agent skill](../agent-skill/index.md) for the agent handoff workflow.
+Validate the project offline:
 
-## Create a page or post
+```sh title="Validate project offline"
+gutendocs check
+```
 
-To add a page or post, use **Pages -> Add Page** or **Posts -> Add Post** in Gutenberg, add a title and content, then **Save draft** or **Publish**. The full steps, including what **Publish** writes to the file, are in [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#create-a-page-or-post). To put the site on a host, see [Publish your site](../run-your-site/publish-your-site.md).
+A passing run prints `Checked 1 document. 0 errors, 0 warnings.`
+
+Export the searchable static site to `dist/`:
+
+```sh title="Build static site"
+gutendocs build
+```
+
+`gutendocs build` writes static HTML, processed assets, and a Pagefind search index into `dist/`. To export to a different folder or upload the site to a host, see [Publish your site](../run-your-site/publish-your-site.md).
+
+Open the local WordPress site frontend directly to inspect your edited page:
+
+```sh title="Open local WordPress preview"
+gutendocs preview
+```
+
+`gutendocs preview` opens the local WordPress site (separate from `dist/`) showing `Before you begin` and `Create a project folder.`
+
+![Local WordPress frontend showing the My Docs home page with the Before you begin callout and text Create a project folder.](preview-before-you-begin.png)
+
+Press `Ctrl+C` in the terminal running the local server when you are done.
 
 ## Next steps
 
-- Check, build, and preview the starter project in [Your first build](first-build.md).
-- Learn the visual editor and browser-only link workflow in [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md).
-- Look up server flags and draft builds in [CLI reference](cli-reference.md) and site settings in [Configuration](../configuration/index.md).
+- Learn visual editing controls and drafts in [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md).
+- Edit Markdown directly, add tooltips and internal comments, or bring an existing Markdown file in [Authoring in Markdown](../authoring/index.md).
+- Give bounded tasks to a coding agent with [Agent skill](../agent-skill/index.md).
+- Look up every command flag in [CLI reference](cli-reference.md) and optional settings in [Configuration](../configuration/index.md).

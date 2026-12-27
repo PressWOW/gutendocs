@@ -1,6 +1,6 @@
 ---
 # docs-goal: Show how to use Gutendocs Cards blocks (cards and card) for linked navigation grids in Gutenberg and directives.
-# docs-audience: Writers and developers
+# docs-audience: Single reader
 # docs-proficiency: beginner
 title: Cards
 order: 230
@@ -11,7 +11,7 @@ seo:
 
 ## What it is for
 
-Use the Cards block (`gutendocs/cards`) with nested Card items (`gutendocs/card`) on landing pages or overview sections to link readers to related guides with a short description on each card.
+Use the Cards block (`gutendocs/cards`) with nested Card items (`gutendocs/card`) on landing pages or overview sections to link to related guides with a short description on each card.
 
 ## Example
 

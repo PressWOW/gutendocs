@@ -1663,8 +1663,8 @@ test(
       '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: 2 } } }),
     };
     const docsRoutes = {
-      '/': '<!doctype html><html><body>Gutendocs <a href="getting-started/first-build/">First build</a><link rel="stylesheet" href="assets/a.css"></body></html>',
-      '/getting-started/first-build/': '<!doctype html><html><body>Your first build</body></html>',
+      '/': '<!doctype html><html><body>Gutendocs <a href="getting-started/">Getting started</a><link rel="stylesheet" href="assets/a.css"></body></html>',
+      '/getting-started/': '<!doctype html><html><body>Getting started</body></html>',
       '/assets/a.css': 'body{}',
       '/pagefind/pagefind.js': 'export {};',
       '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: 10 } } }),

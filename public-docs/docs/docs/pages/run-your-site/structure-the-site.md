@@ -1,21 +1,21 @@
 ---
-# docs-goal: Organize sections, ordering, pages, posts, custom types, and drafts.
-# docs-audience: Site maintainers and writers
-# docs-proficiency: intermediate
+# docs-goal: Organize sections, navigation order, content types, and unpublished statuses.
+# docs-audience: Single reader
+# docs-proficiency: Intermediate
 title: Structure the site
 order: 10
 parent: run-your-site/index
 seo:
-  description: Organize a Gutendocs site with section index files, parent and order frontmatter, pages, posts, custom post types, and drafts.
+  description: Organize a Gutendocs site using folders, index pages, parent and order frontmatter, custom post types, and drafts.
 ---
 
-Gutendocs builds your site's URLs from folder structure and builds sidebar navigation from frontmatter `parent` and `order`. There is no separate menu file to maintain.
+Gutendocs derives page URLs from folder structure and builds sidebar navigation from `parent` and `order` in frontmatter, with no separate menu file to maintain.
 
 ## Folders and section index pages
 
-Folders under `docs/` map to URLs, and a file named `index.md` owns its folder's URL:
+Place pages under `docs/pages/` and posts under `docs/posts/`. A file named `index.md` owns its folder's URL:
 
-```text title="section layout"
+```text title="Section folder layout"
 docs/pages/
   index.md              -> /
   quick-note.md         -> /quick-note/
@@ -24,47 +24,32 @@ docs/pages/
     install.md          -> /guides/install/
 ```
 
-- Use lowercase slugs with letters, digits, and interior hyphens.
-- Do not create both `guides.md` and `guides/index.md` in the same folder; both claim `/guides/`.
+- Use lowercase slugs (letters, digits, and interior hyphens).
+- Never create both `guides.md` and `guides/index.md` in the same folder; both claim `/guides/`.
 - Avoid reserved names: `assets`, a top-level `pagefind` folder, `sitemap.xml`, `robots.txt`, `feed.xml`, and `<folder>/feed.xml`.
 
-## Control navigation with parent and order
+## Navigation hierarchy and order
 
-Sidebar navigation and previous/next links follow `parent` and `order` in YAML frontmatter:
+Sidebar navigation and previous/next links follow `parent` and `order` in YAML frontmatter (or drag-and-drop ordering in WordPress **Pages**):
 
-- `parent` sets which page owns this entry in navigation, using its path without `.md` (for example `parent: guides/index`).
-- `parent: null` places a page at the top level of the sidebar. Set `parent: null` on top-level sibling pages under `docs/pages/`; omitting `parent` there nests the page under `docs/pages/index.md`.
-- Changing `parent` changes navigation only. The page keeps its file path and URL.
-- `order` is a signed integer (default `0`). Lower numbers appear first among siblings; ties sort by file stem.
+- Omitting `parent` nests a file under its folder's `index.md` (or root `docs/pages/index.md` for top-level siblings under `docs/pages/`).
+- Set `parent: null` to place a page at the top level of the sidebar.
+- Changing `parent` or `order` changes navigation only; it does not move the file on disk or change its URL.
 
-See [Page settings](../look-it-up/page-settings.md) for all frontmatter fields.
+For exact types and defaults, see [Page settings](../look-it-up/page-settings.md).
 
-## Pages, posts, and custom content types
+## Content types
 
-The top folder under `docs/` sets the content type:
+- `docs/pages/`: built-in, no URL prefix (`/guide/`), feeds off by default.
+- `docs/posts/`: built-in, `/posts/` URL prefix, feeds on by default.
+- Custom types: register additional folders under `postTypes` in `gutendocs.json`, setting `"hierarchical": true` for types that use `parent` ordering. See [Configuration](../configuration/index.md#posttypes).
 
-| Folder | Built-in | URL prefix | Feeds by default |
-| --- | --- | --- | --- |
-| `docs/pages/` | yes | None (`/guide/`) | Off |
-| `docs/posts/` | yes | `/posts/` (`/posts/launch/`) | On |
-| `docs/<folder>/` | configured in `postTypes` | `/<folder>/` | Off |
+## Drafts and unpublished entries
 
-Register extra content folders under `postTypes` in `gutendocs.json`, setting `"hierarchical": true` when the type uses parent/child ordering. See [Configuration](../configuration/index.md#posttypes).
+A normal `gutendocs build` publishes only entries with `status: publish` (or omitted `status`), excluding `draft`, `pending`, `private`, `future`, and trashed entries from direct URLs, navigation, Pagefind search, `sitemap.xml`, feeds, aliases, and assets used only by excluded entries. Published pages cannot link to unpublished entries.
 
-## Drafts
+Inspect saved `draft`, `private`, `pending`, and `future` entries locally in `gutendocs preview` or WordPress **View** / Gutenberg **Preview** without building. For a local static export that includes drafts, see [CLI reference](../getting-started/cli-reference.md#build-drafts).
 
-Set `status: draft` in frontmatter (or click **Save draft** in Gutenberg) to keep a page out of normal builds, `sitemap.xml`, and RSS feeds. Published pages cannot link to drafts during a normal build.
+## Renaming or moving published pages
 
-To inspect saved draft and private pages locally, open the local WordPress site with `gutendocs preview` or use WordPress **View** / Gutenberg **Preview** inside `gutendocs edit` (no static build needed).
-
-If you need a local static export that includes drafts:
-
-```sh title="build-drafts.sh"
-gutendocs build --include-drafts
-```
-
-Run a normal `gutendocs build` again before uploading static output to your host.
-
-## Moving pages without breaking links
-
-When you rename or move a published page, add its old route to `aliases` so visitors and external bookmarks redirect to the new URL, then update any relative `.md` links and `parent` fields that pointed to the old file path. See [Moving or renaming a page](../authoring/index.md#moving-or-renaming-a-page).
+When you rename or move a published page, add its old route to `aliases` and run `gutendocs check` to find broken relative `.md` links or `parent` keys; see [Rename or move a page](../authoring/index.md#rename-or-move-a-page).

@@ -1,6 +1,6 @@
 ---
 # docs-goal: Show how to write and edit Heading blocks (core/heading) and keep page heading order valid.
-# docs-audience: Writers and developers
+# docs-audience: Single reader
 # docs-proficiency: beginner
 title: Heading
 order: 20
@@ -41,5 +41,5 @@ Write headings as Markdown headings with `#` marks:
 
 ## Limits
 
-- Do not use `#` (H1) in the page body. The theme renders frontmatter `title` as the page's single `<h1>`. See [Accessible pages](../authoring/accessible-pages.md#start-body-headings-at-level-2).
+- Do not use `#` (H1) in the page body when `title` is set in frontmatter. The theme renders the page's effective title as the single `<h1>`. See [Accessible pages](../authoring/accessible-pages.md#keep-headings-in-order).
 - Custom Gutenberg heading attributes (such as text alignment or color) fall back to `<!-- wp:heading ... -->` block markup when saved.

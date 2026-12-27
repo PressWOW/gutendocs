@@ -1,15 +1,15 @@
 ---
-# docs-goal: Define every gutendocs.json field with defaults and limits
-# docs-audience: Site owners and developers
-# docs-proficiency: intermediate
+# docs-goal: Reference every gutendocs.json field, default, inheritance rule, and generated discovery output.
+# docs-audience: Single reader
+# docs-proficiency: Intermediate
 title: Configuration
 order: 20
 parent: look-it-up/index
 seo:
-  description: "Every gutendocs.json field: siteUrl, defaults, sitemap, robots, paths, post types, and themes."
+  description: "Complete reference for every gutendocs.json field: siteUrl, wordpress, theme, paths, staticFiles, postTypes, defaults, sitemap, and robots."
 ---
 
-One file configures a project: `gutendocs.json` in the project root. It is optional; create it only when overriding defaults. Every optional field has a default, and unknown keys are rejected with an error that names the key.
+`gutendocs.json` at the project root is optional. Create it only when overriding defaults. Unknown keys and duplicate keys at any depth are rejected with an error naming the key.
 
 ```json title="gutendocs.json"
 {
@@ -21,46 +21,46 @@ One file configures a project: `gutendocs.json` in the project root. It is optio
 }
 ```
 
-## Required fields
+## Required fields (when `gutendocs.json` exists)
 
-| Field | Type | Meaning |
+| Field | Type | Rule |
 | --- | --- | --- |
-| `version` | number | Config format version. Must be `1`. |
-| `title` | string | Site title. Must be non-blank. |
+| `version` | number | Must be `1`. |
+| `title` | string | Nonblank site title. |
 
-The config format is `version: 1` for these settings. Existing projects without any of the fields below build and edit as before.
+## Top-level options
 
-## Optional fields
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `siteUrl` | string | Omitted | Public `http://` or `https://` site URL (normalized with trailing `/`). |
+| `wordpress` | string | `"latest"` | `"latest"` (cached 24 hours with offline fallback) or an exact stable release such as `"6.8"` or `"6.8.1"`. |
+| `theme` | string | `"gutendocs"` | Lowercase slug of a project theme under `paths.themes` or an installed stock WordPress theme (such as `"twentytwentyfive"`). See [Extending Gutendocs](../extending/index.md#themes). |
+| `paths` | object | See below | Custom folder paths relative to project root (plus external dedicated folder support for `output`). |
+| `staticFiles` | string[] | `[]` | Flat filenames in project-root `static/` copied verbatim to the build root. |
+| `postTypes` | object | `{}` | Additional content folders under `paths.docs`. |
+| `defaults` | object | Built-in fallbacks | Site-wide `seo` and `feed` overrides. |
+| `sitemap` | boolean | `true` | Controls `sitemap.xml` generation when `siteUrl` is set. |
+| `robots` | boolean \| object | Allow-all | Controls `robots.txt` (`false` disables; `{ "rules": [...] }` sets custom single-line rules). |
 
-::::tabs
-:::tab {"label":"wordpress"}
-Set `wordpress` to `"latest"` (the default) to use the current stable WordPress release, or pin an exact release such as `"7.2"`. Apart from `"latest"`, only exact stable version numbers are accepted, never branch names like `nightly`. When set to `"latest"`, Gutendocs caches the resolved release for 24 hours and falls back to the cached release when offline. A pinned release installs on the next `gutendocs edit` or `gutendocs build`.
-
-Gutendocs installs each WordPress version once in the shared user cache (`~/.cache/gutendocs/wordpress/`) and reuses it read-only across projects. Stock WordPress core themes are part of the WordPress release, so pin `wordpress` when you select a stock theme by slug, or commit the theme under your themes folder.
-:::
-:::tab {"label":"theme"}
-Set `theme` to a theme slug. `"gutendocs"` uses `themes/gutendocs/` when present and otherwise the bundled theme, which is a pure block theme with `style.css`, `theme.json`, `templates/`, and `parts/` and no PHP. Any other slug uses the folder with that name inside your themes folder when it has a valid `style.css`, and otherwise the stock WordPress core theme with that slug from the active WordPress release, for example `"twentytwentyfive"`. Your own theme can be a block, classic, hybrid, or child theme and can use PHP. Only the bundled theme must be PHP-free. A themes folder entry without a valid `style.css` fails at discovery, before WordPress starts. A missing stock theme slug and a child theme with a missing `Template:` parent fail during WordPress bootstrap preflight. See [Extending Gutendocs](../extending/index.md) for the full selection rules.
-:::
-:::tab {"label":"paths"}
-Use `paths` to move the standard folders. Each key you omit keeps its default, so `{ "paths": { "docs": "content" } }` moves only the content folder.
-:::
-::::
-
-### paths
+### `paths`
 
 | Key | Default | Holds |
 | --- | --- | --- |
-| `paths.docs` | `docs` | Markdown type folders (`pages/`, `posts/`) and their assets. |
-| `paths.plugins` | `plugins` | WordPress plugins to install and activate for edit and build. |
-| `paths.themes` | `themes` | WordPress themes. The active one is selected by `theme`. |
-| `paths.blocks` | `blocks` | Lightweight Gutendocs block plugins. See [Extending Gutendocs](../extending/index.md). |
-| `paths.output` | `dist` | Dedicated static build output folder for `gutendocs build`. |
+| `paths.docs` | `docs` | Content folders (`pages/`, `posts/`, custom `postTypes`) and local media. |
+| `paths.plugins` | `plugins` | WordPress plugin folders. |
+| `paths.themes` | `themes` | Project WordPress themes. |
+| `paths.blocks` | `blocks` | Custom WordPress blocks (`block.json`). |
+| `paths.output` | `dist` | Default output folder for `gutendocs build` (overridable per run with `--output <folder>`). |
 
-Input paths (`docs`, `plugins`, `themes`, `blocks`) must be relative and stay inside the project root. `paths.output` also accepts parent traversal (such as `../site`) or an absolute path to an external dedicated folder, and can be overridden for a single run with `gutendocs build --output <folder>`. No path may use symlinks, overlap `.git/` or `.gutendocs/`, or target the filesystem root, home directory, or project root. `paths.output` must stay separate from every input folder (`docs`, `plugins`, `themes`, `blocks`, and `static`), and Gutendocs refuses to overwrite directories containing unrelated non-build files.
+Input paths (`docs`, `plugins`, `themes`, `blocks`) must stay relative inside the project root without `..`, `.`, symlinks, collisions, or overlaps with `.git/`, `.gutendocs/`, or `output`. `paths.output` also accepts parent traversal (such as `../site`) or an absolute path to an external dedicated folder, while rejecting symlinks, filesystem/home/project roots, `.git/`, `.gutendocs/`, input folders, and directories containing unrelated non-build files.
 
-### postTypes
+### `staticFiles`
 
-Folders under `docs/` map to content types. `pages` and `posts` are built in. Add your own under `postTypes`, keyed by folder name:
+An array of flat portable filenames inside project-root `static/` copied byte-for-byte to the root of the build output (excluded from Pagefind indexing). Rejects subdirectories, dotfiles, `.md`, `.php`, reserved outputs (`sitemap.xml`, `robots.txt`, `feed.xml`), and secret-like filenames.
+
+### `postTypes`
+
+Map custom folder slugs under `paths.docs` to WordPress post types:
 
 ```json title="gutendocs.json"
 {
@@ -72,21 +72,15 @@ Folders under `docs/` map to content types. `pages` and `posts` are built in. Ad
 }
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `type` | WordPress post type key: lowercase letters, digits, underscores, or hyphens, at most 20 characters, and unique across your types. WordPress core post type names cannot be reused. |
-| `label` | Plural display label, for example in wp-admin. |
-| `hierarchical` | Optional boolean, default `false`. Set to `true` for page-like types that use `parent` ordering. |
+| Field | Type | Rule |
+| --- | --- | --- |
+| `type` | string | 1 to 20 lowercase letters, digits, `_`, or `-`; cannot reuse reserved WordPress core types. |
+| `label` | string | Plural display label used in wp-admin. |
+| `hierarchical` | boolean | Optional (default `false`). Set `true` for page-like types that use `parent` ordering. |
 
-Folder keys must use lowercase ASCII letters, digits, and hyphens (`[a-z0-9-]`), with no leading, trailing, or consecutive hyphens. The folder names `pages`, `page`, `posts`, and `post` are reserved and cannot be redefined.
-
-### Migrating from deploy
-
-`gutendocs deploy` and the `"deploy"` block in `gutendocs.json` have been removed, so `"deploy"` is rejected as an unknown key. Remove `"deploy"` from `gutendocs.json`, set `paths.output` (or pass `--output <folder>` to `gutendocs build`), and transfer the built folder with `rsync` or your host uploader. See [Publish your site](../run-your-site/publish-your-site.md).
+Folder keys must match `[a-z0-9-]` with no leading, trailing, or consecutive hyphens. Built-in `pages`, `page`, `posts`, and `post` cannot be redefined.
 
 ## Site URL, SEO defaults, sitemap, and feeds
-
-Search and social metadata, `sitemap.xml`, `robots.txt`, and RSS feeds share one set of settings. Set site-wide values in `gutendocs.json` and override a single entry in its frontmatter. [Authoring](../authoring/index.md) covers the frontmatter fields and the Gutenberg sidebar.
 
 ```json title="gutendocs.json"
 {
@@ -94,7 +88,7 @@ Search and social metadata, `sitemap.xml`, `robots.txt`, and RSS feeds share one
   "title": "Handbook",
   "siteUrl": "https://example.org/manual/",
   "defaults": {
-    "seo": { "description": "Product handbook", "image": "assets/social.jpg" },
+    "seo": { "description": "Product handbook", "image": "assets/social.png" },
     "feed": false
   },
   "sitemap": true,
@@ -102,91 +96,58 @@ Search and social metadata, `sitemap.xml`, `robots.txt`, and RSS feeds share one
 }
 ```
 
-In this example `guides` is a folder registered under `postTypes`. `postTypes` registers custom types only. Unknown keys and values in the wrong place are rejected with an error that names the field. Shared SEO and feed values belong under `defaults`; set per-entry values in frontmatter.
-
-### siteUrl
-
-`siteUrl` is the public address where the built site will be served. It is optional.
+### `siteUrl`
 
 | Aspect | Rule |
 | --- | --- |
-| Form | Absolute `http://` or `https://` URL. A trailing slash is added if you leave it out. |
-| Subpath | A path prefix is allowed, as in `https://example.org/manual/`. Page URLs are appended to that prefix once. |
-| Rejected | Credentials, query strings, fragments, and loopback hosts such as `localhost`. |
+| Form | Absolute `http://` or `https://` URL (trailing `/` added if omitted). |
+| Subpath | Allowed (for example `https://example.org/manual/`); routes append once. |
+| Rejected | Credentials, query strings, fragments, backslashes, dot segments, and loopback hosts (`localhost`, `127.x`, `::1`, `0.0.0.0`). |
 
-Set `siteUrl` before you rely on canonical URLs, social card images, `sitemap.xml`, or RSS. Without it the build still writes portable HTML, and it prints one note that explains which outputs were skipped. Gutendocs does not use the editor address or `localhost` when `siteUrl` is missing.
+Without `siteUrl`, `gutendocs build` writes portable HTML, skips canonical URLs, social image URLs, `sitemap.xml`, and RSS feeds, and prints one summary note.
 
-### defaults
+### `defaults`
 
-`defaults` applies to every entry. It accepts these fields:
-
-| Field | Value | Built-in fallback |
+| Field | Type | Built-in fallback |
 | --- | --- | --- |
-| `seo.title` | Nonblank text | The entry `title` |
-| `seo.description` | Nonblank plain text | Omitted if no layer sets it |
-| `seo.noindex` | Boolean | `false` |
-| `seo.image` | Local image path | Absent |
-| `feed` | Boolean | `true` for `posts`, `false` for other folders |
+| `defaults.seo.title` | string | Entry `title` |
+| `defaults.seo.description` | string (single-line plain text) | Omitted |
+| `defaults.seo.noindex` | boolean | `false` |
+| `defaults.seo.image` | string (path relative to `paths.docs`) | Absent |
+| `defaults.feed` | boolean | `true` for `posts`, `false` for other folders |
 
-An image in `defaults` is a path inside your content folder (`docs/` by default), for example `assets/social.jpg`. An image set on an entry is relative to that entry file. The file must exist inside the content tree.
+Entry-only fields (`title`, `order`, `parent`, `status`, `featuredImage`, `aliases`) are rejected under `defaults`.
 
 ### How inheritance resolves
 
-Each field resolves on its own, from the widest layer to the narrowest:
+Each field resolves independently:
 
-```text title="resolution order"
+```text title="Inheritance order"
 built-in fallback -> defaults -> entry frontmatter
 ```
 
-A value in a narrower layer replaces the same field from a wider layer, and other fields still inherit. `false` replaces `true`, so a type with feeds on can have a single entry with `feed: false`, and a `noindex: true` default can be lifted for one entry with `seo.noindex: false`. Omitting a field means inherit. Gutendocs writes only values you set on an entry into its Markdown file. Inherited values are shown in the editor, but they are never copied into frontmatter.
+Omitting a field inherits from the broader layer. Setting `false` overrides `true`. Gutendocs writes only explicit entry overrides to Markdown frontmatter; see [Page settings](../look-it-up/page-settings.md).
 
-### sitemap
+### `sitemap` and `robots`
 
-`sitemap` is a boolean and defaults to `true`. With `siteUrl` set, the build writes `sitemap.xml` at the site root. Set `"sitemap": false` to skip that file. The RSS settings below work independently of `sitemap`.
+- `sitemap` (default `true`): writes `sitemap.xml` when `siteUrl` is set.
+- `robots`: omitted writes `User-agent: *` and `Allow: /`; `false` skips `robots.txt`; `{ "rules": [...] }` writes custom single-line rules (omit manual `Sitemap:` lines, because Gutendocs appends `Sitemap:` automatically whenever `sitemap.xml` is written).
 
-### robots
+## What the build writes in `<head>` and discovery files
 
-`robots` controls `robots.txt`:
-
-| Value | Result |
-| --- | --- |
-| Omitted | Allow-all file with `User-agent: *` and `Allow: /` |
-| `false` | No `robots.txt` |
-| `{ "rules": [...] }` | Your rules, one single-line string per rule |
-
-Write each rule as one line and leave out any `Sitemap:` line. When the build writes `sitemap.xml`, Gutendocs appends the absolute `Sitemap:` address for you. Without `siteUrl`, `robots.txt` is still written unless you disable it, and it has no `Sitemap:` line.
-
-## What the build writes in the head and beside your pages
-
-`gutendocs build` adds this output after rendering. The bundled theme has no PHP, and no SEO plugin is required.
-
-Every page gets one `<title>`, an optional `<meta name="description">` when a description resolves, and a robots policy of `index,follow` or `noindex,follow`. Open Graph and Twitter tags contain the same title and description. With `siteUrl`, pages also get an absolute canonical link and `og:url`. Posts use `og:type` `article`; other entries use `website`.
-
-### Social card image
-
-The build uses the first image that is set, in this order:
+Every built page includes `<title>`, optional `<meta name="description">`, `robots` (`index,follow` or `noindex,follow`), Open Graph tags (`og:type` is `article` for `posts` and `website` elsewhere), and Twitter card tags. Social image priority is:
 
 1. Entry `seo.image`
 2. Entry `featuredImage`
 3. `defaults.seo.image`
 
-The chosen file is copied to the output and referenced with an absolute URL when `siteUrl` is set. With `siteUrl` set, a page with a resolved social image uses the Twitter card type `summary_large_image`; otherwise it uses `summary`. See [Images and assets](../authoring/images.md) for how Featured Images are stored.
+With `siteUrl` set, pages also emit `rel="canonical"`, `og:url`, absolute `og:image`/`twitter:image` (`summary_large_image` when an image resolves, `summary` otherwise), plus discovery files:
 
-### sitemap.xml and RSS feeds
-
-With `siteUrl` set, the build writes:
-
-| Output | When it appears |
+| Output | When written (with `siteUrl`) |
 | --- | --- |
-| `sitemap.xml` | `sitemap` is not `false` |
-| `robots.txt` | `robots` is not `false`, with a `Sitemap:` line when `sitemap.xml` was written |
-| `feed.xml` | At least one entry has an effective `feed` value of `true` |
-| `<folder>/feed.xml` | The same, per content folder with such entries, for example `posts/feed.xml` |
+| `sitemap.xml` | `sitemap` is not `false` (published entries with `seo.noindex: false`). |
+| `robots.txt` | `robots` is not `false` (with appended `Sitemap:` line when `sitemap.xml` exists). |
+| `feed.xml` | At least one published, indexable entry has effective `feed: true`. |
+| `<folder>/feed.xml` | Per content folder containing at least one published, indexable entry with effective `feed: true`. |
 
-Feeds are RSS 2.0. Each item links to the entry with its absolute address, which is also the item GUID, and items appear in route order. A feed has no publication date for an entry that does not supply one.
-
-Only published entries with `noindex: false` and a canonical route enter `sitemap.xml` and the feeds. Drafts stay out even in a `gutendocs build --include-drafts` preview.
-
-A page contains an RSS discovery tag, `<link rel="alternate" type="application/rss+xml">`, only for feeds the build actually wrote: the site-wide feed, and its own folder feed when that feed exists. Without `siteUrl`, the build omits canonical and social image URLs, `sitemap.xml`, RSS feeds, and discovery tags, and prints one note that says so.
-
-To turn feeds off, set `feed: false` in `defaults`. To include entries from a folder that is off by default, set `feed: true` in `defaults` or on each entry. A single entry can override either choice with `feed` in its frontmatter, and in Gutenberg with the feed control described in [Authoring](../authoring/index.md).
+Feeds are RSS 2.0 in route order and include `<link rel="alternate" type="application/rss+xml">` discovery tags only for feeds actually written. Unpublished entries never enter `sitemap.xml` or feeds, even with `--include-drafts`.

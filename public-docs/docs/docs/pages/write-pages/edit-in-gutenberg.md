@@ -1,97 +1,75 @@
 ---
-# docs-goal: Edit visually in Gutenberg, use browser-only editor links, preview changes, and save drafts.
-# docs-audience: Writers using Gutenberg
-# docs-proficiency: beginner
+# docs-goal: Open the local project in Gutenberg, edit and save pages, preview drafts, and create pages or posts.
+# docs-audience: Single reader
+# docs-proficiency: Beginner to Gutendocs
 title: Edit in Gutenberg
 order: 10
 parent: write-pages/index
 seo:
-  description: Open a Gutendocs project in Gutenberg, edit from a browser-only link, preview saved changes locally, and create pages or drafts.
+  description: Open a Gutendocs project in Gutenberg, save edits to Markdown, use Tooltip and Comment toolbar controls, preview drafts locally, and create pages or posts.
 ---
 
-Writers edit documentation visually in Gutenberg, the WordPress block editor. When you click **Save**, Gutendocs writes your changes back to the page's Markdown file on disk. Saving does not publish the page to your live website.
+Edit pages visually in Gutenberg while keeping your Markdown files on disk as the source of truth. Clicking **Save** writes your changes back to the page's `.md` file; it does not publish the site.
 
-## Open the editor on your machine
+## Open the editor
 
-Open a terminal in the project folder and run:
+In your project folder, run:
 
-```sh title="edit.sh"
+```sh title="Open WordPress admin"
 gutendocs edit
 ```
 
-Gutendocs starts the local WordPress site and opens WordPress admin at Pages (`/wp-admin/edit.php?post_type=page`), already signed in. Keep the terminal window open while you edit.
+`gutendocs edit` starts the local WordPress site and opens Pages (`/wp-admin/edit.php?post_type=page`) signed in automatically. Keep the terminal open while you edit.
 
-- Open any page or post from the Pages or Posts list to edit it in Gutenberg.
-- From an open page, click the WordPress icon at the top left to return to the Pages or Posts list and open another entry.
-- Run `gutendocs preview` in another terminal to open the frontend (`/`) of that same running local WordPress site without starting a second instance.
-- Stop the server with `Ctrl+C` in the terminal when you finish, or open a second terminal to run `gutendocs check` or `gutendocs build`.
+- Open any page or post to edit it in Gutenberg. Click the WordPress icon at the top left of the editor to return to the Pages or Posts list.
+- WordPress hides **Users**, **Tools**, **Comments**, and **Settings** by default so only authoring menus stay in view (a project plugin that adds a submenu under one of those menus brings that parent back). Lists default to 200 items per page until you change **Screen Options**.
+- To open the editor from another computer on your private network (such as Tailscale), pass `--host` with that address or `0.0.0.0`, for example `gutendocs edit --host 0.0.0.0 --no-open`. Gutendocs prints both `Local:` and `Network:` URLs for direct browser access with no login screen. See [CLI reference](../getting-started/cli-reference.md) for `--host` and `--port`.
+- Press `Ctrl+C` in the terminal when you finish, or open a second terminal to run `gutendocs check`, `gutendocs build`, or `gutendocs preview`.
 
-## If you only have a browser
+## Add and edit blocks
 
-You do not need a terminal or the project files on your computer. As the writer, you do this:
+Click `+` to insert a block, and use the block toolbar and **Block** settings sidebar to adjust it. See [Content blocks](../blocks/index.md) for every supported core block and Gutendocs block.
 
-1. Open the editor link the project operator sent you. If the WordPress Welcome Guide opens on your first visit, close it.
-2. Open your page, make your change, and click **Save**.
-3. Use WordPress **View** or Gutenberg **Preview** to open the local WordPress frontend in a new tab. Saved `publish`, `draft`, `private`, `pending`, and `future` pages are visible to the local author immediately after saving.
-4. If the page says the launch token has already been used, ask the project operator for a new link. Each launch link works once. Do not reuse a link copied from an open browser address bar.
+## Add an inline tooltip in the toolbar
 
-For the project operator: run `gutendocs edit --no-open` in the project folder and send the writer the unused `Network:` link printed in the terminal. The writer's computer must be on the same network while the editor runs. Send a fresh link when the writer's link has been used.
+1. Place the cursor where the tooltip icon should appear, or select the text it should follow.
+2. Click **Tooltip** in the formatting toolbar.
+3. Enter single-line plain text, pick an icon (`info`, `help`, `warning`, or `tip`), and click **Apply**.
 
-## Add and change blocks
+To edit or delete a tooltip, click its icon in the editor, change the text or icon, and click **Apply**, or click **Remove**. Press `Escape` to close the popover without changes. **Tooltip** is disabled inside links and code.
 
-Click `+` in the editor to insert a block, then type or pick the content. Click a block to select it. Block options appear in the toolbar above the block and in the Block settings sidebar on the right. [Content blocks](../blocks/index.md) lists each block with an example and its options.
+For the Markdown syntax, escaping rules, and how tooltips render in exported builds, see [Authoring in Markdown](../authoring/index.md#inline-tooltips).
 
-## Add an inline tooltip
-
-1. Click where the tooltip icon should appear, or select the text it should follow.
-2. Click **Tooltip** in the toolbar.
-3. Enter the tooltip text, choose an icon (`info`, `help`, `warning`, or `tip`), and click **Apply**.
-
-With no selection, Gutendocs inserts the icon at the cursor. With a selection, it keeps the selected text and inserts the icon after it.
-
-To change a tooltip, click its icon, edit the text or icon, and click **Apply**. Click **Remove** in the same popover to delete the tooltip. Press `Escape` to close the popover without changing the page.
-
-The **Tooltip** button is disabled inside links and code.
-
-## Add an inline comment
+## Add an inline comment in the toolbar
 
 1. Select body text.
-2. Click **Comment** in the formatting toolbar to open the popover.
-3. Enter plain text in **Comment text** and click **Apply**.
+2. Click **Comment** in the formatting toolbar.
+3. Enter single-line plain text in **Comment text** and click **Apply**.
 
-To change a comment, place the caret inside the marked text, edit **Comment text**, and click **Apply**. Click **Remove** to delete the note and keep the text and its formatting.
+To edit or delete a comment, place the cursor inside the marked text, change **Comment text**, and click **Apply**, or click **Remove** (the underlying text and formatting stay intact). Hover over the marked text or move the cursor into it in Gutenberg to read the note; in WordPress **View** or `gutendocs preview`, hover over or focus the marked text to read it.
 
-Hover over the marked text or move the caret into it in Gutenberg to read the note. In WordPress **View** or `gutendocs preview`, hover over the marked text or move keyboard focus to it to read the note.
-
-Comments are internal notes. They are visible in Markdown, Gutenberg, WordPress **View**, and `gutendocs preview`, and `gutendocs build` removes them completely from the published output. Sharing the Markdown source or giving someone access to the local preview shares the comments.
-
-Page titles stay plain text, so add comments to body text.
+Page titles stay plain text, so add comments to body text only. For Markdown syntax, visibility, privacy, and how `gutendocs build` strips comments, see [Authoring in Markdown](../authoring/index.md#inline-comments).
 
 ## Save, preview, and publish states
 
-After **Save**, Gutendocs writes your changes to the Markdown file on disk. WordPress **View**, Gutenberg **Preview**, and `gutendocs preview` all open the frontend of the same local WordPress site, showing saved `publish`, `draft`, `private`, `pending`, and `future` entries immediately after saving without running `gutendocs build` or touching `dist/`.
+Clicking **Save** updates the Markdown file on disk. WordPress **View**, Gutenberg **Preview**, and `gutendocs preview` all open the frontend of that same local WordPress site and show saved `publish`, `draft`, `private`, `pending`, and `future` pages immediately without running `gutendocs build` or touching `dist/`.
 
-Neither saving nor previewing publishes the site. To export static HTML for hosting, run `gutendocs build` (or `gutendocs build --output <folder>`), then upload the built folder to your host.
+Neither saving nor previewing publishes the site. To export static HTML for hosting, run `gutendocs build` and transfer the output folder; see [Publish your site](../run-your-site/publish-your-site.md).
 
 ## Create a page or post
 
-1. If the editor fills the screen, click the WordPress icon at the top left to return to the sidebar.
-2. Select **Pages -> Add Page** for a page or **Posts -> Add Post** for a post.
-3. Add a title and content.
-4. Select **Save draft** to save a draft, or **Publish** to save a published page or post. On a new entry, clicking **Publish** opens a confirmation step; click **Publish** again to confirm.
+1. From the WordPress admin sidebar, select **Pages -> Add Page** or **Posts -> Add Post**.
+2. Enter a title and content.
+3. Click **Save draft** to save with `status: draft` (excluded from a normal `gutendocs build`), or click **Publish** (and confirm **Publish**) to save as a published entry included in `gutendocs build`.
 
-**Save draft** writes `status: draft` in the file. A normal `gutendocs build` leaves drafts out. **Publish** saves the entry and writes it as published in the file, so a normal build includes it. **Publish** in Gutenberg does not upload the site; run `gutendocs build` and transfer the exported folder to your host.
+Gutendocs writes the new file to `docs/pages/<slug>.md` or `docs/posts/<slug>.md`, using a lowercase slug derived from the title (for example, `Install guide` saves to `docs/pages/install-guide.md`). Inferred defaults such as `status: publish`, `order: 0`, folder-inferred `parent`, and a filename-matching `title` stay out of the YAML frontmatter.
 
-Gutendocs saves the file at `docs/pages/<slug>.md` for a page or `docs/posts/<slug>.md` for a post, deriving `<slug>` from the title. For example, a page titled "Install guide" is saved at `docs/pages/install-guide.md`.
+## Page settings and images
 
-## Page settings and images in Gutenberg
-
-- Open the **Gutendocs** panel in the document sidebar to edit SEO title, SEO description, `noindex`, social card image, URL aliases, and RSS feed inclusion. See [Page settings](../look-it-up/page-settings.md).
-- Use the native **Featured Image** control to attach a featured image. Gutendocs stores a relative path in `featuredImage` and never writes a database attachment ID.
+- Open the **Gutendocs** panel in the document sidebar to edit SEO metadata, URL `aliases`, and RSS `feed` overrides. See [Page settings](../look-it-up/page-settings.md) for every field and inheritance rule.
+- Use WordPress **Featured Image** in the sidebar to set or clear `featuredImage` as a relative local path (clearing it removes the field without deleting the image file).
 - Upload images through the **Image** block to save them into `./assets/` beside the page. See [Images and assets](../authoring/images.md).
 
-## Working alongside developers and agents
+## Switching to Markdown or a coding agent
 
-Gutendocs does not merge simultaneous edits. Save in Gutenberg before a developer or coding agent edits the same file, and wait for the updated page to appear before typing again.
-
-You do not need to restart `gutendocs edit` when a Markdown file changes on disk: opening a page loads the latest valid file, a clean open page refreshes automatically, and admin lists show a refresh notice when new files arrive. If a file changes while you have unsaved edits, Gutendocs shows a conflict warning instead of overwriting either version. See [When the Markdown file changes on disk](../authoring/index.md#when-the-markdown-file-changes-on-disk) and [Agent skill](../agent-skill/index.md).
+Gutendocs does not merge simultaneous edits. Click **Save** in Gutenberg before editing the same file in a text editor or with a coding agent. You do not need to restart `gutendocs edit` when files change on disk: clean open pages refresh automatically, and unsaved edits trigger a conflict notice instead of overwriting either version. See [When the file changes on disk](../authoring/index.md#when-the-file-changes-on-disk) and [Agent skill](../agent-skill/index.md).

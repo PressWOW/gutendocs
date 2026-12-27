@@ -1,6 +1,6 @@
 ---
 # docs-goal: Show how collapsible Details blocks (core/details) work in Gutenberg and block markup.
-# docs-audience: Writers and developers
+# docs-audience: Single reader
 # docs-proficiency: beginner
 title: Details
 order: 170
@@ -18,7 +18,7 @@ Use the Details block (`core/details`) for optional background notes, long outpu
 <!-- wp:details -->
 <details class="wp-block-details"><summary>What files does gutendocs init create?</summary>
 
-`gutendocs init` creates `gutendocs.json`, `docs/pages/index.md`, `docs/posts/`, `.agents/skills/gutendocs/SKILL.md`, and `.gitignore`.
+`gutendocs init` creates `docs/pages/index.md`, `docs/posts/`, `.agents/skills/gutendocs/SKILL.md`, and `.gitignore`.
 
 </details>
 <!-- /wp:details -->

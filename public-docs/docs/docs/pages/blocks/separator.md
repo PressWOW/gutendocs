@@ -1,6 +1,6 @@
 ---
 # docs-goal: Show how to insert a thematic Separator block (core/separator) in Gutenberg and Markdown.
-# docs-audience: Writers and developers
+# docs-audience: Single reader
 # docs-proficiency: beginner
 title: Separator
 order: 70
@@ -41,7 +41,7 @@ Text after the separator.
 
 ## Options
 
-- In Gutenberg, the Block settings sidebar offers visual styles (such as Default, Wide Line, or Dots) and color controls.
+- In Gutenberg, the Block settings sidebar has visual styles (such as Default, Wide Line, or Dots) and color controls.
 
 ## Limits
 

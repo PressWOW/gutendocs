@@ -1,16 +1,16 @@
 ---
-# docs-goal: Orient readers looking up CLI flags, gutendocs.json fields, or frontmatter page settings.
-# docs-audience: All technical readers
-# docs-proficiency: intermediate
+# docs-goal: Orient across CLI, configuration, and frontmatter reference pages.
+# docs-audience: Single reader
+# docs-proficiency: Intermediate
 title: Look it up
 order: 50
 parent: null
 seo:
-  description: Reference pages for Gutendocs CLI commands and options, gutendocs.json configuration fields, and Markdown frontmatter page settings.
+  description: Reference pages for Gutendocs CLI commands and flags, gutendocs.json fields, and Markdown frontmatter page settings.
 ---
 
-Use these reference pages when you need an exact flag, configuration key, or frontmatter field.
+Use these reference pages when you need an exact command flag, configuration field, or frontmatter key.
 
-- [CLI reference](../getting-started/cli-reference.md) lists all commands, flags, installation and update steps, server settings, and exit codes.
-- [Configuration](../configuration/index.md) documents every field in `gutendocs.json`, inheritance rules, and generated build outputs.
-- [Page settings](page-settings.md) lists every YAML frontmatter field for pages, posts, and custom types.
+- [CLI reference](../getting-started/cli-reference.md): all five commands, flags, exit codes, installation variants, and CI checks.
+- [Configuration](../configuration/index.md): every `gutendocs.json` field, default, inheritance rule, and generated build output.
+- [Page settings](page-settings.md): every YAML frontmatter field, default, inheritance rule, and Gutenberg sidebar control.

@@ -1,18 +1,17 @@
 ---
-# docs-goal: Orient site maintainers across structuring, publishing, hosting, SEO, and team workflows.
-# docs-audience: Site maintainers and developers
-# docs-proficiency: intermediate
+# docs-goal: Orient across site structure, static export, hosting, and search or feed visibility.
+# docs-audience: Single reader
+# docs-proficiency: Intermediate
 title: Run your site
 order: 30
 parent: null
 seo:
-  description: Organize site navigation, export static HTML, host it anywhere, configure search metadata and feeds, and work as a team.
+  description: Organize site sections and content types, export static HTML, host the built folder, and configure search metadata, sitemaps, and RSS feeds.
 ---
 
-Use these guides when you manage a Gutendocs project from structure through static export, hosting, and team review.
+Use these guides to organize your project, export static HTML, host the finished site, and configure discovery outputs.
 
-- [Structure the site](structure-the-site.md) explains section folders, ordering, pages, posts, custom types, and drafts.
-- [Publish your site](publish-your-site.md) covers exporting static HTML with `gutendocs build`, `paths.output`, `--output`, and transferring files to your host.
-- [Host the built site](host-the-built-site.md) explains hosting static HTML, setting `siteUrl` with subpaths, and choosing redirect formats.
-- [Get found](get-found.md) covers `siteUrl`, SEO metadata, social images, `sitemap.xml`, `robots.txt`, and RSS feeds.
-- [Work as a team](work-as-a-team.md) covers Git tracking, Markdown reviews, `gutendocs check` in CI, and handoffs between writers, agents, and developers.
+- [Structure the site](structure-the-site.md): organize section folders, navigation order, content types, and unpublished statuses.
+- [Publish your site](publish-your-site.md): export with `gutendocs build`, select an output folder, and upload the built files to your host.
+- [Host the built site](host-the-built-site.md): serve the exported folder over HTTP, configure subpath URLs, and handle redirects.
+- [Get found](get-found.md): set `siteUrl`, SEO overrides, `sitemap.xml`, `robots.txt`, and RSS feeds.

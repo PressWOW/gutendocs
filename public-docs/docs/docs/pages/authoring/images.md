@@ -1,29 +1,27 @@
 ---
-# docs-goal: Store and reference images so builds pass
-# docs-audience: Writers and developers
-# docs-proficiency: beginner
+# docs-goal: Store, upload, reference, and troubleshoot local images so builds pass.
+# docs-audience: Single reader
+# docs-proficiency: Beginner to Gutendocs
 title: Images and assets
 order: 10
 parent: authoring/index
 seo:
-  description: Store images beside the page that uses them, write relative references, and let the build resize rasters and copy assets.
+  description: Store images beside the Markdown page that uses them, upload in Gutenberg, and check what gutendocs build generates.
 ---
 
-## Image file locations
+Store each image in the same folder as the Markdown file that uses it, or in a subfolder of that folder, and reference it with a relative path. `gutendocs edit` serves local images directly, and `gutendocs build` copies and resizes them into the output folder.
 
-Store each image in the same folder as the Markdown file that uses it, or in a subfolder of that folder. Write the reference with a relative path from the page file to the image file. Gutendocs reads the reference from the folder of the Markdown file, copies the image to the build output, and writes the final image address in the built page.
+## Store images beside the page
 
-Save `tree.jpg` in the same folder as the page.
+Download the sample [tree.jpg](tree.jpg) image (or use any image you have) and place it in the same folder as your page:
 
-```text title="files beside a page"
+```text title="Image beside a page"
 docs/pages/
   guide.md
   tree.jpg
 ```
 
-## Add an image to a page
-
-Write the alt text in square brackets and the relative path in parentheses. Put the image on its own line. The alt text is in the built page, so write alt text that states what the image shows.
+Reference the image on its own line with descriptive alt text in square brackets and the relative path in parentheses:
 
 ```md title="docs/pages/guide.md"
 ![Oak tree with green leaves on a grassy meadow under a clear blue sky](tree.jpg)
@@ -31,68 +29,44 @@ Write the alt text in square brackets and the relative path in parentheses. Put 
 
 ![Oak tree with green leaves on a grassy meadow under a clear blue sky](tree.jpg)
 
-[Download tree.jpg](tree.jpg)
-
-Save the downloaded file as `tree.jpg` in the same folder as your page. Rename the file if your browser saves it with a hash in the name, such as `tree-1a2b3c4d5e6f.jpg`.
+If your browser saves a downloaded copy with a hash in the filename (such as `tree-1a2b3c4d5e6f.jpg`), rename it to `tree.jpg` before referencing it.
 
 ## Upload an image in Gutenberg
 
-1. Open the page in Gutenberg and click `+` where you want the image.
-2. Insert an **Image** block.
-3. Select **Upload** and choose `tree.jpg`.
-4. Add alt text in the Block settings sidebar on the right.
-5. Click **Save**.
+1. Open the page in Gutenberg and insert an **Image** block.
+2. Click **Upload** and choose your image file.
+3. Add **Alternative text** in the **Block** settings sidebar.
+4. Click **Save**.
 
-When you upload an image in Gutenberg, Gutendocs writes the file to `./assets/<filename>` beside the page. It writes a relative `./assets/...` reference in the Markdown file.
+Uploading through Gutenberg writes the file to `./assets/<filename>` beside the Markdown file and writes a relative `./assets/...` reference in the page. Commit that file alongside the page change; if it is missing, `gutendocs check` and `gutendocs build` fail.
 
-Keep the new file under `assets/` with the page change. If the image file is missing, the next build stops with an error.
+Replacing an image file on disk updates in Gutenberg without restarting `gutendocs edit`.
 
-## What the build writes
+## What gutendocs build writes
 
-The build does not change files under `docs/`. It writes copies to the output folder. If five pages use the same image file, the build writes one set of copies.
+The build never modifies source files under `docs/`. Identical source images used on multiple pages produce one shared set of output files.
 
-| Input | Output |
+| Input | Output in build folder |
 | --- | --- |
-| PNG, JPG or JPEG, WebP, or AVIF | The original file and resized copies at 480, 960, and 1,440 pixels, for widths smaller than the original. The copies use the format of the source file. The built page has a `srcset` with the original and the copies. |
-| GIF or TIFF (static) | The original file and resized copies at 480, 960, and 1,440 pixels, for widths smaller than the original. The copies are PNG files. The built page has a `srcset` with the original and the copies. |
-| Animated GIF, animated WebP, or APNG | The original file. No resized copies. |
-| SVG | The original file. No resized copies. |
+| PNG, JPG or JPEG, WebP, or AVIF | Original file plus resized variants at 480, 960, and 1,440 pixels (for widths smaller than the original) in the same format, with `srcset`. |
+| Static GIF or TIFF | Original file plus resized PNG variants at 480, 960, and 1,440 pixels (for widths smaller than the original), with `srcset`. |
+| Animated GIF, animated WebP, or APNG | Original file only (no resized variants). |
+| SVG | Original file only (no resized variants). |
 
-Use the largest image file you have. The build writes smaller copies and does not add detail to the original.
-
-Use SVG for diagrams. Use PNG for screenshots.
-
-The diagram below shows a page file and an image file in one folder, and the resized copies in the output folder.
+Start from the largest source image you have. Use SVG for diagrams and PNG for screenshots.
 
 ![Diagram with three boxes: page.md and photo.jpg stored side by side, gutendocs build generating 480, 960, and 1440 pixel widths, and an img tag with srcset including the original.](assets-flow.svg)
 
 ## Featured and social card images
 
-Two frontmatter fields point to an image for a page or post:
+Set `featuredImage` (via WordPress **Featured Image** or frontmatter) and `seo.image` (via the **Gutendocs** sidebar panel or frontmatter) as relative paths to regular image files inside `docs/`. Gutendocs never stores database attachment IDs. Clearing **Featured Image** in Gutenberg removes `featuredImage` from frontmatter without deleting the file on disk.
 
-| Field | Use |
-| --- | --- |
-| `featuredImage` | Featured Image. You can set the field with the WordPress Featured Image control or in the frontmatter. |
-| `seo.image` | Social card image. If both fields are set, the build uses `seo.image`. |
+For social card fallback order (`seo.image`, then `featuredImage`, then `defaults.seo.image`), see [Page settings](../look-it-up/page-settings.md) and [Configuration](../configuration/index.md).
 
-Write the path relative to the page or post file:
+## References that fail check and build
 
-```yaml title="frontmatter"
-featuredImage: ./assets/install.jpg
-```
+- A relative path with no matching file on disk.
+- An external `http://` or `https://` image URL (save the image locally under `docs/` instead).
+- An absolute filesystem path, symlink outside `docs/`, or local editor URL.
 
-The frontmatter has the relative path. It has no attachment ID.
-
-The build selects the first image in this order: entry `seo.image`, entry `featuredImage`, then `defaults.seo.image`. It copies the selected file to the output. [Configuration](../configuration/index.md) describes the settings.
-
-If you clear the Featured Image in Gutenberg, Gutendocs removes `featuredImage` from the frontmatter. The image file stays in its folder.
-
-## Image references that fail the build
-
-Use a relative path for each image. These references stop the build with an error:
-
-- A relative path that has no file on disk.
-- An address that starts with `https://` or `http://`. Save the image beside the page and write a relative path.
-- A local editor address from an editing session.
-
-The error names the Markdown file and the missing or invalid reference. Fix the path or add the file. No setting turns this error off.
+The error names the Markdown file and the failing reference. Fix the path or add the file before building.

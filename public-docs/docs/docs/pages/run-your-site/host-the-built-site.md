@@ -1,44 +1,36 @@
 ---
-# docs-goal: Serve dist/ on any static host, configure siteUrl subpaths, and choose redirect formats
-# docs-audience: Site owners and developers
-# docs-proficiency: intermediate
+# docs-goal: Serve the built static folder over HTTP, configure subpath URLs, and manage redirects and host files.
+# docs-audience: Single reader
+# docs-proficiency: Intermediate
 title: Host the built site
 order: 30
 parent: run-your-site/index
 seo:
-  description: Serve the dist/ folder on any static web host, configure siteUrl for root or subpath hosting, and pick HTML redirect stubs, .htaccess, or _redirects.
+  description: Serve a Gutendocs static build on any HTTP host, configure siteUrl for subpath hosting, and handle HTML redirects and host-specific files.
 ---
 
-`gutendocs build` writes plain HTML, CSS, JavaScript, images, and Pagefind search files into `dist/` (or `paths.output` / `--output <folder>`). No PHP runtime, database, or Node.js process is needed on the host.
+Exported builds contain static HTML, CSS, JavaScript, images, and Pagefind files with no PHP, database, or Node.js runtime on the server.
 
-## Any static host works
+## Server requirements
 
-Upload the contents of `dist/` to any web server or static hosting service that serves `index.html` inside directories (such as Apache, Nginx, Caddy, Cloudflare Pages, Netlify, GitHub Pages, or object storage behind a CDN).
+Upload the contents of your build folder to any HTTP or HTTPS host that serves `index.html` inside directories (such as Apache, Nginx, Caddy, Cloudflare Pages, Netlify, GitHub Pages, or CDN-backed object storage):
 
-- Serve over HTTP or HTTPS rather than opening `dist/index.html` directly from disk, because page links and Pagefind search expect a web root.
-- Keep directory-index behavior enabled so `/getting-started/` serves `getting-started/index.html`.
-- If you host with a custom WordPress theme or plugin, verify that no client-side JavaScript calls `/wp-json/` or `/wp-admin/admin-ajax.php`, because those endpoints do not exist on a static host. See [Extending Gutendocs](../extending/index.md#static-alternatives).
+- Serve over HTTP or HTTPS rather than opening `dist/index.html` via `file://`, because relative routes and Pagefind search expect a web root.
+- Enable directory indexes so `/getting-started/` resolves to `getting-started/index.html`.
+- Keep host-specific files such as `.htaccess` out of your `dist/` cleanup (exclude them in your upload tool if they live on the server).
+- If you added custom plugins or themes, check that no client-side JavaScript calls `/wp-json/` or `/wp-admin/admin-ajax.php`; see [Extending Gutendocs](../extending/index.md#static-output-limits-and-alternatives).
 
-## Set siteUrl for root or subpath hosting
+## Host under a root domain or subpath
 
-Set `siteUrl` in `gutendocs.json` to the public address where visitors read the site:
+Set `siteUrl` in `gutendocs.json` to match where the site is served:
 
-```json title="gutendocs.json (subpath example)"
-{
-  "version": 1,
-  "title": "Product manual",
-  "siteUrl": "https://example.org/manual/"
-}
-```
+- Root domain: `"siteUrl": "https://docs.example.org/"`
+- Subpath: `"siteUrl": "https://example.org/manual/"`
 
-- For a site at a domain root, set `"siteUrl": "https://docs.example.org/"`.
-- For a site hosted under a subpath, include the path prefix, such as `"https://example.org/manual/"`. Gutendocs appends page routes once, prefixes canonical links, `sitemap.xml`, and RSS feeds with that subpath, and keeps Pagefind search scoped to the subpath.
-- Do not put `localhost`, loopback addresses, credentials, query strings, or fragments in `siteUrl`.
-
-See [Configuration](../configuration/index.md#siteurl) for exact `siteUrl` rules.
+When `siteUrl` includes a subpath, Gutendocs prefixes canonical links, `sitemap.xml`, RSS feeds, and Pagefind search cleanly under that path. For exact `siteUrl` validation rules, see [Configuration](../configuration/index.md#siteurl).
 
 ## Redirects
 
-When a page declares old routes under `aliases` in frontmatter, `gutendocs build` generates a portable static HTML redirect stub at each old route. That stub redirects browsers automatically on any static host and carries `data-pagefind-ignore` so old routes stay out of search, `sitemap.xml`, and feeds.
+Published routes listed in frontmatter `aliases` emit portable static HTML redirect stubs at each old path. Those stubs work on any static host and carry `data-pagefind-ignore` so old URLs stay out of Pagefind search, `sitemap.xml`, and RSS feeds.
 
-If your host needs server-level 301 rules (such as Apache `.htaccess` or `_redirects`), manage that host file directly on your server or host platform alongside the exported output. See [Moving or renaming a page](../authoring/index.md#moving-or-renaming-a-page).
+If you need HTTP 301 redirects at the server layer (such as Apache `.htaccess` or host `_redirects` rules), manage those rules directly on your host alongside the exported files. See [Rename or move a page](../authoring/index.md#rename-or-move-a-page).

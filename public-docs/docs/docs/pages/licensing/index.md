@@ -1,7 +1,7 @@
 ---
-# docs-goal: Explain the CC0 1.0 Universal dedication and third-party license boundaries
-# docs-audience: Evaluators and organisations
-# docs-proficiency: beginner
+# docs-goal: Explain the CC0 1.0 Universal public-domain dedication and third-party license boundaries.
+# docs-audience: Single reader
+# docs-proficiency: Beginner to Gutendocs
 title: Licensing
 order: 70
 parent: help/index
@@ -10,16 +10,16 @@ seo:
 feed: false
 ---
 
-All Gutendocs-owned code, WordPress bridge files, bundled theme and blocks, agent skill, documentation, and assets are dedicated to the public domain under **CC0 1.0 Universal (`CC0-1.0`)**. The binding legal text is in the repository root:
+All Gutendocs-owned code, WordPress bridge files, bundled theme and blocks, agent skill, documentation, and assets are dedicated to the public domain under **CC0 1.0 Universal (`CC0-1.0`)**. The binding legal text lives in the repository root:
 
 - [LICENSE](https://github.com/PressWOW/gutendocs/blob/main/LICENSE) (CC0 1.0 Universal)
 
-You can copy, modify, distribute, and use Gutendocs for personal, non-profit, or commercial work without fees, thresholds, or permission.
+Use, copy, modify, and distribute Gutendocs for personal, non-profit, or commercial projects with no fees, usage limits, or commercial license terms.
 
 ## Scope and third-party software
 
-CC0 1.0 applies only to Gutendocs-owned work authored by EVERYWOW AG (PressWOW) and its contributors.
+CC0 1.0 covers only Gutendocs-owned work authored by EVERYWOW AG (PressWOW) and its contributors.
 
-- **Third-party packages**: npm dependencies installed with Gutendocs remain under their own licenses and notices.
-- **WordPress and WordPress Playground**: Gutendocs never bundles WordPress Core. WordPress and `@wp-playground/cli` are fetched and run separately in an isolated subprocess under their respective licenses, including `GPL-2.0-or-later`.
-- **Your documentation**: Everything you write with Gutendocs (your Markdown, images, custom blocks, and themes) stays yours under whatever license you choose.
+- **Third-party packages**: npm dependencies installed alongside Gutendocs remain under their own licenses and notices.
+- **WordPress and WordPress Playground**: Gutendocs never bundles WordPress Core. WordPress and `@wp-playground/cli` are fetched and run separately in a subprocess under their respective licenses, including `GPL-2.0-or-later`.
+- **Your content**: Your Markdown files, images, custom blocks, themes, and plugins remain yours under whatever license you choose.
