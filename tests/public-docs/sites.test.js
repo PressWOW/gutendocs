@@ -653,7 +653,11 @@ test(
       assert.equal(rsyncCalls.length, 2);
       assert.ok(rsyncCalls[0].args.includes('--exclude=/.htaccess') && rsyncCalls[0].args.includes('--dry-run'));
       assert.equal(rsyncCalls[0].args.at(-1), 'hetzner:~/public_html/gutendocs.com/');
-      assert.ok(rsyncCalls[1].args.includes('--delete') && rsyncCalls[1].args.includes('--dry-run'));
+      assert.ok(
+        rsyncCalls[1].args.includes('--exclude=/.htaccess') &&
+          rsyncCalls[1].args.includes('--delete') &&
+          rsyncCalls[1].args.includes('--dry-run'),
+      );
       assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
 
       // 5. bin/deploy rejects unknown options (including --delete) uniformly with exit 2

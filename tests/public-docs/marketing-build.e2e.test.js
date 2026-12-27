@@ -419,6 +419,7 @@ test(
           assert.equal(rsyncCalls.length, 2);
           assert.ok(rsyncCalls[0].args.includes('--exclude=/.htaccess'));
           assert.equal(rsyncCalls[0].args.at(-1), 'hetzner:~/public_html/gutendocs.com/');
+          assert.ok(rsyncCalls[1].args.includes('--exclude=/.htaccess'));
           assert.ok(rsyncCalls[1].args.includes('--delete'));
           assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
 

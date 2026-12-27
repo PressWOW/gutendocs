@@ -1689,11 +1689,11 @@ test(
           shim.readRsyncCalls().map((c) => c.args),
           [
             ['-a', '--exclude=/.htaccess', '--dry-run', `${path.join(marketingDir, 'dist')}/`, 'hetzner:~/public_html/gutendocs.com/'],
-            ['-a', '--delete', '--dry-run', `${path.join(docsDir, 'dist')}/`, 'hetzner:~/public_html/docs.gutendocs.com/'],
+            ['-a', '--exclude=/.htaccess', '--delete', '--dry-run', `${path.join(docsDir, 'dist')}/`, 'hetzner:~/public_html/docs.gutendocs.com/'],
           ],
         );
 
-        // --no-delete omits --delete on docs while keeping --exclude=/.htaccess on marketing
+        // --no-delete omits --delete on docs while keeping --exclude=/.htaccess on both sites
         shim.resetLog();
         const noDel = spawnSync(DEPLOY_SCRIPT, ['--dry-run', '--skip-build', '--no-delete'], {
           cwd: REPO_ROOT,
@@ -1706,7 +1706,7 @@ test(
           shim.readRsyncCalls().map((c) => c.args),
           [
             ['-a', '--exclude=/.htaccess', '--dry-run', `${path.join(marketingDir, 'dist')}/`, 'hetzner:~/public_html/gutendocs.com/'],
-            ['-a', '--dry-run', `${path.join(docsDir, 'dist')}/`, 'hetzner:~/public_html/docs.gutendocs.com/'],
+            ['-a', '--exclude=/.htaccess', '--dry-run', `${path.join(docsDir, 'dist')}/`, 'hetzner:~/public_html/docs.gutendocs.com/'],
           ],
         );
       });
@@ -1798,7 +1798,7 @@ test(
               shim.readRsyncCalls().map((c) => c.args),
               [
                 ['-a', '--exclude=/.htaccess', `${path.join(marketingDir, 'dist')}/`, 'hetzner:~/public_html/gutendocs.com/'],
-                ['-a', '--delete', `${path.join(docsDir, 'dist')}/`, 'hetzner:~/public_html/docs.gutendocs.com/'],
+                ['-a', '--exclude=/.htaccess', '--delete', `${path.join(docsDir, 'dist')}/`, 'hetzner:~/public_html/docs.gutendocs.com/'],
               ],
             );
 
@@ -1935,7 +1935,7 @@ test(
     });
 
     await t.test(
-      'local real rsync preserves marketing .htaccess and deletes stale docs files unless --no-delete',
+      'local real rsync preserves root .htaccess on both sites and deletes stale docs files unless --no-delete',
       { skip: spawnSync('rsync', ['--version']).status !== 0 && 'rsync not available' },
       async () => {
         await withTempDir('gd-real-rsync-', async (tmp) => {
@@ -1951,6 +1951,7 @@ test(
           writeFileSync(path.join(mktSrc, 'index.html'), '<h1>Mkt</h1>\n', 'utf8');
           writeFileSync(path.join(mktDst, '.htaccess'), 'Header set X-Host keep\n', 'utf8');
           writeFileSync(path.join(docsSrc, 'index.html'), '<h1>Docs</h1>\n', 'utf8');
+          writeFileSync(path.join(docsDst, '.htaccess'), 'Header set X-Docs-Host keep\n', 'utf8');
           writeFileSync(path.join(docsDst, 'old', 'index.html'), '<h1>Stale</h1>\n', 'utf8');
 
           const mktSync = spawnSync('rsync', ['-a', '--exclude=/.htaccess', `${mktSrc}/`, `${mktDst}/`], { encoding: 'utf8' });
@@ -1958,12 +1959,14 @@ test(
           assert.equal(readFileSync(path.join(mktDst, '.htaccess'), 'utf8'), 'Header set X-Host keep\n');
           assert.equal(readFileSync(path.join(mktDst, 'index.html'), 'utf8'), '<h1>Mkt</h1>\n');
 
-          const keepSync = spawnSync('rsync', ['-a', `${docsSrc}/`, `${docsDst}/`], { encoding: 'utf8' });
+          const keepSync = spawnSync('rsync', ['-a', '--exclude=/.htaccess', `${docsSrc}/`, `${docsDst}/`], { encoding: 'utf8' });
           assert.equal(keepSync.status, 0, keepSync.stderr);
+          assert.equal(readFileSync(path.join(docsDst, '.htaccess'), 'utf8'), 'Header set X-Docs-Host keep\n');
           assert.equal(existsSync(path.join(docsDst, 'old', 'index.html')), true);
 
-          const delSync = spawnSync('rsync', ['-a', '--delete', `${docsSrc}/`, `${docsDst}/`], { encoding: 'utf8' });
+          const delSync = spawnSync('rsync', ['-a', '--exclude=/.htaccess', '--delete', `${docsSrc}/`, `${docsDst}/`], { encoding: 'utf8' });
           assert.equal(delSync.status, 0, delSync.stderr);
+          assert.equal(readFileSync(path.join(docsDst, '.htaccess'), 'utf8'), 'Header set X-Docs-Host keep\n');
           assert.equal(existsSync(path.join(docsDst, 'old', 'index.html')), false);
           assert.equal(readFileSync(path.join(docsDst, 'index.html'), 'utf8'), '<h1>Docs</h1>\n');
         });
