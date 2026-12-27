@@ -1,7 +1,7 @@
 ---
 # docs-goal: Show how Spacer blocks (core/spacer) add vertical spacing in Gutenberg and block markup.
-# docs-audience: Writers and developers
-# docs-proficiency: intermediate
+# docs-audience: Single reader
+# docs-proficiency: New to Gutendocs
 title: Spacer
 order: 180
 parent: blocks/index
@@ -11,7 +11,7 @@ seo:
 
 ## What it is for
 
-Use the Spacer block (`core/spacer`) to add explicit empty vertical space between two blocks when default theme spacing is too tight, such as on a landing page.
+Use **Spacer** (`core/spacer`) to add explicit vertical space between two blocks when default theme spacing is too tight, such as on a landing page.
 
 ## Example
 
@@ -25,11 +25,13 @@ Text below the spacer.
 
 ## In Gutenberg
 
-Insert a **Spacer** block with `+` and drag its bottom handle or set an exact height in the Block settings sidebar.
+Click `+` to insert **Spacer**, then drag its bottom handle or set an exact **Height** in the **Block** sidebar before clicking **Save**.
+
+![Gutenberg editor with a Spacer block selected between two paragraphs, showing the draggable height handle and Height control in the Block settings sidebar.](spacer-editor.png)
+
+[Open full-size Spacer editor screenshot](spacer-editor.png)
 
 ## As block markup in the file
-
-Markdown has no spacing element, so Gutendocs saves Spacer as balanced `<!-- wp:spacer ... --> ... <!-- /wp:spacer -->` block markup:
 
 ```md title="spacer.md"
 <!-- wp:spacer {"height":"32px"} -->
@@ -39,10 +41,8 @@ Markdown has no spacing element, so Gutendocs saves Spacer as balanced `<!-- wp:
 
 ## Options
 
-- Exact height in `px`, `em`, `rem`, or viewport units configured in Gutenberg.
-- Renders with `aria-hidden="true"` so screen readers ignore it.
+Set height in `px`, `em`, `rem`, or viewport units in Gutenberg. The rendered element carries `aria-hidden="true"` so screen readers skip it.
 
 ## Limits
 
-- Avoid scattering Spacer blocks through ordinary documentation articles; adjust theme spacing in `theme.json` or CSS if you want consistent spacing across all pages.
-- Keep the height attribute in the comment and the inline `style` matching when editing by hand.
+Avoid scattering Spacer blocks through regular documentation pages; adjust theme spacing in `theme.json` or CSS for consistent spacing across the site. Keep the height in the comment and inline `style` matching when editing by hand.

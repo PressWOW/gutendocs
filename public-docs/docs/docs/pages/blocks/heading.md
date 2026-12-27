@@ -1,7 +1,7 @@
 ---
 # docs-goal: Show how to write and edit Heading blocks (core/heading) and keep page heading order valid.
 # docs-audience: Single reader
-# docs-proficiency: beginner
+# docs-proficiency: New to Gutendocs
 title: Heading
 order: 20
 parent: blocks/index
@@ -11,21 +11,23 @@ seo:
 
 ## What it is for
 
-Use the Heading block (`core/heading`) to break a page into sections. Headings at levels H2, H3, and H4 appear in the on-page table of contents. Headings get linkable `#heading-id` anchors.
+Use **Heading** (`core/heading`) to divide a page into sections. Levels H2 through H4 populate the on-page table of contents and receive `#heading-id` anchor links.
 
 ## Example
 
-### Section heading example
-
-Body sections start at level 2 (`##`) and nest subsections at level 3 (`###`) or deeper.
+The section headings on this page (**What it is for**, **Example**, **In Gutenberg**, **In Markdown**, **Options**, and **Limits**) are all `##` (H2) Heading blocks. Each one appears in the **On this page** sidebar and links to its `#heading-id` anchor.
 
 ## In Gutenberg
 
-Insert a **Heading** block with `+` or type `## ` followed by a space at the start of an empty line. Choose the heading level (**H2** through **H6**) in the block toolbar.
+Click `+` to insert **Heading** (or type `## ` at the start of an empty line), pick **H2** through **H6** in the block toolbar, and click **Save**.
+
+![Gutenberg editor with an H2 Heading block selected, showing the heading-level selector in the floating block toolbar.](heading-editor.png)
+
+[Open full-size Heading editor screenshot](heading-editor.png)
 
 ## In Markdown
 
-Write headings as Markdown headings with `#` marks:
+Write body headings starting at `##` (H2). Do not use `#` (H1) in the body when frontmatter sets `title`, because the theme renders the page title as the single `<h1>`:
 
 ```md title="heading.md"
 ## Main section
@@ -35,11 +37,8 @@ Write headings as Markdown headings with `#` marks:
 
 ## Options
 
-- Levels `##` (H2) through `######` (H6) are supported.
-- Inline bold, italic, code, and links work inside headings.
-- Duplicate heading text on the same page automatically receives numbered anchor IDs (`-2`, `-3`, and so on).
+Levels `##` (H2) through `######` (H6) support inline bold, italic, code, and links. Duplicate headings on the same page automatically receive `-2`, `-3`, and so on for their `#heading-id` anchors.
 
 ## Limits
 
-- Do not use `#` (H1) in the page body when `title` is set in frontmatter. The theme renders the page's effective title as the single `<h1>`. See [Accessible pages](../authoring/accessible-pages.md#keep-headings-in-order).
-- Custom Gutenberg heading attributes (such as text alignment or color) fall back to `<!-- wp:heading ... -->` block markup when saved.
+Custom Gutenberg heading attributes (such as text alignment or color) save as `<!-- wp:heading ... -->` block markup so those settings are kept. Keep heading levels sequential without skipping levels; see [Accessible pages](../authoring/accessible-pages.md#keep-headings-in-order).

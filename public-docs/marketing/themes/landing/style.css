@@ -568,6 +568,12 @@ pre.wp-block-preformatted code {
 }
 
 @media (max-width: 48rem) {
+  .gd-landing-prose pre code,
+  .gd-landing-prose .gd-code__pre .gd-code__body {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
   .gd-landing-prose .wp-block-table table,
   .gd-landing-prose .wp-block-table table.has-fixed-layout {
     table-layout: auto;

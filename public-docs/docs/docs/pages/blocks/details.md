@@ -1,7 +1,7 @@
 ---
 # docs-goal: Show how collapsible Details blocks (core/details) work in Gutenberg and block markup.
 # docs-audience: Single reader
-# docs-proficiency: beginner
+# docs-proficiency: New to Gutendocs
 title: Details
 order: 170
 parent: blocks/index
@@ -11,42 +11,40 @@ seo:
 
 ## What it is for
 
-Use the Details block (`core/details`) for optional background notes, long outputs, or FAQ answers that readers can expand on demand without cluttering the page.
+Use **Details** (`core/details`) for optional background notes, long command output, or FAQ answers that readers expand on demand.
 
 ## Example
 
 <!-- wp:details -->
-<details class="wp-block-details"><summary>What files does gutendocs init create?</summary>
-
-`gutendocs init` creates `docs/pages/index.md`, `docs/posts/`, and `.gitignore`.
-
-</details>
+<details class="wp-block-details"><summary>What files does gutendocs init create?</summary><!-- wp:paragraph -->
+<p><code>gutendocs init</code> creates <code>docs/pages/index.md</code>, <code>docs/posts/</code>, and <code>.gitignore</code>.</p>
+<!-- /wp:paragraph --></details>
 <!-- /wp:details -->
 
 ## In Gutenberg
 
-Insert a **Details** block with `+`, type the visible summary label on the top line, and add paragraphs, lists, or code blocks inside the expandable area below it.
+Click `+` to insert **Details**, type the summary line, add paragraphs or code blocks inside the expandable area below it, and optionally toggle **Open by default** in the **Block** sidebar before clicking **Save**.
+
+![Gutenberg editor with a Details block selected showing the summary line, inner paragraph, and the Open by default toggle in the Block settings sidebar.](details-editor.png)
+
+[Open full-size Details editor screenshot](details-editor.png)
 
 ## As block markup in the file
 
-Markdown has no native disclosure syntax, so Gutendocs saves Details as balanced `<!-- wp:details -->` block markup using standard HTML `<details>` and `<summary>` elements. Plain Markdown works inside the body:
+Gutendocs saves Details as `<!-- wp:details -->` block markup using standard HTML `<details>` and `<summary>` elements (no JavaScript required) with nested Gutenberg blocks inside:
 
 ```md title="details.md"
 <!-- wp:details -->
-<details class="wp-block-details"><summary>Show example output</summary>
-
-Checked 12 documents. 0 errors, 0 warnings.
-
-</details>
+<details class="wp-block-details"><summary>Show example output</summary><!-- wp:paragraph -->
+<p>Checked 12 documents. 0 errors, 0 warnings.</p>
+<!-- /wp:paragraph --></details>
 <!-- /wp:details -->
 ```
 
 ## Options
 
-- Toggle **Open by default** in Gutenberg's Block settings sidebar (adds `"showContent": true` and the `open` attribute on `<details>`).
-- Works natively in browsers without JavaScript.
+Toggle **Open by default** in the **Block** sidebar (adds `"showContent": true` and `open` on `<details>`).
 
 ## Limits
 
-- Do not hide required instructions or headings that need to appear in the page's table of contents inside a closed Details block.
-- Keep the balanced block comments and `<details>`/`<summary>` tags intact when editing by hand.
+Do not hide required instructions or headings that belong in the page's table of contents inside a closed Details block. Because Details uses `<details><summary>...</summary>`, write inner content as nested Gutenberg blocks (such as `<!-- wp:paragraph -->`) rather than raw Markdown.

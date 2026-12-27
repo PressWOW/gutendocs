@@ -725,7 +725,7 @@ export function socialImageAssetRe(docsRelativePath) {
  *
  * @param {'marketing'|'docs'} siteKind
  */
-export async function createSmokePeerStubServer(siteKind) {
+export async function createSmokePeerStubServer(siteKind, { onRequest = null } = {}) {
   const routes =
     siteKind === 'marketing'
       ? {
@@ -754,6 +754,9 @@ export async function createSmokePeerStubServer(siteKind) {
 
   const server = http.createServer((req, res) => {
     const reqPath = (req.url || '/').split('?')[0];
+    if (typeof onRequest === 'function' && onRequest(req, res, reqPath) === true) {
+      return;
+    }
     if (staticInstallers?.has(reqPath)) {
       const body = staticInstallers.get(reqPath);
       res.writeHead(200, {
@@ -785,8 +788,10 @@ export function createNodeShim(workDir) {
   const binDir = path.join(workDir, 'shim-bin');
   const logFile = path.join(workDir, 'node-shim.jsonl');
   const rsyncLogFile = path.join(workDir, 'rsync-shim.jsonl');
+  const sshLogFile = path.join(workDir, 'ssh-shim.jsonl');
   const shimPath = path.join(binDir, 'node');
   const rsyncShimPath = path.join(binDir, 'rsync');
+  const sshShimPath = path.join(binDir, 'ssh');
   mkdirSync(binDir, { recursive: true });
   writeFileSync(
     shimPath,
@@ -804,19 +809,23 @@ fi
     'utf8',
   );
   chmodSync(shimPath, 0o755);
-  writeFileSync(
-    rsyncShimPath,
-    `#!/usr/bin/env bash
+  const writeArgLogShim = (filePath, logEnvVar) => {
+    writeFileSync(
+      filePath,
+      `#!/usr/bin/env bash
 set -euo pipefail
 if [[ $# -gt 0 ]]; then
-    printf '%s\\0' "$PWD" "$#" "$@" >> "$RSYNC_SHIM_LOG"
+    printf '%s\\0' "$PWD" "$#" "$@" >> "$${logEnvVar}"
 else
-    printf '%s\\0' "$PWD" "0" >> "$RSYNC_SHIM_LOG"
+    printf '%s\\0' "$PWD" "0" >> "$${logEnvVar}"
 fi
 `,
-    'utf8',
-  );
-  chmodSync(rsyncShimPath, 0o755);
+      'utf8',
+    );
+    chmodSync(filePath, 0o755);
+  };
+  writeArgLogShim(rsyncShimPath, 'RSYNC_SHIM_LOG');
+  writeArgLogShim(sshShimPath, 'SSH_SHIM_LOG');
   const parseNulCalls = (file) => {
     if (!existsSync(file)) return [];
     const raw = readFileSync(file, 'utf8');
@@ -837,6 +846,7 @@ fi
     binDir,
     logFile,
     rsyncLogFile,
+    sshLogFile,
     env(extra = {}) {
       const env = {
         ...process.env,
@@ -844,6 +854,7 @@ fi
         REAL_NODE: process.execPath,
         SHIM_LOG: logFile,
         RSYNC_SHIM_LOG: rsyncLogFile,
+        SSH_SHIM_LOG: sshLogFile,
         ...extra,
       };
       delete env.DISPLAY;
@@ -856,9 +867,13 @@ fi
     readRsyncCalls() {
       return parseNulCalls(rsyncLogFile);
     },
+    readSshCalls() {
+      return parseNulCalls(sshLogFile);
+    },
     resetLog() {
       rmSync(logFile, { force: true });
       rmSync(rsyncLogFile, { force: true });
+      rmSync(sshLogFile, { force: true });
     },
   };
 }

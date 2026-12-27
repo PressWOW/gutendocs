@@ -6,40 +6,31 @@ title: CLI reference
 order: 10
 parent: look-it-up/index
 seo:
-  description: Complete reference for gutendocs init, edit, check, build, preview, scaffold, and skill, including flags, exit codes, installation variants, and CI checks.
+  description: Complete reference for gutendocs init, edit, preview, check, build, scaffold, and skill, including install variants, flags, exit codes, and CI checks.
 ---
 
-Exact syntax, flags, exit codes, and installation options for the Gutendocs commands. For a hands-on walkthrough from an empty folder, see [Getting started](index.md).
+Exact syntax, installation variants, flags, and exit codes for all seven Gutendocs commands. For a hands-on walkthrough from an empty folder, see [Getting started](index.md).
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `gutendocs init [directory]` | Scaffolds a starter project (uses the current folder when omitted). |
-| `gutendocs edit [--host HOST] [--port N] [--no-open] [-q\|--quiet]` | Opens the WordPress Pages list (`/wp-admin/edit.php?post_type=page`) for the local site. |
+| `gutendocs init [directory]` | Creates a starter project (uses the current folder when omitted). |
+| `gutendocs edit [--host HOST] [--port N] [--no-open] [-q\|--quiet]` | Starts or reuses the local WordPress server and prints a `Local:` link to the list of pages. |
+| `gutendocs preview [--host HOST] [--port N] [--no-open] [-q\|--quiet]` | Starts or reuses the same local WordPress server and prints a `Local:` link to `/`. |
 | `gutendocs check` | Validates config, frontmatter, links, heading anchors, images, blocks, and round-trip integrity offline. |
 | `gutendocs build [--output <folder>] [--include-drafts] [-q\|--quiet]` | Runs `check` once and exports static HTML, assets, and Pagefind search. |
-| `gutendocs preview [--host HOST] [--port N] [--no-open] [-q\|--quiet]` | Opens the frontend (`/`) of the same local WordPress site used by `edit`. |
 | `gutendocs scaffold block <slug>` | Creates a native block starter under `paths.blocks/<slug>/`. |
 | `gutendocs scaffold theme <slug> --type=classic\|block` | Creates a theme starter under `paths.themes/<slug>/`. |
 | `gutendocs skill install --global` | Installs the agent skill to `~/.agents/skills/gutendocs/`. |
 
-Global flags: `-h` or `--help` (prints usage to `stdout` with no side effects, supported on `gutendocs` and every subcommand), and `-v` or `--version` (prints one version line).
-
-## Requirements
-
-| Requirement | Detail |
-| --- | --- |
-| Node.js | `>=24.18.0` (required by WordPress Playground and PHP-WASM; Bun alone cannot run Gutendocs). |
-| npm | `>=11.16.0`, paired compatibly with Node.js (for example, npm 12.2.x works with Node.js 24 and 26, not Node.js 25). |
-| Global npm prefix | User-writable and on `PATH` (do not use `sudo`). |
-| PHP / database / WordPress | Not required. WordPress runs through WordPress Playground inside Node.js. |
-
-Pagefind ships prebuilt binaries for macOS, Linux, and Windows on `x64` and `arm64`, and for FreeBSD on `x64`.
+Global flags: `-h` or `--help` (prints usage on `gutendocs` and every subcommand) and `-v` or `--version` (prints one version line).
 
 ## Install, update, and uninstall
 
-Gutendocs is not published as a stable npm package yet. Both commands below install the current public snapshot from GitHub `main` (`PressWOW/gutendocs`), with no kept source checkout needed.
+You need Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair (npm 12.2.x excludes Node.js 25; Bun alone cannot run Gutendocs), with a user-writable global npm prefix on `PATH` (do not use `sudo`). You do not need Git, PHP, a database, or a WordPress installation. Pagefind ships prebuilt binaries for macOS, Linux, and Windows (`x64`/`arm64`) and FreeBSD (`x64`).
+
+Gutendocs is not published as a stable npm package yet; both commands below install the current public GitHub `main` snapshot with no source checkout needed.
 
 ### macOS and Linux
 
@@ -49,7 +40,7 @@ In `bash` or `zsh`:
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-The installer checks prerequisites and npm prefix permissions, leaves unrelated launchers untouched, and runs npm directly. If the global npm prefix is not writable, it prints manual steps for a user-local prefix without modifying your npm or shell configuration itself.
+The installer verifies prerequisites and prefix permissions, then runs npm directly. If your global npm prefix is not writable, follow the manual user-prefix steps it prints.
 
 ### Direct npm install
 
@@ -57,13 +48,13 @@ The installer checks prerequisites and npm prefix permissions, leaves unrelated 
 npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main
 ```
 
-`--allow-remote=root` applies only to this command. It permits the remote tarball for the top-level package only. npm 12 defaults `allow-remote` to `none` and fails with `EALLOWREMOTE` without the flag; npm `>=11.15.0` accepts the flag, which covers the `>=11.16.0` minimum above. Do not change global npm `allow-remote` or `allow-scripts` settings, and do not use `sudo`. On npm 12, blocked install-script warnings for optional packages such as `fs-ext-extra-prebuilt` are expected; builds and search work without approving them.
+`--allow-remote=root` applies only to this command and permits the remote tarball for the top-level package (required on npm 12, supported on npm `>=11.15.0`). Never weaken global npm `allow-remote` or `allow-scripts` settings, and do not use `sudo`. On npm 12, blocked optional install-script warnings (such as `fs-ext-extra-prebuilt`) are expected and harmless.
 
 ### Windows
 
-Install Node.js `>=24.18.0` and a compatible npm `>=11.16.0` manually, and add your global npm prefix to your Windows user `Path`. You do not need Git. Then run the direct npm install command above. Open a fresh terminal and verify `node -v`, `npm -v`, and `gutendocs --version`. Do not weaken PowerShell execution policy to work around local script restrictions.
+Install Node.js `>=24.18.0` and a compatible npm `>=11.16.0` manually, ensure your global npm prefix is on your Windows user `Path`, and run the direct npm install command above. You do not need Git, and you do not need to weaken PowerShell execution policy. Open a fresh terminal and check `node -v`, `npm -v`, and `gutendocs --version`.
 
-### Check installed version
+### Check installed version, update, or uninstall
 
 ```sh title="Print installed version"
 gutendocs --version
@@ -72,9 +63,7 @@ gutendocs --version
 - Public GitHub install: `0.0.0 (github PressWOW/gutendocs#<sha>)`
 - Local checkout install: `0.0.0 (checkout <sha>)`
 
-### Update and uninstall
-
-To update, stop active sessions and run the same install command again. If an install fails, it reports the error with no rollback; fix the cause and rerun the command. Updates change only the CLI and leave project files untouched. See [Install the agent skill](#install-the-agent-skill) to update the global skill.
+To update, stop active sessions and run the same install command again (project files stay untouched; see [Install the agent skill](#install-the-agent-skill) to update the global skill). To uninstall:
 
 ```sh title="Uninstall Gutendocs"
 npm uninstall -g @presswow/gutendocs
@@ -89,31 +78,50 @@ npm ci
 npm install --global .
 ```
 
-Keep the cloned directory while using this global install. Run `npm uninstall -g @presswow/gutendocs` before switching back to a standalone install.
+Keep the cloned directory while using this install; run `npm uninstall -g @presswow/gutendocs` before switching back to a standalone install.
 
 ## What `gutendocs init` creates
 
 | Path | Purpose |
 | --- | --- |
-| `docs/pages/index.md` | Starter home page. |
+| `docs/pages/index.md` | Starter home page (title derived from folder name). |
 | `docs/posts/` | Empty posts folder. |
 | `.gitignore` | Ignores `dist/` and `.gutendocs/`. |
 
-`gutendocs init` does not create `gutendocs.json`; defaults apply until you add one. It does not create `.agents/skills/gutendocs/`. Running `gutendocs init` in an existing project adds missing files and preserves existing files. If the project has `.agents/skills/gutendocs/`, the command prints a note that the project copy takes precedence over the global skill. It leaves that folder unchanged.
+`gutendocs init` does not create `gutendocs.json` or `.agents/skills/gutendocs/`. Running it in an existing project adds missing files and preserves existing ones.
 
-## Install the agent skill
+## Editor and preview options
 
-Rerunning the command replaces any edits you made to the bundled files (`SKILL.md` and the bundled `references/` files), keeps any extra files you added in `~/.agents/skills/gutendocs/`, and leaves project-local `.agents/skills/gutendocs/` copies alone:
+`gutendocs edit` (list of pages at `/wp-admin/edit.php?post_type=page`) and `gutendocs preview` (site frontend `/`) share one local WordPress server and project database. Either can start first (auto-initializing an empty folder) and the other reuses the running session. Both print a `Local:` link with a port chosen at startup and try to open your browser (best effort). Neither reads or builds `dist/`.
 
-```sh title="Install the skill globally"
-gutendocs skill install --global
+| Option | Effect |
+| --- | --- |
+| `--host HOST` | Interface to bind (default: `127.0.0.1`). Pass a private IP (such as Tailscale) or `0.0.0.0` to also print a `Network:` link for private-network access with no login screen. |
+| `--port N` | Port from `1` to `65535` (default: last remembered available port, or a free port). |
+| `--no-open` | Print URLs without trying to open a browser. |
+| `-q, --quiet` | Suppress progress output on `stderr` (keeps warnings, errors, exit codes, and `stdout`). |
+
+Stop the local server with `Ctrl+C` in the terminal that started it.
+
+## Build options
+
+`gutendocs build` runs `check` once and writes static HTML, processed assets, and Pagefind search to `--output <folder>`, then `paths.output` in `gutendocs.json`, then `dist/`.
+
+| Option | Effect |
+| --- | --- |
+| `--output <folder>` | Export to `<folder>` for one run without modifying `gutendocs.json` or touching `dist/` / `paths.output` (also `--output=<folder>`). |
+| `--include-drafts` | Include non-trash unpublished entries locally (never publish). Excluded from `sitemap.xml` and feeds; `:comment[...]` notes stay stripped. |
+| `-q, --quiet` | Suppress progress output on `stderr`. |
+
+### Build drafts
+
+Use `gutendocs preview`, WordPress **View Page**, or Gutenberg **Preview** to inspect saved drafts without building. For a local static copy including drafts:
+
+```sh title="Build local draft copy"
+gutendocs build --include-drafts
 ```
 
-The command works outside any project. It installs `SKILL.md` and the `references/` files (`blocks.md`, `project.md`, and `custom-blocks.md`) to `~/.agents/skills/gutendocs/`. Without `--global`, the command exits `1` and prints a usage hint.
-
-On later runs, files that match the bundled copies are skipped and changed bundled files are updated. Custom files and subfolders in `~/.agents/skills/gutendocs/` stay in place. If the target has a symlink or a file and directory collision, the command stops before writing.
-
-If the current folder (other than your home folder) has `.agents/skills/gutendocs/`, the command prints a note that the project copy takes precedence over the global copy. It leaves the project copy unchanged.
+Run a plain `gutendocs build` again before uploading to a host.
 
 ## Scaffold a block or theme
 
@@ -126,62 +134,24 @@ gutendocs scaffold theme guide-classic --type=classic
 gutendocs scaffold theme guide-block --type=block
 ```
 
-`paths.blocks` and `paths.themes` in `gutendocs.json` set the parent folders. The defaults are `blocks/` and `themes/`. Scaffolding never creates or edits `gutendocs.json`, never overwrites an existing target, and never changes the active theme.
+Scaffolding writes into `paths.blocks/<slug>/` or `paths.themes/<slug>/` (defaults `blocks/` and `themes/`), never edits `gutendocs.json`, and never overwrites an existing target.
 
-A block starter has 4 files in `paths.blocks/<slug>/`: `block.json`, `render.php`, `editor.js`, and `style.css`. The block name is `site/<slug>`, and the files are auto-discovered. Write it in Markdown as `:::<slug>[Title]` and run `gutendocs build`. The block builds before you open Gutenberg and saves there without a recovery prompt. A block slug starts with a lowercase letter, and a theme slug starts with a lowercase letter or a digit. Both use lowercase alphanumeric segments separated by single hyphens and reject Windows reserved names. Reserved, built-in, and existing block slugs are rejected.
+- **Block starter** (`site/<slug>`): 4 auto-discovered files (`block.json`, `render.php`, `editor.js`, `style.css`), usable as `:::<slug>[Title]` in Markdown. Rejects reserved, built-in, and existing slugs.
+- **Theme starter**: `--type=classic` writes 3 files (`style.css`, `functions.php`, `index.php`); `--type=block` writes 6 PHP-free files (`style.css`, `theme.json`, `parts/header.html`, `parts/footer.html`, `templates/singular.html`, `templates/index.html`). Select any theme by setting `"theme": "<slug>"` in `gutendocs.json`. Rejects the slug `gutendocs`.
 
-A theme starter goes in `paths.themes/<slug>/`. `--type=classic` writes 3 starter files: `style.css`, `functions.php`, and `index.php`. `--type=block` writes 6 PHP-free files: `style.css`, `theme.json`, `parts/header.html`, `parts/footer.html`, `templates/singular.html`, and `templates/index.html`. `--type` is required once. It accepts `--type=<value>` or `--type <value>` and can come before or after `<slug>`. The slug `gutendocs` is rejected.
+## Install the agent skill
 
-Multiple themes can sit side by side. Select one by name in `gutendocs.json`:
+Reinstalling replaces edits to bundled files (`SKILL.md` and the three `references/` files) while leaving extra custom files in `~/.agents/skills/gutendocs/` and project-local `.agents/skills/gutendocs/` copies untouched:
 
-```json title="gutendocs.json"
-{
-  "version": 1,
-  "title": "My Docs",
-  "theme": "guide-block"
-}
+```sh title="Install or update the global skill"
+gutendocs skill install --global
 ```
 
-## Help and progress output
-
-`gutendocs edit`, `gutendocs build`, and `gutendocs preview` write progress milestones to `stderr` and keep summaries on `stdout`. Pass `-q` or `--quiet` to suppress progress output on `stderr` while keeping warnings, errors, exit codes, and `stdout` unchanged. `init` and `check` do not accept `-q`/`--quiet`.
-
-## Editor and preview options
-
-`gutendocs edit` (opens the WordPress Pages list at `/wp-admin/edit.php?post_type=page`) and `gutendocs preview` (opens `/`) share one local WordPress site and project database. Use the printed `Local:` address to open the site; the port is chosen at startup and is not a fixed URL. Either command can start first (auto-initializing an empty folder) and the other reuses the running session without starting a second WordPress instance. Neither command reads or builds `dist/`.
-
-| Option | Effect |
-| --- | --- |
-| `--host HOST` | Interface to bind (default: `127.0.0.1`). Pass a private address (such as Tailscale) or `0.0.0.0` to also print a `Network:` URL for direct private-network browser access with no login screen. |
-| `--port N` | Port from 1 to 65535 (default: last remembered available port from `.gutendocs/edit-address.json`, or a free port). |
-| `--no-open` | Print the URL(s) without opening a browser. |
-| `-q, --quiet` | Suppress progress output on `stderr`. |
-
-Stop the local server with `Ctrl+C`.
-
-## Build options
-
-`gutendocs build` validates the project once (stopping before WordPress on errors) and writes static HTML, processed assets, and a Pagefind index to the first matching target: `--output <folder>`, then `paths.output` in `gutendocs.json`, then `dist/`.
-
-| Option | Effect |
-| --- | --- |
-| `--output <folder>` | Export to `<folder>` for one run without changing `gutendocs.json` or touching `dist/` / `paths.output` (also `--output=<folder>`). |
-| `--include-drafts` | Include non-trash `draft`, `pending`, `private`, and `future` entries in static HTML for local inspection only (never publish). Drafts stay out of `sitemap.xml` and RSS feeds, and `:comment[...]` notes are still stripped. |
-| `-q, --quiet` | Suppress progress output on `stderr`. |
-
-### Build drafts
-
-To inspect saved `draft`, `private`, `pending`, and `future` pages without building static output, use `gutendocs preview` or WordPress **View** / Gutenberg **Preview**. To export a local static copy including drafts:
-
-```sh title="Build local draft copy"
-gutendocs build --include-drafts
-```
-
-Run a normal `gutendocs build` again before uploading output to a host.
+Works outside any project and writes into `~/.agents/skills/gutendocs/`. Without `--global`, exits `1` with a usage hint. If a project still has `.agents/skills/gutendocs/`, Gutendocs prints a precedence notice and leaves that folder untouched.
 
 ## Exit codes and running `gutendocs check` in CI
 
-`gutendocs check` runs offline without starting WordPress, making it suitable for CI checks on every commit or pull request:
+`gutendocs check` runs offline without starting WordPress:
 
 ```sh title="Run offline check in CI"
 gutendocs check
@@ -189,18 +159,12 @@ gutendocs check
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | Passed with zero errors (warnings still exit `0`). |
+| `0` | Zero errors (warnings still exit `0`). |
 | `1` | One or more errors in config, frontmatter, links, heading anchors, images, blocks, or round-trip integrity. |
 
-Errors report exact file, line, column, code, and fix hint:
-
-```text title="Sample check error"
-docs/pages/guide.md:10:25: error [broken-link] target="missing.md" Broken internal link "missing.md": destination document does not exist. Fix: Update the link to an existing document route or relative Markdown file.
-```
-
-If your project uses dynamic WordPress blocks (`render.php`) or shortcodes that generate headings at render time, run `gutendocs build` in CI too so dynamic anchors are verified against rendered HTML.
+Errors print file, line, column, code, and fix hint. If your project uses dynamic PHP blocks (`render.php`) or shortcodes that generate headings at render time, run `gutendocs build` in CI too.
 
 ## WordPress cache and project database
 
-- **Shared WordPress core cache**: `~/.cache/gutendocs/wordpress/<version>/` (overridable via `GUTENDOCS_WP_CACHE_DIR` or `XDG_CACHE_HOME`), reused read-only across projects. `"latest"` caches the resolved release for 24 hours with offline fallback; pinned versions install on demand.
-- **Project database**: `.gutendocs/wordpress/db/site.sqlite` (gitignored and disposable), shared by `edit` and `preview` and rebuilt from files if missing, corrupt, or when the WordPress version changes. Running `gutendocs build` while `edit` is open uses a temporary copy so unsaved editor changes never enter static output.
+- **Shared WordPress core cache**: `~/.cache/gutendocs/wordpress/<version>/` (overridable via `GUTENDOCS_WP_CACHE_DIR` or `XDG_CACHE_HOME`), shared read-only across projects (`"latest"` caches for 24 hours with offline fallback).
+- **Project database**: `.gutendocs/wordpress/db/site.sqlite` (gitignored and disposable), shared by `edit` and `preview` and rebuilt automatically if missing, corrupt, or after a WordPress version change. Builds running while `edit` is open use an isolated temporary copy.

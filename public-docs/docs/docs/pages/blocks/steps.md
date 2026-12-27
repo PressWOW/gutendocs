@@ -1,7 +1,7 @@
 ---
 # docs-goal: Show how to use Gutendocs Steps blocks (steps) for numbered procedures in Gutenberg and directives.
 # docs-audience: Single reader
-# docs-proficiency: beginner
+# docs-proficiency: New to Gutendocs
 title: Steps
 order: 220
 parent: blocks/index
@@ -11,20 +11,23 @@ seo:
 
 ## What it is for
 
-Use the Steps block (`gutendocs/steps`) for a sequence of actions that must run in order. The built page keeps standard ordered-list numbering and semantics for screen readers.
+Use **Steps** (`gutendocs/steps`) for a short sequence of actions that run in order. Built pages keep semantic ordered-list numbering for screen readers.
 
 ## Example
 
 :::steps
-1. Create the project with `gutendocs init mysite`.
-2. Write your first page in `docs/pages/index.md`.
-3. Edit it with `gutendocs edit`.
-4. Export static HTML with `gutendocs build` (or `gutendocs build --output <folder>`) and transfer the built folder to your host.
+1. Create the starter project with `gutendocs init my-docs`.
+2. Open the local editor with `gutendocs edit`.
+3. Export static HTML with `gutendocs build` and upload `dist/` to your host.
 :::
 
 ## In Gutenberg
 
-Insert a **Steps** block with `+` and edit the ordered list inside it. Press `Enter` to add the next step.
+Click `+` to insert **Steps**, type the first item in the numbered list, press `Enter` for each next step, and click **Save**.
+
+![Gutenberg editor with a Steps block selected showing a three-step my-docs workflow and block toolbar.](steps-editor.png)
+
+[Open full-size Steps editor screenshot](steps-editor.png)
 
 ## In Markdown
 
@@ -32,16 +35,16 @@ Wrap a single ordered Markdown list in `:::steps`:
 
 ```md title="steps.md"
 :::steps
-1. Create the project with `gutendocs init mysite`.
-2. Write your first page in `docs/pages/index.md`.
+1. Create the starter project with `gutendocs init my-docs`.
+2. Open the local editor with `gutendocs edit`.
+3. Export static HTML with `gutendocs build` and upload `dist/` to your host.
 :::
 ```
 
 ## Options
 
-- Standard inline formatting, code spans, and links work inside each step item.
-- No block attributes are required on `steps`.
+Inline formatting, code spans, and links work inside each step. No attributes are required on `:::steps`.
 
 ## Limits
 
-- `steps` accepts only a single ordered list (`core/list`) inside it. For free-form numbered sections with large code blocks or screenshots between steps, use numbered `##` headings instead.
+`:::steps` accepts only one ordered list inside it. For longer procedures with code blocks or screenshots between steps, use numbered `##` headings instead.

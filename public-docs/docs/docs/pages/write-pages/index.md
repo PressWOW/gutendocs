@@ -1,19 +1,19 @@
 ---
-# docs-goal: Orient across visual editing, Markdown editing, images, accessibility, blocks, and the coding agent skill.
+# docs-goal: Help the reader pick between visual editing, direct Markdown, blocks, media, and the coding agent skill.
 # docs-audience: Single reader
-# docs-proficiency: Beginner to Gutendocs
+# docs-proficiency: New to Gutendocs
 title: Write pages
 order: 20
 parent: null
 seo:
-  description: Edit Gutendocs pages in Gutenberg or Markdown, manage images, write accessible content, use blocks, and work with the coding agent skill.
+  description: Choose between visual editing in Gutenberg, direct Markdown authoring, content blocks, images, accessibility, and the coding agent skill.
 ---
 
-Use these guides to write, edit, and check pages in Gutenberg, in your text editor, or with a coding agent.
+Gutenberg and your text editor work on the same Markdown files under `docs/`. Start in [Edit in Gutenberg](edit-in-gutenberg.md) for visual layout and block controls, or in [Authoring in Markdown](../authoring/index.md) to edit files directly, import existing Markdown, or recover from a file conflict.
 
-- [Edit in Gutenberg](edit-in-gutenberg.md): open the local editor, save changes to Markdown, use tooltips and comments in the toolbar, preview drafts, and create pages or posts.
-- [Authoring in Markdown](../authoring/index.md): edit files directly, switch safely between Gutenberg and disk edits, resolve conflicts, write tooltips and internal comments, bring an existing Markdown file, and rename pages.
-- [Images and assets](../authoring/images.md): store local images beside pages, upload in Gutenberg, and check what `gutendocs build` generates.
+- [Edit in Gutenberg](edit-in-gutenberg.md): insert core, documentation, and custom blocks, save to Markdown, and preview drafts locally.
+- [Authoring in Markdown](../authoring/index.md): edit `.md` files directly, resolve conflicts, write tooltips and internal comments, import an existing page, and rename pages.
+- [Content blocks](../blocks/index.md): look up Gutenberg controls and Markdown forms for core and documentation blocks.
+- [Images and assets](../authoring/images.md): store local images beside pages, upload in Gutenberg, and check build outputs.
 - [Accessible pages](../authoring/accessible-pages.md): write meaningful alt text, ordered headings, and descriptive links.
-- [Content blocks](../blocks/index.md): look up core WordPress blocks and Gutendocs documentation blocks in Gutenberg and Markdown.
-- [Agent skill](../agent-skill/index.md): load the bundled skill, give an agent a bounded task, review its edits, and keep a customized skill current.
+- [Agent skill](../agent-skill/index.md): install the global skill, prompt a coding agent on your docs, and hand off safely with Gutenberg.

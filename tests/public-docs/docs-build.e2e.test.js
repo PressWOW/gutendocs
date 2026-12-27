@@ -65,13 +65,15 @@ test(
       const exitCode = await runCli(['build'], { cwd: docsProject, stdout, stderr });
       assert.equal(exitCode, 0, stderr.toString());
       const stdoutText = stdout.toString();
+      const pageWord = publishedPages.length === 1 ? 'page' : 'pages';
       assert.match(
         stdoutText,
-        new RegExp(`Built ${publishedPages.length} pages, \\d+ assets?, indexed ${publishedPages.length} pages -> dist/`),
+        new RegExp(`Built ${publishedPages.length} ${pageWord}, \\d+ assets?, indexed ${publishedPages.length} ${pageWord} -> dist/`),
       );
       assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
       const distDir = path.join(docsProject, 'dist');
+      assert.equal(existsSync(path.join(distDir, 'licensing')), false, 'docs dist/ must not emit retired /licensing/');
       const { emittedFiles, astByAbsPath } = assertCleanBuiltHtmlAndLinks(distDir, 'docs', {
         requireSearchDialog: true,
       });
@@ -407,6 +409,10 @@ test(
           assert.match(liveErr, /OK static guard \(install\.sh, install\.ps1\)/);
           assert.match(liveOut, /OK installers \(install\.sh, install\.ps1;/);
           assert.match(liveOut, /OK docs isolation \(install\.sh, install\.ps1 returned uncached 404\)/);
+          assert.ok(
+            liveOut.includes(`OK ${docsServer.url} (nav=getting-started/, absent=licensing/ 404,`),
+            `expected docs /licensing/ 404 smoke confirmation in:\n${liveOut}`,
+          );
           assert.match(liveOut, /Deploy and live smoke checks passed/);
           const calls = shim.readCalls();
           assert.equal(calls.length, 2);
@@ -415,10 +421,12 @@ test(
           const rsyncCalls = shim.readRsyncCalls();
           assert.equal(rsyncCalls.length, 2);
           assert.ok(rsyncCalls[0].args.includes('--exclude=/.htaccess'));
+          assert.equal(rsyncCalls[0].args.includes('--delete'), false);
           assert.equal(rsyncCalls[0].args.at(-1), 'hetzner:~/public_html/gutendocs.com/');
           assert.ok(rsyncCalls[1].args.includes('--exclude=/.htaccess'));
           assert.ok(rsyncCalls[1].args.includes('--delete'));
           assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
+          assert.deepEqual(shim.readSshCalls(), []);
 
           // bin/deploy smoke check FAILS when Pagefind index is missing
           await assert.rejects(

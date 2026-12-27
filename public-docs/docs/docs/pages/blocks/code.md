@@ -1,7 +1,7 @@
 ---
 # docs-goal: Show how to write and edit plain Code blocks (core/code) in Gutenberg and Markdown.
-# docs-audience: Writers and developers
-# docs-proficiency: beginner
+# docs-audience: Single reader
+# docs-proficiency: New to Gutendocs
 title: Code
 order: 60
 parent: blocks/index
@@ -11,7 +11,7 @@ seo:
 
 ## What it is for
 
-Use the plain Code block (`core/code`) for commands, short snippets, or terminal output that do not need a filename header. When you want a filename bar and styled header, use [Enhanced code](enhanced-code.md) instead.
+Use **Code** (`core/code`) for commands or short snippets that do not need a filename header bar. If you want a filename bar above the snippet, use [Enhanced code](enhanced-code.md).
 
 ## Example
 
@@ -22,11 +22,15 @@ gutendocs build
 
 ## In Gutenberg
 
-Insert a **Code** block with `+` or type three backticks (` ``` `) at the start of an empty line. Paste or type code inside the block.
+Click `+` to insert **Code** (or type three backticks on an empty line), paste or type your snippet, and click **Save**.
+
+![Gutenberg editor with a plain Code block selected showing shell commands inside the editor canvas.](code-editor.png)
+
+[Open full-size Code editor screenshot](code-editor.png)
 
 ## In Markdown
 
-Plain code blocks round-trip losslessly as fenced code blocks without a `title="..."` attribute:
+Write a fenced code block without a `title="..."` attribute (adding both a language and `title="..."` switches the fence to [Enhanced code](enhanced-code.md)):
 
 ````md title="code.md"
 ```sh
@@ -37,11 +41,8 @@ gutendocs build
 
 ## Options
 
-- Language identifier after the opening backticks (for example `sh`, `json`, `js`, `text`).
-- Longer backtick fences (four or more backticks) when the snippet itself contains triple backticks.
-- Readers can copy complete snippets from plain code blocks in the bundled theme.
+Add a language token after the opening backticks (`sh`, `json`, `js`, `text`). Use four or more backticks when the snippet itself contains triple backticks. Readers can copy plain code blocks on built pages.
 
 ## Limits
 
-- Adding both a language identifier and an exact `title="..."` (with no extra metadata) switches the fence to the Gutendocs [Enhanced code](enhanced-code.md) block instead of `core/code`.
-- If a snippet needs a filename header, use [Enhanced code](enhanced-code.md).
+Plain `core/code` has no filename header bar. For a titled header bar, use [Enhanced code](enhanced-code.md).

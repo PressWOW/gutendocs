@@ -1,5 +1,5 @@
 ---
-# docs-goal: Organize sections, navigation order, content types, and unpublished statuses.
+# docs-goal: Organize sections, navigation hierarchy, content types, and unpublished statuses.
 # docs-audience: Single reader
 # docs-proficiency: Intermediate
 title: Structure the site
@@ -9,11 +9,11 @@ seo:
   description: Organize a Gutendocs site using folders, index pages, parent and order frontmatter, custom post types, and drafts.
 ---
 
-Gutendocs derives page URLs from folder structure and builds sidebar navigation from `parent` and `order` in frontmatter, with no separate menu file to maintain.
+Page URLs come from your folder layout under `docs/`. Sidebar navigation comes from `parent` and `order` in frontmatter (or drag-and-drop ordering in WordPress **Pages**), with no separate menu file to maintain.
 
-## Folders and section index pages
+## Folders and URLs
 
-Place pages under `docs/pages/` and posts under `docs/posts/`. A file named `index.md` owns its folder's URL:
+Place pages in `docs/pages/` (no `/pages/` prefix in URLs) and posts in `docs/posts/` (`/posts/` prefix). `index.md` owns its folder's URL:
 
 ```text title="Section folder layout"
 docs/pages/
@@ -24,32 +24,34 @@ docs/pages/
     install.md          -> /guides/install/
 ```
 
-- Use lowercase slugs (letters, digits, and interior hyphens).
-- Never create both `guides.md` and `guides/index.md` in the same folder; both claim `/guides/`.
-- Avoid reserved names: `assets`, a top-level `pagefind` folder, `sitemap.xml`, `robots.txt`, `feed.xml`, and `<folder>/feed.xml`.
+Do not put both `guides.md` and `guides/index.md` in the same folder; both claim `/guides/` and fail `gutendocs check`. Use lowercase slugs (`a-z`, `0-9`, interior hyphens), and avoid reserved names (`assets`, top-level `pagefind`, `sitemap.xml`, `robots.txt`, `feed.xml`, `<folder>/feed.xml`).
 
-## Navigation hierarchy and order
+## Top-level pages, nesting, and order
 
-Sidebar navigation and previous/next links follow `parent` and `order` in YAML frontmatter (or drag-and-drop ordering in WordPress **Pages**):
+A file without `parent` nests under its folder's `index.md` — including siblings directly beside `docs/pages/index.md`. To place a page at the top level of the sidebar instead of under the home page, set `parent: null`:
 
-- Omitting `parent` nests a file under its folder's `index.md` (or root `docs/pages/index.md` for top-level siblings under `docs/pages/`).
-- Set `parent: null` to place a page at the top level of the sidebar.
-- Changing `parent` or `order` changes navigation only; it does not move the file on disk or change its URL.
+```md title="Top-level sibling page"
+---
+title: Guides
+order: 20
+parent: null
+---
+```
 
-For exact types and defaults, see [Page settings](../look-it-up/page-settings.md).
+Lower `order` numbers appear first (default `0`; ties sort alphabetically). Changing `parent` or `order` updates sidebar navigation and previous/next links only; it does not move the file or change its URL. See [Page settings](../look-it-up/page-settings.md).
 
 ## Content types
 
 - `docs/pages/`: built-in, no URL prefix (`/guide/`), feeds off by default.
 - `docs/posts/`: built-in, `/posts/` URL prefix, feeds on by default.
-- Custom types: register additional folders under `postTypes` in `gutendocs.json`, setting `"hierarchical": true` for types that use `parent` ordering. See [Configuration](../configuration/index.md#posttypes).
+- Custom types: register additional folders under `postTypes` in `gutendocs.json`, setting `"hierarchical": true` for types that use `parent` nesting. See [Configuration](../configuration/index.md#posttypes).
 
 ## Drafts and unpublished entries
 
-A normal `gutendocs build` publishes only entries with `status: publish` (or omitted `status`), excluding `draft`, `pending`, `private`, `future`, and trashed entries from direct URLs, navigation, Pagefind search, `sitemap.xml`, feeds, aliases, and assets used only by excluded entries. Published pages cannot link to unpublished entries.
+A normal `gutendocs build` exports only published entries (`status: publish` or omitted `status`). Unpublished entries (`draft`, `pending`, `private`, `future`, or trashed) stay out of direct URLs, navigation, Pagefind search, `sitemap.xml`, feeds, aliases, and unused assets, and published pages cannot link to them.
 
-Inspect saved `draft`, `private`, `pending`, and `future` entries locally in `gutendocs preview` or WordPress **View** / Gutenberg **Preview** without building. For a local static export that includes drafts, see [CLI reference](../getting-started/cli-reference.md#build-drafts).
+Inspect saved unpublished entries locally in `gutendocs preview`, WordPress **View Page**, or Gutenberg **Preview** without building. For a local static copy that includes drafts, see [CLI reference](../getting-started/cli-reference.md#build-drafts).
 
 ## Renaming or moving published pages
 
-When you rename or move a published page, add its old route to `aliases` and run `gutendocs check` to find broken relative `.md` links or `parent` keys; see [Rename or move a page](../authoring/index.md#rename-or-move-a-page).
+When you rename or move a published page, add its old route to `aliases` and run `gutendocs check` to catch broken relative `.md` links or `parent` references; see [Rename or move a page](../authoring/index.md#rename-or-move-a-page).

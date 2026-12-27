@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -10,7 +21,9 @@ import { discoverThemes } from '../../src/playground/plugins.js';
 import {
   assertCleanBuiltHtmlAndLinks,
   createNodeShim,
+  createSmokePeerStubServer,
   DISCOVERY_LEAK_RE,
+  execFileAsync,
   extractRssPermalinkGuids,
   extractXmlTagValues,
   hasRepoBinScripts,
@@ -478,6 +491,30 @@ test('public-docs SVG diagrams (when present) include role="img", <title>, and <
   }
 });
 
+function stageOfflinePublicSites(rootDir) {
+  const mktStage = path.join(rootDir, 'public-docs', 'marketing');
+  const docsStage = path.join(rootDir, 'public-docs', 'docs');
+  mkdirSync(path.join(mktStage, 'static'), { recursive: true });
+  mkdirSync(path.join(mktStage, 'dist'), { recursive: true });
+  writeFileSync(path.join(mktStage, 'gutendocs.json'), readFileSync(path.join(SITES[0].root, 'gutendocs.json')));
+  for (const name of ['install.sh', 'install.ps1']) {
+    const bytes = readFileSync(path.join(SITES[0].root, 'static', name));
+    writeFileSync(path.join(mktStage, 'static', name), bytes);
+    writeFileSync(path.join(mktStage, 'dist', name), bytes);
+  }
+  writeFileSync(
+    path.join(mktStage, 'dist', 'index.html'),
+    '<!doctype html><html lang="en"><head><title>Marketing</title></head><body>Gutendocs</body></html>',
+  );
+  mkdirSync(path.join(docsStage, 'dist'), { recursive: true });
+  writeFileSync(path.join(docsStage, 'gutendocs.json'), readFileSync(path.join(SITES[1].root, 'gutendocs.json')));
+  writeFileSync(
+    path.join(docsStage, 'dist', 'index.html'),
+    '<!doctype html><html lang="en"><head><title>Docs</title></head><body>Gutendocs</body></html>',
+  );
+  return { mktStage, docsStage };
+}
+
 test(
   'bin/dev and bin/deploy offline CLI argument and dry-run behavioral tests',
   { skip: !hasRepoBinScripts },
@@ -533,21 +570,7 @@ test(
 
       // Stage isolated sitesRoot with built dist/ outputs so bin/deploy runs offline without build manifests.
       const sitesRoot = path.join(workDir, 'sites-root');
-      const mktStage = path.join(sitesRoot, 'public-docs', 'marketing');
-      const docsStage = path.join(sitesRoot, 'public-docs', 'docs');
-      mkdirSync(path.join(mktStage, 'static'), { recursive: true });
-      mkdirSync(path.join(mktStage, 'dist'), { recursive: true });
-      writeFileSync(path.join(mktStage, 'gutendocs.json'), readFileSync(path.join(SITES[0].root, 'gutendocs.json')));
-      for (const name of ['install.sh', 'install.ps1']) {
-        const bytes = readFileSync(path.join(SITES[0].root, 'static', name));
-        writeFileSync(path.join(mktStage, 'static', name), bytes);
-        writeFileSync(path.join(mktStage, 'dist', name), bytes);
-      }
-      writeFileSync(path.join(mktStage, 'dist', 'index.html'), '<!doctype html><html lang="en"><head><title>Marketing</title></head><body>Gutendocs</body></html>');
-
-      mkdirSync(path.join(docsStage, 'dist'), { recursive: true });
-      writeFileSync(path.join(docsStage, 'gutendocs.json'), readFileSync(path.join(SITES[1].root, 'gutendocs.json')));
-      writeFileSync(path.join(docsStage, 'dist', 'index.html'), '<!doctype html><html lang="en"><head><title>Docs</title></head><body>Gutendocs</body></html>');
+      const { mktStage, docsStage } = stageOfflinePublicSites(sitesRoot);
 
       // 4. bin/deploy --dry-run builds both sites, passes static guard, transfers via external rsync with safe flags, and skips smoke checks
       shim.resetLog();
@@ -573,6 +596,7 @@ test(
       const rsyncCalls = shim.readRsyncCalls();
       assert.equal(rsyncCalls.length, 2);
       assert.ok(rsyncCalls[0].args.includes('--exclude=/.htaccess') && rsyncCalls[0].args.includes('--dry-run'));
+      assert.equal(rsyncCalls[0].args.includes('--delete'), false);
       assert.equal(rsyncCalls[0].args.at(-1), 'hetzner:~/public_html/gutendocs.com/');
       assert.ok(
         rsyncCalls[1].args.includes('--exclude=/.htaccess') &&
@@ -580,6 +604,7 @@ test(
           rsyncCalls[1].args.includes('--dry-run'),
       );
       assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
+      assert.deepEqual(shim.readSshCalls(), []);
 
       // 5. bin/deploy rejects unknown options (including --delete) uniformly with exit 2
       for (const flag of ['--delete', '--not-a-flag']) {
@@ -591,6 +616,175 @@ test(
         assert.equal(rejected.status, 2);
         assert.match(rejected.stderr, new RegExp(`unknown option: ${flag}`));
         assert.doesNotMatch(rejected.stderr, /has been retired/i);
+      }
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  'bin/deploy targeted retired /licensing/ cleanup guard and uncached 404 smoke probe',
+  { skip: !hasRepoBinScripts },
+  async () => {
+    const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-deploy-licensing-'));
+    const makeLicensingStub = (kind, handler) =>
+      createSmokePeerStubServer(kind, {
+        onRequest(req, res, reqPath) {
+          if (reqPath !== '/licensing/') return false;
+          const spec = handler(req);
+          res.writeHead(spec.status, spec.headers ?? {});
+          res.end(spec.body ?? '');
+          return true;
+        },
+      });
+
+    try {
+      // Isolated copy of bin/deploy with staged public-docs so GUTENDOCS_DEPLOY_SITES_ROOT can be unset safely
+      const fakeRepo = path.join(workDir, 'repo');
+      mkdirSync(path.join(fakeRepo, 'bin'), { recursive: true });
+      const stagedDeployBin = path.join(fakeRepo, 'bin', 'deploy');
+      copyFileSync(path.join(repoRoot, 'bin', 'deploy'), stagedDeployBin);
+      chmodSync(stagedDeployBin, 0o755);
+      symlinkSync(path.join(repoRoot, 'tests'), path.join(fakeRepo, 'tests'));
+      const { mktStage } = stageOfflinePublicSites(fakeRepo);
+
+      const shim = createNodeShim(workDir);
+      const runDeploy = (args, { mktUrl, docsUrl, sitesRoot = null, sshLog = null, rsyncLog = null } = {}) => {
+        const env = shim.env({
+          GUTENDOCS_SMOKE_MARKETING_URL: mktUrl,
+          GUTENDOCS_SMOKE_DOCS_URL: docsUrl,
+          ...(sshLog ? { SSH_SHIM_LOG: sshLog } : {}),
+          ...(rsyncLog ? { RSYNC_SHIM_LOG: rsyncLog } : {}),
+          ...(sitesRoot ? { GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot } : {}),
+        });
+        if (!sitesRoot) delete env.GUTENDOCS_DEPLOY_SITES_ROOT;
+        return execFileAsync(stagedDeployBin, args, { cwd: fakeRepo, env, encoding: 'utf8' });
+      };
+
+      // 1. Live deploy: cleanup runs BEFORE smoke check (stub serves 200 until ssh removes licensing), sends uncached headers, and accepts omitted Cache-Control or max-age=0
+      const probeHeaders = [];
+      const liveMkt = await makeLicensingStub('marketing', (req) => {
+        probeHeaders.push({
+          site: 'marketing',
+          cacheControl: req.headers['cache-control'],
+          pragma: req.headers.pragma,
+        });
+        return shim.readSshCalls().length > 0
+          ? { status: 404, headers: {}, body: 'Not Found' } // Apache 404 without Cache-Control
+          : { status: 200, headers: { 'Content-Type': 'text/html' }, body: '<html>stale before cleanup</html>' };
+      });
+      const liveDocs = await makeLicensingStub('docs', (req) => {
+        probeHeaders.push({
+          site: 'docs',
+          cacheControl: req.headers['cache-control'],
+          pragma: req.headers.pragma,
+        });
+        return { status: 404, headers: { 'Cache-Control': 'max-age=0' }, body: 'Not Found' };
+      });
+      try {
+        const { stdout: liveOut } = await runDeploy(['--skip-build'], { mktUrl: liveMkt.url, docsUrl: liveDocs.url });
+        assert.match(liveOut, /Removing retired remote path hetzner:~\/public_html\/gutendocs\.com\/licensing/);
+        assert.ok(liveOut.includes(`OK ${liveMkt.url} (absent=licensing/ 404,`), liveOut);
+        assert.ok(liveOut.includes(`OK ${liveDocs.url} (nav=getting-started/, absent=licensing/ 404,`), liveOut);
+        assert.match(liveOut, /Deploy and live smoke checks passed/);
+        const rsyncCalls = shim.readRsyncCalls();
+        assert.equal(rsyncCalls.length, 2);
+        assert.equal(rsyncCalls[0].args.includes('--delete'), false);
+        assert.ok(rsyncCalls[0].args.includes('--exclude=/.htaccess'));
+        assert.ok(rsyncCalls[1].args.includes('--delete'));
+        assert.deepEqual(
+          shim.readSshCalls().map((c) => c.args),
+          [['-n', 'hetzner', 'rm -rf -- "$HOME/public_html/gutendocs.com/licensing"']],
+        );
+        assert.equal(probeHeaders.length, 2);
+        for (const h of probeHeaders) {
+          assert.equal(h.cacheControl, 'no-cache');
+          assert.equal(h.pragma, 'no-cache');
+        }
+
+        // 2. Concurrent guard & smoke-failure checks (isolated logs + stub servers)
+        const ok404Mkt = await makeLicensingStub('marketing', () => ({ status: 404, headers: { 'Cache-Control': 'no-store' }, body: 'Not Found' }));
+        const stale200Mkt = await makeLicensingStub('marketing', () => ({ status: 200, headers: { 'Content-Type': 'text/html' }, body: '<html>stale</html>' }));
+        const quotedCacheMkt = await makeLicensingStub('marketing', () => ({ status: 404, headers: { 'Cache-Control': 'max-age="60"' }, body: 'Not Found' }));
+        const redirDocs = await makeLicensingStub('docs', () => ({ status: 301, headers: { Location: '/' }, body: '' }));
+        try {
+          const drySshLog = path.join(workDir, 'dry-ssh.log');
+          const sitesRootSshLog = path.join(workDir, 'sitesroot-ssh.log');
+          await Promise.all([
+            // --dry-run with GUTENDOCS_DEPLOY_SITES_ROOT unset never calls ssh
+            runDeploy(['--dry-run', '--skip-build'], {
+              mktUrl: ok404Mkt.url,
+              docsUrl: liveDocs.url,
+              sshLog: drySshLog,
+              rsyncLog: path.join(workDir, 'dry-rsync.log'),
+            }).then(() => {
+              assert.equal(existsSync(drySshLog), false, '--dry-run must not invoke ssh');
+            }),
+            // GUTENDOCS_DEPLOY_SITES_ROOT set in live mode never calls ssh
+            runDeploy(['--skip-build'], {
+              mktUrl: ok404Mkt.url,
+              docsUrl: liveDocs.url,
+              sitesRoot: fakeRepo,
+              sshLog: sitesRootSshLog,
+              rsyncLog: path.join(workDir, 'sitesroot-rsync.log'),
+            }).then(() => {
+              assert.equal(existsSync(sitesRootSshLog), false, 'GUTENDOCS_DEPLOY_SITES_ROOT must not invoke ssh');
+            }),
+            // Stale 200 on marketing /licensing/ fails smoke check
+            assert.rejects(
+              () =>
+                runDeploy(['--skip-build'], {
+                  mktUrl: stale200Mkt.url,
+                  docsUrl: liveDocs.url,
+                  sitesRoot: fakeRepo,
+                  rsyncLog: path.join(workDir, 'f1-rsync.log'),
+                }),
+              (err) => err.code !== 0 && /Retired path .*licensing\/ must return HTTP 404, got 200/.test(String(err.stderr || '')),
+            ),
+            // Cacheable 404 (quoted max-age without public) fails smoke check
+            assert.rejects(
+              () =>
+                runDeploy(['--skip-build'], {
+                  mktUrl: quotedCacheMkt.url,
+                  docsUrl: liveDocs.url,
+                  sitesRoot: fakeRepo,
+                  rsyncLog: path.join(workDir, 'f2-rsync.log'),
+                }),
+              (err) => err.code !== 0 && /cacheable Cache-Control/i.test(String(err.stderr || '')),
+            ),
+            // Redirect 301 on docs /licensing/ fails smoke check
+            assert.rejects(
+              () =>
+                runDeploy(['--skip-build'], {
+                  mktUrl: ok404Mkt.url,
+                  docsUrl: redirDocs.url,
+                  sitesRoot: fakeRepo,
+                  rsyncLog: path.join(workDir, 'f3-rsync.log'),
+                }),
+              (err) => err.code !== 0 && /Retired path .*licensing\/ must return HTTP 404 without redirect, got 301/.test(String(err.stderr || '')),
+            ),
+          ]);
+
+          // 3. When marketing dist/licensing exists, live deploy skips marketing ssh cleanup and marketing 404 probe, while still probing docs /licensing/ 404
+          mkdirSync(path.join(mktStage, 'dist', 'licensing'), { recursive: true });
+          writeFileSync(path.join(mktStage, 'dist', 'licensing', 'index.html'), '<html></html>', 'utf8');
+          const presentSshLog = path.join(workDir, 'present-ssh.log');
+          const { stdout: presentOut } = await runDeploy(['--skip-build'], {
+            mktUrl: stale200Mkt.url,
+            docsUrl: liveDocs.url,
+            sshLog: presentSshLog,
+            rsyncLog: path.join(workDir, 'present-rsync.log'),
+          });
+          assert.match(presentOut, /Deploy and live smoke checks passed/);
+          assert.ok(presentOut.includes(`OK ${stale200Mkt.url} (assets=`), presentOut);
+          assert.ok(presentOut.includes(`OK ${liveDocs.url} (nav=getting-started/, absent=licensing/ 404,`), presentOut);
+          assert.equal(existsSync(presentSshLog), false, 'present dist/licensing must not invoke ssh cleanup');
+        } finally {
+          await Promise.all([ok404Mkt.close(), stale200Mkt.close(), quotedCacheMkt.close(), redirDocs.close()]);
+        }
+      } finally {
+        await Promise.all([liveMkt.close(), liveDocs.close()]);
       }
     } finally {
       rmSync(workDir, { recursive: true, force: true });

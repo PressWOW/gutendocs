@@ -1,7 +1,7 @@
 ---
-# docs-goal: Show how to write Buttons and Button blocks (core/buttons, core/button) with ::button and :::buttons Markdown directives and when to use Gutenberg block markup instead.
-# docs-audience: Writers and developers
-# docs-proficiency: intermediate
+# docs-goal: Show how to write Buttons and Button blocks (core/buttons, core/button) with ::button and :::buttons Markdown directives and when block markup is used instead.
+# docs-audience: Single reader
+# docs-proficiency: New to Gutendocs layout blocks
 title: Buttons
 order: 160
 parent: blocks/index
@@ -11,11 +11,11 @@ seo:
 
 ## What it is for
 
-Use a button for a prominent navigation link, such as the next step on a landing page. In Markdown, write one linked button as `::button [Label](url)` with no wrapper. Write several buttons together inside `:::buttons`.
-
-Buttons are for navigation links, not form submissions.
+Use **Buttons** (`core/buttons`) and **Button** (`core/button`) for prominent navigation links, such as a primary action on a landing page. Buttons link to pages; they are not form submissions.
 
 ## Example
+
+A standalone button (`::button`) sits on its own row, and a button group (`:::buttons`) places multiple buttons side by side:
 
 ::button [Get started](../getting-started/index.md)
 
@@ -24,23 +24,28 @@ Buttons are for navigation links, not form submissions.
 ::button [Authoring guide](../authoring/index.md)
 :::
 
-Both examples on this page are live. The first line renders as one button in its own Buttons row, and the second renders as two buttons in one row.
-
 ## In Gutenberg
 
-Insert a **Buttons** block with `+`, type the label inside the button, and set the link with the link icon in the toolbar. Click `+` beside a button to add another button to the row.
+1. Click `+` and insert **Buttons**.
+2. Type the button label and click the **Link** icon in the block toolbar to set the URL.
+3. Click `+` beside a button to add another button to the row.
+4. Click **Save** (`Ctrl+S` or `Cmd+S`).
 
-A plain linked button saves back to Markdown: one button on its own saves as `::button [Label](url)`, and a set you wrote as `:::buttons` keeps that form. Adding a second button to a standalone `::button` in Gutenberg upgrades it to `:::buttons` on save.
+![Gutenberg editor with a Buttons block containing Get started and Authoring guide side by side, showing the button toolbar and Block settings sidebar.](buttons-editor.png)
+
+[Open full-size Buttons editor screenshot](buttons-editor.png)
+
+One default linked button saves as `::button [Label](url)`. Adding a second button in Gutenberg upgrades it to `:::buttons` on save.
 
 ## In Markdown
 
-Write the label and destination as one inline Markdown link after `::button` and a space:
+Write a single linked button with two colons (`::button`, not `:::button`):
 
 ```md title="One button"
 ::button [Get started](../getting-started/index.md)
 ```
 
-Group several buttons by placing one `::button` line per button inside `:::buttons`:
+Place several buttons in one row inside `:::buttons`:
 
 ```md title="Two buttons"
 :::buttons
@@ -49,20 +54,12 @@ Group several buttons by placing one `::button` line per button inside `:::butto
 :::
 ```
 
-Inside `:::group` or `:::column`, a standalone `::button [Label](url)` still uses two colons and does not change the colon count of the container around it.
-
-The label can use inline formatting such as `**bold**`, `*italic*`, or `` `code` ``, and the link can carry a title, as in `[Label](url "Title")`. Destinations with spaces use the `<url>` form. Relative `.md` links are checked by `gutendocs check` and rewritten to final page URLs by `gutendocs build`, on the same terms as plain Markdown links.
-
-Write `::button`, not `:::button`. The longer form is an error, and the message points you to `::button [Label](url)`.
+Inside `:::group` or `:::column`, a standalone `::button [Label](url)` keeps two colons. Relative `.md` links are validated by `gutendocs check` and rewritten by `gutendocs build`.
 
 ## Options
 
-- `:::buttons` has no title or attribute tail: write it without `[...]` or `{...}` after it.
-- `:::buttons` accepts only `::button` lines (and styled `<!-- wp:button -->` blocks) directly inside it. Put other content outside the container.
+The button label supports inline formatting (`**bold**`, `*italic*`, `` `code` ``) and optional link titles (`[Label](url "Title")`). `:::buttons` accepts no `[...]` title or `{...}` attributes and holds only `::button` lines (or styled `<!-- wp:button -->` blocks).
 
 ## Limits
 
-- The directive covers linked buttons with default styling only. Use Gutenberg block markup instead when the button has no link, or needs `target` or `rel`, a `button` tag instead of a link, the **Outline** style, colors, a set width, a line break in the label, or a custom class. A styled `<!-- wp:button -->` block can sit inside `:::buttons`, and `::button` lines can sit inside a styled `<!-- wp:buttons -->` wrapper.
-- Empty labels, empty URLs, reference-style links, more than one link on the line, and text after the link are errors. Fix the line to one `[Label](url)` link.
-- Do not point buttons at `/wp-admin/` or other WordPress backend endpoints. The build rejects those URLs.
-- Keep any block markup you use balanced and leave its wrapper tags on their own lines.
+Buttons without a link, or buttons with `target`/`rel`, the **Outline** style, custom colors, widths, line breaks, or custom classes save as Gutenberg block markup (`<!-- wp:button -->` / `<!-- wp:buttons -->`) with wrapper tags on their own lines. Empty labels, empty URLs, reference links, extra text after the link, and WordPress backend URLs (such as `/wp-admin/`) fail validation.

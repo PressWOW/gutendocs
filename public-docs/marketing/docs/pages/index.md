@@ -6,21 +6,21 @@ seo:
   description: Edit pages in Gutenberg or as Markdown files on your own disk, then publish a searchable static site with no WordPress server to run.
 ---
 
-Edit a page in Gutenberg and click **Save**. Gutendocs updates the Markdown file on your disk. You or a coding agent can edit that same file directly. Run `gutendocs build` to create a searchable static site you can host without running WordPress.
+Documentation lives in Markdown files on your disk. You can edit those files in Gutenberg, in a text editor, or with a coding agent, then build a searchable static site that needs no WordPress server to host.
 
 [Get started](https://docs.gutendocs.com/getting-started/)
 
-## Why keep both editors
+## One change, three places
 
-Whichever editor you used last, you keep one copy of the content in the Markdown files in your project folder.
+A new starter project opens as **My Docs**. Its home page has a note titled `Next steps` below the opening paragraph, before you have changed anything.
 
-Save in Gutenberg before you edit the same file elsewhere. Gutendocs does not merge changes made at the same time in two places.
+Edit the `Next steps` note in Gutenberg and click **Save**.
 
-## Edit one note in Gutenberg
+![Gutenberg editor with My Docs open, the Callout block showing Before you begin and Create a project folder, and the Page updated notice at the bottom.](assets/editor-note-before-you-begin.png)
 
-In [Getting started](https://docs.gutendocs.com/getting-started/), you change the starter home page note titled `Next steps` to `Before you begin` and click **Save** in Gutenberg.
+[Open full-size Gutenberg editor screenshot](assets/editor-note-before-you-begin.png)
 
-The saved note in `docs/pages/index.md` is:
+Gutendocs writes that change to `docs/pages/index.md`:
 
 ```md title="docs/pages/index.md"
 :::note[Before you begin]
@@ -28,26 +28,28 @@ Create a project folder.
 :::
 ```
 
+`gutendocs build` puts the same note on the exported site:
+
+![Exported My Docs home page showing the Before you begin note with Create a project folder.](assets/preview-before-you-begin.png)
+
+[Open full-size exported site screenshot](assets/preview-before-you-begin.png)
+
+You keep one copy of the content. Use Gutenberg when you want to place blocks and see the page take shape. Edit the file when that is faster, or hand it to a coding agent. The next build uses whatever you saved last.
+
 ## Install
 
-Gutendocs is not a stable npm release yet. The installer installs the current public Gutendocs CLI from GitHub `main`; verify it with `gutendocs --version`.
+You need Node.js >=24.18.0 and npm >=11.16.0. No Git, PHP, database, or WordPress install is needed.
 
-```sh title="install.sh"
+On macOS and Linux, run:
+
+```sh title="Install Gutendocs"
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-[Getting started](https://docs.gutendocs.com/getting-started/) has the prerequisites. The [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/) has the Windows setup, the direct npm install, and update and uninstall steps.
+Open a fresh terminal and check the install with `gutendocs --version`. [Getting started](https://docs.gutendocs.com/getting-started/) takes you from an empty folder to your first edit. The [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/#install-update-and-uninstall) has the Windows setup and the direct npm install.
 
-## Read the documentation as an example
+## See it on a real site
 
-The [documentation](https://docs.gutendocs.com) runs on Gutendocs. You can read a page there and open its Markdown source in the [repository](https://github.com/PressWOW/gutendocs) to see what produced it.
+The [documentation](https://docs.gutendocs.com/) runs on Gutendocs. Read a page there, then open its Markdown source in the [repository](https://github.com/PressWOW/gutendocs) to see what produced it.
 
 See [what changed in Gutendocs](https://docs.gutendocs.com/changelog/).
-
-## Public domain (CC0 1.0)
-
-Gutendocs-owned code, the bundled theme and blocks, the agent skill, documentation and assets are dedicated to the public domain under **CC0 1.0 Universal (`CC0-1.0`)**. You can use and change Gutendocs for personal, non-profit or commercial projects with no fees or commercial license terms.
-
-Third-party software keeps its own licenses. That includes WordPress Core and WordPress Playground, which Gutendocs does not bundle.
-
-See the [Licensing](licensing.md) page for what CC0 covers and what stays separate.

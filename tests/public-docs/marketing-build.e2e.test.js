@@ -92,18 +92,28 @@ test(
       const publishedPages = allPages.filter((p) => (p.entry.metadata?.status ?? 'publish') !== 'draft');
       assert.ok(publishedPages.length > 0, 'marketing must have at least one published page');
 
+      const checkStderr = createBufferStream();
+      const checkCode = await runCli(['check'], {
+        cwd: marketingProject,
+        stdout: createBufferStream(),
+        stderr: checkStderr,
+      });
+      assert.equal(checkCode, 0, checkStderr.toString());
+
       const stdout = createBufferStream();
       const stderr = createBufferStream();
       const exitCode = await runCli(['build'], { cwd: marketingProject, stdout, stderr });
       assert.equal(exitCode, 0, stderr.toString());
       const stdoutText = stdout.toString();
+      const pageWord = publishedPages.length === 1 ? 'page' : 'pages';
       assert.match(
         stdoutText,
-        new RegExp(`Built ${publishedPages.length} pages, \\d+ assets?, indexed ${publishedPages.length} pages -> dist/`),
+        new RegExp(`Built ${publishedPages.length} ${pageWord}, \\d+ assets?, indexed ${publishedPages.length} ${pageWord} -> dist/`),
       );
       assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
       const distDir = path.join(marketingProject, 'dist');
+      assert.equal(existsSync(path.join(distDir, 'licensing')), false, 'marketing dist/ must not emit retired /licensing/');
       const { emittedFiles, astByAbsPath, htmlByAbsPath } = assertCleanBuiltHtmlAndLinks(distDir, 'marketing', {
         requireSearchDialog: false,
       });
@@ -387,6 +397,10 @@ test(
           });
           assert.match(liveErr, /OK static guard \(install\.sh, install\.ps1\)/);
           assert.match(liveOut, /OK installers \(install\.sh, install\.ps1;/);
+          assert.ok(
+            liveOut.includes(`OK ${marketingServer.url} (absent=licensing/ 404,`),
+            `expected marketing /licensing/ 404 smoke confirmation in:\n${liveOut}`,
+          );
           assert.match(liveOut, /Deploy and live smoke checks passed/);
           const calls = shim.readCalls();
           assert.equal(calls.length, 2);
@@ -395,10 +409,12 @@ test(
           const rsyncCalls = shim.readRsyncCalls();
           assert.equal(rsyncCalls.length, 2);
           assert.ok(rsyncCalls[0].args.includes('--exclude=/.htaccess'));
+          assert.equal(rsyncCalls[0].args.includes('--delete'), false);
           assert.equal(rsyncCalls[0].args.at(-1), 'hetzner:~/public_html/gutendocs.com/');
           assert.ok(rsyncCalls[1].args.includes('--exclude=/.htaccess'));
           assert.ok(rsyncCalls[1].args.includes('--delete'));
           assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
+          assert.deepEqual(shim.readSshCalls(), []);
 
           // bin/deploy smoke check FAILS when home HTML leaks a local/WP URL
           await assert.rejects(
@@ -443,91 +459,3 @@ function stageDeploySitesRoot(workDir, marketingProject) {
   );
   return sitesRoot;
 }
-
-test(
-  'marketing: one-page marketing site (without licensing.md) passes check, build, Pagefind, static installer guard, and bin/deploy smoke checks',
-  { timeout: 180_000 },
-  async () => {
-    const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-marketing-onepage-'));
-    const marketingProject = path.join(workDir, 'marketing');
-
-    try {
-      cpSync(SITES[0].root, marketingProject, { recursive: true });
-      rmSync(path.join(marketingProject, 'docs', 'pages', 'licensing.md'), { force: true });
-      const indexMdPath = path.join(marketingProject, 'docs', 'pages', 'index.md');
-      const cleanedIndexMd = readFileSync(indexMdPath, 'utf8')
-        .split('\n')
-        .filter((line) => !line.includes('licensing.md'))
-        .join('\n');
-      writeFileSync(indexMdPath, cleanedIndexMd, 'utf8');
-      for (const part of ['header.html', 'footer.html']) {
-        const partPath = path.join(marketingProject, 'themes', 'landing', 'parts', part);
-        if (existsSync(partPath)) {
-          const cleanedPart = readFileSync(partPath, 'utf8')
-            .split('\n')
-            .filter((line) => !line.includes('href="/licensing/"'))
-            .join('\n');
-          writeFileSync(partPath, cleanedPart, 'utf8');
-        }
-      }
-
-      const checkErr = createBufferStream();
-      assert.equal(await runCli(['check'], { cwd: marketingProject, stdout: createBufferStream(), stderr: checkErr }), 0, checkErr.toString());
-
-      const buildOut = createBufferStream();
-      const buildErr = createBufferStream();
-      assert.equal(await runCli(['build'], { cwd: marketingProject, stdout: buildOut, stderr: buildErr }), 0, buildErr.toString());
-      assert.match(buildOut.toString(), /Built 1 pages?, \d+ assets?, indexed 1 pages? -> dist\//);
-
-      const distDir = path.join(marketingProject, 'dist');
-      assert.equal(existsSync(path.join(distDir, 'licensing', 'index.html')), false);
-      assertCleanBuiltHtmlAndLinks(distDir, 'marketing-onepage', { requireSearchDialog: false });
-
-      const pfEntry = JSON.parse(readFileSync(path.join(distDir, 'pagefind', 'pagefind-entry.json'), 'utf8'));
-      const indexedPages = Object.values(pfEntry.languages || {}).reduce(
-        (sum, l) => sum + (Number(l?.page_count) || 0),
-        0,
-      );
-      assert.equal(indexedPages, 1);
-
-      const guardResult = await verifyStaticDeliveryGuard({ marketingRoot: marketingProject, docsRoot: null });
-      assert.equal(guardResult.ok, true);
-
-      const onePageServer = await startMarketingStaticServer(distDir);
-      try {
-        const probeResult = await probeSiteStaticInstallers({
-          marketingRoot: marketingProject,
-          baseUrl: onePageServer.url,
-          requireHttps: false,
-        });
-        assert.equal(probeResult.ok, true);
-
-        if (hasRepoBinScripts) {
-          const deployBin = path.join(repoRoot, 'bin', 'deploy');
-          const sitesRoot = stageDeploySitesRoot(workDir, marketingProject);
-
-          const shim = createNodeShim(workDir);
-          const docsStub = await createSmokePeerStubServer('docs');
-          try {
-            const { stdout: liveOut } = await execFileAsync(deployBin, ['--skip-build'], {
-              cwd: repoRoot,
-              env: shim.env({
-                GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
-                GUTENDOCS_SMOKE_MARKETING_URL: onePageServer.url,
-                GUTENDOCS_SMOKE_DOCS_URL: docsStub.url,
-              }),
-              encoding: 'utf8',
-            });
-            assert.match(liveOut, /Deploy and live smoke checks passed/);
-          } finally {
-            await docsStub.close();
-          }
-        }
-      } finally {
-        await onePageServer.close();
-      }
-    } finally {
-      rmSync(workDir, { recursive: true, force: true });
-    }
-  },
-);

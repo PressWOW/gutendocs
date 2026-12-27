@@ -1,7 +1,7 @@
 ---
 # docs-goal: Show how to use Gutendocs Version badge blocks (since) standalone and inline inside paragraphs.
-# docs-audience: Writers and developers
-# docs-proficiency: beginner
+# docs-audience: Single reader
+# docs-proficiency: New to Gutendocs
 title: Version badge
 order: 250
 parent: blocks/index
@@ -11,27 +11,35 @@ seo:
 
 ## What it is for
 
-Use the Version badge block (`gutendocs/since`) to mark the version that introduced a feature or option so readers can tell whether it applies to their installation.
+Use **Version badge** (**Since**, `gutendocs/since`) to show which version introduced a feature or flag so readers know whether it applies to their installation.
 
 ## Example
 
 :::since {"version":"1.0"}
 :::
 
+This option is available in Gutendocs 1.0 and later.
+
 ## In Gutenberg
 
-Insert a **Since** block with `+` and enter the version string (for example `1.0` or `1.2.0`) in the block's **Version** field.
+Click `+` to insert **Since** (under **Design**), type the version string (such as `1.0` or `1.2.0`) in the **Version** field, and click **Save**.
+
+![Gutenberg editor with a Since version badge block set to 1.0 selected above an explanatory paragraph.](since-editor.png)
+
+[Open full-size Version badge editor screenshot](since-editor.png)
 
 ## In Markdown
 
-Write a standalone `since` directive with a `version` attribute:
+Write a standalone `since` directive with a `version` attribute above the section or sentence it applies to:
 
 ```md title="since.md"
 :::since {"version":"1.0"}
 :::
+
+This option is available in Gutendocs 1.0 and later.
 ```
 
-To place a version badge inline inside a paragraph, wrap the paragraph in explicit Gutenberg block comments so the badge does not split the paragraph:
+To place a badge inline inside a paragraph without splitting the paragraph, wrap the paragraph in `<!-- wp:paragraph -->` comments:
 
 ```md title="since-inline.md"
 <!-- wp:paragraph -->
@@ -45,5 +53,4 @@ To place a version badge inline inside a paragraph, wrap the paragraph in explic
 
 ## Limits
 
-- Putting a `<!-- wp:gutendocs/since ... /-->` comment directly inside a plain Markdown paragraph splits the paragraph; wrap the paragraph in `<!-- wp:paragraph -->` comments for inline placement.
-- Use version badges only where a version threshold affects a reader's setup, not as decoration at the top of every page.
+Putting a `<!-- wp:gutendocs/since ... /-->` comment directly inside a plain Markdown paragraph splits the paragraph on save; use explicit `<!-- wp:paragraph -->` comments for inline placement.

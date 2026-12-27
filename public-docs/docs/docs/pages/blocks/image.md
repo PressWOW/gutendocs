@@ -1,7 +1,7 @@
 ---
-# docs-goal: Document the Image core block, relative paths, and alt text
-# docs-audience: Writers and developers
-# docs-proficiency: beginner
+# docs-goal: Show how to insert and reference local images with the Image block (core/image) and what gutendocs build generates.
+# docs-audience: Single reader
+# docs-proficiency: New to Gutendocs
 title: Image
 order: 80
 parent: blocks/index
@@ -11,30 +11,32 @@ seo:
 
 ## What it is for
 
-Use Image (`core/image`) to show diagrams, screenshots, and illustrations stored alongside your Markdown files.
+Use **Image** (`core/image`) to show screenshots, diagrams, and illustrations stored alongside your Markdown files.
 
 ## Example
 
-![Oak tree with green leaves on a grassy meadow under a clear blue sky](../authoring/tree.jpg)
+![Local WordPress frontend showing the My Docs home page with the Before you begin callout and Create a project folder.](../getting-started/preview-before-you-begin.png)
 
 ## In Gutenberg
 
-Click `+`, choose **Image**, click **Upload** to select a local image file, and enter alt text in the Block settings sidebar. When you click **Save**, Gutendocs saves the uploaded file to `./assets/<filename>` beside the page and writes a relative reference into the Markdown file.
+Click `+` to insert **Image**, click **Upload** to choose a local file, fill in **Alternative text** in the **Block** sidebar, and click **Save**. Gutendocs writes uploaded images into `./assets/<filename>` beside the page and writes a relative path into the Markdown file.
+
+![Gutenberg editor with an Image block selected showing preview.png and the Alternative text field filled in the Block settings sidebar.](image-editor.png)
+
+[Open full-size Image editor screenshot](image-editor.png)
 
 ## In Markdown
 
-Put the image on its own line with descriptive alt text and a relative path from the Markdown file:
+Place the image on its own line with descriptive alt text and a relative path:
 
 ```md title="image.md"
-![Oak tree with green leaves on a grassy meadow under a clear blue sky](../authoring/tree.jpg)
+![Local WordPress frontend showing the My Docs home page with the Before you begin callout and Create a project folder.](./assets/preview.png)
 ```
 
 ## Options
 
-- Raster formats (PNG, JPG, WebP, AVIF, static GIF, static TIFF) get resized copies during `gutendocs build` at 480, 960, and 1,440 pixels, but only for widths smaller than the original file. The built page gets a `srcset` attribute with the original and those copies.
-- SVG and animated images are copied as-is without resizing.
-- See [Images and assets](../authoring/images.md) for full format and placement rules.
+During `gutendocs build`, raster formats (PNG, JPG, WebP, AVIF, static GIF, static TIFF) get resized copies at 480, 960, and 1,440 pixels (for widths smaller than the original) plus a `srcset` attribute in the built HTML (`dist/assets/preview-<hash>-480w.png`, `...-960w.png`, and the original). SVG and animated images copy without resizing. See [Images and assets](../authoring/images.md).
 
 ## Limits
 
-Remote `http://` or `https://` image URLs, missing files, and temporary editor session URLs fail the build. Image blocks with Gutenberg captions, widths, or alignment attributes save as `<!-- wp:image -->` block markup instead of plain Markdown.
+Remote `http://` or `https://` image URLs, missing files, and temporary editor URLs fail validation. Image blocks with Gutenberg captions, custom widths, or alignment save as `<!-- wp:image -->` block markup instead of plain Markdown.

@@ -1,7 +1,7 @@
 ---
 # docs-goal: Show how to use Gutendocs Cards blocks (cards and card) for linked navigation grids in Gutenberg and directives.
 # docs-audience: Single reader
-# docs-proficiency: beginner
+# docs-proficiency: New to Gutendocs
 title: Cards
 order: 230
 parent: blocks/index
@@ -11,47 +11,47 @@ seo:
 
 ## What it is for
 
-Use the Cards block (`gutendocs/cards`) with nested Card items (`gutendocs/card`) on landing pages or overview sections to link to related guides with a short description on each card.
+Use **Cards** (`gutendocs/cards`) with nested **Card** items (`gutendocs/card`) on overview pages to link related guides with a short summary on each card.
 
 ## Example
 
 ::::cards
 :::card {"title":"Getting started","href":"../getting-started/index.md"}
-Install, create a project, and make your first edit.
+Install, create a starter project, and make your first edit.
 :::
 :::card {"title":"Configuration","href":"../configuration/index.md"}
 Every field in `gutendocs.json`, with defaults and limits.
-:::
-:::card {"title":"Authoring in Markdown","href":"../authoring/index.md"}
-Folders, links, moves, and disk-change refreshes.
-:::
-:::card {"title":"Extending Gutendocs","href":"../extending/index.md"}
-Your own blocks, themes, and WordPress plugins.
 :::
 ::::
 
 ## In Gutenberg
 
-Insert a **Cards** block with `+`, add **Card** items inside it, fill in each card's **Title** and optional link (`href`), and write a brief summary paragraph inside the card body.
+Click `+` to insert **Cards**, click `+` inside it to add **Card** items, enter each card's title and short summary, set its destination link with the link control in the toolbar, and click **Save**.
+
+![Gutenberg editor with a Cards block showing linked Getting started and Configuration cards side by side, the link button in the toolbar, and the add-card control.](cards-editor.png)
+
+[Open full-size Cards editor screenshot](cards-editor.png)
 
 ## In Markdown
 
-Open `cards` with four colons (`::::cards`) and nest three-colon `:::card` directives inside it:
+Open `cards` with four colons (`::::cards`) and nest three-colon `:::card` directives inside it. This Markdown produces the two cards above:
 
 ````md title="cards.md"
 ::::cards
 :::card {"title":"Getting started","href":"../getting-started/index.md"}
-Install, create a project, and make your first edit.
+Install, create a starter project, and make your first edit.
+:::
+:::card {"title":"Configuration","href":"../configuration/index.md"}
+Every field in `gutendocs.json`, with defaults and limits.
 :::
 ::::
 ````
 
 ## Options
 
-- `title` (required on each `card`): heading shown at the top of the card. You can also write a card without a link using compact title syntax: `:::card[Card title]`.
-- `href` (optional on each `card`): relative `.md` path or external URL. Relative `.md` links are validated by `gutendocs check` and rewritten to final URLs by `gutendocs build`.
+- `title` (required on each `card`): heading at the top of the card. For an unlinked card, you can use bracket shorthand: `:::card[Card title]`.
+- `href` (optional on each `card`): relative `.md` path (checked by `gutendocs check` and rewritten by `gutendocs build`) or external URL.
 
 ## Limits
 
-- `cards` allows only `card` children directly inside it.
-- Keep card body text short (one or two sentences) so cards stay balanced across rows.
+`::::cards` accepts only `:::card` blocks directly inside it. Keep card descriptions to one or two sentences so rows stay balanced.

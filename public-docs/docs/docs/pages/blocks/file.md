@@ -1,7 +1,7 @@
 ---
-# docs-goal: Document the File core block for local downloadable assets
-# docs-audience: Writers and developers
-# docs-proficiency: intermediate
+# docs-goal: Show how to offer a local downloadable document with the File block (core/file) in Gutenberg and block markup.
+# docs-audience: Single reader
+# docs-proficiency: New to Gutendocs
 title: File
 order: 130
 parent: blocks/index
@@ -11,21 +11,25 @@ seo:
 
 ## What it is for
 
-Use File (`core/file`) to link a local downloadable asset (such as a sample image, PDF, CSV, or archive) with an optional Download button.
+Use **File** (`core/file`) to offer a local downloadable document (such as a PDF, CSV, or archive) with an optional **Download** button.
 
 ## Example
 
-<!-- wp:file {"href":"../authoring/tree.jpg"} -->
-<div class="wp-block-file"><a href="../authoring/tree.jpg">tree.jpg</a><a href="../authoring/tree.jpg" class="wp-block-file__button wp-element-button" download>Download</a></div>
+<!-- wp:file {"href":"./assets/sample.pdf"} -->
+<div class="wp-block-file"><a href="./assets/sample.pdf">sample.pdf</a><a href="./assets/sample.pdf" class="wp-block-file__button wp-element-button" download>Download</a></div>
 <!-- /wp:file -->
 
 ## In Gutenberg
 
-Click `+`, choose **File**, and upload a local file. Edit the link label inline, toggle **Show download button** in the Block settings sidebar if needed, and click **Save**.
+Click `+` to insert **File**, upload a local file (forbidden extensions such as `.php`, `.md`, `.pem`, `.key`, and hidden dotfiles are rejected), edit the link label inline, adjust **PDF settings** or **Show download button** in the **Block** sidebar, and click **Save**.
+
+![Gutenberg editor with a File block selected showing sample.pdf and a blue Download button alongside PDF settings and Settings in the Block sidebar.](file-editor.png)
+
+[Open full-size File editor screenshot](file-editor.png)
 
 ## As block markup in the file
 
-For a simple text download link, use a standard Markdown link (`[Download tree.jpg](../authoring/tree.jpg)`). When you use the WordPress File block, Gutendocs stores it as balanced Gutenberg block markup (`<!-- wp:file --> ... <!-- /wp:file -->`):
+For a plain text download link, use a normal Markdown link (`[Download sample.pdf](./assets/sample.pdf)`). The WordPress File block saves as `<!-- wp:file -->` block markup:
 
 ```md title="file.md"
 <!-- wp:file {"href":"./assets/sample.pdf"} -->
@@ -35,9 +39,8 @@ For a simple text download link, use a standard Markdown link (`[Download tree.j
 
 ## Options
 
-- `gutendocs build` copies the referenced local file into the static output and rewrites the relative `href` to the built asset path.
-- Keep the `href` in the block comment and the `<a>` tags pointing to the same relative file path.
+`gutendocs build` copies the local file into `dist/assets/` and rewrites the relative `href`. Keep `href` in the block comment and the `<a>` tags pointing to the same relative path.
 
 ## Limits
 
-The file must exist locally inside `docs/`. Forbidden extensions (such as `.php`, `.md`, `.pem`, `.key`) and hidden dotfiles are rejected by `gutendocs check` and `gutendocs build`.
+The file must exist locally inside `docs/`. Executable, source, and secret file extensions (`.php`, `.md`, `.pem`, `.key`) and dotfiles fail validation.

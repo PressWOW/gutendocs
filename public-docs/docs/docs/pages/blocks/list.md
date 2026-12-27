@@ -1,7 +1,7 @@
 ---
 # docs-goal: Show how to write and edit ordered and unordered List blocks (core/list) in Gutenberg and Markdown.
-# docs-audience: Writers and developers
-# docs-proficiency: beginner
+# docs-audience: Single reader
+# docs-proficiency: New to Gutendocs
 title: List
 order: 30
 parent: blocks/index
@@ -11,7 +11,7 @@ seo:
 
 ## What it is for
 
-Use the List block (`core/list`) for unordered bullet points or ordered numbered items. For styled step-by-step procedures, see [Steps](steps.md).
+Use **List** (`core/list`) for bulleted or numbered items. For styled step-by-step procedures, see [Steps](steps.md).
 
 ## Example
 
@@ -25,11 +25,13 @@ Use the List block (`core/list`) for unordered bullet points or ordered numbered
 
 ## In Gutenberg
 
-Insert a **List** block with `+`, or start a line with `- ` for bullets or `1. ` for numbers. Use the toolbar to switch between unordered and ordered lists or to indent and outdent nested items.
+Click `+` to insert **List** (or type `- ` for bullets or `1. ` for numbers). Use the block toolbar to switch between unordered and ordered lists or to **Indent** and **Outdent** nested items. For numbered lists, set **Start value** in the **Block** sidebar.
+
+![Gutenberg editor with a nested List block selected, showing bullet, numbered, indent, and outdent controls in the floating toolbar.](list-editor.png)
+
+[Open full-size List editor screenshot](list-editor.png)
 
 ## In Markdown
-
-Lists round-trip losslessly as standard Markdown lists:
 
 ```md title="list.md"
 - Edit pages visually in Gutenberg.
@@ -43,10 +45,8 @@ Lists round-trip losslessly as standard Markdown lists:
 
 ## Options
 
-- Unordered lists (`-`) and ordered lists (`1.`).
-- Custom starting numbers on ordered lists (for example starting at `3.`).
-- Nested sub-lists and inline formatting inside list items.
+Plain Markdown supports unordered lists (`-`), ordered lists (`1.`), custom start numbers (such as `3.`), nested sub-lists, and inline formatting.
 
 ## Limits
 
-- Custom styling attributes set on a List block in Gutenberg (such as colors or typography overrides) persist as `<!-- wp:list ... -->` block markup instead of plain Markdown.
+Custom Gutenberg list styling (colors or typography overrides) saves as `<!-- wp:list ... -->` block markup so those settings are kept.

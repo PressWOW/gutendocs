@@ -1,39 +1,45 @@
 ---
-# docs-goal: Show how to write a Group block (core/group) with the :::group Markdown directive and when to use Gutenberg block markup instead.
-# docs-audience: Writers and developers
-# docs-proficiency: intermediate
+# docs-goal: Show how to write a Group block (core/group) with the :::group Markdown directive and when Gutenberg block markup is used instead.
+# docs-audience: Single reader
+# docs-proficiency: New to Gutendocs layout blocks
 title: Group
 order: 140
 parent: blocks/index
 seo:
-  description: Use the Group block (core/group) in Markdown with :::group or in Gutenberg to group related blocks inside a layout container.
+  description: Use the Group block (core/group) in Markdown with :::group or in Gutenberg to keep related blocks inside one layout container.
 ---
 
 ## What it is for
 
-Use the Group block (`core/group`) to keep several blocks in one container. In Markdown, write the group with `:::group` when the blocks need to stay together without extra styling.
+Use **Group** (`core/group`) to keep related blocks inside one container.
 
 ## Example
 
 :::group
-### Grouped section
+**Grouped section**
 
-This heading and paragraph sit inside one Group container and are still plain Markdown.
+This lead-in and paragraph sit inside one Group container and remain plain Markdown.
 :::
 
 ## In Gutenberg
 
-Insert a **Group** block with `+` and add blocks inside it. A plain group with the default layout saves back to Markdown as `:::group`.
+1. Click `+`, insert **Group**, and choose the default **Group** layout.
+2. Add blocks inside the container.
+3. Click **Save** (`Ctrl+S` or `Cmd+S`).
+
+![Gutenberg editor with a Group block selected containing text blocks, showing the block toolbar and layout controls in the Block settings sidebar.](group-editor.png)
+
+[Open full-size Group editor screenshot](group-editor.png)
 
 ## In Markdown
 
-Open with `:::group` on its own line and close with `:::` on its own line. Write normal Markdown between the two lines:
+Open with `:::group` and close with `:::` on their own lines. The example above comes from:
 
 ```md title="group.md"
 :::group
-### Grouped section
+**Grouped section**
 
-This heading and paragraph sit inside one Group container and are still plain Markdown.
+This lead-in and paragraph sit inside one Group container and remain plain Markdown.
 :::
 ```
 
@@ -49,23 +55,20 @@ Inner text.
 ::::
 ```
 
-The example at the top of this page is a live `:::group`, so you can see the rendered container.
-
 ## Options
 
-- The Markdown form always uses the default Group layout (`constrained`). It has no title or attribute tail: write `:::group`, not `:::group[Title]` or `:::group {...}`.
+The `:::group` directive uses the default constrained Group layout and accepts no `[...]` title or `{...}` attributes. An empty `:::group` is valid.
 
 ## Limits
 
-- Use Gutenberg block markup instead of the directive when you need a Row, Stack, or Grid layout, a semantic tag such as `section` or `aside`, custom padding, margin, borders, background, or any other non-default setting. Keep that markup balanced and leave the wrapper tags on their own lines:
+Row, Stack, or Grid layouts, semantic HTML tags (`section`, `aside`), padding, borders, or backgrounds save as Gutenberg block markup (`<!-- wp:group ... -->`) with wrapper tags on their own lines:
 
 ```md title="Styled group stays as block markup"
 <!-- wp:group {"layout":{"type":"flex","flexWrap":"nowrap"}} -->
 <div class="wp-block-group">
+
 Markdown inside the group.
+
 </div>
 <!-- /wp:group -->
 ```
-
-- An empty `:::group` is valid and round-trips as an empty container.
-- Untouched Group blocks keep their exact source bytes on save, whether they use the directive or block markup.

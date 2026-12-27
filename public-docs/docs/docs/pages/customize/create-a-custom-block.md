@@ -1,104 +1,25 @@
 ---
-# docs-goal: Build one custom block from block.json with native WordPress rendering, build from Markdown first, then edit and save in Gutenberg.
+# docs-goal: Scaffold one custom block from block.json, render it from Markdown on first build, then edit and save it in Gutenberg.
 # docs-audience: Single reader
 # docs-proficiency: Advanced; knows WordPress block basics
 title: Create a custom block
 order: 10
 parent: customize/index
 seo:
-  description: Scaffold a dynamic WordPress custom block with gutendocs scaffold block, build from Markdown first, then edit and save it in Gutenberg.
+  description: Scaffold a dynamic WordPress custom block with gutendocs scaffold block, check and build from Markdown first, then edit and save it in Gutenberg.
 ---
 
-Build a custom WordPress block with a title, inner blocks, and a Markdown directive in a starter project created in [Getting started](../getting-started/index.md) (`gutendocs init my-docs`). No build tool is required, and the block renders on your first `gutendocs build` before Gutenberg ever opens.
+Create a custom WordPress block with a title, inner blocks, and a Markdown directive inside a starter project (`gutendocs init my-docs`). No JavaScript bundler is required, and the block renders on your first `gutendocs build` before Gutenberg ever opens.
 
 ## 1. Scaffold the block
 
-Run the scaffold command in `my-docs/`:
+From inside `my-docs/`, run:
 
 ```sh title="Scaffold a block"
 gutendocs scaffold block hint
 ```
 
-The command creates 4 native files under `paths.blocks/<slug>/` (default `blocks/hint/`). It never edits `gutendocs.json` and never overwrites an existing folder. The generated files are:
-
-```text title="blocks/hint/"
-blocks/hint/
-  block.json
-  render.php
-  editor.js
-  style.css
-```
-
-`block.json` is the only metadata file. Gutendocs auto-discovers `render.php`, `editor.js`, and `style.css` in the same folder and leaves your source `block.json` untouched:
-
-```json title="blocks/hint/block.json"
-{
-  "apiVersion": 3,
-  "name": "site/hint",
-  "title": "Hint",
-  "category": "text",
-  "attributes": {
-    "title": { "type": "string", "default": "" }
-  },
-  "gutendocs": {
-    "directive": "hint"
-  }
-}
-```
-
-`render.php` renders the block in both `gutendocs edit` and `gutendocs build`. Use `get_block_wrapper_attributes()` for the block wrapper and `esc_html()` to escape plain-text attributes:
-
-```php title="blocks/hint/render.php"
-<?php
-$title = isset( $attributes['title'] ) ? (string) $attributes['title'] : '';
-?>
-<aside <?php echo get_block_wrapper_attributes(); ?>>
-<?php if ( $title !== '' ) : ?>
-  <strong><?php echo esc_html( $title ); ?></strong>
-<?php endif; ?>
-<?php echo $content; ?>
-</aside>
-```
-
-`editor.js` registers the Gutenberg editor view. Because `render.php` outputs the `<aside>` wrapper at render time, `save()` returns only `InnerBlocks.Content` with no wrapper element. Use a plain-text control (`<input type="text">` or `wp.components.TextControl`) instead of `RichText` for attributes escaped with `esc_html()` so characters such as `<`, `>`, `&`, and quotes stay identical across Gutenberg, local preview, and static HTML:
-
-```js title="blocks/hint/editor.js"
-(() => {
-  const { createElement: h } = wp.element;
-  const { InnerBlocks, useBlockProps } = wp.blockEditor;
-  wp.blocks.registerBlockType('site/hint', {
-    edit: ({ attributes, setAttributes }) =>
-      h('aside', useBlockProps(),
-        h('input', {
-          type: 'text',
-          'aria-label': 'Hint title',
-          placeholder: 'Hint title',
-          value: attributes.title || '',
-          onChange: (event) => setAttributes({ title: event.target.value }),
-        }),
-        h(InnerBlocks),
-      ),
-    save: () => h(InnerBlocks.Content),
-  });
-})();
-```
-
-Without a sibling `.asset.php`, Gutendocs pre-registers `wp.blocks`, `wp.element`, `wp.blockEditor`, `wp.components`, and `wp.i18n`.
-
-Add styling in `style.css`:
-
-```css title="blocks/hint/style.css"
-.wp-block-site-hint {
-  margin: 1.5rem 0;
-  padding: 1rem 1.25rem;
-  border-left: 4px solid currentColor;
-  background: rgba(127, 127, 127, 0.08);
-}
-.wp-block-site-hint > strong {
-  display: block;
-  margin-bottom: 0.5rem;
-}
-```
+This creates four native auto-discovered files under `blocks/hint/` (`block.json`, `render.php`, `editor.js`, and `style.css`) for the block `site/hint`, without editing `gutendocs.json`.
 
 ## 2. Use the directive in Markdown
 
@@ -122,27 +43,31 @@ gutendocs check
 gutendocs build
 ```
 
-To inspect the exported static site in `dist/` (separate from `gutendocs preview`, which opens the local WordPress site), serve `dist/` over local HTTP in a second terminal (for example with Python 3, if available):
+Serve `dist/` over local HTTP in a second terminal to inspect the exported static page (separate from `gutendocs preview`, which opens the local WordPress site):
 
 ```sh title="Serve dist/ locally over HTTP"
 python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
 ```
 
-Open the address the HTTP server prints in your browser (`8000` above; see [Host the built site](../run-your-site/host-the-built-site.md)). On the exported page, confirm the Hint block shows the bold title `Keep media nearby`, the paragraph below it, and the left border and shading from `style.css`. If you inspect the HTML source in `dist/index.html`, the wrapper is `<aside class="wp-block-site-hint">`.
+Open the address printed by the server. The exported page shows the Hint block with the bold title `Keep media nearby`, the paragraph below it, and the left border and shading from `style.css` (`<aside class="wp-block-site-hint">` in `dist/index.html`).
 
 ## 4. Edit and save in Gutenberg
 
-Open the local editor:
+Start the local editor:
 
-```sh title="Open WordPress admin"
+```sh title="Start the local editor"
 gutendocs edit
 ```
 
-Use the printed `Local:` address and open the WordPress Pages list (`/wp-admin/edit.php?post_type=page`).
+Open the printed `Local:` link to the list of pages (**Pages** in the WordPress sidebar).
 
-1. Open **My Docs**. The Hint block loads in Gutenberg with no block recovery prompt.
+1. Click the page title **My Docs**. The Hint block loads in Gutenberg with no block recovery prompt.
 2. Change the Hint title input from `Keep media nearby` to `Media & files`.
-3. Click **Save**.
+3. Click **Save** (`Ctrl+S` or `Cmd+S`).
+
+![Gutenberg editor on My Docs with the custom Hint block edited to Media & files and saved, showing the Page updated notice and Page / Hint breadcrumb.](custom-block-editor.png)
+
+[Open full-size custom block editor screenshot](custom-block-editor.png)
 
 Open `docs/pages/index.md` on disk. The directive updates cleanly with no HTML entity drift:
 
@@ -152,12 +77,64 @@ Store images next to the page and link them with relative paths.
 :::
 ```
 
-## 5. Rebuild and verify
+Run `gutendocs build` again and reload your local HTTP server serving `dist/` to see `Media & files` on the exported page.
 
-Run `gutendocs build` in your project terminal, then reload the page in your browser from the local HTTP server serving `dist/` to confirm the exported static page shows `Media & files` with the updated title and styling. You can also check the live local WordPress site separately with **View Page** in Gutenberg or `gutendocs preview`.
+## 5. Customize the generated files
 
-## Reproduce this block with a coding agent
+`block.json` is the sole metadata file; Gutendocs auto-discovers `render.php`, `editor.js`, and `style.css` in the same folder:
 
-With the global skill installed (`gutendocs skill install --global` to `~/.agents/skills/gutendocs/`), ask your coding agent to run `gutendocs scaffold block <slug>` for a new block, then verify it with `gutendocs check`, `gutendocs build`, and `gutendocs edit`.
+```json title="blocks/hint/block.json"
+{
+  "apiVersion": 3,
+  "name": "site/hint",
+  "title": "Hint",
+  "category": "text",
+  "attributes": {
+    "title": { "type": "string", "default": "" }
+  },
+  "gutendocs": {
+    "directive": "hint"
+  }
+}
+```
+
+`render.php` renders the block in `edit`, `preview`, and `build` using `get_block_wrapper_attributes()` and `esc_html()`:
+
+```php title="blocks/hint/render.php"
+<?php
+$title = isset( $attributes['title'] ) ? (string) $attributes['title'] : '';
+?>
+<aside <?php echo get_block_wrapper_attributes(); ?>>
+<?php if ( $title !== '' ) : ?>
+  <strong><?php echo esc_html( $title ); ?></strong>
+<?php endif; ?>
+<?php echo $content; ?>
+</aside>
+```
+
+`editor.js` registers the Gutenberg view (`save()` returns only `InnerBlocks.Content` because `render.php` outputs the `<aside>` wrapper; without `.asset.php`, Gutendocs pre-registers `wp.blocks`, `wp.element`, `wp.blockEditor`, `wp.components`, and `wp.i18n`):
+
+```js title="blocks/hint/editor.js"
+(() => {
+  const { createElement: h } = wp.element;
+  const { InnerBlocks, useBlockProps } = wp.blockEditor;
+  wp.blocks.registerBlockType('site/hint', {
+    edit: ({ attributes, setAttributes }) =>
+      h('aside', useBlockProps(),
+        h('input', {
+          type: 'text',
+          'aria-label': 'Hint title',
+          placeholder: 'Hint title',
+          value: attributes.title || '',
+          onChange: (event) => setAttributes({ title: event.target.value }),
+        }),
+        h(InnerBlocks),
+      ),
+    save: () => h(InnerBlocks.Content),
+  });
+})();
+```
+
+Edit `blocks/hint/style.css` to adjust spacing, borders, or colors. With the global agent skill installed (`gutendocs skill install --global`), you can also ask your coding agent to run `gutendocs scaffold block <slug>` and customize the four files.
 
 For the full `block.json` auto-discovery table, `aliases`, `aliasAttribute`, `required`, and static `save()` blocks without `render.php`, see [Extending Gutendocs](../extending/index.md#custom-blocks).

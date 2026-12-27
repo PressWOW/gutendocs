@@ -1,16 +1,20 @@
 ---
-# docs-goal: Orient across troubleshooting, changelog, and licensing pages.
+# docs-goal: Route readers directly to troubleshooting symptoms and user-visible changelog entries.
 # docs-audience: Single reader
-# docs-proficiency: Beginner to Gutendocs
+# docs-proficiency: New to Gutendocs
 title: Help
 order: 60
 parent: null
 seo:
-  description: Troubleshoot common Gutendocs symptoms, read user-visible release changes, and check CC0 1.0 licensing boundaries.
+  description: Troubleshoot common Gutendocs errors by symptom and read user-visible release changes.
 ---
 
-Fix a specific error, check what changed in Gutendocs, or review licensing terms.
+Fix a specific error or see what changed in Gutendocs.
 
-- [Troubleshooting](troubleshooting.md): causes and fixes by symptom across installation, links, images, editor conflicts, and previews.
+- [Troubleshooting](troubleshooting.md): direct causes and fixes by symptom:
+  - [The file changed while editing](troubleshooting.md#the-file-changed-while-editing)
+  - [Install fails or `gutendocs` is not found](troubleshooting.md#install-fails-or-gutendocs-is-not-found)
+  - [`gutendocs check` reports a broken link or anchor](troubleshooting.md#gutendocs-check-reports-a-broken-link-or-anchor)
+  - [`gutendocs build` fails on an image](troubleshooting.md#gutendocs-build-fails-on-an-image)
+  - [Local preview looks outdated](troubleshooting.md#local-preview-looks-outdated)
 - [Changelog](../changelog/index.md): user-visible additions, changes, and fixes.
-- [Licensing](../licensing/index.md): CC0 1.0 Universal public-domain scope and third-party boundaries.

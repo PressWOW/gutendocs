@@ -1,7 +1,7 @@
 ---
 # docs-goal: Show how to use Gutendocs Enhanced code blocks (gutendocs/code) with filename headers and copy buttons.
-# docs-audience: Writers and developers
-# docs-proficiency: beginner
+# docs-audience: Single reader
+# docs-proficiency: New to Gutendocs
 title: Enhanced code
 order: 240
 parent: blocks/index
@@ -11,7 +11,7 @@ seo:
 
 ## What it is for
 
-Use the Enhanced code block (`gutendocs/code`) when a snippet needs a visible filename or label bar above the code alongside a copy button and horizontal scrolling. For snippets without a header bar, use plain [Code](code.md).
+Use **Enhanced code** (**Code Block**, `gutendocs/code`) when a snippet needs a visible filename or label bar above the code alongside a copy button. For snippets without a header bar, use plain [Code](code.md).
 
 ## Example
 
@@ -22,11 +22,15 @@ gutendocs build --output ../site
 
 ## In Gutenberg
 
-Insert a **Code Block** (`gutendocs/code`) with `+`, enter the language, title (filename or label), and code content, then click **Save**.
+Click `+` and insert **Code Block** (under **Text**), enter the filename or label in the title field, set the language token (such as `sh`), type or paste the code, and click **Save**.
+
+![Gutenberg editor with a Code Block selected showing the scripts/release.sh title bar, sh language field, and shell commands.](enhanced-code-editor.png)
+
+[Open full-size Enhanced code editor screenshot](enhanced-code-editor.png)
 
 ## In Markdown
 
-A fenced code block becomes `gutendocs/code` when its opening fence has a language identifier followed by an exact double-quoted `title="..."` and no other metadata:
+Include both a language identifier and an exact double-quoted `title="..."` (with no extra fence metadata) on the opening fence:
 
 ````md title="code.md"
 ```sh title="scripts/release.sh"
@@ -37,11 +41,10 @@ gutendocs build --output ../site
 
 ## Options
 
-- `language` (required): language token after the opening backticks (for example `sh`, `json`, `md`, `js`, `php`, `text`).
+- `language` (required): language token after the opening backticks (`sh`, `json`, `md`, `js`, `php`, `text`).
 - `title` (required): double-quoted header label shown above the snippet.
-- Includes a built-in copy button whose label is excluded from Pagefind search results.
+- Includes a copy button whose label stays excluded from Pagefind search results.
 
 ## Limits
 
-- If either the language or `title="..."` is omitted, or if extra metadata appears on the opening fence line, Gutendocs keeps the block as a plain [Code](code.md) (`core/code`) block instead.
-- Use four or more backticks when the code inside contains triple backticks.
+Omitting either the language or `title="..."`, or adding extra metadata to the fence line, saves the snippet as a plain [Code](code.md) block instead. Use four or more backticks when the code inside contains triple backticks.

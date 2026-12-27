@@ -1,29 +1,29 @@
 ---
-# docs-goal: Show how to write Columns and Column blocks (core/columns, core/column) with ::::columns and :::column Markdown directives and when to use Gutenberg block markup instead.
-# docs-audience: Writers and developers
-# docs-proficiency: intermediate
+# docs-goal: Show how to place short blocks side by side with Columns in Gutenberg and with ::::columns / :::column in Markdown.
+# docs-audience: Single reader
+# docs-proficiency: New to Gutendocs layout blocks
 title: Columns
 order: 150
 parent: blocks/index
 seo:
-  description: Use Columns and Column blocks (core/columns, core/column) in Markdown with ::::columns and :::column or in Gutenberg to arrange content side by side.
+  description: Arrange short blocks side by side with Columns in Gutenberg or ::::columns and :::column in Markdown, including when custom settings save as block markup.
 ---
 
 ## What it is for
 
-Use Columns (`core/columns`) with one Column (`core/column`) per column to place short blocks side by side, such as a comparison or a summary next to a list. In Markdown, write plain columns with `::::columns` and `:::column` when you do not need set widths or other styling.
+Use **Columns** (`core/columns`) with **Column** (`core/column`) blocks inside to place short blocks side by side, such as a comparison or a summary beside a list.
 
 ## Example
 
 ::::columns
 :::column
-### Writers
+**Writers**
 
 Edit visually in Gutenberg.
 :::
 
 :::column
-### Developers
+**Developers**
 
 Edit the same Markdown files directly.
 :::
@@ -31,37 +31,45 @@ Edit the same Markdown files directly.
 
 ## In Gutenberg
 
-Insert a **Columns** block with `+`, pick a split such as 50/50, and add blocks inside each **Column**. Plain columns with default settings save back to Markdown as `::::columns` and `:::column`.
+1. Click `+`, insert **Columns**, and pick `50 / 50`.
+2. In the first **Column**, type `Writers`, select it, and click **Bold** in the toolbar. Press `Enter` and type `Edit visually in Gutenberg.`
+3. In the second **Column**, type `Developers`, select it, and click **Bold** in the toolbar. Press `Enter` and type `Edit the same Markdown files directly.`
+4. Select **Columns** to change alignment in the floating toolbar or toggle **Stack on mobile** in the **Block** sidebar (on by default). To set a fixed width on one column, select that **Column** and set **Width** in its **Block** sidebar.
+5. Click **Save** (`Ctrl+S` or `Cmd+S`).
+
+![Gutenberg editor with a two-column Columns block selected, showing Writers and Developers side by side, the floating block toolbar above it, and the Stack on mobile toggle in the Block settings sidebar.](columns-editor.png)
+
+[Open full-size Columns editor screenshot](columns-editor.png)
 
 ## In Markdown
 
-Open the set with `::::columns`, write each column as `:::column` ... `:::`, and close the set with `::::`. The outer directive needs four colons so the three-colon column directives stay inside it:
+Open the container with four colons (`::::columns`), wrap each column in three colons (`:::column` ... `:::`), and close the set with `::::`. This Markdown produces the example above:
 
 ```md title="columns.md"
 ::::columns
 :::column
-### Writers
+**Writers**
 
 Edit visually in Gutenberg.
 :::
 
 :::column
-### Developers
+**Developers**
 
 Edit the same Markdown files directly.
 :::
 ::::
 ```
 
-Write normal Markdown inside each column. A `:::column` is only valid directly inside `::::columns` or a `<!-- wp:columns -->` block, and `::::columns` accepts only `:::column` children directly inside it. The example at the top of this page is live, so you can see the two rendered columns.
+Write Markdown or directives inside each column. Put `:::column` only directly inside `::::columns`, and put only `:::column` blocks inside `::::columns`.
 
 ## Options
 
-- The Markdown form uses equal, default columns. It has no title or attribute tail: write `::::columns` and `:::column` without `[...]` or `{...}` after them.
+The `::::columns` and `:::column` directives create equal-width columns with WordPress defaults and accept no `[...]` title or `{...}` attributes.
 
 ## Limits
 
-- Use Gutenberg block markup instead of the directives when you need set column widths (such as 33.33%), vertical alignment, **Stack on mobile** turned off, colors, borders, or spacing. Keep that markup balanced with the wrapper tags on their own lines:
+Custom widths (such as `66.66%`), vertical alignment, disabling **Stack on mobile**, or custom block styles (colors, borders, or spacing) save as Gutenberg block markup (`<!-- wp:columns -->` and `<!-- wp:column -->`, which also accept `:::column` inside) with wrapper tags on their own lines:
 
 ```md title="Sized columns stay as block markup"
 <!-- wp:columns -->
@@ -77,5 +85,4 @@ First column text.
 <!-- /wp:columns -->
 ```
 
-- Wide code blocks or large tables inside narrow columns are hard to read. Use [Tabs](tabs.md) or full-width blocks for code comparisons instead.
-- Empty `::::columns` and `:::column` containers are valid and round-trip as empty blocks.
+Wide code blocks or large tables are cramped inside narrow columns. Use [Tabs](tabs.md) or full-width blocks instead. For an image beside text, see [Media and text](media-text.md); to group blocks vertically, see [Group](group.md).

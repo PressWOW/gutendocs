@@ -1,5 +1,5 @@
 ---
-# docs-goal: Edit Markdown files directly, switch safely with Gutenberg and Git, resolve disk conflicts, write tooltips and comments, bring an existing file, and rename pages.
+# docs-goal: Edit Markdown files directly, resolve disk conflicts, switch safely with Gutenberg and Git, write tooltips and comments, import an existing file, and rename pages.
 # docs-audience: Single reader
 # docs-proficiency: Intermediate
 title: Authoring in Markdown
@@ -9,29 +9,54 @@ aliases:
   - /try-gutendocs/bring-existing-markdown/
   - /run-your-site/work-as-a-team/
 seo:
-  description: Edit Gutendocs Markdown files directly, switch safely with Gutenberg, resolve disk-change conflicts, write tooltips and internal comments, add an existing Markdown file, and rename pages.
+  description: Edit Gutendocs Markdown files directly, resolve disk-change conflicts, switch safely with Gutenberg, write tooltips and internal comments, import existing Markdown, and rename pages.
 ---
 
-Edit documentation files directly in your text editor or with a coding agent, and switch back to Gutenberg whenever you want the visual editor. Saving in Gutenberg patches only what changed and keeps untouched Markdown and YAML bytes intact.
-
-If you arrived here looking for Git tracking, clean diffs, or safe handoffs across editors and collaborators, jump to [Switch safely and track files in Git](#switch-safely-and-track-files-in-git).
+Edit any file under `docs/` in your text editor or with a coding agent, and switch back to Gutenberg whenever you want visual controls.
 
 ## Make a Markdown edit and check it
 
-1. Save any open edits in Gutenberg first.
-2. Edit a file under `docs/`, for example `docs/pages/index.md`, and save it.
-3. Run `gutendocs check` for fast offline validation without starting WordPress, or run `gutendocs build` to check once and export static HTML to `dist/`.
-4. Open the local WordPress frontend with `gutendocs preview` (which reuses an active `gutendocs edit` session) to check the rendered page.
+1. Click **Save** in Gutenberg first if the same page is open there.
+2. Edit a file under `docs/`, such as `docs/pages/index.md`, and save it.
+3. Run `gutendocs check` to validate links, frontmatter, and assets offline, or `gutendocs build` to check and export `dist/`.
+4. Run `gutendocs preview` to inspect the rendered page on the local WordPress site.
+
+## When the file changes on disk
+
+You do not need to restart `gutendocs edit` after editing a Markdown file or image on disk. Opening a page loads the latest valid file, an open editor with no unsaved changes refreshes automatically, and idle admin lists update in place.
+
+If a file changes on disk while you have **unsaved edits** in Gutenberg, Gutendocs stops silent overwrites and shows a warning with two actions:
+
+1. Click **Save my copy** to write your unsaved Gutenberg edits as a recovery draft under `.gutendocs/recovery/<page-key>-<YYYYMMDD-HHMMSSZ>-<hex>.md` (outside `docs/` and build output) and load the disk version into Gutenberg. Gutenberg shows the exact path in a notice; sort `.gutendocs/recovery/` by modification time (`ls -lt .gutendocs/recovery/`) if you need to find the newest copy later, then merge any lines you want to keep.
+2. Click **Reload from disk** to discard your unsaved Gutenberg edits and load the file from disk.
+
+If an external edit leaves **invalid Markdown or YAML**, Gutenberg locks saving and names the file and line in an error banner. Fix the error on disk to unlock saving (click **Save my copy** first if you have unsaved edits). If the open file is **deleted or moved** on disk, Gutenberg locks saving so you can rescue unsaved edits with **Save my copy** without recreating the deleted file.
+
+## Switch safely and track files in Git
+
+Gutendocs is turn-based and does not merge simultaneous edits:
+
+1. Click **Save** in Gutenberg before editing that file in a text editor or with a coding agent.
+2. Save complete valid files on disk and run `gutendocs check`.
+3. Return to Gutenberg without restarting `gutendocs edit`.
+
+Keep source files in Git and leave generated folders ignored (`.gitignore` excludes `dist/` and `.gutendocs/`):
+
+| Keep in Git | Keep out of Git (`.gitignore`) |
+| --- | --- |
+| `docs/` (Markdown files and local media) | `dist/` (or custom `paths.output`) |
+| `gutendocs.json` (when present) | `.gutendocs/` (local database, session state, recovery) |
+| `blocks/`, `themes/`, `plugins/`, `static/` (when present) | Scratch files, secrets, keys, or credentials |
+
+Because Gutenberg saves patch only changed blocks, `git diff` stays limited to what you edited. Run `git status` too so you notice new pages or images uploaded under `docs/.../assets/`. To run `gutendocs check` in CI, see [CLI reference](../getting-started/cli-reference.md#exit-codes-and-running-gutendocs-check-in-ci).
 
 ## Folder layout and URLs
 
-The top-level folder under `docs/` sets the content type. `pages` is omitted from URLs; `posts` and custom post type folders stay in the URL. A file named `index.md` owns its folder's URL.
-
-Use lowercase slug segments (letters, digits, and interior hyphens). Do not use `assets` or a top-level `pagefind` folder as slugs, and avoid generated output paths (`sitemap.xml`, `robots.txt`, `feed.xml`, `<folder>/feed.xml`).
+The top-level folder under `docs/` sets the content type. `pages` is omitted from URLs; `posts` and custom post type folders stay in the URL. `index.md` owns its folder's URL.
 
 ```text title="Project folder layout"
 my-docs/
-  gutendocs.json        (optional; add only to override defaults)
+  gutendocs.json        (optional)
   docs/
     pages/
       index.md          -> /
@@ -43,18 +68,13 @@ my-docs/
       launch.md         -> /posts/launch/
 ```
 
-Do not place both `guide.md` and `guide/index.md` in the same folder; both claim `/guide/`. See [Structure the site](../run-your-site/structure-the-site.md) for section hierarchy and custom post types.
+Use lowercase slugs (`a-z`, `0-9`, interior hyphens). Do not put both `guide.md` and `guide/index.md` in the same folder, do not use `assets` or top-level `pagefind` as slugs, and avoid generated output paths (`sitemap.xml`, `robots.txt`, `feed.xml`). See [Structure the site](../run-your-site/structure-the-site.md).
 
 ## Frontmatter essentials
 
-YAML frontmatter is optional. Plain Markdown files without frontmatter are valid documents.
+YAML frontmatter is optional. Without frontmatter `title`, Gutendocs uses the first `#` H1 heading, then falls back to the filename (`Home` for `docs/pages/index.md`, folder name for other `index.md` files, or filename stem). Because the theme renders the title as `<h1>`, start body headings at `##` when frontmatter sets `title`.
 
-When `title` is omitted from frontmatter, Gutendocs uses the first top-level `#` H1 heading and falls back to the filename (`Home` for `docs/pages/index.md`, the folder name for other `index.md` files, or the filename stem otherwise). Because the theme renders the effective title once as `<h1>`, start body headings at `##` whenever `title` is set in frontmatter.
-
-Gutendocs omits inferred and default values when creating or saving files:
-
-- On create, `title` is omitted (along with frontmatter delimiters when nothing else is set) if it matches the filename-derived title and the body does not start with an `#` H1.
-- `parent` is omitted when it matches the folder-inferred parent. Set `parent: null` only to override a non-null inferred parent, such as a top-level sibling beside `docs/pages/index.md`:
+Gutendocs omits default values when creating or saving files (`status: publish`, `order: 0`, folder-inferred `parent`, and filename-matching `title` on create). Set `parent: null` only to place a file at the top level of the sidebar when it sits beside `index.md`:
 
 ```md title="docs/pages/guide.md"
 ---
@@ -66,47 +86,7 @@ parent: null
 Start here.
 ```
 
-- `status: publish` and `order: 0` are omitted on create and removed when changed back to those defaults.
-- Untouched YAML keys, comments, quoting, and line endings stay byte-identical on save.
-
-For every frontmatter field, default, inheritance rule, and Gutenberg sidebar control, see [Page settings](../look-it-up/page-settings.md).
-
-## Switch safely and track files in Git
-
-Gutendocs is turn-based and does not merge simultaneous edits:
-
-1. Click **Save** in Gutenberg and wait for the save to finish before editing that file in a text editor or with a coding agent.
-2. Make your disk edits, save complete valid files, and run `gutendocs check` or `gutendocs build`.
-3. Return to Gutenberg without restarting `gutendocs edit`; a clean open page refreshes automatically.
-
-Keep source files in Git and leave generated folders ignored (`.gitignore` excludes `dist/` and `.gutendocs/` automatically):
-
-| Keep in Git | Keep out of Git (`.gitignore`) |
-| --- | --- |
-| `docs/` (Markdown files and images beside them) | `dist/` (or custom `paths.output`) |
-| `gutendocs.json` (when present) | `.gutendocs/` (local database, session state, recovery) |
-| `blocks/`, `themes/`, `plugins/`, `static/` (when present) | OS or editor scratch files; secrets, keys, or credentials |
-
-The agent skill is installed globally at `~/.agents/skills/gutendocs/` and is not part of the project. See [Agent skill](../agent-skill/index.md).
-
-Because Gutenberg saves preserve untouched Markdown and YAML bytes, `git diff` stays limited to the lines you changed. Run `git status` as well so you spot untracked pages and images uploaded under `docs/.../assets/`. To run `gutendocs check` automatically in CI, see [CLI reference](../getting-started/cli-reference.md).
-
-## When the file changes on disk
-
-You do not need to restart `gutendocs edit` after external Markdown or image edits:
-
-- **Opening a page** loads the latest valid file from disk.
-- **A clean open editor** refreshes automatically within a few seconds when its Markdown file or a referenced image changes on disk.
-- **Idle admin lists** (Pages, Posts, and configured custom post types) update in place as files are added, moved, or removed, without interrupting bulk or quick edits in progress.
-
-If the file changes on disk while you have **unsaved edits** in Gutenberg, Gutendocs blocks silent overwrites and displays a non-dismissible warning: *"This file changed on disk while you have unsaved edits. Save your copy to keep both versions, or reload from disk."* Choose one of the two buttons:
-
-- **Save my copy**: saves your unsaved Gutenberg edits as an unpublished recovery draft under `.gutendocs/recovery/` (outside `docs/` and build output), then reloads the disk version into the editor so you keep both versions and can merge what you need.
-- **Reload from disk**: discards your unsaved Gutenberg edits and loads the file from disk.
-
-If the file on disk becomes **invalid**, Gutenberg locks saving, keeps the last valid view, and displays a non-dismissible error starting with *"Markdown file on disk is invalid:"* naming the file and line. **Save my copy** is offered if you have unsaved edits. Fix the file on disk to resume saving.
-
-If the file is **deleted or moved** on disk while open, Gutenberg locks saving and displays *"File deleted or moved on disk. Save your copy to rescue your unsaved edits."* Use **Save my copy** when you have unsaved edits to save a recovery draft under `.gutendocs/recovery/` without recreating the deleted file.
+For every frontmatter field and inheritance rule, see [Page settings](../look-it-up/page-settings.md).
 
 ## Inline tooltips
 
@@ -118,13 +98,12 @@ Run `gutendocs check`:tooltip[Validates config, links, anchors, and assets offli
 Keep media nearby:tooltip[Relative paths work in both edit and build.]{icon=help}.
 ```
 
-- Omit `{icon=...}` for the default `info` icon, or set `icon` to `info`, `help`, `warning`, or `tip`.
-- Text must be nonblank, single-line plain text. Quotes, Markdown, and HTML inside `[...]` render as literal plain text. Invalid forms (blank text, line breaks, or unknown icons) stay as literal text.
-- Escape `]` as `\]`, `\` as `\\`, table pipes as `\|`, and a literal prefix as `\:tooltip[...]`.
-- Supported in paragraphs, body headings, list items, blockquotes, and table cells. Ignored in code spans, code blocks, raw HTML, images, and links (place tooltips adjacent to links, never inside them).
-- Visible in Gutenberg, WordPress **View**, `gutendocs preview`, and exported `gutendocs build` output without polluting heading IDs, the table of contents, or Pagefind search.
+- Default icon is `info`; optional `{icon=...}` accepts `info`, `help`, `warning`, or `tip`.
+- Text must be nonblank, single-line plain text. Escape `]` as `\]`, `\` as `\\`, table pipes as `\|`, and a literal prefix as `\:tooltip[...]`.
+- Supported in paragraphs, body headings, lists, blockquotes, and table cells; place tooltips beside links, never inside them or inside code.
+- Visible in Gutenberg, `gutendocs preview`, and exported `gutendocs build` output without changing heading IDs, the table of contents, or Pagefind search.
 
-For toolbar steps in Gutenberg, see [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#add-an-inline-tooltip-in-the-toolbar).
+For toolbar steps in Gutenberg, see [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#inline-tooltips-and-comments).
 
 ## Inline comments
 
@@ -134,40 +113,30 @@ Leave an internal note on body text with `:comment[Note]marked text:comment[]`:
 :comment[Confirm Node.js minimum version]Install **Node.js** from [Getting started](../getting-started/index.md):tooltip[No PHP or database needed.]:comment[] first.
 ```
 
-- The note inside `[...]` is nonblank, single-line plain text (HTML and Markdown inside `[...]` stay literal). Escape `]` as `\]`, `\` as `\\`, table pipes as `\|`, and a literal prefix as `\:comment[...]`.
-- Marked text keeps inline formatting (`**bold**`, `*italic*`, `` `code` ``, links, and `:tooltip[...]`) and round-trips with Gutenberg.
-- Comments work in body RichText fields only; a leading `#` H1 promoted to the document title stays plain text.
-- Do not nest, overlap, or leave empty comment ranges. Unmatched or invalid comment markers fail `gutendocs check` and `gutendocs build`.
-- **Visibility and builds**: comments appear in Markdown, Gutenberg, WordPress **View**, and `gutendocs preview`. `gutendocs build` removes them completely (including with `--include-drafts`) from `dist/`, Pagefind search, feeds, and metadata while keeping the marked text, its formatting, and any public tooltips.
-- **Privacy**: comments live in the Markdown files. Sharing the Markdown repository or giving access to the local WordPress preview shares those internal comments. Do not put secrets in comments in a shared repository.
+- The note inside `[...]` is nonblank, single-line plain text. Escape `]` as `\]`, `\` as `\\`, table pipes as `\|`, and a literal prefix as `\:comment[...]`.
+- Marked text keeps inline formatting, links, and tooltips, and works in body text only (not in an H1 document title).
+- Do not nest, overlap, or leave empty comment ranges; unmatched markers fail `gutendocs check` and `gutendocs build`.
+- Comments show in Markdown, Gutenberg, WordPress **View**, and `gutendocs preview`. `gutendocs build` strips them from `dist/`, search, feeds, and metadata (even with `--include-drafts`) while keeping the marked text. Do not put secrets in comments in a shared repository.
 
-For toolbar steps in Gutenberg, see [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#add-an-inline-comment-in-the-toolbar).
+For toolbar steps in Gutenberg, see [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#inline-tooltips-and-comments).
 
 ## Use an existing Markdown file
 
-Copy an existing Markdown page and its image into a starter project directly; no import tool is required:
+Copy an existing Markdown file and its local images straight into `docs/pages/`:
 
-1. Copy the page (for example `guide.md`) and any image it references (for example `diagram.png`) into `docs/pages/` (or a subfolder such as `docs/pages/guide/`).
-2. Check the filename is a lowercase slug (`a-z`, `0-9`, interior hyphens). If the file sits directly in `docs/pages/` beside `index.md` and should appear at the top level of the sidebar, add `parent: null` in frontmatter. Keep its leading `#` H1 heading or set `title` in frontmatter (if both exist, demote the body heading to `##`).
-3. Update internal links to relative `.md` paths (such as `[Home](index.md)`) and image links to relative local paths (such as `![Overview diagram](diagram.png)`). Remote `http://` or `https://` image URLs fail builds.
-4. Run `gutendocs check`:
-
-```sh title="Check copied file"
-gutendocs check
-```
-
-Fix any file and line errors `gutendocs check` reports, then run `gutendocs build` or `gutendocs preview` to inspect the rendered page.
+1. Copy the page (such as `guide.md`) and any images it references into `docs/pages/` or a subfolder.
+2. Check that the filename is a lowercase slug. If it sits directly beside `docs/pages/index.md` and belongs at the top level of the sidebar, add `parent: null` in frontmatter. Keep either a frontmatter `title` (starting body headings at `##`) or a single leading `#` H1.
+3. Point internal links to relative `.md` paths and images to relative local paths (remote `http://` or `https://` image URLs fail builds).
+4. Run `gutendocs check`, fix any reported file and line errors, then run `gutendocs build` or `gutendocs preview`.
 
 ## Markdown and Gutenberg blocks together
 
-Plain CommonMark plus pipe tables cover paragraphs, headings, lists, quotes, tables, separators, images, and code fences.
-
-Three WordPress layout blocks also have a Markdown form with default settings. Write a group as `:::group`, columns as `::::columns` with `:::column` inside, and a linked button as `::button [Label](url)` on its own or inside `:::buttons`:
+Plain Markdown covers paragraphs, headings, lists, quotes, tables, separators, images, and code fences. Default layout blocks also have short directives: `:::group`, `::::columns` with `:::column`, and `::button [Label](url)` standalone or inside `:::buttons`:
 
 ```md title="Layout blocks in Markdown"
 ::::columns
 :::column
-### Writers
+**Writers**
 
 Edit visually in Gutenberg.
 :::
@@ -189,9 +158,7 @@ Related blocks stay in one container.
 :::
 ```
 
-Give an outer container more colons than the containers inside it, as `::::columns` does over `:::column`. A standalone `::button` keeps two colons even inside `:::group` or `:::column`. See [Group](../blocks/group.md), [Columns](../blocks/columns.md), and [Buttons](../blocks/buttons.md) for the full rules.
-
-For other Gutenberg blocks, and for a group, column, or button with set widths, colors, an **Outline** button style, `target` or `rel`, or a Row, Stack, or Grid group layout, write balanced block comments with wrapper tags on their own lines and Markdown inside. Saving in Gutenberg keeps that markup when the Markdown form would lose the setting:
+Give an outer container more colons than containers inside it (`::::columns` over `:::column`). Standalone `::button` keeps two colons. For styled layout blocks or other WordPress blocks, write block comments with wrapper tags on their own lines and Markdown inside:
 
 ```md title="Mixed Markdown and Gutenberg block"
 <!-- wp:group {"layout":{"type":"flex","flexWrap":"nowrap"}} -->
@@ -199,30 +166,24 @@ For other Gutenberg blocks, and for a group, column, or button with set widths, 
 
 ## Inside the group
 
-This paragraph is Markdown, edited and stored as Markdown.
+This paragraph is edited and stored as Markdown.
 
 </div>
 <!-- /wp:group -->
 ```
 
-Built-in documentation patterns use colon directives (`:::note`, `:::tabs`, `:::steps`, `:::cards`, `:::since`); see [Content blocks](../blocks/index.md).
-
-Synced patterns (`core/block` with `ref`) and navigation blocks (`core/navigation` with `ref`) are not supported when saving from Gutenberg because they reference database content outside the Markdown file. Remove the `ref` or replace the block before saving.
+Built-in documentation blocks use colon directives (`:::note`, `:::tabs`, `:::steps`, `:::cards`, `:::since`); see [Content blocks](../blocks/index.md). Synced patterns (`core/block` with `ref`) and referenced navigation blocks (`core/navigation` with `ref`) cannot save from Gutenberg; detach or replace them before saving.
 
 ## Links, images, and section anchors
 
-Link between pages with relative `.md` paths (`./` or `../`). `gutendocs check` and `gutendocs build` reject broken links and links from published entries to `draft`, `pending`, `private`, or `future` entries. Store images beside the page that uses them and reference them with relative paths; see [Images and assets](images.md) and [Accessible pages](accessible-pages.md).
-
-`gutendocs check` validates `#heading-id` anchors for Markdown headings offline (duplicate headings add `-2`, `-3`, and so on). For dynamic PHP blocks (`render.php`) or shortcodes that generate headings at render time, see [CLI reference](../getting-started/cli-reference.md#exit-codes-and-running-gutendocs-check-in-ci).
+Link between pages with relative `.md` paths (`./` or `../`). `gutendocs check` and `gutendocs build` reject broken links, broken `#heading-id` anchors, and links from published pages to unpublished entries. Store images beside the page that uses them; see [Images and assets](images.md) and [Accessible pages](accessible-pages.md).
 
 ## Rename or move a page
 
-Changing a page's slug in Gutenberg renames its `.md` file directly on save within the same folder. There is no interactive rename-impact dialog, and Gutendocs does not edit other files automatically. Cross-type moves, moves onto an existing filename, and parent cycles are rejected.
+Changing a page's slug in Gutenberg renames its `.md` file on disk within the same folder. Changing **Parent** or page order updates navigation only (`parent` and `order`) without moving the file or changing its URL. Gutendocs does not edit other files automatically.
 
-Changing **Parent** or reordering pages in WordPress updates navigation hierarchy only (`parent` and `order` in frontmatter); it does not move the file on disk or change its URL.
+After renaming or moving a published page:
 
-When you rename or move a published page (in Gutenberg or on disk):
-
-1. Add the old published route (with leading and trailing `/`, such as `/old-guide/`) to `aliases` in frontmatter or the **Gutendocs** sidebar panel so `gutendocs build` emits a portable HTML redirect stub at the old URL.
-2. If you moved the file across folders on disk, move or update any co-located relative image paths (in the body, `featuredImage`, and `seo.image`).
-3. Run `gutendocs check` to find any broken relative `.md` links or `parent` keys in other files, and update them manually.
+1. Add the old route with leading and trailing slashes (such as `/old-guide/`) to `aliases` in frontmatter or the **Gutendocs** sidebar panel so `gutendocs build` writes a redirect stub.
+2. If you moved the file across folders, move or update any relative image paths in the body, `featuredImage`, and `seo.image`.
+3. Run `gutendocs check` to find broken relative `.md` links or `parent` keys in other pages, and update them.

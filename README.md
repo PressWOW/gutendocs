@@ -2,7 +2,7 @@
 
 Gutendocs is a static documentation generator built on Markdown, WordPress, and Gutenberg.
 
-Edit pages visually in Gutenberg or edit the same local Markdown files directly with your editor and coding agents. When you save in Gutenberg, Gutendocs updates the Markdown file on disk. Saving does not publish the site. Run `gutendocs build` to export a searchable static site for any static host, with no WordPress server, PHP, or database in production.
+Edit pages visually in Gutenberg or edit the same local Markdown files directly with your editor and coding agents. When you save in Gutenberg, Gutendocs updates the Markdown file on disk without publishing. Run `gutendocs build` to export a searchable static site for any static host, with no WordPress server, PHP, or database in production.
 
 - Website: [gutendocs.com](https://gutendocs.com)
 - Documentation: [docs.gutendocs.com](https://docs.gutendocs.com)
@@ -11,7 +11,7 @@ Edit pages visually in Gutenberg or edit the same local Markdown files directly 
 
 ## Install
 
-Gutendocs is not published as a stable npm package yet. You need Node.js `>=24.18.0`, npm `>=11.16.0` as a compatible pair. You do not need Git, PHP, a database, or a WordPress installation.
+Gutendocs is not published as a stable npm package yet. You need Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair. You do not need Git, PHP, a database, or a WordPress installation.
 
 On macOS and Linux (in `bash` or `zsh`), run:
 
@@ -21,34 +21,27 @@ curl -fsSL https://gutendocs.com/install.sh | bash
 
 The installer checks prerequisites and runs npm directly to install the current public GitHub `main` snapshot. Check the install with `gutendocs --version`, which prints `0.0.0 (github PressWOW/gutendocs#<sha>)`.
 
-For Windows setup, direct npm install (`npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main`), updates, uninstall steps (`npm uninstall -g @presswow/gutendocs`), and contributor checkout installs, see [Getting started](https://docs.gutendocs.com/getting-started/) and the [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/).
+For Windows setup, direct npm install (`npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main`), updates, uninstall steps (`npm uninstall -g @presswow/gutendocs`), and contributor checkout installs, see [Getting started](https://docs.gutendocs.com/getting-started/) and the [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/#install-update-and-uninstall).
 
 ## Quick start
 
-Create a starter project:
+From the folder where you want to keep your project, create a starter project and enter it:
 
 ```sh
-gutendocs init my-docs
-cd my-docs
+gutendocs init my-docs && cd my-docs
 ```
 
-`gutendocs init` creates `docs/pages/index.md`, `docs/posts/`, and `.gitignore` (see [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/#what-gutendocs-init-creates) for the complete file list). It does not create `gutendocs.json`; add one only when overriding defaults. Running `gutendocs edit` in an empty folder sets up the same starter automatically.
+`gutendocs init` creates `docs/pages/index.md` (with the title **My Docs** derived from `my-docs`), `docs/posts/`, and `.gitignore`. Add `gutendocs.json` only when overriding defaults.
 
-Install the coding agent skill once for your user account (it works outside any project and is not copied into projects):
-
-```sh
-gutendocs skill install --global
-```
-
-That installs `SKILL.md` and the `references/` files (`blocks.md`, `project.md`, and `custom-blocks.md`) to `~/.agents/skills/gutendocs/`. Re-running it updates bundled files and keeps any custom files you added there. If a project still has `.agents/skills/gutendocs/`, that copy takes precedence for that project; Gutendocs warns about it and leaves it in place.
-
-Open the starter page in Gutenberg:
+Start the local editor from inside `my-docs`:
 
 ```sh
 gutendocs edit
 ```
 
-`gutendocs edit` starts the local WordPress site and opens the WordPress Pages list (`/wp-admin/edit.php?post_type=page`) signed in automatically. Use the printed `Local:` address in the terminal to reach it; the port is not fixed. Open **My Docs**, change the `Next steps` note title to `Before you begin` and its text to `Create a project folder.`, then click **Save**. `docs/pages/index.md` updates on disk:
+`gutendocs edit` starts the local WordPress server, prints a `Local:` link to the list of pages (**Pages** in the WordPress sidebar) signed in automatically, and tries to open your browser. Keep this terminal running while you edit.
+
+Click the page title **My Docs**, change the `Next steps` note title to `Before you begin` and its text to `Create a project folder.`, and click **Save** (`Ctrl+S` or `Cmd+S`). `docs/pages/index.md` updates on disk:
 
 ```md
 :::note[Before you begin]
@@ -56,34 +49,30 @@ Create a project folder.
 :::
 ```
 
-Validate the project offline (no WordPress started):
+Open a second terminal in `my-docs` to validate offline, build static HTML to `dist/`, and preview the local WordPress site:
 
 ```sh
 gutendocs check
-```
-
-Export the static site:
-
-```sh
 gutendocs build
-```
-
-`gutendocs build` runs `check` once and writes static HTML, processed assets, and Pagefind search to `--output <folder>` for one run, `paths.output` when configured in `gutendocs.json`, or `dist/` by default. Transfer the built folder to any static host with `rsync` or your host uploader.
-
-Open the local WordPress site frontend directly:
-
-```sh
 gutendocs preview
 ```
 
-`gutendocs preview` opens `/` on the same local WordPress site and reuses an active `gutendocs edit` session without starting a second WordPress instance. Stop the local server with `Ctrl+C` when done.
+`gutendocs preview` reuses the running local server and prints a `Local:` link for `/`. When you are done, return to the terminal running `gutendocs edit` and press `Ctrl+C` to stop the server.
+
+To install the coding agent skill once for your user account (outside any project), run:
+
+```sh
+gutendocs skill install --global
+```
+
+That writes `SKILL.md` and `references/` (`blocks.md`, `project.md`, and `custom-blocks.md`) to `~/.agents/skills/gutendocs/` and keeps any custom files you add there on updates.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `gutendocs init [directory]` | Creates a starter project (uses the current folder when omitted). |
-| `gutendocs edit` | Opens WordPress admin Pages for the local site, starting or reusing the local session. |
+| `gutendocs edit` | Opens the list of pages in WordPress admin for the local site, starting or reusing the local session. |
 | `gutendocs check` | Validates config, frontmatter, links, heading anchors, and assets offline. |
 | `gutendocs build` | Runs `check` once and exports static HTML to `--output <folder>`, `paths.output`, or `dist/`. |
 | `gutendocs preview` | Opens `/` on the same local WordPress site, starting or reusing the local session. |
