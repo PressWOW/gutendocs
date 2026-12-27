@@ -24,10 +24,8 @@ Add your public `siteUrl` so the build can emit absolute canonical URLs, social 
     "seo": {
       "description": "Documentation for My Product.",
       "image": "assets/social.png"
-    }
-  },
-  "contentTypes": {
-    "posts": { "feed": true }
+    },
+    "feed": true
   }
 }
 ```
@@ -36,12 +34,12 @@ Without `siteUrl`, `gutendocs build` still writes portable HTML, omits canonical
 
 ## 2. Set defaults and per-page SEO fields
 
-Set site-wide fallbacks under `defaults` and per-folder settings under `contentTypes` in `gutendocs.json`. Override individual entries in frontmatter or in Gutenberg's **Gutendocs** sidebar panel:
+Set site-wide fallbacks under `defaults` in `gutendocs.json`. Override individual entries in frontmatter or in Gutenberg's **Gutendocs** sidebar panel:
 
 - `seo.title`: overrides the `<title>` and social card title (defaults to frontmatter `title`).
 - `seo.description`: plain-text description for search results and social previews. Give every public page its own description.
 - `seo.noindex`: set to `true` on pages you want search engines, `sitemap.xml`, and RSS feeds to skip.
-- `seo.image` and `featuredImage`: local image paths relative to the entry file. For the social card image, the build uses the first value set in this order: entry `seo.image`, entry `featuredImage`, `contentTypes[folder].seo.image`, then `defaults.seo.image`.
+- `seo.image` and `featuredImage`: local image paths relative to the entry file. For the social card image, the build uses the first value set in this order: entry `seo.image`, entry `featuredImage`, then `defaults.seo.image`.
 - `feed`: boolean controlling whether the entry appears in `feed.xml` and `<folder>/feed.xml`.
 
 Gutendocs saves only explicit overrides on each entry; inherited values stay out of the Markdown file. See [Page settings](../look-it-up/page-settings.md) and [Configuration](../configuration/index.md#site-url-seo-defaults-sitemap-and-feeds).

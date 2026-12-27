@@ -76,6 +76,12 @@ test(
       try {
         assert.equal(edit1.session.installed, true, 'first run must perform 1 core install');
         assert.equal(existsSync(path.join(dir, 'gutendocs.json')), false, 'Workflow 2: must not create gutendocs.json');
+        assert.equal(existsSync(path.join(dir, '.gutendocs', 'wordpress', 'db', 'site.sqlite')), true, 'single project DB must exist');
+        assert.equal(existsSync(path.join(dir, '.gutendocs', 'wordpress', 'db', 'db-meta.json')), true, 'db-meta.json must exist');
+        assert.equal(existsSync(path.join(dir, '.gutendocs', 'wordpress', 'db.lock')), true, 'db.lock must be held during edit');
+        assert.equal(existsSync(path.join(dir, '.gutendocs', 'wordpress', 'db', 'editor')), false, 'legacy db/editor must be absent');
+        assert.equal(existsSync(path.join(dir, '.gutendocs', 'wordpress', 'db', 'build')), false, 'legacy db/build must be absent');
+        assert.equal(existsSync(path.join(dir, '.gutendocs', 'wordpress', 'build.lock')), false, 'legacy build.lock must be absent');
         assert.equal(edit1.links.localUrl, `${edit1.session.playgroundOrigin}/wp-admin/edit.php?post_type=page`);
 
         // Direct Pages without login screen or redirects
@@ -162,7 +168,7 @@ test(
         mkdirSync(path.join(dir, '.gutendocs', 'recovery'), { recursive: true });
         writeFileSync(path.join(dir, '.gutendocs', 'recovery', 'keep.md'), '---\ntitle: Recovery Draft\nstatus: draft\n---\n\nKEEP_RECOVERY.\n');
 
-        // Row 2: Simultaneous build while edit is running -> 0 additional installs, published-only!
+        // Row 2: Simultaneous build while edit is running -> 0 additional installs, ephemeral DB copy, published-only, live replaced media!
         const cfg = loadConfig(dir);
         const br = discoverBlocks({ blocks: cfg.paths.blocks });
         const pubScan = content.scanProjectDocuments(cfg, content, {
@@ -171,10 +177,15 @@ test(
           collectErrors: false,
         });
         const buildSess = await startPlaygroundSession({ config: cfg, documents: pubScan.documents, blockRegistry: br, mode: 'build' });
+        const buildSessionDir = buildSess.sessionDir;
         try {
-          assert.equal(buildSess.installed, false, 'simultaneous build must reuse project-local WP core');
+          assert.equal(buildSess.installed, false, 'simultaneous build must reuse shared WP core');
+          assert.equal(buildSess.ephemeralDb, true, 'concurrent build while edit holds db.lock must use ephemeral DB');
           assert.equal(buildSess.ipcServer, null, 'build mode must not start FileIpcServer');
           assert.equal((await fetch(`${buildSess.playgroundOrigin}/`)).status, 200);
+          const buildMedia = await fetch(`${buildSess.playgroundOrigin}/wp-content/gutendocs-media/pages/assets/live.png`);
+          assert.equal(buildMedia.status, 200);
+          assert.equal(await buildMedia.text(), 'IMG_V2_REPLACED', 'concurrent build must serve replaced disk media without restart');
           for (const hiddenRoute of ['/draft-note/', '/private-note/', '/pending-note/', '/sched-note/']) {
             const res = await fetch(`${buildSess.playgroundOrigin}${hiddenRoute}`);
             assert.equal(res.status, 404, `public build must exclude ${hiddenRoute}`);
@@ -182,9 +193,13 @@ test(
         } finally {
           await buildSess.stop();
         }
+        if (buildSessionDir) {
+          assert.equal(existsSync(buildSessionDir), false, 'concurrent build must remove its ephemeral sessionDir on exit');
+        }
       } finally {
         await edit1.stop();
       }
+      assert.equal(existsSync(path.join(dir, '.gutendocs', 'wordpress', 'db.lock')), false, 'edit.stop() must release db.lock');
 
       port1 = edit1.session.playgroundPort;
       });
@@ -356,7 +371,6 @@ test(
             method: 'POST',
             headers: {
               ...restAuth,
-              'X-Gutendocs-Key': key,
               'X-Gutendocs-Base-Hash': getRec.gutendocs.baseHash,
             },
             body: JSON.stringify({
@@ -416,9 +430,19 @@ test(
       });
 
       await t.test('warm static build matches clean checkout parity and corrupt WP marker recovers cleanly', async () => {
-      // Warm static build excludes ALL non-published pages and .gutendocs/recovery/ and matches a clean checkout build
+      // Warm static build while edit is idle uses project DB directly (ephemeralDb === false), releases db.lock, and excludes unpublished pages
       const warmCfg = loadConfig(dir);
-      await runBuild({ config: warmCfg });
+      let idleBuildEphemeral = null;
+      await runBuild({
+        config: warmCfg,
+        startSession: async (opts) => {
+          const sess = await startPlaygroundSession(opts);
+          idleBuildEphemeral = sess.ephemeralDb;
+          return sess;
+        },
+      });
+      assert.equal(idleBuildEphemeral, false, 'idle build must acquire db.lock and use project DB directly');
+      assert.equal(existsSync(path.join(dir, '.gutendocs', 'wordpress', 'db.lock')), false, 'idle build must release db.lock on exit');
       const warmDist = path.join(dir, 'dist');
       assert.equal(existsSync(path.join(warmDist, 'index.html')), true);
       for (const excluded of ['draft-note', 'private-note', 'pending-note', 'sched-note', 'trash-me']) {
@@ -426,18 +450,53 @@ test(
       }
       assert.doesNotMatch(readFileSync(path.join(warmDist, 'index.html'), 'utf8'), /KEEP_RECOVERY|DRAFT_ONLY_BODY|PRIVATE_ONLY_BODY|PENDING_ONLY_BODY|FUTURE_ONLY_BODY/);
 
-      // Clean checkout parity: copy docs/ only into cleanDir (no .gutendocs/) and build -> same published pages
+      // Clean checkout parity & genuine two-project isolation sharing one WP core cache (distinct title & extra page)
       mkdirSync(path.join(cleanDir, 'docs', 'pages'), { recursive: true });
+      writeFileSync(path.join(cleanDir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Isolated Project B' }, null, 2));
       writeFileSync(path.join(cleanDir, 'docs', 'pages', 'index.md'), readFileSync(path.join(dir, 'docs', 'pages', 'index.md'), 'utf8'));
+      writeFileSync(path.join(cleanDir, 'docs', 'pages', 'proj-b-only.md'), '---\ntitle: Project B Only\n---\n\nPROJ_B_UNIQUE_BODY.\n');
       const cleanCfg = loadConfig(cleanDir);
       await runBuild({ config: cleanCfg });
       assert.equal(existsSync(path.join(cleanDir, 'dist', 'index.html')), true);
-      const extractMain = (html) => (html.match(/<main[\s\S]*?<\/main>/i)?.[0] || '').replace(/\s+/g, ' ').trim();
+      assert.equal(existsSync(path.join(cleanDir, '.gutendocs', 'wordpress', 'db', 'site.sqlite')), true);
+      const cleanHomeHtml = readFileSync(path.join(cleanDir, 'dist', 'index.html'), 'utf8');
+      const cleanBPageHtml = readFileSync(path.join(cleanDir, 'dist', 'proj-b-only', 'index.html'), 'utf8');
+      assert.match(cleanHomeHtml, /Isolated Project B/);
+      assert.match(cleanBPageHtml, /PROJ_B_UNIQUE_BODY/);
+      assert.doesNotMatch(cleanHomeHtml, /Pub Post|PUB_POST_BODY|Draft Note|LIVE_DRAFT_SAVE_55/, 'Project B must not inherit Project A pages or DB state');
+      const extractArticle = (html) => (html.match(/<article[\s\S]*?<\/article>/i)?.[0] || '').replace(/\s+/g, ' ').trim();
       assert.equal(
-        extractMain(readFileSync(path.join(warmDist, 'index.html'), 'utf8')),
-        extractMain(readFileSync(path.join(cleanDir, 'dist', 'index.html'), 'utf8')),
+        extractArticle(readFileSync(path.join(warmDist, 'index.html'), 'utf8')),
+        extractArticle(cleanHomeHtml),
         'warm project build must match clean checkout build output',
       );
+
+      // Corrupt site.sqlite + db-meta.json, AND deleted site.sqlite both rebuild cleanly and re-import Markdown content
+      const projDbPath = path.join(dir, '.gutendocs', 'wordpress', 'db', 'site.sqlite');
+      const projDbMetaPath = path.join(dir, '.gutendocs', 'wordpress', 'db', 'db-meta.json');
+      writeFileSync(projDbPath, 'CORRUPTED_SQLITE_BYTES');
+      writeFileSync(projDbMetaPath, '{corrupt');
+      const editDbCorrupt = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      try {
+        assert.equal(editDbCorrupt.session.installed, false, 'corrupt project DB must reseed from shared cache without reinstalling WP core');
+        const pubRes = await fetch(`${editDbCorrupt.session.playgroundOrigin}/posts/pub-post/`);
+        assert.equal(pubRes.status, 200);
+        assert.match(await pubRes.text(), /PUB_POST_BODY/, 'rebuilt DB after corruption must re-import project Markdown');
+        assert.match(readFileSync(path.join(dir, '.gutendocs', 'recovery', 'keep.md'), 'utf8'), /KEEP_RECOVERY/);
+      } finally {
+        await editDbCorrupt.stop();
+      }
+
+      rmSync(projDbPath, { force: true });
+      const editDbDeleted = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      try {
+        assert.equal(editDbDeleted.session.installed, false, 'deleted project DB must reseed without reinstalling WP core');
+        const draftRes = await fetch(`${editDbDeleted.session.playgroundOrigin}/draft-note/`);
+        assert.equal(draftRes.status, 200);
+        assert.match(await draftRes.text(), /LIVE_DRAFT_SAVE_55/, 'rebuilt DB after deletion must re-import project Markdown');
+      } finally {
+        await editDbDeleted.stop();
+      }
 
       // Row 6: Corrupt marker -> recreates cleanly without touching docs/ or .gutendocs/recovery/
       writeFileSync(path.join(sharedCacheDir, installedWpVer, 'install.json'), '{broken');
@@ -464,17 +523,21 @@ test(
   { skip: SKIP_LIVE, timeout: 120_000 },
   async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'gd50-cut3-theme-'));
+    const isolatedCacheDir = mkdtempSync(path.join(os.tmpdir(), 'gd50-cut3-wp-cache-'));
+    const prevWpCacheDir = process.env.GUTENDOCS_WP_CACHE_DIR;
+    process.env.GUTENDOCS_WP_CACHE_DIR = isolatedCacheDir;
     try {
       mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
-      writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Shadow Test', wordpressStorage: 'project' }, null, 2));
+      writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Shadow Test' }, null, 2));
       writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nTheme shadow check.\n');
 
-      // First boot establishes .gutendocs/wordpress/core with stock themes
+      // First boot establishes shared WP core with stock themes in isolatedCacheDir
       const boot1 = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
+      const wpVer = boot1.session.wordpressVersion;
       await boot1.stop();
 
       // Shadow a real stock theme shipped with WP core (e.g. twentytwentyfive) if present, else gutendocs
-      const stockThemesDir = path.join(dir, '.gutendocs', 'wordpress', 'core', 'wp-content', 'themes');
+      const stockThemesDir = path.join(isolatedCacheDir, wpVer, 'core', 'wp-content', 'themes');
       const stockSlugs = existsSync(stockThemesDir)
         ? readdirSync(stockThemesDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
         : [];
@@ -484,7 +547,7 @@ test(
 
       // Configure project to select that theme slug and mount project-owned themes/<slug>/
       if (slug !== 'gutendocs') {
-        writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Shadow Test', theme: slug, wordpressStorage: 'project' }, null, 2));
+        writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Shadow Test', theme: slug }, null, 2));
       }
       const projThemeDir = path.join(dir, 'themes', slug);
       mkdirSync(path.join(projThemeDir, 'templates'), { recursive: true });
@@ -514,7 +577,10 @@ test(
         await boot3.stop();
       }
     } finally {
+      if (prevWpCacheDir === undefined) delete process.env.GUTENDOCS_WP_CACHE_DIR;
+      else process.env.GUTENDOCS_WP_CACHE_DIR = prevWpCacheDir;
       rmSync(dir, { recursive: true, force: true });
+      rmSync(isolatedCacheDir, { recursive: true, force: true });
     }
   },
 );

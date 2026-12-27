@@ -355,6 +355,7 @@ test('GD-50 keeps playground watch usage scoped to IPC inbox and docs fs-seq, IP
     'src/playground/writer-preview.js',
     'src/cli/commands/deploy.js',
     'src/cli/commands/preview.js',
+    'src/cli/commands/update-wordpress.js',
     'src/deploy',
     'src/build/manifest.js',
     'src/build/navigation.js',

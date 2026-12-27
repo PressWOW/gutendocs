@@ -38,13 +38,15 @@ export {
 export {
   acquireFileLock,
   assertSafeProjectStateDir,
-  ensureModeDatabase,
+  createEphemeralDatabase,
+  ensureProjectDatabase,
   ensureProjectWordPressInstall,
   getSharedWordPressCacheRoot,
   inspectProjectWordPressInstall,
   listInstalledSharedWordPressVersions,
   matchesWordPressPin,
   resolveWordPressStorageLayout,
+  tryAcquireFileLock,
   WP_INSTALL_SCHEMA_VERSION,
   WP_PHP_VERSION,
 } from './wp-install.js';

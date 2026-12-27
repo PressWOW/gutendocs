@@ -317,7 +317,7 @@ test('resolveMetadataAsset accepts regular images inside docs and distinguishes 
   });
 });
 
-test('config hierarchy validates defaults, sitemap, and robots while rejecting retired contentTypes with migration guidance', async () => {
+test('config hierarchy validates defaults, sitemap, and robots while rejecting unknown/removed keys uniformly', async () => {
   await withTempDir(async (dir) => {
     const valid = validateConfig(
       {
@@ -348,18 +348,7 @@ test('config hierarchy validates defaults, sitemap, and robots while rejecting r
     assert.equal(validateConfig({ version: 1, title: 'Docs', sitemap: false }, { projectRoot: dir }).sitemap, false);
     assert.equal(validateConfig({ version: 1, title: 'Docs', robots: false }, { projectRoot: dir }).robots, false);
 
-    // Retired contentTypes emits clear migration guidance while postTypes remains valid
-    assert.throws(
-      () => validateConfig({ version: 1, title: 'D', contentTypes: { pages: { feed: true } } }, { projectRoot: dir }),
-      (err) =>
-        err instanceof ConfigError &&
-        err.key === 'contentTypes' &&
-        /retired/i.test(err.message) &&
-        /defaults/i.test(err.hint) &&
-        /postTypes/i.test(err.hint),
-    );
-
-    // Reject unknown keys, explicit nulls, out-of-scope entry fields, invalid robots, invalid seo text
+    // Reject unknown/removed keys, explicit nulls, out-of-scope entry fields, invalid robots, invalid seo text
     const badConfigs = [
       [{ version: 1, title: 'D', unknownTop: 1 }, 'config-invalid'],
       [{ version: 1, title: 'D', defaults: { extra: 1 } }, 'config-invalid'],

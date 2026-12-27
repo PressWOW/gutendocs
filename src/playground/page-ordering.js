@@ -20,6 +20,18 @@ export function compareSiblings(a, b) {
   return order(a) - order(b) || compareTitles(a, b);
 }
 
+export function inferDirectoryParentStem(folder, stem, byKey) {
+  const segs = stem.split('/');
+  let dirs = segs.at(-1) === 'index' ? segs.slice(0, -2) : segs.slice(0, -1);
+  while (dirs.length > 0) {
+    const cand = `${dirs.join('/')}/index`;
+    if (cand !== stem && byKey.has(`${folder}/${cand}`)) return cand;
+    dirs = dirs.slice(0, -1);
+  }
+  if (stem !== 'index' && byKey.has(`${folder}/index`)) return 'index';
+  return null;
+}
+
 export function validateParent(byKey, key, parentKey) {
   const seen = new Set([key]);
   while (parentKey != null) {
@@ -110,7 +122,11 @@ export function planReorder(documents, { key, position, targetKey }) {
   for (const [doc, value] of orders) {
     const metadata = {};
     if (value !== order(doc)) metadata.order = value;
-    if (doc === mover && from === -1) metadata.parent = parentKey === null ? null : byKey.get(parentKey).stem;
+    if (doc === mover && from === -1) {
+      const nextParent = parentKey === null ? null : byKey.get(parentKey).stem;
+      const inferredParent = inferDirectoryParentStem(doc.folder, doc.stem, byKey);
+      metadata.parent = nextParent === inferredParent ? undefined : nextParent;
+    }
     if (Object.keys(metadata).length) changes.push({ doc, metadata });
   }
   return { changes };

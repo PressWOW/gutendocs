@@ -6,7 +6,7 @@ title: CLI reference
 order: 10
 parent: look-it-up/index
 seo:
-  description: Command options for gutendocs init, edit, check, build, preview, and update-wordpress, plus static export and migration notes.
+  description: Command options for gutendocs init, edit, check, build, and preview, plus static export and migration notes.
 ---
 
 Use these options for custom server settings, draft builds, and publishing. For the first setup, edit, and preview path, see [Getting started](index.md) and [Your first build](first-build.md).
@@ -110,17 +110,17 @@ Run `gutendocs init` with no folder name to create a project in the current fold
 
 ## Help and progress output
 
-All six commands (`init`, `edit`, `check`, `build`, `preview`, and `update-wordpress`) accept `-h` or `--help`. The command prints usage to `stdout` and makes no changes.
+All five commands (`init`, `edit`, `check`, `build`, and `preview`) accept `-h` or `--help`. The command prints usage to `stdout` and makes no changes.
 
-`gutendocs edit`, `gutendocs build`, `gutendocs preview`, and `gutendocs update-wordpress` show live progress on `stderr`. The progress includes download progress when WordPress is not cached yet. In CI or a non-TTY pipe, the progress is plain, bounded milestone lines.
+`gutendocs edit`, `gutendocs build`, and `gutendocs preview` show live progress on `stderr`. The progress includes download progress when WordPress is not cached yet. In CI or a non-TTY pipe, the progress is plain, bounded milestone lines.
 
-`gutendocs edit`, `gutendocs build`, `gutendocs preview`, and `gutendocs update-wordpress` accept `-q` or `--quiet` to suppress progress output on `stderr`. Warnings, errors, exit codes, and `stdout` output are unchanged. `gutendocs init` and `gutendocs check` do not accept `-q` or `--quiet`.
+`gutendocs edit`, `gutendocs build`, and `gutendocs preview` accept `-q` or `--quiet` to suppress progress output on `stderr`. Warnings, errors, exit codes, and `stdout` output are unchanged. `gutendocs init` and `gutendocs check` do not accept `-q` or `--quiet`.
 
-## WordPress caching, updates, and page addresses
+## WordPress caching and page addresses
 
-Gutendocs installs each WordPress release once into your shared user cache (`~/.cache/gutendocs/wordpress/`) and reuses it across projects by default. Each project stores only its small local SQLite databases in `.gutendocs/`. Set `"wordpressStorage": "project"` in `gutendocs.json` to keep a separate WordPress installation inside `.gutendocs/wordpress/` instead.
+Gutendocs installs each WordPress release once into the shared user cache (`~/.cache/gutendocs/wordpress/`) and reuses it read-only across projects. When `wordpress` is `"latest"`, Gutendocs caches the resolved version for 24 hours and falls back to the cached version when offline. Pin an exact version in `gutendocs.json` to install that version on the next `gutendocs edit` or `gutendocs build`.
 
-When `wordpress` is `"latest"`, Gutendocs caches the resolved version for 24 hours and falls back to the cached version when offline. Run `gutendocs update-wordpress` to check wordpress.org right away and install any newer stable release.
+Each project has one disposable local database at `.gutendocs/wordpress/db/site.sqlite`. `gutendocs edit` and `gutendocs preview` share it. If the file is missing or corrupt, or the WordPress version changes, Gutendocs recreates it from your project files. A build that runs while the editor is open leaves that database untouched and renders from a temporary copy instead, so unsaved editor changes stay private and out of the output. You can delete `.gutendocs/` to reset local WordPress state; your Markdown, media, and project files stay intact.
 
 `gutendocs build` writes the static site to `dist/` by default, `paths.output` when configured in `gutendocs.json`, or `--output <folder>` for a single run. In the built site, `docs/pages/index.md` is at `/`, `docs/pages/<slug>.md` is at `/<slug>/`, and `docs/posts/<slug>.md` is at `/posts/<slug>/`.
 

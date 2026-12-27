@@ -25,6 +25,13 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
   const bridgeConfig = {
     mode: 'edit',
     metadataFields,
+    defaults: {
+      feed: true,
+      seo: {
+        description: 'Global SEO desc',
+        image: 'assets/social.png',
+      },
+    },
     contentTypes: [
       { folder: 'pages', type: 'page', label: 'Pages', hierarchical: true, builtin: true },
       { folder: 'posts', type: 'post', label: 'Posts', hierarchical: false, builtin: true },
@@ -51,7 +58,8 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
     class WP_Post {
       public $ID;
       public $post_type;
-      public function __construct($id, $type) { $this->ID = $id; $this->post_type = $type; }
+      public $post_title;
+      public function __construct($id, $type, $title = 'Install') { $this->ID = $id; $this->post_type = $type; $this->post_title = $title; }
     }
     class WP_REST_Request {
       private $params;
@@ -104,17 +112,21 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
       'baseHash' => str_repeat('a', 64),
       'metadata' => array('title' => 'Install', 'status' => 'publish', 'order' => 0),
       'overrides' => array('seo' => array('title' => 'T'), 'aliases' => array()),
-      'inherited' => array('feed' => true),
-      'effective' => array('seo' => array('title' => 'T'), 'feed' => true),
-      'provenance' => array('seo.title' => 'entry', 'feed' => 'defaults'),
       'featuredImage' => 'guides/assets/hero.png',
     );
     gutendocs_apply_document_metadata_projection(42, $doc);
     $metaAfterFirst = $GLOBALS['__post_meta'][42];
 
-    // Re-applying via live refresh produces identical metadata state (no _gutendocs_last_confirmed)
+    // Re-applying via live refresh produces identical metadata state without removed bookkeeping postmeta
     gutendocs_apply_document_metadata_projection(42, $doc);
     $metaAfterRefresh = $GLOBALS['__post_meta'][42];
+    $computedSnapshot = gutendocs_get_confirmed_snapshot(42);
+    // Without seo.title override, seo.title falls back to document title with builtin provenance
+    $docFallback = $doc;
+    $docFallback['overrides'] = array();
+    gutendocs_apply_document_metadata_projection(42, $docFallback);
+    $fallbackSnapshot = gutendocs_get_confirmed_snapshot(42);
+    gutendocs_apply_document_metadata_projection(42, $doc);
 
     // Memoized override descriptors invalidate cleanly when config changes
     $listPathsBefore = gutendocs_override_list_paths();
@@ -170,6 +182,14 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
       'enqueued' => $GLOBALS['__enqueued'],
       'managedCount' => $managedCount,
       'hasLastConfirmed' => isset($metaAfterFirst['_gutendocs_last_confirmed']),
+      'hasRemovedMeta' => array(
+        'metadata' => isset($metaAfterFirst['_gutendocs_metadata']),
+        'snapshot' => isset($metaAfterFirst['_gutendocs_snapshot']),
+        'bootstrapDigest' => isset($metaAfterFirst['_gutendocs_bootstrap_digest']),
+        'dateGmt' => isset($metaAfterFirst['_gutendocs_date_gmt']),
+      ),
+      'computedSnapshot' => $computedSnapshot,
+      'fallbackSnapshot' => $fallbackSnapshot,
       'parityIdentical' => $metaAfterFirst === $metaAfterRefresh,
       'listPathsBefore' => $listPathsBefore,
       'listPathsAfter' => $listPathsAfter,
@@ -201,6 +221,20 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
   assert.equal(res.authDenied, false);
   assert.equal(res.authAllowed, true);
   assert.equal(res.hasLastConfirmed, false, 'Cut 2: _gutendocs_last_confirmed must be removed');
+  assert.deepEqual(res.hasRemovedMeta, { metadata: false, snapshot: false, bootstrapDigest: false, dateGmt: false });
+  assert.equal(res.computedSnapshot.inherited.feed, true);
+  assert.equal(res.computedSnapshot.effective.feed, true);
+  assert.equal(res.computedSnapshot.provenance.feed, 'defaults');
+  assert.equal(res.computedSnapshot.inherited.seo.description, 'Global SEO desc');
+  assert.equal(res.computedSnapshot.effective.seo.description, 'Global SEO desc');
+  assert.equal(res.computedSnapshot.provenance['seo.description'], 'defaults');
+  assert.equal(res.computedSnapshot.effective.seo.image, 'assets/social.png');
+  assert.equal(res.computedSnapshot.provenance['seo.image'], 'defaults');
+  assert.equal(res.computedSnapshot.effective.seo.title, 'T');
+  assert.equal(res.computedSnapshot.provenance['seo.title'], 'entry');
+  assert.equal(res.computedSnapshot.featuredImage, 'guides/assets/hero.png');
+  assert.equal(res.fallbackSnapshot.effective.seo.title, 'Install');
+  assert.equal(res.fallbackSnapshot.provenance['seo.title'], 'builtin');
   assert.equal(res.parityIdentical, true, 'Cut 5: initial import and refresh projection must be identical');
   assert.deepEqual(res.listPathsBefore, ['aliases']);
   assert.deepEqual(res.listPathsAfter, ['aliases', 'tags']);

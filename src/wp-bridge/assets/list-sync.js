@@ -1,24 +1,19 @@
-/* global wp, gutendocsListSyncState */
+/* global gutendocsListSyncState */
 (() => {
   'use strict';
 
-  if (
-    typeof wp === 'undefined' ||
-    !wp.apiFetch ||
-    typeof gutendocsListSyncState === 'undefined' ||
-    !window.gutendocsAdmin
-  ) {
+  if (typeof gutendocsListSyncState === 'undefined' || !window.gutendocsAdmin) {
     return;
   }
 
-  const { isObj, isHidden, fetchFsSeq, createPoller } = window.gutendocsAdmin;
+  const { isHidden, fetchFsSeq, createPoller } = window.gutendocsAdmin;
   const postType = String(gutendocsListSyncState.postType || 'page');
   const fsSeqUrl = typeof gutendocsListSyncState.fsSeqUrl === 'string' ? gutendocsListSyncState.fsSeqUrl : '';
   const baseIntervalMs = Math.max(1000, Number(gutendocsListSyncState.pollInterval) || 2000);
   const refreshListeners = [];
 
   let currentDigest = String(gutendocsListSyncState.initialDigest || '');
-  let inFlight = false;
+  let inFlight = 0;
   let submitting = false;
   let unloading = false;
   let paused = false;
@@ -174,77 +169,37 @@
     return false;
   }
 
-  function renderDiagnosticsNotice(diagnostics) {
-    const list = Array.isArray(diagnostics) ? diagnostics : [];
-    let existing = document.querySelector('.gutendocs-list-diagnostics-notice');
-    if (list.length === 0) {
+  function readListDigest(doc) {
+    return String(doc.querySelector('[data-gutendocs-list-digest]')?.getAttribute('data-gutendocs-list-digest') || '');
+  }
+
+  function syncDiagnosticsNotice(doc) {
+    const existing = document.querySelector('.gutendocs-list-diagnostics-notice');
+    const next = doc.querySelector('.gutendocs-list-diagnostics-notice');
+    if (!next) {
       existing?.parentNode?.removeChild(existing);
       return;
     }
-    if (!existing) {
-      existing = document.createElement('div');
-      existing.className = 'notice notice-error gutendocs-list-diagnostics-notice';
-      existing.setAttribute('data-gutendocs-diagnostics', '1');
-      insertNoticeElement(existing);
-    }
-    existing.textContent = '';
-    const p = document.createElement('p');
-    const strong = document.createElement('strong');
-    strong.textContent = 'Markdown validation errors on disk (fix these files to publish or edit updates):';
-    p.appendChild(strong);
-    existing.appendChild(p);
-    const ul = document.createElement('ul');
-    ul.style.listStyle = 'disc';
-    ul.style.marginLeft = '1.5em';
-    for (const d of list) {
-      if (!isObj(d)) continue;
-      const li = document.createElement('li');
-      const code = document.createElement('code');
-      code.textContent = `${d.relativeFile || d.file || ''}:${d.line || 1}:${d.column || 1}`;
-      li.appendChild(code);
-      li.appendChild(document.createTextNode(` - ${d.message || 'Validation error.'}`));
-      ul.appendChild(li);
-    }
-    existing.appendChild(ul);
+    const imported = document.importNode(next, true);
+    if (existing?.parentNode) existing.parentNode.replaceChild(imported, existing);
+    else insertNoticeElement(imported);
   }
 
-  // Workflow 5: Fetch current filtered list URL, parse inert HTML, and swap native table/views/counts/pagination in place.
-  async function refreshListInPlace(targetDigest, opts = {}) {
-    const allowWhilePaused = Boolean(opts.allowWhilePaused);
-    const skipFocusRestore = Boolean(opts.skipFocusRestore);
-    const isBlocked = allowWhilePaused ? isInlineOrBulkEditActive : isUserEditingList;
+  async function fetchListDocument({ skipReconcile = false } = {}) {
+    const headers = skipReconcile ? { 'X-Gutendocs-Skip-Reconcile': '1' } : {};
+    const response = await window.fetch(window.location.href, {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers,
+    });
+    if (!response.ok) return null;
+    const html = await response.text();
+    return new DOMParser().parseFromString(html, 'text/html');
+  }
 
-    const deferRefresh = () => {
-      needsRefresh = true;
-      if (!paused && !allowWhilePaused && typeof targetDigest === 'string' && targetDigest) {
-        pendingDigest = targetDigest;
-      }
-      return false;
-    };
-
-    if (unloading || (!allowWhilePaused && paused) || isBlocked()) return deferRefresh();
-
-    const myVersion = ++version;
-    let html;
-    try {
-      const response = await window.fetch(window.location.href, {
-        method: 'GET',
-        credentials: 'same-origin',
-        cache: 'no-store',
-      });
-      if (!response.ok || unloading || myVersion !== version || (!allowWhilePaused && paused) || isBlocked()) {
-        return deferRefresh();
-      }
-      html = await response.text();
-    } catch {
-      return deferRefresh();
-    }
-
-    if (unloading || myVersion !== version || (!allowWhilePaused && paused) || isBlocked()) {
-      return deferRefresh();
-    }
-
-    const doc = new DOMParser().parseFromString(html, 'text/html');
+  // Workflow 5: Swap native table/views/counts/pagination/notices in place from parsed edit.php HTML.
+  function applyParsedListDocument(doc, targetDigest, { skipFocusRestore = false } = {}) {
     const nextTbody = doc.getElementById('the-list');
     const curTbody = document.getElementById('the-list');
     if (!nextTbody || !curTbody) return false;
@@ -278,7 +233,11 @@
       if (curEl?.parentNode && nextEl) curEl.parentNode.replaceChild(document.importNode(nextEl, true), curEl);
     }
 
-    if (typeof targetDigest === 'string' && targetDigest) currentDigest = targetDigest;
+    const nextDigest = (typeof targetDigest === 'string' && targetDigest) || readListDigest(doc);
+    if (nextDigest) {
+      currentDigest = nextDigest;
+      document.querySelector('[data-gutendocs-list-digest]')?.setAttribute('data-gutendocs-list-digest', currentDigest);
+    }
     needsRefresh = false;
     pendingDigest = null;
     notifyRefresh({ source: 'refresh' });
@@ -292,6 +251,9 @@
     const force = Boolean(opts.force);
     const allowWhilePaused = Boolean(opts.allowWhilePaused);
     const skipFocusRestore = Boolean(opts.skipFocusRestore);
+    const skipReconcile = Boolean(opts.skipReconcile);
+    const targetDigest = typeof opts.targetDigest === 'string' && opts.targetDigest ? opts.targetDigest : '';
+    const isBlocked = allowWhilePaused ? isInlineOrBulkEditActive : isUserEditingList;
 
     if (unloading || (!force && isHidden())) {
       if (isHidden()) poller.clear();
@@ -302,60 +264,54 @@
       poller.clear();
       return false;
     }
-    if (inFlight && !force) return false;
+    if (inFlight > 0 && !force) return false;
+    if (skipReconcile && isBlocked()) {
+      needsRefresh = true;
+      return false;
+    }
     if (!force && !allowWhilePaused && needsRefresh && isUserEditingList()) {
       poller.schedule(baseIntervalMs);
       return false;
     }
 
-    inFlight = true;
+    inFlight += 1;
     if (force) poller.noteActivity();
     try {
-      if (!force && !allowWhilePaused && needsRefresh && pendingDigest && !isUserEditingList()) {
-        await refreshListInPlace(pendingDigest, { skipFocusRestore });
-        if (unloading || paused) {
-          if (paused) needsRefresh = true;
-          return false;
-        }
-      }
-
-      const seq = fsSeqUrl ? await fetchFsSeq(fsSeqUrl) : null;
+      const seq = !skipReconcile && fsSeqUrl ? await fetchFsSeq(fsSeqUrl) : null;
       if (!force && !needsRefresh && seq !== null && lastFsSeq !== null && seq === lastFsSeq) {
         poller.noteIdle();
         return true;
       }
 
-      const myVersion = version;
-      let nextDigest = currentDigest;
+      const myVersion = force ? ++version : version;
+      let doc;
       try {
-        const res = await wp.apiFetch({
-          path: `/gutendocs/v1/list/${encodeURIComponent(postType)}`,
-          method: 'GET',
-        });
-        if (unloading || (!allowWhilePaused && (paused || myVersion !== version))) {
-          if (paused) needsRefresh = true;
-          return false;
-        }
-        if (seq !== null) lastFsSeq = seq;
-        if (isObj(res)) {
-          if (Array.isArray(res.diagnostics)) renderDiagnosticsNotice(res.diagnostics);
-          if (res.status === 'ok' && typeof res.digest === 'string' && res.digest) {
-            nextDigest = res.digest;
-          }
-        }
+        doc = await fetchListDocument({ skipReconcile });
       } catch {
-        if (!force && !(needsRefresh && !isUserEditingList())) return false;
-        if (pendingDigest) nextDigest = pendingDigest;
+        if (skipReconcile) needsRefresh = true;
+        return false;
       }
+      if (!doc || unloading || myVersion !== version || (!allowWhilePaused && paused)) {
+        if (paused || skipReconcile) needsRefresh = true;
+        return false;
+      }
+      if (seq !== null) lastFsSeq = seq;
 
+      if (!skipReconcile) syncDiagnosticsNotice(doc);
+      const nextDigest = targetDigest || readListDigest(doc) || pendingDigest || currentDigest;
       if (force || needsRefresh || (nextDigest && nextDigest !== currentDigest)) {
         poller.noteActivity();
-        return await refreshListInPlace(nextDigest, { allowWhilePaused, skipFocusRestore });
+        if (isBlocked()) {
+          needsRefresh = true;
+          if (!paused && !allowWhilePaused && nextDigest) pendingDigest = nextDigest;
+          return false;
+        }
+        return applyParsedListDocument(doc, nextDigest, { skipFocusRestore });
       }
       poller.noteIdle();
       return true;
     } finally {
-      inFlight = false;
+      inFlight = Math.max(0, inFlight - 1);
       if (!unloading && !isHidden() && !paused) {
         if (needsRefresh) poller.schedule(isUserEditingList() ? baseIntervalMs : 300);
         else poller.schedule();
@@ -379,9 +335,13 @@
     if (hasDigest || forceRefresh) {
       let ok = false;
       try {
-        ok = hasDigest
-          ? await refreshListInPlace(digestOrNull, { allowWhilePaused: true, skipFocusRestore })
-          : await pollList({ force: true, allowWhilePaused: true, skipFocusRestore });
+        ok = await pollList({
+          force: true,
+          allowWhilePaused: true,
+          skipFocusRestore,
+          skipReconcile: hasDigest,
+          targetDigest: hasDigest ? digestOrNull : '',
+        });
       } finally {
         paused = false;
         version += 1;

@@ -129,16 +129,10 @@ export async function runCli(
           runBuildCommand({ args: rest, cwd, stdout, stderr, buildHandler, progress, signal }),
         );
       }
-      case 'update-wordpress': {
-        const { parseUpdateWordPressArgs, runUpdateWordPressCommand } = await import('./commands/update-wordpress.js');
-        return await runTracked(parseUpdateWordPressArgs(rest).quiet, ({ progress, signal }) =>
-          runUpdateWordPressCommand({ args: rest, cwd, stdout, progress, signal }),
-        );
-      }
       default:
         throw Object.assign(new Error(`Unknown command "${command}".`), {
           stage: 'cli',
-          hint: 'Run "gutendocs --help" to see available commands (init, edit, check, build, preview, update-wordpress).',
+          hint: 'Run "gutendocs --help" to see available commands (init, edit, check, build, preview).',
         });
     }
   } catch (err) {

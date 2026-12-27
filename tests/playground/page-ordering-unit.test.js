@@ -43,6 +43,7 @@ function snapshotKnown(store, wpType) {
 function makeDoc(key, { title, order = 0, parentKey = null, postId = 1, stem = key.replace(/^[^/]+\//, '') } = {}) {
   return {
     key,
+    folder: key.split('/')[0],
     stem,
     slug: stem.split('/').at(-1),
     parentKey,
@@ -228,7 +229,7 @@ test('planReorder reuses equal orders when titles fit, shifts the shorter contig
     .map((d) => d.key);
   assert.deepEqual(swappedBefore, ['pages/intro-a', 'pages/intro-b']);
 
-  // Drop inside childless parent sets parent without altering order; drop before/after root sets parent: null
+  // Drop inside childless parent sets parent without altering order; drop before/after root removes parent when inferred is null, or writes parent: null when overriding inferred parent
   const treeDocs = [
     makeDoc('pages/parent', { title: 'Parent', order: 10 }),
     makeDoc('pages/child', { title: 'Child', order: 20 }),
@@ -241,7 +242,16 @@ test('planReorder reuses equal orders when titles fit, shifts the shorter contig
   );
   const movedOutPlan = planReorder(treeDocs, { key: 'pages/grandchild', position: 'after', targetKey: 'pages/parent' });
   const movedOutEntry = movedOutPlan.changes.find((c) => c.doc.key === 'pages/grandchild');
-  assert.equal(movedOutEntry?.metadata.parent, null);
+  assert.equal(Object.hasOwn(movedOutEntry?.metadata ?? {}, 'parent'), true);
+  assert.equal(movedOutEntry?.metadata.parent, undefined, 'moving back to null directory-inferred parent removes parent key');
+
+  const withHomeDocs = [
+    makeDoc('pages/index', { title: 'Home', order: 0 }),
+    ...treeDocs,
+  ];
+  const movedOutWithHome = planReorder(withHomeDocs, { key: 'pages/grandchild', position: 'after', targetKey: 'pages/parent' });
+  const movedOutWithHomeEntry = movedOutWithHome.changes.find((c) => c.doc.key === 'pages/grandchild');
+  assert.equal(movedOutWithHomeEntry?.metadata.parent, null, 'moving to root when pages/index exists writes explicit parent: null');
 
   // Invalid moves and cycles
   assert.equal(planReorder(treeDocs, { key: 'pages/missing', position: 'top', targetKey: null }).code, 'INVALID_MOVE');
@@ -311,6 +321,7 @@ test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under 
     });
     assert.equal(move1.status, 'ok');
     assert.deepEqual(move1.changedKeys, ['pages/installation']);
+    assert.deepEqual(move1.changedDocuments.map((d) => d.key), ['pages/installation']);
 
     const installAfter = readFileSync(installationPath, 'utf8');
     assert.ok(installAfter.startsWith('\uFEFF---\r\n'));
@@ -327,7 +338,7 @@ test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under 
     assert.equal(faqStatAfter.ino, faqStatBefore.ino);
     assert.equal(faqStatAfter.mtimeMs, faqStatBefore.mtimeMs);
 
-    // Move 2: keyboard move order-only on folder-inferred child reuses order 0 (Advanced < Setup) and does not write explicit parent:
+    // Move 2: keyboard move order-only on folder-inferred child changes order 10 -> 0, removing default order: and omitting parent:
     const move2 = await store.reorder({
       key: 'pages/guides/advanced',
       baseHash: store.byKey.get('pages/guides/advanced').baseHash,
@@ -338,15 +349,17 @@ test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under 
     });
     assert.equal(move2.status, 'ok');
     assert.deepEqual(move2.changedKeys, ['pages/guides/advanced']);
+    assert.deepEqual(move2.changedDocuments.map((d) => d.key), ['pages/guides/advanced']);
     const advancedAfter = readFileSync(advancedPath, 'utf8');
     assert.doesNotMatch(advancedAfter, /^parent:/m);
-    assert.match(advancedAfter, /^order:\s*0$/m);
+    assert.doesNotMatch(advancedAfter, /^order:/m, 'returning order to default 0 must remove order key from frontmatter');
+    assert.equal(store.byKey.get('pages/guides/advanced').metadata.order, 0);
     assert.ok(
       compareSiblings(store.byKey.get('pages/guides/advanced'), store.byKey.get('pages/guides/setup')) < 0,
       'Advanced must sort before Setup after keyboard top move',
     );
 
-    // Move 3: drag folder-inferred Setup to top level -> writes explicit parent: null
+    // Move 3: drag folder-inferred Setup to top level -> writes explicit parent: null; dragging back under guides/index removes parent:
     const move3 = await store.reorder({
       key: 'pages/guides/setup',
       baseHash: store.byKey.get('pages/guides/setup').baseHash,
@@ -360,6 +373,29 @@ test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under 
     assert.match(setupAfter, /^parent:\s*null$/m);
     assert.ok(setupAfter.endsWith('Setup body.\n'));
     assert.equal(store.byKey.get('pages/guides/setup').route, '/guides/setup/');
+
+    // Verify dragging back under its directory-inferred parent removes parent:, then restore promoted state for restart check
+    const moveBack = await store.reorder({
+      key: 'pages/guides/setup',
+      baseHash: store.byKey.get('pages/guides/setup').baseHash,
+      type: 'page',
+      position: 'inside',
+      targetKey: 'pages/guides/index',
+      known: snapshotKnown(store, 'page'),
+    });
+    assert.equal(moveBack.status, 'ok');
+    assert.doesNotMatch(readFileSync(setupPath, 'utf8'), /^parent:/m, 'reparenting back to directory-inferred parent must omit parent key');
+
+    const moveBackOut = await store.reorder({
+      key: 'pages/guides/setup',
+      baseHash: store.byKey.get('pages/guides/setup').baseHash,
+      type: 'page',
+      position: 'after',
+      targetKey: 'pages/getting-started',
+      known: snapshotKnown(store, 'page'),
+    });
+    assert.equal(moveBackOut.status, 'ok');
+    assert.match(readFileSync(setupPath, 'utf8'), /^parent:\s*null$/m);
 
     // Restart check: fresh DocumentStore and fresh scanProjectDocuments preserve parent: null and reparented child
     const restarted = new DocumentStore({ config: cfg });
@@ -770,6 +806,7 @@ test('DocumentStore.save() rejects parent cycles including folder-inferred desce
     });
     assert.equal(clearedRename.status, 'ok');
     assert.equal(existsSync(moverPath), false);
-    assert.match(readFileSync(subIndexPath, 'utf8'), /^parent:\s*null$/m);
+    assert.doesNotMatch(readFileSync(subIndexPath, 'utf8'), /^parent:/m, 'clearing parent to match null inferred parent omits parent key');
+    assert.equal(store.byKey.get('pages/sub/index').parentKey, null);
   });
 });

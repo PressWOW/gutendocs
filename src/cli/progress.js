@@ -37,7 +37,7 @@ const GENERIC_PATH_RULES = [
   [/(?:\/(?:private\/)?(?:var\/)?tmp|\/var\/folders|[A-Za-z]:\\Users\\[^\\\s'",;:()\[\]{}<>]+\\AppData\\Local\\Temp)(?:[/\\][^\s'",;:()\[\]{}<>]+)+/g, '<temp>'],
 ];
 
-const HEADING_COMMANDS = new Set(['build', 'edit', 'preview', 'update-wordpress']);
+const HEADING_COMMANDS = new Set(['build', 'edit', 'preview']);
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -196,8 +196,7 @@ function formatHeadingBody({ cmd, title, includeDrafts }) {
   const draftsSuffix = includeDrafts ? ' (including drafts)' : '';
   if (cmd === 'build') return `Building ${title}${draftsSuffix}`;
   if (cmd === 'edit') return `Starting editor for ${title}`;
-  if (cmd === 'preview') return `Starting preview for ${title}`;
-  return `Updating WordPress for ${title}`;
+  return `Starting preview for ${title}`;
 }
 
 export function sanitizeCliText(text, { env = process.env, projectRoot, secrets = [] } = {}) {

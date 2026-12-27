@@ -244,7 +244,6 @@ test(
             Origin: origin,
             'Content-Type': 'application/json',
             'X-WP-Nonce': restNonce,
-            'X-Gutendocs-Key': statusJson.key,
             'X-Gutendocs-Base-Hash': baseHash,
           },
           body: JSON.stringify({ content: editedContent }),

@@ -139,7 +139,7 @@ function gutendocs_find_active_edit_post_by_route( string $request_route ): ?WP_
 			'suppress_filters' => true,
 		)
 	);
-	if ( ! empty( $found ) && $found[0] instanceof WP_Post && ! get_post_meta( $found[0]->ID, '_gutendocs_deleted', true ) ) {
+	if ( ! empty( $found ) && $found[0] instanceof WP_Post ) {
 		return $found[0];
 	}
 	return null;

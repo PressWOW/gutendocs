@@ -281,8 +281,20 @@
     const revAtStart = state.localInputRev;
     state.reloading = true;
     try {
-      const data = await wp.apiFetch({ path: `/gutendocs/v1/reload/${state.postId}`, method: 'POST' });
+      const data = await wp.apiFetch({
+        path: `/gutendocs/v1/status/${state.postId}?includeRecord=1&force=1`,
+        method: 'GET',
+      });
       if (state.unloading || state.retired || state.saving) return false;
+      if (data?.status === 'missing' || data?.retired || data?.exists === false) {
+        enterDeletedState();
+        return false;
+      }
+      if (data?.status === 'invalid') {
+        enterInvalidState(data.diagnostics, data.message);
+        return false;
+      }
+      if (data?.status !== 'ok' && data?.status !== 'conflict') return false;
       return applyReceivedReloadData(data, { isManual, revAtStart });
     } catch (err) {
       handleSyncApiError(err);
@@ -339,7 +351,6 @@
 
     const method = (options?.method || 'GET').toUpperCase();
     const headers = { ...(options?.headers || {}) };
-    if (state.key) headers['X-Gutendocs-Key'] = state.key;
     if (state.baseHash) headers['X-Gutendocs-Base-Hash'] = state.baseHash;
 
     state.saving = true;

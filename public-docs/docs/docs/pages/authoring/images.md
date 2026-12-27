@@ -83,7 +83,7 @@ featuredImage: ./assets/install.jpg
 
 The frontmatter has the relative path. It has no attachment ID.
 
-The build selects the first image in this order: entry `seo.image`, entry `featuredImage`, `contentTypes[folder].seo.image`, then `defaults.seo.image`. It copies the selected file to the output. [Configuration](../configuration/index.md) describes the settings.
+The build selects the first image in this order: entry `seo.image`, entry `featuredImage`, then `defaults.seo.image`. It copies the selected file to the output. [Configuration](../configuration/index.md) describes the settings.
 
 If you clear the Featured Image in Gutenberg, Gutendocs removes `featuredImage` from the frontmatter. The image file stays in its folder.
 

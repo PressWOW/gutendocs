@@ -12,8 +12,9 @@ function gutendocs_register_reconcile_hooks(): void {
 	add_action( 'init', 'gutendocs_register_retired_post_status', 98 );
 	add_action( 'load-post.php', 'gutendocs_on_load_post_refresh', 1 );
 	add_action( 'load-edit.php', 'gutendocs_on_load_edit_reconcile', 1 );
+	add_action( 'admin_notices', 'gutendocs_render_list_diagnostics_notice' );
+	add_action( 'manage_posts_extra_tablenav', 'gutendocs_render_list_digest_marker', 10, 1 );
 	add_action( 'admin_enqueue_scripts', 'gutendocs_enqueue_list_sync_assets' );
-	add_action( 'rest_api_init', 'gutendocs_register_reconcile_rest_routes' );
 	add_filter( 'rest_dispatch_request', 'gutendocs_on_rest_dispatch_request', 10, 4 );
 	add_filter( 'rest_post_dispatch', 'gutendocs_add_no_store_headers', 20, 3 );
 }
@@ -48,14 +49,11 @@ function gutendocs_is_post_tombstoned( int $post_id ): bool {
 	if ( $post_id <= 0 ) {
 		return false;
 	}
-	if ( get_post_meta( $post_id, '_gutendocs_deleted', true ) ) {
-		return true;
-	}
 	$post = get_post( $post_id );
 	return $post instanceof WP_Post && 'gutendocs_retired' === $post->post_status;
 }
 
-function gutendocs_quarantine_post( int $post_id, string $reason = 'deleted' ): void {
+function gutendocs_quarantine_post( int $post_id ): void {
 	$post = get_post( $post_id );
 	if ( ! $post instanceof WP_Post ) {
 		return;
@@ -64,8 +62,6 @@ function gutendocs_quarantine_post( int $post_id, string $reason = 'deleted' ): 
 	$GLOBALS['gutendocs_importing'] = true;
 	kses_remove_filters();
 	try {
-		update_post_meta( $post_id, '_gutendocs_deleted', '1' );
-		update_post_meta( $post_id, '_gutendocs_retired_reason', $reason );
 		$slug = 'gutendocs-retired-' . $post_id;
 		if ( 'gutendocs_retired' !== $post->post_status || $slug !== $post->post_name ) {
 			wp_update_post(
@@ -98,7 +94,7 @@ function gutendocs_active_key_to_id_map( ?string $post_type = null ): array {
 	);
 	$map   = array();
 	foreach ( $posts as $post ) {
-		if ( ! $post instanceof WP_Post || get_post_meta( $post->ID, '_gutendocs_deleted', true ) ) {
+		if ( ! $post instanceof WP_Post ) {
 			continue;
 		}
 		$key = (string) get_post_meta( $post->ID, '_gutendocs_key', true );
@@ -202,7 +198,6 @@ function gutendocs_upsert_projected_document( array $doc, array &$key_to_id_map,
 		if ( 'pages/index' === $key ) {
 			update_option( 'show_on_front', 'page' );
 			update_option( 'page_on_front', $post_id );
-			update_option( 'gutendocs_home_post_id', $post_id );
 		}
 		$key_to_id_map[ $key ] = $post_id;
 		return array( 'ok' => true, 'post_id' => $post_id, 'created' => $created, 'skipped' => false, 'projection' => $projection );
@@ -275,7 +270,7 @@ function gutendocs_refresh_single_post_from_disk( int $post_id, bool $force = fa
 	$media_stamp = is_string( $reply['mediaStamp'] ?? null ) ? $reply['mediaStamp'] : null;
 
 	if ( 'missing' === $status || ! empty( $reply['retired'] ) ) {
-		gutendocs_quarantine_post( $post_id, (string) ( $reply['reason'] ?? 'deleted' ) );
+		gutendocs_quarantine_post( $post_id );
 		return $pin( array( 'status' => 'missing', 'retired' => true, 'exists' => false, 'message' => (string) ( $reply['message'] ?? 'File deleted or moved.' ) ) );
 	}
 	if ( 'invalid' === $status ) {
@@ -337,7 +332,7 @@ function gutendocs_reconcile_post_type_from_disk( string $post_type, bool $force
 				'postType'    => $post_type,
 				'imported'    => array(),
 				'retired'     => array(),
-				'diagnostics' => (array) get_option( 'gutendocs_list_diagnostics_' . $post_type, array() ),
+				'diagnostics' => array(),
 				'message'     => (string) ( $reply['message'] ?? 'Could not reconcile files from disk.' ),
 			)
 		);
@@ -347,7 +342,7 @@ function gutendocs_reconcile_post_type_from_disk( string $post_type, bool $force
 	$retired = array();
 	foreach ( $map as $key => $pid ) {
 		if ( ! isset( $present[ $key ] ) ) {
-			gutendocs_quarantine_post( $pid, 'deleted' );
+			gutendocs_quarantine_post( $pid );
 			$retired[] = $pid;
 			unset( $map[ $key ] );
 		}
@@ -369,7 +364,6 @@ function gutendocs_reconcile_post_type_from_disk( string $post_type, bool $force
 	}
 
 	$diagnostics = (array) ( $reply['diagnostics'] ?? array() );
-	update_option( 'gutendocs_list_diagnostics_' . $post_type, $diagnostics, false );
 	return gutendocs_pin_state(
 		'types',
 		$post_type,
@@ -397,7 +391,7 @@ function gutendocs_compute_admin_list_digest( string $post_type ): string {
 	);
 	$rows  = array();
 	foreach ( $posts as $post ) {
-		if ( ! $post instanceof WP_Post || get_post_meta( $post->ID, '_gutendocs_deleted', true ) ) {
+		if ( ! $post instanceof WP_Post ) {
 			continue;
 		}
 		$rows[] = implode(
@@ -452,8 +446,15 @@ function gutendocs_on_load_post_refresh(): void {
 	}
 }
 
+function gutendocs_requested_edit_post_type(): string {
+	return ! empty( $_GET['post_type'] ) ? sanitize_key( (string) $_GET['post_type'] ) : 'post';
+}
+
 function gutendocs_on_load_edit_reconcile(): void {
 	if ( 'GET' !== strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) ) {
+		return;
+	}
+	if ( '1' === (string) ( $_SERVER['HTTP_X_GUTENDOCS_SKIP_RECONCILE'] ?? '' ) ) {
 		return;
 	}
 	foreach ( array( 'action', 'action2' ) as $param ) {
@@ -461,17 +462,55 @@ function gutendocs_on_load_edit_reconcile(): void {
 			return;
 		}
 	}
-	$post_type = ! empty( $_GET['post_type'] ) ? sanitize_key( (string) $_GET['post_type'] ) : 'post';
+	$post_type = gutendocs_requested_edit_post_type();
 	if ( null !== gutendocs_can_edit_managed_type( $post_type ) ) {
 		gutendocs_reconcile_post_type_from_disk( $post_type );
 	}
+}
+
+function gutendocs_render_list_diagnostics_notice(): void {
+	global $pagenow;
+	if ( 'edit.php' !== $pagenow ) {
+		return;
+	}
+	$post_type   = gutendocs_requested_edit_post_type();
+	$pinned      = $GLOBALS['gutendocs_request_pinned']['types'][ $post_type ] ?? null;
+	$diagnostics = is_array( $pinned['diagnostics'] ?? null ) ? $pinned['diagnostics'] : array();
+	if ( empty( $diagnostics ) ) {
+		return;
+	}
+	echo '<div class="notice notice-error gutendocs-list-diagnostics-notice" data-gutendocs-diagnostics="1">';
+	echo '<p><strong>Markdown validation errors on disk (fix these files to publish or edit updates):</strong></p>';
+	echo '<ul style="list-style:disc;margin-left:1.5em;">';
+	foreach ( $diagnostics as $d ) {
+		if ( ! is_array( $d ) ) {
+			continue;
+		}
+		$loc = (string) ( $d['relativeFile'] ?? $d['file'] ?? '' ) . ':' . (int) ( $d['line'] ?? 1 ) . ':' . (int) ( $d['column'] ?? 1 );
+		$msg = (string) ( $d['message'] ?? 'Validation error.' );
+		echo '<li><code>' . esc_html( $loc ) . '</code> - ' . esc_html( $msg ) . '</li>';
+	}
+	echo '</ul></div>';
+}
+
+function gutendocs_render_list_digest_marker( string $which ): void {
+	if ( 'top' !== $which ) {
+		return;
+	}
+	$post_type = gutendocs_requested_edit_post_type();
+	if ( null === gutendocs_can_edit_managed_type( $post_type ) ) {
+		return;
+	}
+	$digest = $GLOBALS['gutendocs_request_pinned']['list_digest'][ $post_type ]
+		?? gutendocs_compute_admin_list_digest( $post_type );
+	echo '<span class="gutendocs-list-digest" data-gutendocs-list-digest="' . esc_attr( $digest ) . '" hidden></span>';
 }
 
 function gutendocs_enqueue_list_sync_assets( string $hook_suffix ): void {
 	if ( 'edit.php' !== $hook_suffix ) {
 		return;
 	}
-	$post_type = ! empty( $_GET['post_type'] ) ? sanitize_key( (string) $_GET['post_type'] ) : 'post';
+	$post_type = gutendocs_requested_edit_post_type();
 	$obj       = gutendocs_can_edit_managed_type( $post_type );
 	if ( null === $obj ) {
 		return;
@@ -482,54 +521,22 @@ function gutendocs_enqueue_list_sync_assets( string $hook_suffix ): void {
 	wp_enqueue_script(
 		'gutendocs-list-sync',
 		gutendocs_bridge_url( 'assets/list-sync.js' ),
-		array( 'gutendocs-admin-common', 'wp-api-fetch' ),
+		array( 'gutendocs-admin-common' ),
 		'2.0.0',
 		true
 	);
-	$pinned      = $GLOBALS['gutendocs_request_pinned']['types'][ $post_type ] ?? array();
-	$diagnostics = is_array( $pinned['diagnostics'] ?? null )
-		? $pinned['diagnostics']
-		: (array) get_option( 'gutendocs_list_diagnostics_' . $post_type, array() );
+	$digest = gutendocs_compute_admin_list_digest( $post_type );
+	$GLOBALS['gutendocs_request_pinned']['list_digest'][ $post_type ] = $digest;
 	wp_localize_script(
 		'gutendocs-list-sync',
 		'gutendocsListSyncState',
 		array(
-			'postType'           => $post_type,
-			'typeLabel'          => (string) ( $obj->labels->name ?? $post_type ),
-			'initialDigest'      => gutendocs_compute_admin_list_digest( $post_type ),
-			'initialDiagnostics' => array_values( $diagnostics ),
-			'fsSeqUrl'           => '/_gutendocs/fs-seq',
-			'pollInterval'       => 1000,
+			'postType'      => $post_type,
+			'typeLabel'     => (string) ( $obj->labels->name ?? $post_type ),
+			'initialDigest' => $digest,
+			'fsSeqUrl'      => '/_gutendocs/fs-seq',
+			'pollInterval'  => 1000,
 		)
-	);
-}
-
-function gutendocs_register_reconcile_rest_routes(): void {
-	register_rest_route(
-		'gutendocs/v1',
-		'/list/(?P<type>[a-z0-9_-]+)',
-		array(
-			'methods'             => 'GET',
-			'callback'            => 'gutendocs_rest_reconcile_list',
-			'permission_callback' => static fn( WP_REST_Request $r ): bool => null !== gutendocs_can_edit_managed_type( sanitize_key( (string) $r['type'] ) ),
-		)
-	);
-}
-
-function gutendocs_rest_reconcile_list( WP_REST_Request $request ): WP_REST_Response {
-	$post_type = sanitize_key( (string) $request['type'] );
-	$result    = gutendocs_reconcile_post_type_from_disk( $post_type, true );
-	return new WP_REST_Response(
-		array(
-			'status'      => (string) ( $result['status'] ?? 'error' ),
-			'postType'    => $post_type,
-			'digest'      => gutendocs_compute_admin_list_digest( $post_type ),
-			'imported'    => array_values( (array) ( $result['imported'] ?? array() ) ),
-			'retired'     => array_values( (array) ( $result['retired'] ?? array() ) ),
-			'diagnostics' => array_values( (array) ( $result['diagnostics'] ?? array() ) ),
-			'message'     => $result['message'] ?? null,
-		),
-		200
 	);
 }
 

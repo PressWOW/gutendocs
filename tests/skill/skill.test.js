@@ -133,7 +133,7 @@ test('skill documents the exact CLI surface from live gutendocs --help', async (
       assert.ok(m, `could not parse CLI command usage from --help line: ${line}`);
       return `gutendocs ${m[1]}`;
     });
-  assert.equal(helpCommands.length, 6, 'expected exactly 6 commands (init, edit, check, build, preview, update-wordpress) in --help');
+  assert.equal(helpCommands.length, 5, 'expected exactly 5 commands (init, edit, check, build, preview) in --help');
 
   const bashFence = fences.find((fence) => fence.info === 'bash');
   assert.ok(bashFence, 'SKILL.md must include a bash CLI workflow block');

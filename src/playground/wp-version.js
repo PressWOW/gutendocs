@@ -333,7 +333,6 @@ export async function resolveWordPressVersion(
     cacheDir = getPlaygroundCacheDir(),
     progress = null,
     signal = undefined,
-    forceRefresh = false,
     useCache = fetchImpl === globalThis.fetch,
     ttlMs = LATEST_WP_CACHE_TTL_MS,
     nowMs = Date.now(),
@@ -347,7 +346,7 @@ export async function resolveWordPressVersion(
   progress?.start?.(
     'resolve',
     requestedVersion === 'latest'
-      ? (forceRefresh ? 'Checking latest WordPress version' : 'Resolving WordPress version')
+      ? 'Resolving WordPress version'
       : `Checking WordPress ${requestedVersion}`,
   );
 
@@ -374,7 +373,6 @@ export async function resolveWordPressVersion(
   const envResolvedLatest = process.env.GUTENDOCS_TEST_RESOLVED_LATEST_WP;
   const hasEnvOverride = fetchImpl === globalThis.fetch && envResolvedLatest !== undefined;
   if (
-    !forceRefresh &&
     hasEnvOverride &&
     typeof envResolvedLatest === 'string' &&
     isValidExactWordPressVersion(envResolvedLatest)
@@ -391,7 +389,6 @@ export async function resolveWordPressVersion(
 
   const cachedLatest = !hasEnvOverride ? readCachedLatestWordPressVersion(cacheDir) : null;
   if (
-    !forceRefresh &&
     useCache &&
     !hasEnvOverride &&
     cachedLatest &&
@@ -453,7 +450,7 @@ export async function resolveWordPressVersion(
       );
     }
 
-    if ((useCache || forceRefresh) && !hasEnvOverride) {
+    if (useCache && !hasEnvOverride) {
       writeCachedLatestWordPressVersion(cacheDir, resolved, nowMs);
     }
 
@@ -469,7 +466,7 @@ export async function resolveWordPressVersion(
     if (signal?.aborted) {
       throw makeAbortError('WordPress version resolution aborted.', 'wordpress-version', signal.reason ?? err);
     }
-    if (!forceRefresh && useCache && !hasEnvOverride) {
+    if (useCache && !hasEnvOverride) {
       const offlineFallback =
         cachedLatest?.version ??
         findAnyInstalledWordPressVersion(installedVersionsDir) ??

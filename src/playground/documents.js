@@ -44,7 +44,7 @@ import {
   validateStem,
 } from '../content/index.js';
 import { isPlainObject, parseFrontmatterDateToMysqlGmt } from '../content/registry.js';
-import { planReorder, validateParent } from './page-ordering.js';
+import { inferDirectoryParentStem, planReorder, validateParent } from './page-ordering.js';
 
 export { DocumentStoreError, scanProjectDocuments, sha256Hex };
 
@@ -52,6 +52,11 @@ const MEDIA_BASE_PATH = '/wp-content/gutendocs-media';
 const FORBIDDEN_MEDIA_EXTS = new Set(['.php', '.phtml', '.phar', '.md', '.markdown', '.html', '.htm', '.js', '.mjs', '.cjs', '.htaccess']);
 const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 const VALID_STATUSES = new Set(['publish', 'draft', 'private', 'pending', 'future']);
+
+function normalizeParentStem(rawParent) {
+  if (rawParent === null || rawParent === undefined) return rawParent;
+  return String(rawParent).replace(/\.md$/, '').replace(/^\/+|\/+$/g, '') || null;
+}
 
 function statSignature(st) {
   return `${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.ino}`;
@@ -520,9 +525,6 @@ export function projectDocumentForBridge(doc, { docsDir, rawPostContent = doc.po
     modifiedGmt: modifiedGmt ?? null,
     customMeta: doc.customMeta ?? doc.parsedDocument?.customMeta ?? {},
     overrides: doc.overrides ?? {},
-    inherited: doc.inherited ?? {},
-    effective: doc.effective ?? {},
-    provenance: doc.provenance ?? {},
     featuredImage: doc.featuredImage ?? null,
     postContent: projectPostContentMediaUrls(rawPostContent || '', { docsDir, docAbsPath, stripComments, docPath: doc.relPath ?? doc.key ?? docAbsPath ?? null }),
   };
@@ -638,8 +640,7 @@ export class DocumentStore {
     this.config = config;
     this.parseOptions = parseOptions;
     this.bundledThemeDir = bundledThemeDir;
-    this.coreThemesDir =
-      coreThemesDir ?? path.join(config.projectRoot, '.gutendocs', 'wordpress', 'core', 'wp-content', 'themes');
+    this.coreThemesDir = coreThemesDir ?? null;
     this.documents = [];
     this.byKey = new Map();
     this.typeByFolder = new Map(getContentTypes(config).map((ct) => [ct.folder, ct]));
@@ -660,7 +661,6 @@ export class DocumentStore {
   }
 
   initialize() {
-    this._recoverInterruptedMoveJournal();
     if (this._initialDocuments) {
       this.documents = this._initialDocuments;
       this.byKey = new Map(this.documents.map((d) => [d.key, d]));
@@ -755,37 +755,6 @@ export class DocumentStore {
     return result;
   }
 
-  _moveJournalPath() {
-    return path.join(this.config.projectRoot, '.gutendocs', 'move-journal.json');
-  }
-
-  /**
-   * Recover from an interrupted move without ever destroying external bytes:
-   * if both src and dst exist, unlink src ONLY when dst matches expected dstHash AND src still matches srcHash.
-   */
-  _recoverInterruptedMoveJournal() {
-    const jp = this._moveJournalPath();
-    if (!existsSync(jp)) return;
-    try {
-      const entry = JSON.parse(readFileSync(jp, 'utf8'));
-      if (entry?.srcAbs && entry?.dstAbs && entry?.srcHash && entry?.dstHash) {
-        const srcOk = existsSync(entry.srcAbs) && sha256Hex(readFileSync(entry.srcAbs)) === entry.srcHash;
-        const dstOk = existsSync(entry.dstAbs) && sha256Hex(readFileSync(entry.dstAbs)) === entry.dstHash;
-        if (srcOk && dstOk) {
-          unlinkSync(entry.srcAbs);
-        }
-      }
-    } catch {
-      // Leave both files intact if journal cannot be verified
-    } finally {
-      try {
-        unlinkSync(jp);
-      } catch {
-        // ignore
-      }
-    }
-  }
-
   resolveKey(key) {
     if (typeof key !== 'string' || !key.includes('/')) {
       throw new DocumentStoreError(`Invalid document key "${key}".`);
@@ -871,25 +840,17 @@ export class DocumentStore {
     return entries.length > 0 ? sha256Hex(Buffer.from(entries.join('\n'), 'utf8')).slice(0, 16) : '';
   }
 
+  _freshByKey(folder) {
+    return this._folderStatsMatch([folder]) ? this.byKey : this.rescan({ collectErrors: true }).byKey;
+  }
+
   _inferParentKey(resolved, metadata, byKey = this.byKey) {
     if (Object.prototype.hasOwnProperty.call(metadata, 'parent')) {
-      if (metadata.parent === null) return { parentStem: null, parentKey: null };
-      const stem = String(metadata.parent).replace(/\.md$/, '').replace(/^\/+|\/+$/g, '');
-      return { parentStem: stem || null, parentKey: stem ? `${resolved.folder}/${stem}` : null };
+      const stem = normalizeParentStem(metadata.parent);
+      return { parentStem: stem ?? null, parentKey: stem ? `${resolved.folder}/${stem}` : null };
     }
-    const segs = resolved.stem.split('/');
-    let dirs = segs.at(-1) === 'index' ? segs.slice(0, -2) : segs.slice(0, -1);
-    while (dirs.length > 0) {
-      const cand = `${dirs.join('/')}/index`;
-      if (cand !== resolved.stem && byKey.has(`${resolved.folder}/${cand}`)) {
-        return { parentStem: cand, parentKey: `${resolved.folder}/${cand}` };
-      }
-      dirs = dirs.slice(0, -1);
-    }
-    if (resolved.stem !== 'index' && byKey.has(`${resolved.folder}/index`)) {
-      return { parentStem: 'index', parentKey: `${resolved.folder}/index` };
-    }
-    return { parentStem: null, parentKey: null };
+    const inferred = inferDirectoryParentStem(resolved.folder, resolved.stem, byKey);
+    return { parentStem: inferred, parentKey: inferred ? `${resolved.folder}/${inferred}` : null };
   }
 
   _parseSingleDocument(resolved, buffer, currentHash, { keepFolderStats = false, mtimeMs = null } = {}) {
@@ -1139,7 +1100,7 @@ export class DocumentStore {
     return null;
   }
 
-  _buildWriteMetadataPatch({ diskDoc, incomingMetadata, hasOverrides, overrides, hasFeaturedImage, featuredImage, dst, srcDir = null }) {
+  _buildWriteMetadataPatch({ diskDoc, incomingMetadata, hasOverrides, overrides, hasFeaturedImage, featuredImage, dst, srcDir = null, byKey = null }) {
     const patch = {};
     const authored = diskDoc?.authored ?? {};
     const currentMeta = diskDoc?.metadata ?? {};
@@ -1159,7 +1120,17 @@ export class DocumentStore {
     }
 
     if (Object.prototype.hasOwnProperty.call(incomingMetadata, 'parent')) {
-      patch.parent = incomingMetadata.parent;
+      const normalizedParent = normalizeParentStem(incomingMetadata.parent);
+      const inferredParent = dst.hierarchical
+        ? inferDirectoryParentStem(dst.folder, dst.stem, byKey ?? this.byKey)
+        : null;
+      if (normalizedParent === inferredParent) {
+        if (Object.prototype.hasOwnProperty.call(authored, 'parent')) {
+          patch.parent = undefined;
+        }
+      } else {
+        patch.parent = normalizedParent;
+      }
     }
 
     if (Object.prototype.hasOwnProperty.call(incomingMetadata, 'footnotes')) {
@@ -1219,11 +1190,9 @@ export class DocumentStore {
     return patch;
   }
 
-  _validateParentChange(src, dst, parent, currentHash) {
+  _validateParentChange(src, dst, parent, currentHash, knownByKey = null) {
     if (!dst.hierarchical || parent == null) return null;
-    const byKey = this._folderStatsMatch([dst.folder])
-      ? this.byKey
-      : this.rescan({ collectErrors: true }).byKey;
+    const byKey = knownByKey ?? this._freshByKey(dst.folder);
     const parentKey = `${dst.folder}/${parent}`;
     let tree = byKey;
     if (!byKey.has(dst.key)) {
@@ -1275,7 +1244,7 @@ export class DocumentStore {
 
         const plan = planReorder(active, { key, position, targetKey });
         if (plan.code) return reorderFailure('invalid', plan.code, plan.message, currentHash);
-        if (!plan.changes.length) return { status: 'ok', currentHash, changedKeys: [] };
+        if (!plan.changes.length) return { status: 'ok', currentHash, changedKeys: [], changedDocuments: [] };
 
         const writes = plan.changes.map(({ doc, metadata }) => ({
           doc,
@@ -1320,6 +1289,7 @@ export class DocumentStore {
           status: 'ok',
           currentHash: saved.baseHash,
           changedKeys: writes.map(({ doc }) => doc.key),
+          changedDocuments: writes.map(({ doc }) => this._projectDocForEdit(this.byKey.get(doc.key) ?? doc)),
         };
       } catch (err) {
         return reorderFailure('invalid', 'INVALID_DOCUMENT', err.message);
@@ -1361,6 +1331,24 @@ export class DocumentStore {
         }
       }
 
+      const buildDiskConflict = (bytes, hash, message) => {
+        const existingCached = this.byKey.get(key);
+        let liveDoc = existingCached?.baseHash === hash ? existingCached : null;
+        if (!liveDoc && bytes) {
+          const parsedDisk = this._parseSingleDocument(src, bytes, hash);
+          if (!parsedDisk.error) liveDoc = parsedDisk.doc;
+        }
+        return {
+          status: 'conflict',
+          exists: true,
+          currentHash: hash,
+          message,
+          ...(liveDoc
+            ? { document: this._projectDocForEdit(liveDoc), ancestors: this._collectAncestors(liveDoc) }
+            : {}),
+        };
+      };
+
       const isCreate = baseHash === null;
       if (isCreate) {
         const destCheck = checkNoSymlinkPath(this.config.paths.docs, src.absPath);
@@ -1376,9 +1364,15 @@ export class DocumentStore {
         const cleanContent = rewriteHtmlUrls(postContent, (url) =>
           fromMediaEditorUrl(url, { docsDir: this.config.paths.docs, dstDir: path.dirname(src.absPath) }),
         );
-        const title = String(metadata.title || src.slug).trim() || src.slug;
-        const seedBuf = Buffer.from(`---\ntitle: ${JSON.stringify(title)}\n---\n`, 'utf8');
+        const derivedTitle = content.deriveFilenameTitle(src.absPath);
+        const title = (typeof metadata.title === 'string' && metadata.title.trim()) ? metadata.title : derivedTitle;
+        const hasLeadingH1 = /^\s*(?:<!--\s*wp:(?:core\/)?heading\s+\{[^}]*"level"\s*:\s*1\b|<h1\b)/i.test(cleanContent);
+        const seedBuf = hasLeadingH1
+          ? Buffer.from(`---\ntitle: ${JSON.stringify(title)}\n---\n`, 'utf8')
+          : Buffer.from('', 'utf8');
         const seedParsed = content.parseDocument(seedBuf, { path: src.absPath, ...this.parseOptions });
+        const hasParentInput = Object.prototype.hasOwnProperty.call(metadata, 'parent');
+        const byKeyForParent = hasParentInput ? this._freshByKey(src.folder) : this.byKey;
         const patch = this._buildWriteMetadataPatch({
           diskDoc: seedParsed,
           incomingMetadata: { ...metadata, title },
@@ -1387,6 +1381,7 @@ export class DocumentStore {
           hasFeaturedImage,
           featuredImage,
           dst: src,
+          byKey: byKeyForParent,
         });
         let nextBuffer;
         try {
@@ -1396,7 +1391,7 @@ export class DocumentStore {
         } catch (err) {
           return { status: 'invalid', currentHash: null, message: err?.message || 'Failed to serialize Markdown.' };
         }
-        const parentError = this._validateParentChange(src, src, patch.parent, null);
+        const parentError = this._validateParentChange(src, src, patch.parent, null, hasParentInput ? byKeyForParent : null);
         if (parentError) return parentError;
         try {
           writeFileAtomic(src.absPath, nextBuffer, { exclusive: true });
@@ -1433,7 +1428,7 @@ export class DocumentStore {
       const diskBytes = readFileSync(srcCheck.realPath);
       const diskHash = sha256Hex(diskBytes);
       if (diskHash !== baseHash) {
-        return { status: 'conflict', exists: true, currentHash: diskHash, message: 'This document changed on disk since you opened it.' };
+        return buildDiskConflict(diskBytes, diskHash, 'This document changed on disk since you opened it.');
       }
 
       const cached = this.byKey.get(key);
@@ -1478,12 +1473,7 @@ export class DocumentStore {
           return { status: 'invalid', currentHash: diskHash, message: destCheck.reason };
         }
         if (destCheck.stat) {
-          return {
-            status: 'conflict',
-            exists: true,
-            currentHash: diskHash,
-            message: `Destination "${dst.relPath}" already exists on disk.`,
-          };
+          return buildDiskConflict(diskBytes, diskHash, `Destination "${dst.relPath}" already exists on disk.`);
         }
         if (srcDir !== dstDir) {
           cleanContent = rewriteHtmlUrls(cleanContent, (url) =>
@@ -1497,6 +1487,8 @@ export class DocumentStore {
         if (ovErr) return { status: 'invalid', currentHash: diskHash, message: ovErr };
       }
 
+      const hasParentInput = Object.prototype.hasOwnProperty.call(metadata, 'parent');
+      const byKeyForParent = hasParentInput ? this._freshByKey(dst.folder) : this.byKey;
       const patch = this._buildWriteMetadataPatch({
         diskDoc: diskParsed,
         incomingMetadata: metadata,
@@ -1506,6 +1498,7 @@ export class DocumentStore {
         featuredImage,
         dst,
         srcDir,
+        byKey: byKeyForParent,
       });
 
       let nextBuffer;
@@ -1516,43 +1509,46 @@ export class DocumentStore {
       } catch (err) {
         return { status: 'invalid', currentHash: diskHash, message: err?.message || 'Failed to serialize Markdown.' };
       }
-      const parent = Object.prototype.hasOwnProperty.call(patch, 'parent') ? patch.parent : diskParsed.metadata.parent;
-      if (isMove || parent !== diskParsed.metadata.parent) {
-        const parentError = this._validateParentChange(src, dst, parent, diskHash);
+      const hasParentPatch = Object.prototype.hasOwnProperty.call(patch, 'parent');
+      const nextParentForCheck = hasParentPatch
+        ? (patch.parent === undefined ? inferDirectoryParentStem(dst.folder, dst.stem, byKeyForParent) : patch.parent)
+        : diskParsed.metadata.parent;
+      if (isMove || hasParentPatch) {
+        const parentError = this._validateParentChange(src, dst, nextParentForCheck, diskHash, hasParentInput ? byKeyForParent : null);
         if (parentError) return parentError;
       }
       const nextHash = sha256Hex(nextBuffer);
 
       // Final commit-boundary race check immediately before writing
       const finalCheck = checkContainedRegularFile(this.config.paths.docs, src.absPath);
-      const finalHash = finalCheck.status === 'ok' ? sha256Hex(readFileSync(finalCheck.realPath)) : null;
+      const finalBytes = finalCheck.status === 'ok' ? readFileSync(finalCheck.realPath) : null;
+      const finalHash = finalBytes ? sha256Hex(finalBytes) : null;
       if (finalHash !== baseHash) {
-        return { status: 'conflict', exists: finalCheck.status === 'ok', currentHash: finalHash, message: 'File changed on disk right before commit.' };
+        if (finalCheck.status === 'ok') {
+          return buildDiskConflict(finalBytes, finalHash, 'File changed on disk right before commit.');
+        }
+        return { status: 'conflict', code: 'DOCUMENT_MISSING', retired: true, exists: false, currentHash: null, message: 'File was deleted or moved on disk.' };
       }
 
       try {
         if (!isMove) {
           writeFileAtomic(src.absPath, nextBuffer, { exclusive: false });
         } else {
-          const jp = this._moveJournalPath();
-          writeFileAtomic(jp, JSON.stringify({ srcAbs: src.absPath, dstAbs: dst.absPath, srcHash: baseHash, dstHash: nextHash }), { mode: 0o600, exclusive: false, checkDisk: false });
           try {
             writeFileAtomic(dst.absPath, nextBuffer, { exclusive: true });
           } catch (err) {
-            rmSync(jp, { force: true });
             if (err?.code === 'EEXIST') {
-              return { status: 'conflict', exists: true, currentHash: diskHash, message: `Destination "${dst.relPath}" already exists on disk.` };
+              return buildDiskConflict(diskBytes, diskHash, `Destination "${dst.relPath}" already exists on disk.`);
             }
             throw err;
           }
-          // Recheck old file bytes BEFORE unlinking so a concurrent external edit is never lost!
-          const srcAfterMoveHash = sha256Hex(readFileSync(src.absPath));
+          // Recheck old file bytes BEFORE unlinking so a concurrent external edit is never lost.
+          const srcAfterMoveBytes = readFileSync(src.absPath);
+          const srcAfterMoveHash = sha256Hex(srcAfterMoveBytes);
           if (srcAfterMoveHash !== baseHash) {
-            rmSync(jp, { force: true });
-            return { status: 'conflict', exists: true, currentHash: srcAfterMoveHash, message: 'Source file changed during move; both files were preserved.' };
+            return buildDiskConflict(srcAfterMoveBytes, srcAfterMoveHash, 'Source file changed during move; both files were preserved.');
           }
           unlinkSync(src.absPath);
-          rmSync(jp, { force: true });
         }
       } catch (err) {
         return { status: 'error', currentHash: diskHash, message: err?.message || 'Failed to commit file to disk.' };

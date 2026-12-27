@@ -273,11 +273,15 @@ test(
         };
 
         getDigest = async (type) => {
-          const res = await fetch(`${origin}/wp-json/gutendocs/v1/list/${type}`, { headers });
-          assert.equal(res.status, 200);
-          const json = await res.json();
-          return json.digest;
+          const listView = await openAdminSession(origin, `/wp-admin/edit.php?post_type=${type}`);
+          const match = listView.html.match(/data-gutendocs-list-digest="([^"]+)"/);
+          assert.ok(match, `Expected embedded [data-gutendocs-list-digest] on edit.php?post_type=${type}`);
+          return match[1];
         };
+
+        // Removed GET /gutendocs/v1/list/<type> route must return 404
+        const removedListRes = await fetch(`${origin}/wp-json/gutendocs/v1/list/page`, { headers });
+        assert.equal(removedListRes.status, 404);
       });
 
       await t.test('gates filtered and paginated views and transitions via Order all link with zero disk writes', async () => {
@@ -605,8 +609,8 @@ test(
         await edit.stop();
         edit = null;
 
-        // Simulate a reused pre-GD-54 database without edit_page_per_page saved yet
-        const db = new DatabaseSync(path.join(dir, '.gutendocs', 'wordpress', 'db', 'editor', 'site.sqlite'));
+        // Simulate a reused database without edit_page_per_page saved yet (single project DB path)
+        const db = new DatabaseSync(path.join(dir, '.gutendocs', 'wordpress', 'db', 'site.sqlite'));
         let deleted = 0;
         try {
           deleted = db.prepare("DELETE FROM wp_usermeta WHERE meta_key IN ('edit_page_per_page', 'wp_edit_page_per_page')").run().changes;

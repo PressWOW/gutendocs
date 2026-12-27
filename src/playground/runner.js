@@ -31,7 +31,8 @@ import { isTailscaleIp, normalizeIp } from './loopback-guard.js';
 import { discoverPlugins, discoverThemes, readThemeTemplate } from './plugins.js';
 import {
   acquireFileLock,
-  ensureModeDatabase,
+  createEphemeralDatabase,
+  ensureProjectDatabase,
   ensureProjectWordPressInstall,
   findFreeLoopbackPort,
   getSharedWordPressCacheRoot,
@@ -39,6 +40,7 @@ import {
   PlaygroundRuntimeError,
   readLiveLockOwner,
   stopChildGracefully,
+  tryAcquireFileLock,
   waitInterruptible,
   WP_PHP_VERSION,
 } from './wp-install.js';
@@ -372,15 +374,8 @@ function collectBlockEntries(blockRegistry) {
   return entries;
 }
 
-function createEditIpcHandler(store, config, mode) {
+function createEditIpcHandler(store, config) {
   const ops = {
-    ping: () => ({
-      status: 'ok',
-      currentHash: null,
-      mode,
-      protocolVersion: IPC_PROTOCOL_VERSION,
-      documentCount: store.documents.length,
-    }),
     check: (env, p) =>
       store.check({
         key: env.key,
@@ -508,11 +503,10 @@ export async function startPlaygroundSession({
         collectErrors: false,
       }).documents;
 
-  const wordpressStorage = config.wordpressStorage ?? 'shared';
   const wpVersionInfo = await resolveWordPressVersion(config.wordpress, {
     fetchImpl: wpVersionFetcher,
     cacheDir,
-    installedVersionsDir: wordpressStorage === 'shared' ? sharedCacheRoot : null,
+    installedVersionsDir: sharedCacheRoot,
     progress,
     signal,
   });
@@ -524,7 +518,6 @@ export async function startPlaygroundSession({
   const { layout, installed } = await ensureProjectWordPressInstall({
     projectRoot: config.projectRoot,
     wpVersion: wpVersionInfo.resolved,
-    storage: wordpressStorage,
     sharedCacheRoot,
     playgroundCliPath,
     childEnv: baseChildEnv,
@@ -543,12 +536,27 @@ export async function startPlaygroundSession({
     spawnImpl,
   });
 
-  const lockPath = mode === 'edit' ? layout.editLockPath : layout.buildLockPath;
-  const modeLock = await acquireFileLock(lockPath, {
-    timeoutMs: mode === 'edit' ? 200 : startupTimeoutMs,
-    signal,
-    purpose: mode,
-  });
+  let editLock = null;
+  let dbLock = null;
+  if (mode === 'edit') {
+    editLock = await acquireFileLock(layout.editLockPath, {
+      timeoutMs: 200,
+      signal,
+      purpose: 'edit',
+    });
+    try {
+      dbLock = await acquireFileLock(layout.dbLockPath, {
+        timeoutMs: startupTimeoutMs,
+        signal,
+        purpose: 'edit',
+      });
+    } catch (err) {
+      editLock.release();
+      throw err;
+    }
+  } else {
+    dbLock = tryAcquireFileLock(layout.dbLockPath, { purpose: 'build' });
+  }
 
   const sessionId = randomBytes(16).toString('hex');
   const healthChallenge = randomBytes(24).toString('hex');
@@ -579,12 +587,16 @@ export async function startPlaygroundSession({
     }
     await stopChildGracefully(child);
     child = null;
-    modeLock.release();
+    dbLock?.release();
+    editLock?.release();
     rmSync(sessionDir, { recursive: true, force: true });
   }
 
   try {
-    const { dbDir } = ensureModeDatabase(layout, mode, { wpVersion: wpVersionInfo.resolved });
+    const ephemeralDb = mode === 'build' && !dbLock;
+    const { dbDir } = ephemeralDb
+      ? createEphemeralDatabase(layout, path.join(sessionDir, 'db'))
+      : ensureProjectDatabase(layout, { wpVersion: wpVersionInfo.resolved });
     const playgroundPort =
       port > 0 ? port : await findFreeLoopbackPort(listenerPolicy.listenHost);
     const localOriginHost =
@@ -613,7 +625,7 @@ export async function startPlaygroundSession({
       ipcServer = new FileIpcServer({
         ipcDir,
         sessionId,
-        handler: createEditIpcHandler(store, config, mode),
+        handler: createEditIpcHandler(store, config),
       });
       ipcServer.start();
     } else {
@@ -651,6 +663,7 @@ export async function startPlaygroundSession({
       blocksDir: '/wordpress/wp-content/mu-plugins/gutendocs-blocks',
       mediaBasePath: '/wp-content/gutendocs-media',
       ...(localFrontend ? { localFrontend } : {}),
+      defaults: config.defaults ?? {},
       metadataFields: exportBootstrapMetadataSchema(),
       contentTypes: getContentTypes(config).map((ct) => ({
         folder: ct.folder,
@@ -901,6 +914,7 @@ export async function startPlaygroundSession({
       healthChallenge,
       mode,
       installed,
+      ephemeralDb,
       accessMode: listenerPolicy.accessMode,
       listenHost: listenerPolicy.listenHost,
       playgroundPort,

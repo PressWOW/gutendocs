@@ -113,7 +113,7 @@ function gutendocs_local_frontend_order_pages_hierarchically( array $pages ): ar
 			continue;
 		}
 		$id = (int) $page->ID;
-		if ( get_post_meta( $id, '_gutendocs_deleted', true ) || '' === (string) get_post_meta( $id, '_gutendocs_key', true ) ) {
+		if ( 'gutendocs_retired' === $page->post_status || '' === (string) get_post_meta( $id, '_gutendocs_key', true ) ) {
 			continue;
 		}
 		$by_id[ $id ] = $page;

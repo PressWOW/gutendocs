@@ -286,12 +286,12 @@ export function patchBody(doc, submitted) {
   const prefix = source.slice(doc.header.end, before[0]?.start ?? source.length);
   const suffix = before.length ? source.slice(before.at(-1).end) : '';
   let body = prefix;
-  if (after.length && !before.length && !source.endsWith('\n')) body += eol;
+  if (after.length && !before.length && source.length > 0 && !source.endsWith('\n')) body += eol;
   body += joinChildren(
     before,
     matches,
     after.map((node, i) => render(node, matches[i])),
   );
-  if (!before.length && after.length && source.endsWith('\n')) return body + eol;
+  if (!before.length && after.length && (source.length === 0 || source.endsWith('\n'))) return body + eol;
   return body + suffix;
 }

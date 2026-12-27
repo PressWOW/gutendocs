@@ -170,7 +170,6 @@ test(
         assert.deepEqual(extractThemesPhpSlugs(await themesRes.text()), ['gutendocs', 'twentytwentyfive']);
 
         const sharedLayout = resolveWordPressStorageLayout(dir, {
-          storage: config.wordpressStorage ?? 'shared',
           wpVersion: session.wordpressVersion,
         });
         const sharedHeaderPath = path.join(sharedLayout.coreDir, 'wp-content', 'themes', 'twentytwentyfive', 'parts', 'header.html');
@@ -196,7 +195,6 @@ test(
           headers: {
             ...authHeaders,
             'Content-Type': 'application/json',
-            'X-Gutendocs-Key': 'pages/index',
             'X-Gutendocs-Base-Hash': homeEdit.gutendocs.baseHash,
           },
           body: JSON.stringify({

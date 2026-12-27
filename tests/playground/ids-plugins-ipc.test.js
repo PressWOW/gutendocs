@@ -23,10 +23,6 @@ import {
   writeRememberedEditAddress,
 } from '../../src/cli/commands/edit.js';
 import {
-  parseUpdateWordPressArgs,
-  runUpdateWordPressCommand,
-} from '../../src/cli/commands/update-wordpress.js';
-import {
   acquireFileLock,
   allocateDeterministicPostIds,
   assertSafeProjectStateDir,
@@ -34,7 +30,6 @@ import {
   computeCanonicalRoute,
   discoverPlugins,
   discoverThemes,
-  ensureModeDatabase,
   ensureProjectWordPressInstall,
   FileIpcServer,
   findFreeLoopbackPort,
@@ -52,6 +47,11 @@ import {
   WP_INSTALL_SCHEMA_VERSION,
   WP_PHP_VERSION,
 } from '../../src/playground/index.js';
+import {
+  createEphemeralDatabase,
+  ensureProjectDatabase,
+  tryAcquireFileLock,
+} from '../../src/playground/wp-install.js';
 import {
   extractHostname,
   isLoopbackIp,
@@ -203,7 +203,19 @@ test('wp-install rejects symlink state paths, inspects install marker, and recov
 
     const cleanProj = path.join(dir, 'clean');
     mkdirSync(cleanProj, { recursive: true });
-    const layout = assertSafeProjectStateDir(cleanProj);
+    const sharedRoot = path.join(dir, 'shared-wp');
+    const state = assertSafeProjectStateDir(cleanProj);
+    assert.equal(state.dbPath, path.join(cleanProj, '.gutendocs', 'wordpress', 'db', 'site.sqlite'));
+    assert.equal(state.dbMetaPath, path.join(cleanProj, '.gutendocs', 'wordpress', 'db', 'db-meta.json'));
+    assert.equal(state.dbLockPath, path.join(cleanProj, '.gutendocs', 'wordpress', 'db.lock'));
+    assert.equal(state.editLockPath, path.join(cleanProj, '.gutendocs', 'wordpress', 'edit.lock'));
+    assert.equal(Object.hasOwn(state, 'editorDbPath'), false);
+    assert.equal(Object.hasOwn(state, 'buildDbPath'), false);
+    assert.equal(Object.hasOwn(state, 'buildLockPath'), false);
+
+    assert.throws(() => resolveWordPressStorageLayout(cleanProj, { sharedCacheRoot: sharedRoot }), /WordPress version is required/i);
+
+    const layout = resolveWordPressStorageLayout(cleanProj, { wpVersion: '7.2', sharedCacheRoot: sharedRoot });
     assert.equal(inspectProjectWordPressInstall(layout, '7.2').reason, 'missing_marker');
 
     // Stale lock with dead PID is cleanly recovered
@@ -213,9 +225,19 @@ test('wp-install rejects symlink state paths, inspects install marker, and recov
     lock.release();
     assert.equal(existsSync(layout.installLockPath), false);
 
+    // Non-blocking tryAcquireFileLock returns null while held, succeeds after release, and recovers stale dead-PID db.lock
+    const dbLock1 = tryAcquireFileLock(state.dbLockPath, { purpose: 'edit' });
+    assert.ok(dbLock1);
+    assert.equal(tryAcquireFileLock(state.dbLockPath, { purpose: 'build' }), null);
+    dbLock1.release();
+    writeFileSync(state.dbLockPath, JSON.stringify({ pid: 99999999, token: 'dead-db' }));
+    const dbLock2 = tryAcquireFileLock(state.dbLockPath, { purpose: 'build' });
+    assert.ok(dbLock2, 'tryAcquireFileLock must recover stale dead-PID db.lock');
+    dbLock2.release();
+    assert.equal(existsSync(state.dbLockPath), false);
+
     // Valid marker + core + seed SQLite checks pass and detect version change
     mkdirSync(path.join(layout.coreDir, 'wp-includes'), { recursive: true });
-    mkdirSync(layout.dbDir, { recursive: true });
     writeFileSync(path.join(layout.coreDir, 'wp-load.php'), '<?php');
     writeFileSync(path.join(layout.coreDir, 'wp-config.php'), '<?php');
     writeFileSync(path.join(layout.coreDir, 'wp-includes', 'version.php'), "<?php\n$wp_version = '7.2';\n");
@@ -234,15 +256,20 @@ test('wp-install rejects symlink state paths, inspects install marker, and recov
     assert.equal(matchesWordPressPin('7.2', '6.8'), false);
     assert.equal(matchesWordPressPin('6.80.1', '6.8'), false);
 
-    writeFileSync(path.join(layout.coreDir, 'wp-includes', 'version.php'), "<?php\n$wp_version = '6.8.13';\n");
-    writeFileSync(layout.markerPath, JSON.stringify({ schemaVersion: WP_INSTALL_SCHEMA_VERSION, wordpressVersion: '6.8.13', requestedVersion: '6.8', phpVersion: WP_PHP_VERSION }));
-    assert.equal(inspectProjectWordPressInstall(layout, '6.8').valid, true, '2-segment pin "6.8" must reuse installed "6.8.13"');
-    assert.equal(inspectProjectWordPressInstall(layout, '6.8.13').valid, true);
-    assert.equal(inspectProjectWordPressInstall(layout, '6.8.1').reason, 'version_changed');
-    assert.equal(inspectProjectWordPressInstall(layout, '7.2').reason, 'version_changed');
+    const layout68 = resolveWordPressStorageLayout(cleanProj, { wpVersion: '6.8.13', sharedCacheRoot: sharedRoot });
+    mkdirSync(path.join(layout68.coreDir, 'wp-includes'), { recursive: true });
+    writeFileSync(path.join(layout68.coreDir, 'wp-load.php'), '<?php');
+    writeFileSync(path.join(layout68.coreDir, 'wp-config.php'), '<?php');
+    writeFileSync(path.join(layout68.coreDir, 'wp-includes', 'version.php'), "<?php\n$wp_version = '6.8.13';\n");
+    writeFileSync(layout68.seedDbPath, fakeSqlite);
+    writeFileSync(layout68.markerPath, JSON.stringify({ schemaVersion: WP_INSTALL_SCHEMA_VERSION, wordpressVersion: '6.8.13', requestedVersion: '6.8', phpVersion: WP_PHP_VERSION }));
+    assert.equal(inspectProjectWordPressInstall(layout68, '6.8').valid, true, '2-segment pin "6.8" must reuse installed "6.8.13"');
+    assert.equal(inspectProjectWordPressInstall(layout68, '6.8.13').valid, true);
+    assert.equal(inspectProjectWordPressInstall(layout68, '6.8.1').reason, 'version_changed');
+    assert.equal(inspectProjectWordPressInstall(layout68, '7.2').reason, 'version_changed');
 
     // Warm-boot ensureProjectWordPressInstall runs onInspect once and avoids rewriting existing bridge shim
-    const muDir = path.join(layout.coreDir, 'wp-content', 'mu-plugins');
+    const muDir = path.join(layout68.coreDir, 'wp-content', 'mu-plugins');
     mkdirSync(muDir, { recursive: true });
     const shimPath = path.join(muDir, '00-gutendocs-bridge.php');
     writeFileSync(shimPath, '<?php // sentinel shim\n');
@@ -254,7 +281,7 @@ test('wp-install rejects symlink state paths, inspects install marker, and recov
     const warm = await ensureProjectWordPressInstall({
       projectRoot: cleanProj,
       wpVersion: '6.8.13',
-      storage: 'project',
+      sharedCacheRoot: sharedRoot,
       playgroundCliPath: '/unused',
       childEnv: {},
       cacheDir: dir,
@@ -266,7 +293,7 @@ test('wp-install rejects symlink state paths, inspects install marker, and recov
     assert.equal(warm.installed, false);
     assert.equal(inspectCalls, 1);
     assert.equal(statSync(shimPath).mtimeMs, mtimeBefore, 'warm boot must not rewrite existing bridge shim');
-    assert.equal(existsSync(path.join(layout.coreDir, 'wp-content', 'uploads')), true);
+    assert.equal(existsSync(path.join(layout68.coreDir, 'wp-content', 'uploads')), true);
 
     const freePort = await findFreeLoopbackPort();
     assert.ok(Number.isInteger(freePort) && freePort > 0);
@@ -348,7 +375,7 @@ test('edit command defaults to 127.0.0.1, auto-inits empty dir without config, r
   });
 });
 
-test('FileIpcServer handles ping/recover/save-theme and caches mutation outcomes idempotently', async () => {
+test('FileIpcServer handles the 8 surviving operations and rejects removed ping/result operations', async () => {
   await withTempDir(async (dir) => {
     let calls = 0;
     const server = new FileIpcServer({
@@ -374,44 +401,19 @@ test('FileIpcServer handles ping/recover/save-theme and caches mutation outcomes
         return JSON.parse(readFileSync(outFile, 'utf8'));
       };
 
-      const pingReply = await sendIpc('req_test_ping_01', 'ping');
-      assert.equal(pingReply.status, 'ok');
-      assert.equal(pingReply.op, 'ping');
+      // Removed ping and result operations are rejected as invalid without invoking handler
+      for (const removedOp of ['ping', 'result']) {
+        const res = await sendIpc(`req_removed_${removedOp}`, removedOp);
+        assert.equal(res.status, 'invalid', `removed op "${removedOp}" must fail validation`);
+      }
+      assert.equal(calls, 0);
 
-      const recReply = await sendIpc('req_test_recover_1', 'recover');
-      assert.equal(recReply.status, 'ok');
-      assert.equal(recReply.op, 'recover');
-      const countAfterRecover = calls;
-
-      // Replaying the same requestId must return the cached outcome without re-running handler
-      const dupReply = await sendIpc('req_test_recover_1', 'recover');
-      assert.equal(dupReply.status, 'ok');
-      assert.equal(dupReply.callNum, recReply.callNum);
-      assert.equal(calls, countAfterRecover, 'duplicate requestId must not re-execute mutation handler');
-
-      const reorderReply = await sendIpc('req_test_reorder_1', 'reorder', {
-        type: 'page',
-        position: 'up',
-        targetKey: null,
-        known: {},
-      });
-      assert.equal(reorderReply.status, 'ok');
-      assert.equal(reorderReply.op, 'reorder');
-      const countAfterReorder = calls;
-
-      const dupReorderReply = await sendIpc('req_test_reorder_1', 'reorder', {
-        type: 'page',
-        position: 'up',
-        targetKey: null,
-        known: {},
-      });
-      assert.equal(dupReorderReply.status, 'ok');
-      assert.equal(dupReorderReply.callNum, reorderReply.callNum);
-      assert.equal(calls, countAfterReorder, 'duplicate reorder requestId must not re-execute mutation handler');
-
-      const themeReply = await sendIpc('req_test_theme_01', 'save-theme', { files: [{ path: 'theme.json', content: '{}' }] });
-      assert.equal(themeReply.status, 'ok');
-      assert.equal(themeReply.op, 'save-theme');
+      for (const [idx, op] of ['check', 'reconcile', 'reorder', 'save', 'delete', 'media', 'recover', 'save-theme'].entries()) {
+        const reply = await sendIpc(`req_valid_op_00${idx}`, op, {});
+        assert.equal(reply.status, 'ok', `operation "${op}" must succeed`);
+        assert.equal(reply.op, op);
+      }
+      assert.equal(calls, 8);
       if (server.watcher) {
         assert.equal(server.timer, null, 'FileIpcServer must not run idle polling timer when fs.watch is active');
       }
@@ -431,7 +433,7 @@ test('resolveWordPressVersion honors exact pins and queries latest API once', as
   assert.equal(latest.resolved, '7.2');
 });
 
-test('resolveWordPressVersion caches latest for 24h, supports forceRefresh, and falls back offline', async () => {
+test('resolveWordPressVersion caches latest for 24h, refreshes after TTL, and falls back offline', async () => {
   await withTempDir(async (dir) => {
     let calls = 0;
     const baseTime = Date.parse('2026-12-26T10:00:00Z');
@@ -461,13 +463,12 @@ test('resolveWordPressVersion caches latest for 24h, supports forceRefresh, and 
     assert.equal(r2.resolved, '7.2');
     assert.equal(calls, 1);
 
-    // 3. forceRefresh bypasses fresh 24h cache and updates cache file
+    // 3. After 24h TTL when online: refreshes cached version
     const r3 = await resolveWordPressVersion('latest', {
       cacheDir: dir,
       fetchImpl: mockFetch('7.3'),
       useCache: true,
-      forceRefresh: true,
-      nowMs: baseTime + 5000,
+      nowMs: baseTime + LATEST_WP_CACHE_TTL_MS + 1000,
     });
     assert.equal(r3.resolved, '7.3');
     assert.equal(calls, 2);
@@ -478,25 +479,13 @@ test('resolveWordPressVersion caches latest for 24h, supports forceRefresh, and 
       cacheDir: dir,
       fetchImpl: async () => { throw new Error('network offline'); },
       useCache: true,
-      nowMs: baseTime + LATEST_WP_CACHE_TTL_MS + 60_000,
+      nowMs: baseTime + LATEST_WP_CACHE_TTL_MS * 2 + 60_000,
     });
     assert.equal(r4.resolved, '7.3');
-
-    // 5. forceRefresh when offline still throws (explicit update must report network failure)
-    await assert.rejects(
-      () => resolveWordPressVersion('latest', {
-        cacheDir: dir,
-        fetchImpl: async () => { throw new Error('network offline'); },
-        useCache: true,
-        forceRefresh: true,
-        nowMs: baseTime + LATEST_WP_CACHE_TTL_MS + 60_000,
-      }),
-      /Could not resolve latest stable WordPress version/,
-    );
   });
 });
 
-test('shared WordPress storage layout isolates core from projects, rejects symlinks, and refreshes DB on version change', async () => {
+test('shared WordPress layout isolates projects, rebuilds missing/corrupt/version-changed DB, and supports ephemeral DB copies', async () => {
   await withTempDir((dir) => {
     const sharedRoot = path.join(dir, 'shared-wp');
     const projA = path.join(dir, 'proj-a');
@@ -504,14 +493,11 @@ test('shared WordPress storage layout isolates core from projects, rejects symli
     mkdirSync(projA, { recursive: true });
     mkdirSync(projB, { recursive: true });
 
-    const layoutA = resolveWordPressStorageLayout(projA, { storage: 'shared', wpVersion: '7.2', sharedCacheRoot: sharedRoot });
-    const layoutB = resolveWordPressStorageLayout(projB, { storage: 'shared', wpVersion: '7.2', sharedCacheRoot: sharedRoot });
+    const layoutA = resolveWordPressStorageLayout(projA, { wpVersion: '7.2', sharedCacheRoot: sharedRoot });
+    const layoutB = resolveWordPressStorageLayout(projB, { wpVersion: '7.2', sharedCacheRoot: sharedRoot });
     assert.equal(layoutA.coreDir, layoutB.coreDir, 'shared storage must reuse the same coreDir across projects');
-    assert.notEqual(layoutA.editorDbPath, layoutB.editorDbPath, 'each project keeps its own SQLite DB');
-
-    const projLocal = resolveWordPressStorageLayout(projA, { storage: 'project', wpVersion: '7.2', sharedCacheRoot: sharedRoot });
-    assert.equal(projLocal.storage, 'project');
-    assert.equal(projLocal.coreDir, path.join(projA, '.gutendocs', 'wordpress', 'core'));
+    assert.notEqual(layoutA.dbPath, layoutB.dbPath, 'each project keeps its own single SQLite DB');
+    assert.equal(layoutA.dbPath, path.join(projA, '.gutendocs', 'wordpress', 'db', 'site.sqlite'));
 
     // Symlink shared root rejected
     const outside = path.join(dir, 'outside');
@@ -519,23 +505,45 @@ test('shared WordPress storage layout isolates core from projects, rejects symli
     mkdirSync(outside, { recursive: true });
     symlinkSync(outside, symRoot);
     assert.throws(
-      () => resolveWordPressStorageLayout(projA, { storage: 'shared', wpVersion: '7.2', sharedCacheRoot: symRoot }),
+      () => resolveWordPressStorageLayout(projA, { wpVersion: '7.2', sharedCacheRoot: symRoot }),
       /Unsafe shared WordPress cache/,
     );
 
-    // ensureModeDatabase seeds from shared seed.sqlite and re-seeds when WP version changes
+    // ensureProjectDatabase seeds from shared seed.sqlite, rebuilds if missing/corrupt, and re-seeds on WP version change
     const seed72 = Buffer.alloc(4096);
     seed72.write('SQLite format 3\0v72', 0, 'utf8');
     writeFileSync(layoutA.seedDbPath, seed72);
-    const db1 = ensureModeDatabase(layoutA, 'edit', { wpVersion: '7.2' });
-    assert.ok(readFileSync(db1.dbPath).subarray(0, 19).toString('utf8') === 'SQLite format 3\0v72');
 
-    const layoutA73 = resolveWordPressStorageLayout(projA, { storage: 'shared', wpVersion: '7.3', sharedCacheRoot: sharedRoot });
+    const db1 = ensureProjectDatabase(layoutA, { wpVersion: '7.2' });
+    assert.equal(db1.dbPath, layoutA.dbPath);
+    assert.equal(readFileSync(db1.dbPath).subarray(0, 19).toString('utf8'), 'SQLite format 3\0v72');
+    assert.equal(JSON.parse(readFileSync(layoutA.dbMetaPath, 'utf8')).wordpressVersion, '7.2');
+
+    // Corrupt SQLite file triggers clean rebuild from seed.sqlite
+    writeFileSync(layoutA.dbPath, 'not-a-valid-sqlite-file');
+    const dbRebuilt = ensureProjectDatabase(layoutA, { wpVersion: '7.2' });
+    assert.equal(readFileSync(dbRebuilt.dbPath).subarray(0, 19).toString('utf8'), 'SQLite format 3\0v72');
+
+    // Missing SQLite file triggers clean rebuild
+    rmSync(layoutA.dbPath);
+    const dbRestored = ensureProjectDatabase(layoutA, { wpVersion: '7.2' });
+    assert.equal(readFileSync(dbRestored.dbPath).subarray(0, 19).toString('utf8'), 'SQLite format 3\0v72');
+
+    // WP version change re-seeds project DB and updates db-meta.json
+    const layoutA73 = resolveWordPressStorageLayout(projA, { wpVersion: '7.3', sharedCacheRoot: sharedRoot });
     const seed73 = Buffer.alloc(4096);
     seed73.write('SQLite format 3\0v73', 0, 'utf8');
     writeFileSync(layoutA73.seedDbPath, seed73);
-    const db2 = ensureModeDatabase(layoutA73, 'edit', { wpVersion: '7.3' });
-    assert.ok(readFileSync(db2.dbPath).subarray(0, 19).toString('utf8') === 'SQLite format 3\0v73');
+    const db2 = ensureProjectDatabase(layoutA73, { wpVersion: '7.3' });
+    assert.equal(readFileSync(db2.dbPath).subarray(0, 19).toString('utf8'), 'SQLite format 3\0v73');
+    assert.equal(JSON.parse(readFileSync(layoutA73.dbMetaPath, 'utf8')).wordpressVersion, '7.3');
+
+    // createEphemeralDatabase copies seed.sqlite into a separate ephemeral dir without touching project DB
+    const ephDir = path.join(dir, 'ephemeral-session-db');
+    const eph = createEphemeralDatabase(layoutA73, ephDir);
+    assert.equal(eph.dbPath, path.join(ephDir, 'site.sqlite'));
+    assert.equal(readFileSync(eph.dbPath).subarray(0, 19).toString('utf8'), 'SQLite format 3\0v73');
+    assert.notEqual(eph.dbPath, layoutA73.dbPath);
 
     // buildExtensionMounts isolates themes/ and plugins/ and omits stock themes by default
     const coreThemes = path.join(layoutA.coreDir, 'wp-content', 'themes');
@@ -626,62 +634,5 @@ test('GD-54: stock theme isolation, Template/override/security guards, user plug
     assert.equal(existsSync(path.join(corePlugins, 'akismet')), false);
     assert.equal(existsSync(path.join(corePlugins, 'index.php')), true);
     assert.equal(existsSync(path.join(coreThemes, 'twentytwentyfive', 'style.css')), true);
-  });
-});
-
-test('update-wordpress CLI forces fresh version check, respects wordpressStorage, and notes exact pins', async () => {
-  assert.deepEqual(parseUpdateWordPressArgs([]), { quiet: false });
-  assert.deepEqual(parseUpdateWordPressArgs(['-q']), { quiet: true });
-  assert.throws(() => parseUpdateWordPressArgs(['--unknown']), /Unknown option for "update-wordpress"/);
-
-  await withTempDir(async (dir) => {
-    const cacheDir = path.join(dir, 'pg-cache');
-    const sharedRoot = path.join(dir, 'shared-wp');
-    const proj = path.join(dir, 'proj');
-    mkdirSync(proj, { recursive: true });
-    writeFileSync(path.join(proj, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Docs' }));
-
-    let seenOpts = null;
-    const out1 = { text: '', write(s) { this.text += s; } };
-    const r1 = await runUpdateWordPressCommand({
-      args: [],
-      cwd: proj,
-      stdout: out1,
-      cacheDir,
-      sharedCacheRoot: sharedRoot,
-      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ offers: [{ response: 'upgrade', current: '7.3' }] }) }),
-      installHandler: async (opts) => {
-        seenOpts = opts;
-        return { installed: true, wordpressVersion: '7.3', layout: {} };
-      },
-    });
-    assert.equal(r1.wordpressVersion, '7.3');
-    assert.equal(r1.installed, true);
-    assert.equal(seenOpts.storage, 'shared');
-    assert.match(out1.text, /WordPress updated to 7\.3 \(shared cache\)/);
-    assert.equal(readCachedLatestWordPressVersion(cacheDir)?.version, '7.3');
-
-    // Pinned version + project storage + already up to date
-    writeFileSync(
-      path.join(proj, 'gutendocs.json'),
-      JSON.stringify({ version: 1, title: 'Docs', wordpress: '6.8.1', wordpressStorage: 'project' }),
-    );
-    const out2 = { text: '', write(s) { this.text += s; } };
-    const r2 = await runUpdateWordPressCommand({
-      args: ['-q'],
-      cwd: proj,
-      stdout: out2,
-      cacheDir,
-      sharedCacheRoot: sharedRoot,
-      fetchImpl: () => { throw new Error('must not fetch for exact pin'); },
-      installHandler: async (opts) => {
-        seenOpts = opts;
-        return { installed: false, wordpressVersion: '6.8.1', layout: {} };
-      },
-    });
-    assert.equal(r2.pinned, true);
-    assert.equal(seenOpts.storage, 'project');
-    assert.match(out2.text, /WordPress 6\.8\.1 is already up to date \(project-local\)/);
-    assert.match(out2.text, /pinned to "6\.8\.1"/);
   });
 });

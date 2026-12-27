@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import * as parse5 from 'parse5';
-import { DEFAULT_BUILD_WORKERS, resolveStaticFiles } from '../config/index.js';
+import { resolveStaticFiles } from '../config/index.js';
 import { formatDiagnosticLine, runProjectCheck } from '../content/check.js';
 import { diagnoseRenderedLinks } from '../content/graph.js';
 import { compareSiblings } from '../playground/page-ordering.js';
@@ -260,9 +261,8 @@ export async function runBuild({
   let stopSessionPromise = null;
 
   try {
-    const configuredWorkers = config.buildWorkers ?? DEFAULT_BUILD_WORKERS;
     const buildWorkers = includedDocuments.length >= 4
-      ? Math.min(configuredWorkers, includedDocuments.length)
+      ? Math.min(4, Math.max(1, os.availableParallelism()), includedDocuments.length)
       : 1;
     const sessionOpts = {
       config,

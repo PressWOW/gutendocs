@@ -460,15 +460,31 @@ function gutendocs_rest_reorder_list( WP_REST_Request $request ) {
 	);
 
 	if ( 'ok' === ( $reply['status'] ?? '' ) ) {
-		$reconcile = gutendocs_reconcile_post_type_from_disk( $type, true );
-		if ( 'ok' !== ( $reconcile['status'] ?? '' ) ) {
-			return gutendocs_ipc_reply_to_wp_error(
-				$reconcile,
-				$mover_key,
-				$known[ $mover_key ],
-				'gutendocs_reconcile_failed',
-				'Order saved on disk, but failed to refresh WordPress list.'
-			);
+		if ( is_array( $reply['changedDocuments'] ?? null ) ) {
+			foreach ( $reply['changedDocuments'] as $doc ) {
+				if ( ! is_array( $doc ) ) {
+					continue;
+				}
+				$upsert = gutendocs_upsert_projected_document( $doc, $key_to_id );
+				if ( empty( $upsert['ok'] ) ) {
+					return gutendocs_sync_error(
+						'gutendocs_reconcile_failed',
+						(string) ( $upsert['error'] ?? 'Order saved on disk, but failed to update WordPress list.' ),
+						500
+					);
+				}
+			}
+		} else {
+			$reconcile = gutendocs_reconcile_post_type_from_disk( $type, true );
+			if ( 'ok' !== ( $reconcile['status'] ?? '' ) ) {
+				return gutendocs_ipc_reply_to_wp_error(
+					$reconcile,
+					$mover_key,
+					$known[ $mover_key ],
+					'gutendocs_reconcile_failed',
+					'Order saved on disk, but failed to refresh WordPress list.'
+				);
+			}
 		}
 		return new WP_REST_Response(
 			array(

@@ -144,12 +144,11 @@ test('emits immediate heading, stage transitions, changed real counts, and ASCII
   );
 });
 
-test('heading formats for edit, preview, build, and update-wordpress omit stale Next hint', () => {
+test('heading formats for edit, preview, and build omit stale Next hint', () => {
   const cases = [
     [{ command: 'edit', title: 'Docs' }, '==> Starting editor for Docs\n'],
     [{ command: 'preview', title: 'Docs' }, '==> Starting preview for Docs\n'],
     [{ command: 'build', title: 'Docs' }, '==> Building Docs\n'],
-    [{ command: 'update-wordpress', title: 'Docs' }, '==> Updating WordPress for Docs\n'],
   ];
   for (const [opts, expectedHeading] of cases) {
     const h = createHarness({ isTTY: true });

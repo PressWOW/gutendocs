@@ -21,12 +21,12 @@ Every page, post, and custom post type entry starts with YAML frontmatter. `titl
 | `status` | no | `"publish"` or `"draft"` | `"publish"` | A normal `gutendocs build` skips drafts. `gutendocs build --include-drafts` adds drafts to the local output only. Drafts stay out of `sitemap.xml` and RSS feeds in every build, including `--include-drafts` builds. |
 | `date` | no | ISO-8601 date/time string | None (file `mtime` supplies WordPress `post_modified`) | Publish date synced bidirectionally with WordPress `post_date` / `post_date_gmt`. Last-modified dates are derived from the Markdown file's filesystem `mtime` and are never written into frontmatter. |
 | `aliases` | no | string[] | `[]` | Old published routes for this entry as distinct site-root-relative paths with leading and trailing `/` (for example, `/getting-started/install/`). Independent of any `siteUrl` subpath. Validated on drafts too, published only when the entry is published. Rejects external URLs, query strings, fragments, dot segments, wildcards, cycles, chains, and collisions. |
-| `seo.title` | no | string | Inherits from `contentTypes`, `defaults`, or `title` | Title for `<title>`, search results, and social cards. |
-| `seo.description` | no | string | Inherits from `contentTypes`, `defaults`, or omitted | Plain-text description for `<meta name="description">` and social cards. |
-| `seo.noindex` | no | boolean | Inherits from `contentTypes`, `defaults`, or `false` | Set `true` to exclude the entry from search engines, `sitemap.xml`, and RSS feeds. |
-| `seo.image` | no | string | Inherits from `featuredImage`, `contentTypes`, `defaults`, or omitted | Social card image path relative to this Markdown file. Takes priority over `featuredImage` for social cards. |
+| `seo.title` | no | string | Inherits from `defaults` or `title` | Title for `<title>`, search results, and social cards. |
+| `seo.description` | no | string | Inherits from `defaults` or omitted | Plain-text description for `<meta name="description">` and social cards. |
+| `seo.noindex` | no | boolean | Inherits from `defaults` or `false` | Set `true` to exclude the entry from search engines, `sitemap.xml`, and RSS feeds. |
+| `seo.image` | no | string | Inherits from `featuredImage`, `defaults`, or omitted | Social card image path relative to this Markdown file. Takes priority over `featuredImage` for social cards. |
 | `featuredImage` | no | string | None | Featured Image path relative to this Markdown file (for example, `./assets/install.jpg`). Used for social cards when `seo.image` is not set. Never stores a WordPress attachment ID. |
-| `feed` | no | boolean | Inherits from `contentTypes`, `defaults`, or built-in (`true` for `posts`, `false` otherwise) | Include this entry in `feed.xml` and `<folder>/feed.xml`, or exclude it. |
+| `feed` | no | boolean | Inherits from `defaults` or built-in (`true` for `posts`, `false` otherwise) | Include this entry in `feed.xml` and `<folder>/feed.xml`, or exclude it. |
 
 ## Complete frontmatter example
 
@@ -65,13 +65,14 @@ parent: null
 SEO and feed fields resolve independently from widest scope to narrowest:
 
 ```text title="resolution order"
-built-in fallback -> defaults -> contentTypes[folder] -> entry frontmatter
+built-in fallback -> defaults -> entry frontmatter
 ```
 
 - Omitting a field means inherit.
 - Setting `false` counts as an explicit override, so `feed: false` excludes one entry from a feed-enabled folder and `seo.noindex: false` indexes one entry in a `noindex` folder.
 - Gutendocs writes only explicit overrides into the Markdown file. Inherited values never get copied into frontmatter.
 - Hand-edited YAML stays intact on save: comments, unknown keys, quoting style, and LF or CRLF line endings are preserved byte for byte, and saving touches only changed fields.
+- Gutendocs does not write values it inferred. A new page whose title matches its filename omits `title`. Setting `parent` to the parent inferred from the folder removes `parent`, and changing `status` back to `publish` or `order` back to `0` removes those fields. Keep `parent: null` only when you need to override a non-null inferred parent.
 
 ## Custom frontmatter and WordPress post meta
 
@@ -79,7 +80,7 @@ Any top-level frontmatter key outside the built-in fields above is projected str
 
 Because the SQLite database in `gutendocs edit` is a disposable projection of your Markdown files, plugins that store data in registered post meta keep their state in Git alongside your pages and posts.
 
-Site-wide settings (`siteUrl`, `defaults`, `contentTypes`, `sitemap`, `robots`) belong in `gutendocs.json`, not in frontmatter. See [Configuration](../configuration/index.md).
+Site-wide settings (`siteUrl`, `defaults`, `sitemap`, `robots`) belong in `gutendocs.json`, not in frontmatter. See [Configuration](../configuration/index.md).
 
 ## Editing page settings in Gutenberg
 

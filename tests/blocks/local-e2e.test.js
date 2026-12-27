@@ -406,12 +406,15 @@ test(
 );
 
 test(
-  'live build registers and builds a dynamic render.php block identically across first install and warm .gutendocs/wordpress/core reuse',
+  'live build registers and builds a dynamic render.php block identically across first install and warm shared WP core reuse',
   { timeout: 240_000 },
   async () => {
     const projectDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd57-wp-reuse-proj-'));
+    const sharedCacheDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd57-wp-cache-'));
+    const prevWpCacheDir = process.env.GUTENDOCS_WP_CACHE_DIR;
+    process.env.GUTENDOCS_WP_CACHE_DIR = sharedCacheDir;
     try {
-      writeProjectConfig(projectDir, 'Warm Reuse Parity Docs', { wordpressStorage: 'project' });
+      writeProjectConfig(projectDir, 'Warm Reuse Parity Docs');
       writeDynamicClueBlock(projectDir);
       mkdirSync(path.join(projectDir, 'docs', 'pages'), { recursive: true });
       writeFileSync(
@@ -422,22 +425,22 @@ test(
           '---',
           '',
           ':::clue[Warm Reuse Parity]',
-          'Verified across project-local WordPress first install and warm reuse.',
+          'Verified across shared WordPress first install and warm reuse.',
           ':::',
           '',
         ].join('\n'),
       );
 
       const observedInstalled = [];
+      let resolvedWpVer = null;
       const startSession = async (opts) => {
         const session = await startPlaygroundSession(opts);
         observedInstalled.push(Boolean(session.installed));
+        resolvedWpVer = session.wordpressVersion;
         return session;
       };
 
       const config = loadConfig(projectDir);
-      const wpVersionFile = path.join(projectDir, '.gutendocs', 'wordpress', 'core', 'wp-includes', 'version.php');
-      assert.equal(existsSync(wpVersionFile), false);
 
       const summary1 = await runBuild({
         config,
@@ -446,7 +449,9 @@ test(
         stderr: createBufferStream(),
       });
       assert.deepEqual(summary1.warnings, []);
-      assert.equal(existsSync(wpVersionFile), true, 'first build must populate .gutendocs/wordpress/core');
+      assert.ok(resolvedWpVer);
+      const wpVersionFile = path.join(sharedCacheDir, resolvedWpVer, 'core', 'wp-includes', 'version.php');
+      assert.equal(existsSync(wpVersionFile), true, 'first build must populate shared WP core cache');
       const versionInoAfterInstall = statSync(wpVersionFile).ino;
       const coldHtml = readFileSync(path.join(config.paths.output, 'index.html'), 'utf8');
       const coldAst = parse5.parse(coldHtml);
@@ -468,7 +473,7 @@ test(
       assert.equal(
         statSync(wpVersionFile).ino,
         versionInoAfterInstall,
-        'warm build must reuse existing .gutendocs/wordpress/core without reinstalling',
+        'warm build must reuse existing shared WP core without reinstalling',
       );
       const warmHtml = readFileSync(path.join(config.paths.output, 'index.html'), 'utf8');
       const warmAst = parse5.parse(warmHtml);
@@ -479,7 +484,10 @@ test(
       assert.equal(warmArticle, coldArticle);
       assert.equal(warmHtml, coldHtml);
     } finally {
+      if (prevWpCacheDir === undefined) delete process.env.GUTENDOCS_WP_CACHE_DIR;
+      else process.env.GUTENDOCS_WP_CACHE_DIR = prevWpCacheDir;
       rmSync(projectDir, { recursive: true, force: true });
+      rmSync(sharedCacheDir, { recursive: true, force: true });
     }
   },
 );

@@ -71,13 +71,6 @@ function gutendocs_ipc_request(
 		usleep( 5000 );
 	}
 
-	if ( 'result' !== $operation ) {
-		$reconcile = gutendocs_ipc_request( 'result', $key, $base_hash, array( 'targetRequestId' => $req_id ), 3000 );
-		if ( isset( $reconcile['status'] ) && ! in_array( $reconcile['status'], array( 'timeout', 'unknown' ), true ) ) {
-			return $reconcile;
-		}
-	}
-
 	return array(
 		'requestId' => $req_id,
 		'status'    => 'timeout',

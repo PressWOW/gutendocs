@@ -143,9 +143,6 @@ function gutendocs_rest_attach_sync_metadata(
 ): WP_REST_Response {
 	$key  = (string) get_post_meta( $post->ID, '_gutendocs_key', true );
 	$hash = (string) get_post_meta( $post->ID, '_gutendocs_base_hash', true );
-	if ( '' !== $key ) {
-		$response->header( 'X-Gutendocs-Key', $key );
-	}
 	if ( '' !== $hash ) {
 		$response->header( 'X-Gutendocs-Base-Hash', $hash );
 	}
@@ -184,7 +181,6 @@ function gutendocs_register_rest_routes(): void {
 	$perm   = static fn( WP_REST_Request $r ): bool => current_user_can( 'edit_post', (int) $r['id'] );
 	$routes = array(
 		array( '/status/(?P<id>\d+)', 'GET', 'gutendocs_rest_get_document_status' ),
-		array( '/reload/(?P<id>\d+)', 'POST', 'gutendocs_rest_reload_document' ),
 		array( '/recover/(?P<id>\d+)', 'POST', 'gutendocs_rest_recover_document' ),
 	);
 	foreach ( $routes as $route ) {
@@ -396,6 +392,7 @@ function gutendocs_rest_pre_insert_conflict_guard( $prepared_post, WP_REST_Reque
 			'base_hash'      => $tab_hash,
 			'prev_slug'      => $existing instanceof WP_Post ? (string) $existing->post_name : '',
 			'prev_parent'    => $existing instanceof WP_Post ? (int) $existing->post_parent : null,
+			'prev_date_gmt'  => $existing instanceof WP_Post ? (string) $existing->post_date_gmt : null,
 			'requested_slug' => $requested_slug,
 		)
 	);
@@ -458,15 +455,18 @@ function gutendocs_capture_prev_parent_on_post_updated( int $post_id, WP_Post $p
 	if ( ! in_array( $post_after->post_type, gutendocs_managed_post_types(), true ) ) {
 		return;
 	}
-	$GLOBALS['gutendocs_prev_parents'][ $post_id ] = (int) $post_before->post_parent;
+	$GLOBALS['gutendocs_prev_post_state'][ $post_id ] = array(
+		'parent'   => (int) $post_before->post_parent,
+		'date_gmt' => (string) $post_before->post_date_gmt,
+	);
 }
 
 function gutendocs_on_save_post( int $post_id, WP_Post $post, bool $update ): void {
 	unset( $update );
-	$prev_parent = null;
-	if ( isset( $GLOBALS['gutendocs_prev_parents'][ $post_id ] ) ) {
-		$prev_parent = (int) $GLOBALS['gutendocs_prev_parents'][ $post_id ];
-		unset( $GLOBALS['gutendocs_prev_parents'][ $post_id ] );
+	$prev_state = null;
+	if ( isset( $GLOBALS['gutendocs_prev_post_state'][ $post_id ] ) ) {
+		$prev_state = $GLOBALS['gutendocs_prev_post_state'][ $post_id ];
+		unset( $GLOBALS['gutendocs_prev_post_state'][ $post_id ] );
 	}
 	$quick_edit_hash = null;
 	if ( isset( $GLOBALS['gutendocs_quick_edit_base_hash'][ $post_id ] ) ) {
@@ -484,8 +484,9 @@ function gutendocs_on_save_post( int $post_id, WP_Post $post, bool $update ): vo
 	}
 	if ( ! gutendocs_defer_rest_save_post( $post_id, $post ) ) {
 		$options = array();
-		if ( null !== $prev_parent ) {
-			$options['prev_parent'] = $prev_parent;
+		if ( is_array( $prev_state ) ) {
+			$options['prev_parent']   = (int) $prev_state['parent'];
+			$options['prev_date_gmt'] = (string) $prev_state['date_gmt'];
 		}
 		if ( null !== $quick_edit_hash ) {
 			$options['base_hash'] = $quick_edit_hash;
@@ -508,7 +509,7 @@ function gutendocs_on_pre_trash_or_delete( $check, WP_Post $post ) {
 		return $check;
 	}
 	$key = (string) get_post_meta( $post->ID, '_gutendocs_key', true );
-	if ( '' === $key || get_post_meta( $post->ID, '_gutendocs_deleted', true ) ) {
+	if ( '' === $key ) {
 		return $check;
 	}
 	if ( 'gutendocs_retired' === $post->post_status ) {
@@ -526,11 +527,11 @@ function gutendocs_on_pre_trash_or_delete( $check, WP_Post $post ) {
 	$base_hash = gutendocs_request_base_hash( $post->ID, null );
 	$reply     = gutendocs_ipc_request( 'delete', $key, $base_hash, array(), 15000 );
 	if ( 'ok' === ( $reply['status'] ?? '' ) ) {
-		update_post_meta( $post->ID, '_gutendocs_deleted', '1' );
+		delete_post_meta( $post->ID, '_gutendocs_key' );
 		return $check;
 	}
 	if ( ! empty( $reply['retired'] ) ) {
-		gutendocs_quarantine_post( $post->ID, 'deleted' );
+		gutendocs_quarantine_post( $post->ID );
 	}
 	gutendocs_record_sync_error(
 		gutendocs_ipc_reply_to_wp_error( $reply, $key, $base_hash, 'gutendocs_delete_failed', 'Could not delete file.' )
@@ -643,7 +644,8 @@ function gutendocs_rest_get_document_status( WP_REST_Request $request ): WP_REST
 	$post_id = (int) $request['id'];
 	$key     = (string) get_post_meta( $post_id, '_gutendocs_key', true );
 	$inc     = '1' === (string) $request->get_param( 'includeRecord' ) || true === $request->get_param( 'includeRecord' );
-	$base    = gutendocs_request_base_hash( $post_id, $request ) ?? '';
+	$force   = '1' === (string) $request->get_param( 'force' ) || true === $request->get_param( 'force' );
+	$base    = $force ? '' : ( gutendocs_request_base_hash( $post_id, $request ) ?? '' );
 
 	if ( gutendocs_is_post_tombstoned( $post_id ) ) {
 		return new WP_REST_Response(
@@ -670,13 +672,17 @@ function gutendocs_rest_get_document_status( WP_REST_Request $request ): WP_REST
 		'check',
 		$key,
 		$base ?: null,
-		array( 'includeDocument' => false, 'includeDocumentOnChange' => $inc, 'includeAncestors' => $inc ),
-		8000
+		array(
+			'includeDocument'         => $force,
+			'includeDocumentOnChange' => $inc,
+			'includeAncestors'        => $force || $inc,
+		),
+		$force ? 12000 : 8000
 	);
 	$status     = (string) ( $reply['status'] ?? 'error' );
 	$is_retired = ! empty( $reply['retired'] ) || 'missing' === $status;
 	if ( $is_retired ) {
-		gutendocs_quarantine_post( $post_id, (string) ( $reply['reason'] ?? 'deleted' ) );
+		gutendocs_quarantine_post( $post_id );
 	}
 
 	$payload = array(
@@ -692,47 +698,30 @@ function gutendocs_rest_get_document_status( WP_REST_Request $request ): WP_REST
 		'message'     => $reply['message'] ?? null,
 	);
 
-	if ( $inc && 'conflict' === $status && is_array( $reply['document'] ?? null ) && ( $post = get_post( $post_id ) ) instanceof WP_Post ) {
+	$should_apply = ( $force && in_array( $status, array( 'ok', 'conflict' ), true ) )
+		|| ( $inc && 'conflict' === $status );
+	if ( $should_apply && is_array( $reply['document'] ?? null ) && ( $post = get_post( $post_id ) ) instanceof WP_Post ) {
 		$upsert = gutendocs_apply_disk_documents(
 			$post->post_type,
 			$reply['document'],
 			(array) ( $reply['ancestors'] ?? array() ),
 			$post_id,
-			false
+			$force
 		);
 		if ( ! empty( $upsert['ok'] ) && (int) ( $upsert['post_id'] ?? 0 ) === $post_id ) {
-			$refreshed = gutendocs_prepare_refreshed_record_fields( $post_id );
-			if ( ! empty( $refreshed['record'] ) ) {
-				$payload              = array_merge( $payload, $refreshed );
-				$payload['refreshed'] = true;
+			if ( ! empty( $reply['currentHash'] ) ) {
+				$payload['baseHash'] = (string) $reply['currentHash'];
+			}
+			if ( $inc ) {
+				$refreshed = gutendocs_prepare_refreshed_record_fields( $post_id );
+				if ( ! empty( $refreshed['record'] ) ) {
+					$payload              = array_merge( $payload, $refreshed );
+					$payload['refreshed'] = true;
+				}
 			}
 		}
 	}
 	return new WP_REST_Response( $payload, 200 );
-}
-
-function gutendocs_rest_reload_document( WP_REST_Request $request ) {
-	$post_id = (int) $request['id'];
-	$key     = (string) get_post_meta( $post_id, '_gutendocs_key', true );
-	if ( '' === $key ) {
-		return gutendocs_sync_error( 'gutendocs_untracked', 'Document is not mapped to a Markdown file.', 400 );
-	}
-
-	$ref = gutendocs_refresh_single_post_from_disk( $post_id, true );
-	if ( 'ok' !== ( $ref['status'] ?? 'error' ) ) {
-		return gutendocs_ipc_reply_to_wp_error( $ref, $key, null, 'gutendocs_reload_failed', 'Could not reload from disk.' );
-	}
-	return new WP_REST_Response(
-		array_merge(
-			array(
-				'ok'       => true,
-				'key'      => $key,
-				'baseHash' => (string) ( $ref['baseHash'] ?? get_post_meta( $post_id, '_gutendocs_base_hash', true ) ),
-			),
-			gutendocs_prepare_refreshed_record_fields( $post_id )
-		),
-		200
-	);
 }
 
 function gutendocs_rest_recover_document( WP_REST_Request $request ) {

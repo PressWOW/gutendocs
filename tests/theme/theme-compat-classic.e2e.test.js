@@ -302,7 +302,6 @@ describe('classic-php theme compatibility', () => {
           headers: {
             ...authHeaders,
             'Content-Type': 'application/json',
-            'X-Gutendocs-Key': 'pages/index',
             'X-Gutendocs-Base-Hash': homeEdit.gutendocs.baseHash,
           },
           body: JSON.stringify({ title: 'Home Classic Saved' }),
@@ -624,7 +623,6 @@ describe('hybrid-docs theme compatibility', () => {
           headers: {
             ...authHeaders,
             'Content-Type': 'application/json',
-            'X-Gutendocs-Key': 'pages/index',
             'X-Gutendocs-Base-Hash': homeEdit.gutendocs.baseHash,
           },
           body: JSON.stringify({ title: 'Home Hybrid Saved' }),

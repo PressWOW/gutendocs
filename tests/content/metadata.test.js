@@ -534,3 +534,16 @@ test('customMeta synthesizes minimal frontmatter when absent and handles empty f
   const front = patchMetadata(emptyFm, {}, { badge: 'beta' });
   assert.equal(front, '---\nbadge: beta\n---\n');
 });
+
+test('changing status back to publish or order back to 0 removes those keys while preserving untouched defaults and comments', () => {
+  const src = '---\n# keep comment\ntitle: Guide\nstatus: draft\norder: 5\n---\n\nBody.\n';
+  const doc = parseDocument(Buffer.from(src), { path });
+  const reset = serializeDocument(doc, { metadata: { status: 'publish', order: 0 } }).toString();
+  assert.equal(reset, '---\n# keep comment\ntitle: Guide\n---\n\nBody.\n');
+
+  // Untouched explicit default status: publish / order: 0 stay preserved on unrelated edits
+  const explicitDefault = '---\n# keep\ntitle: Guide\nstatus: publish\norder: 0\n---\n\nBody.\n';
+  const docDefault = parseDocument(Buffer.from(explicitDefault), { path });
+  const renamed = serializeDocument(docDefault, { metadata: { title: 'New Guide', status: 'publish', order: 0 } }).toString();
+  assert.equal(renamed, explicitDefault.replace('title: Guide', 'title: New Guide'));
+});

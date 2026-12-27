@@ -15,22 +15,17 @@ import path from 'node:path';
 export const IPC_PROTOCOL_VERSION = 1;
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const ALLOWED_OPERATIONS = new Set([
-  'ping',
   'check',
   'reconcile',
   'reorder',
   'save',
   'delete',
-  'result',
   'media',
   'recover',
   'save-theme',
 ]);
-const MUTATION_CACHE_OPS = new Set(['ping', 'save', 'reorder', 'delete', 'media', 'recover', 'save-theme']);
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
-const MAX_OUTCOME_CACHE = 2000;
-const MAX_READ_OUTCOME_CACHE = 16;
 
 function writeAtomicJson(targetPath, payload) {
   const dir = path.dirname(targetPath);
@@ -57,10 +52,7 @@ export class FileIpcServer {
     this.handler = handler;
     this.pollIntervalMs = pollIntervalMs;
 
-    this.outcomes = new Map();
-    this.readOutcomes = new Map();
     this.inFlight = new Set();
-    this.inFlightByRequestId = new Map();
     this.activePromises = new Set();
     this.watcher = null;
     this.timer = null;
@@ -176,79 +168,23 @@ export class FileIpcServer {
       return;
     }
 
-    if (envelope.operation === 'result') {
-      const targetId = envelope.payload?.targetRequestId;
-      if (typeof targetId !== 'string' || !REQUEST_ID_RE.test(targetId)) {
-        this._publishStatus(replyId, 'invalid', 'result operation requires payload.targetRequestId.');
-        return;
-      }
-      const pending = this.inFlightByRequestId.get(targetId);
-      if (pending) await pending.catch(() => undefined);
-      const cached = this.outcomes.get(targetId) ?? this.readOutcomes.get(targetId);
-      if (cached) {
-        this._publishReply(replyId, { ...cached, requestId: replyId, reconciledRequestId: targetId });
-      } else {
-        this._publishStatus(replyId, 'unknown', `No completed outcome found for request "${targetId}".`, {
-          reconciledRequestId: targetId,
-        });
-      }
-      return;
-    }
-
-    const existingOutcome = this.outcomes.get(replyId) ?? this.readOutcomes.get(replyId);
-    if (existingOutcome) {
-      this._publishReply(replyId, existingOutcome);
-      return;
-    }
-
-    const existingInFlight = this.inFlightByRequestId.get(replyId);
-    if (existingInFlight) {
-      await existingInFlight.catch(() => undefined);
-      const completed = this.outcomes.get(replyId) ?? this.readOutcomes.get(replyId);
-      if (completed) {
-        this._publishReply(replyId, completed);
-        return;
-      }
-    }
-
-    let resolveInFlight;
-    const inFlightDone = new Promise((resolve) => {
-      resolveInFlight = resolve;
-    });
-    this.inFlightByRequestId.set(replyId, inFlightDone);
-
-    let reply;
+    let result;
     try {
-      let result;
-      try {
-        result = await this.handler(envelope);
-      } catch (err) {
-        result = {
-          status: 'error',
-          currentHash: null,
-          message: err?.message ?? 'Internal IPC handler error.',
-        };
-      }
-      reply = {
-        version: IPC_PROTOCOL_VERSION,
-        requestId: replyId,
-        status: result?.status ?? 'error',
-        currentHash: result?.currentHash ?? null,
-        ...result,
+      result = await this.handler(envelope);
+    } catch (err) {
+      result = {
+        status: 'error',
+        currentHash: null,
+        message: err?.message ?? 'Internal IPC handler error.',
       };
-      const cache = MUTATION_CACHE_OPS.has(envelope.operation) ? this.outcomes : this.readOutcomes;
-      const limit = MUTATION_CACHE_OPS.has(envelope.operation) ? MAX_OUTCOME_CACHE : MAX_READ_OUTCOME_CACHE;
-      cache.set(replyId, reply);
-      while (cache.size > limit) {
-        const oldest = cache.keys().next().value;
-        if (oldest === undefined) break;
-        cache.delete(oldest);
-      }
-    } finally {
-      this.inFlightByRequestId.delete(replyId);
-      resolveInFlight();
     }
-    this._publishReply(replyId, reply);
+    this._publishReply(replyId, {
+      version: IPC_PROTOCOL_VERSION,
+      requestId: replyId,
+      status: result?.status ?? 'error',
+      currentHash: result?.currentHash ?? null,
+      ...result,
+    });
   }
 
   _validateEnvelope(envelope, byteSize) {

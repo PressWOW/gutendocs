@@ -33,10 +33,9 @@ test('all PHP files in src/wp-bridge/ pass php -l and retired bridge files are d
   assert.equal(existsSync(path.join(BRIDGE_DIR, 'assets', 'writer-preview.js')), false);
 });
 
-test('PHP IPC client exchanges atomic envelopes and reconciles timed-out replies via result operation', async () => {
+test('PHP IPC client exchanges atomic envelopes for surviving operations and returns timeout without result op', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-php-ipc-'));
   const sessionId = 'php-ipc-test-session';
-  let saveRuns = 0;
   let releaseSave;
   const saveGate = new Promise((r) => { releaseSave = r; });
 
@@ -45,20 +44,14 @@ test('PHP IPC client exchanges atomic envelopes and reconciles timed-out replies
     sessionId,
     pollIntervalMs: 10,
     handler: async (env) => {
-      if (env.operation === 'ping') return { status: 'ok', currentHash: null, pong: env.payload?.nonce };
+      if (env.operation === 'check') return { status: 'ok', currentHash: 'a'.repeat(64), key: env.key };
       if (env.operation === 'save') {
-        saveRuns += 1;
         await saveGate;
-        return { status: 'ok', currentHash: 'a'.repeat(64), key: env.key };
+        return { status: 'ok', currentHash: 'b'.repeat(64), key: env.key };
       }
       return { status: 'invalid', currentHash: null };
     },
   });
-  const orig = server._processRequestFile.bind(server);
-  server._processRequestFile = async (filename) => {
-    if (saveRuns > 0 && filename !== 'req_slow_save_001.json') releaseSave();
-    return orig(filename);
-  };
   server.start();
 
   try {
@@ -67,16 +60,16 @@ test('PHP IPC client exchanges atomic envelopes and reconciles timed-out replies
       function wp_json_encode($v) { return json_encode($v); }
       function gutendocs_bridge_config() { return array('ipcDir' => ${JSON.stringify(dir)}, 'sessionId' => ${JSON.stringify(sessionId)}); }
       require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'ipc.php'))};
-      $ping = gutendocs_ipc_request('ping', null, null, array('nonce' => 'abc123'), 5000);
-      $save = gutendocs_ipc_request('save', 'pages/index', null, array('metadata' => array('title' => 'T')), 250, 'req_slow_save_001');
-      echo json_encode(array('ping' => $ping, 'save' => $save));
+      $check = gutendocs_ipc_request('check', 'pages/index', null, array(), 5000);
+      $timeout = gutendocs_ipc_request('save', 'pages/index', null, array('metadata' => array('title' => 'T')), 120, 'req_slow_save_001');
+      echo json_encode(array('check' => $check, 'timeout' => $timeout));
     `;
     const { stdout } = await execFileAsync('php', ['-r', phpScript], { encoding: 'utf8' });
     const parsed = JSON.parse(stdout);
-    assert.equal(parsed.ping.pong, 'abc123');
-    assert.equal(parsed.save.status, 'ok');
-    assert.equal(parsed.save.reconciledRequestId, 'req_slow_save_001');
-    assert.equal(saveRuns, 1);
+    assert.equal(parsed.check.status, 'ok');
+    assert.equal(parsed.check.currentHash, 'a'.repeat(64));
+    assert.equal(parsed.timeout.status, 'timeout');
+    assert.equal(parsed.timeout.reconciledRequestId, undefined);
   } finally {
     releaseSave();
     await server.stop();
@@ -164,21 +157,34 @@ test('Cut 4: gutendocs_apply_disk_documents applies 3-level nested ancestors par
   assert.deepEqual(parsed, { ok: true, leafId: 101, l1Parent: 0, l2Parent: 200, l3Parent: 201, l3Title: 'Level 3 Leaf' });
 });
 
-test('Cut 2: gutendocs_restore_post_from_disk_after_failure deletes failed create and forces disk reimport on rejected update', () => {
+test('Cut 2 + GD-56: gutendocs_restore_post_from_disk_after_failure deletes failed create, restores inline conflict document with 0 extra IPC, and falls back to refresh', () => {
   const phpScript = `
     define('ABSPATH', '/tmp/');
+    class WP_Post {
+      public $ID, $post_type;
+      public function __construct($id, $type) { $this->ID = $id; $this->post_type = $type; }
+    }
+    $GLOBALS['__posts'] = array(101 => new WP_Post(101, 'page'));
     $GLOBALS['__deleted'] = array();
     $GLOBALS['__refreshed'] = array();
+    $GLOBALS['__applied'] = array();
+    function get_post($id) { return $GLOBALS['__posts'][(int)$id] ?? null; }
     function wp_delete_post($id, $force) { $GLOBALS['__deleted'][] = array($id, $force, !empty($GLOBALS['gutendocs_importing'])); }
     function gutendocs_refresh_single_post_from_disk($id, $force) { $GLOBALS['__refreshed'][] = array($id, $force); return array('status' => 'ok'); }
+    function gutendocs_apply_disk_documents($type, $doc, $ancestors, $id, $force) {
+      $GLOBALS['__applied'][] = array($type, $doc['key'], count($ancestors), $id, $force);
+      return array('ok' => true, 'post_id' => $id);
+    }
     require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
 
     gutendocs_restore_post_from_disk_after_failure(301, true);
+    gutendocs_restore_post_from_disk_after_failure(101, false, array('key' => 'pages/index'), array(array('key' => 'pages/root')));
     gutendocs_restore_post_from_disk_after_failure(101, false);
-    echo json_encode(array('deleted' => $GLOBALS['__deleted'], 'refreshed' => $GLOBALS['__refreshed'], 'hasRollbackFn' => function_exists('gutendocs_rollback_post')));
+    echo json_encode(array('deleted' => $GLOBALS['__deleted'], 'applied' => $GLOBALS['__applied'], 'refreshed' => $GLOBALS['__refreshed'], 'hasRollbackFn' => function_exists('gutendocs_rollback_post')));
   `;
   const parsed = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
   assert.deepEqual(parsed.deleted, [[301, true, true]]);
+  assert.deepEqual(parsed.applied, [['page', 'pages/index', 1, 101, true]]);
   assert.deepEqual(parsed.refreshed, [[101, true]]);
   assert.equal(parsed.hasRollbackFn, false, 'gutendocs_rollback_post must be deleted');
 });
@@ -1411,7 +1417,7 @@ test('GD-33: footnotes PHP bridge registers missing meta, slashes projection, re
     ));
     gutendocs_apply_document_metadata_projection(10, $doc);
     $storedFn = get_post_meta(10, 'footnotes', true);
-    $storedMetaDecoded = json_decode(get_post_meta(10, '_gutendocs_metadata', true), true);
+    $hasRemovedMeta = isset($GLOBALS['__post_meta'][10]['_gutendocs_metadata']);
 
     // 3. Reconcile skips when footnotes matches, but repairs same-hash post when footnotes meta is stale
     $map = array('guides/install' => 10);
@@ -1446,7 +1452,7 @@ test('GD-33: footnotes PHP bridge registers missing meta, slashes projection, re
       'registeredTypes' => array_keys($GLOBALS['__registered_meta']),
       'guideFnArgs' => $GLOBALS['__registered_meta']['guide']['footnotes'],
       'storedFnMatches' => $storedFn === $fnRaw,
-      'storedMetaFnMatches' => ($storedMetaDecoded['footnotes'] ?? null) === $fnRaw,
+      'hasRemovedMeta' => $hasRemovedMeta,
       'reconcileSameSkipped' => $reconcileSame['skipped'],
       'reconcileStaleSkipped' => $reconcileStale['skipped'],
       'repairedFnMatches' => $repairedFn === $fnRaw,
@@ -1465,7 +1471,7 @@ test('GD-33: footnotes PHP bridge registers missing meta, slashes projection, re
   assert.equal(out.guideFnArgs.type, 'string');
   assert.equal(out.guideFnArgs.revisions_enabled, true);
   assert.equal(out.storedFnMatches, true);
-  assert.equal(out.storedMetaFnMatches, true);
+  assert.equal(out.hasRemovedMeta, false, '_gutendocs_metadata must not be stored');
   assert.equal(out.reconcileSameSkipped, true);
   assert.equal(out.reconcileStaleSkipped, false);
   assert.equal(out.repairedFnMatches, true);
@@ -1736,6 +1742,7 @@ test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears s
 
       function gutendocs_bridge_config() { return $GLOBALS['__cfg']; }
       function gutendocs_bridge_mode() { return $GLOBALS['__cfg']['mode']; }
+      function gutendocs_valid_document_statuses() { return array('publish', 'draft', 'private', 'pending', 'future'); }
       function gutendocs_find_local_admin_id() { return 1; }
       function get_current_user_id() { return 1; }
       function wp_set_current_user($id) {}
@@ -2151,7 +2158,7 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
   );
 });
 
-test('bootstrap import skips unchanged posts via _gutendocs_bootstrap_digest and bridge disables revisions', () => {
+test('bootstrap import skips unchanged posts via native post/meta comparison and bridge disables revisions', () => {
   const ipcDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-boot-digest-'));
   try {
     const phpScript = `
@@ -2185,9 +2192,6 @@ test('bootstrap import skips unchanged posts via _gutendocs_bootstrap_digest and
             'baseHash' => 'hash-v1',
             'metadata' => array('title' => 'Home', 'status' => 'publish', 'order' => 0),
             'overrides' => array(),
-            'inherited' => array(),
-            'effective' => array(),
-            'provenance' => array(),
             'featuredImage' => null,
             'postContent' => '<p>Hello v1</p>',
           ),
@@ -2196,6 +2200,7 @@ test('bootstrap import skips unchanged posts via _gutendocs_bootstrap_digest and
 
       function gutendocs_bridge_config() { return $GLOBALS['__cfg']; }
       function gutendocs_bridge_mode() { return $GLOBALS['__cfg']['mode']; }
+      function gutendocs_valid_document_statuses() { return array('publish', 'draft', 'private', 'pending', 'future'); }
       function gutendocs_find_local_admin_id() { return 1; }
       function get_current_user_id() { return 1; }
       function wp_set_current_user($id) {}
@@ -2312,12 +2317,12 @@ test('bootstrap activate skips activate_plugin() for already-active plugins', ()
       gutendocs_bootstrap_activate();
       echo json_encode(array(
         'activatedCalls' => $GLOBALS['__activated_calls'],
-        'storedActivated' => $GLOBALS['__options']['gutendocs_activated_plugins'] ?? array(),
+        'hasRemovedOption' => array_key_exists('gutendocs_activated_plugins', $GLOBALS['__options']),
       ));
     `;
     const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
     assert.deepEqual(out.activatedCalls, ['plug-b/b.php']);
-    assert.deepEqual(out.storedActivated, ['plug-a', 'plug-b']);
+    assert.equal(out.hasRemovedOption, false, 'gutendocs_activated_plugins option must be removed');
   } finally {
     rmSync(ipcDir, { recursive: true, force: true });
     rmSync(fakeWp, { recursive: true, force: true });
@@ -2565,7 +2570,7 @@ test('dateGmt, modifiedGmt, and customMeta sync across bridge date helper, raw P
       require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'reconcile.php'))};
       require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'sync.php'))};
 
-      // 1. Raw PDO batch upsert writes dateGmt, modifiedGmt, _gutendocs_date_gmt, and customMeta, then removes deleted customMeta on update
+      // 1. Raw PDO batch upsert writes dateGmt, modifiedGmt, and customMeta (without removed _gutendocs_date_gmt/_gutendocs_bootstrap_digest), then removes deleted customMeta on update
       $pdoDoc1 = array(
         'key' => 'posts/launch',
         'wpType' => 'post',
@@ -2578,11 +2583,10 @@ test('dateGmt, modifiedGmt, and customMeta sync across bridge date helper, raw P
         'metadata' => array('title' => 'Launch', 'status' => 'publish', 'order' => 0),
         'customMeta' => array('subtitle' => 'Day one', 'old_key' => 'drop-later', '_edit_lock' => 'blocked'),
       );
-      $digest1 = gutendocs_bootstrap_doc_digest($pdoDoc1, 'Launch', 'publish', 0, 0, '<p>Go</p>', false, false);
       $pdoOk1 = gutendocs_bootstrap_raw_pdo_upsert_batch($pdo, array(array(
         'post_id' => 301, 'wp_type' => 'post', 'post_status' => 'publish', 'existing' => null,
         'doc' => $pdoDoc1, 'post_content' => '<p>Go</p>', 'post_title' => 'Launch', 'slug' => 'launch',
-        'post_parent' => 0, 'menu_order' => 0, 'digest' => $digest1,
+        'post_parent' => 0, 'menu_order' => 0,
       )), 1, '2027-12-26 12:00:00');
 
       $pdoRow1 = array_intersect_key($pdo->posts[301] ?? array(), array_flip(array('post_date', 'post_date_gmt', 'post_modified', 'post_modified_gmt')));
@@ -2592,21 +2596,33 @@ test('dateGmt, modifiedGmt, and customMeta sync across bridge date helper, raw P
       $pdoDoc2 = $pdoDoc1;
       unset($pdoDoc2['customMeta']['old_key']);
       $pdoDoc2['modifiedGmt'] = '2025-07-03 11:00:00';
-      $digest2 = gutendocs_bootstrap_doc_digest($pdoDoc2, 'Launch', 'publish', 0, 0, '<p>Go</p>', false, false);
       $pdoOk2 = gutendocs_bootstrap_raw_pdo_upsert_batch($pdo, array(array(
         'post_id' => 301, 'wp_type' => 'post', 'post_status' => 'publish', 'existing' => null,
         'doc' => $pdoDoc2, 'post_content' => '<p>Go</p>', 'post_title' => 'Launch', 'slug' => 'launch',
-        'post_parent' => 0, 'menu_order' => 0, 'digest' => $digest2,
+        'post_parent' => 0, 'menu_order' => 0,
       )), 1, '2027-12-26 12:00:00');
       $pdoRow2 = array_intersect_key($pdo->posts[301] ?? array(), array_flip(array('post_modified', 'post_modified_gmt')));
       $pdoMeta2 = $pdo->postmeta[301] ?? array();
 
-      // Digest changes when dateGmt, modifiedGmt, or customMeta changes
-      $dDateDiff = gutendocs_bootstrap_doc_digest(array_merge($pdoDoc1, array('dateGmt' => '2025-05-02 08:30:00')), 'Launch', 'publish', 0, 0, '<p>Go</p>', false, false);
-      $dModDiff = gutendocs_bootstrap_doc_digest(array_merge($pdoDoc1, array('modifiedGmt' => '2025-06-03 09:45:00')), 'Launch', 'publish', 0, 0, '<p>Go</p>', false, false);
-      $dMetaDiff = gutendocs_bootstrap_doc_digest(array_merge($pdoDoc1, array('customMeta' => array('subtitle' => 'Day two'))), 'Launch', 'publish', 0, 0, '<p>Go</p>', false, false);
+      // gutendocs_bootstrap_post_matches_current detects dateGmt, modifiedGmt, baseHash, parent, order, status, and title drift
+      $existing301 = new WP_Post(array(
+        'ID' => 301, 'post_type' => 'post', 'post_status' => 'publish', 'post_name' => 'launch',
+        'post_title' => 'Launch', 'menu_order' => 0, 'post_parent' => 0, 'post_content' => '<p>Go</p>',
+        'post_date_gmt' => '2025-05-01 08:30:00', 'post_modified_gmt' => '2025-06-02 09:45:00',
+      ));
+      update_post_meta(301, '_gutendocs_key', 'posts/launch');
+      update_post_meta(301, '_gutendocs_route', '/posts/launch/');
+      update_post_meta(301, '_gutendocs_base_hash', 'h1');
+      $matchSame = gutendocs_bootstrap_post_matches_current($existing301, $pdoDoc1, 'Launch', 'publish', 0, 0, '<p>Go</p>');
+      $matchDateDiff = gutendocs_bootstrap_post_matches_current($existing301, array_merge($pdoDoc1, array('dateGmt' => '2025-05-02 08:30:00')), 'Launch', 'publish', 0, 0, '<p>Go</p>');
+      $matchModDiff = gutendocs_bootstrap_post_matches_current($existing301, array_merge($pdoDoc1, array('modifiedGmt' => '2025-06-03 09:45:00')), 'Launch', 'publish', 0, 0, '<p>Go</p>');
+      $matchHashDiff = gutendocs_bootstrap_post_matches_current($existing301, array_merge($pdoDoc1, array('baseHash' => 'h2')), 'Launch', 'publish', 0, 0, '<p>Go</p>');
+      $matchParentDiff = gutendocs_bootstrap_post_matches_current($existing301, $pdoDoc1, 'Launch', 'publish', 0, 10, '<p>Go</p>');
+      $matchOrderDiff = gutendocs_bootstrap_post_matches_current($existing301, $pdoDoc1, 'Launch', 'publish', 5, 0, '<p>Go</p>');
+      $matchStatusDiff = gutendocs_bootstrap_post_matches_current($existing301, $pdoDoc1, 'Launch', 'draft', 0, 0, '<p>Go</p>');
+      $matchTitleDiff = gutendocs_bootstrap_post_matches_current($existing301, $pdoDoc1, 'Renamed', 'publish', 0, 0, '<p>Go</p>');
 
-      // 2. Reconcile applies dateGmt + modifiedGmt via $wpdb->update + _gutendocs_date_gmt, and detects modifiedGmt change
+      // 2. Reconcile applies dateGmt + modifiedGmt via $wpdb->update without _gutendocs_date_gmt, and detects modifiedGmt change
       $map = array();
       $recDoc = array(
         'key' => 'posts/release',
@@ -2626,27 +2642,26 @@ test('dateGmt, modifiedGmt, and customMeta sync across bridge date helper, raw P
         'post_date_gmt' => $GLOBALS['__posts'][$pid]->post_date_gmt,
         'post_modified' => $GLOBALS['__posts'][$pid]->post_modified,
         'post_modified_gmt' => $GLOBALS['__posts'][$pid]->post_modified_gmt,
-        'storedDateGmt' => get_post_meta($pid, '_gutendocs_date_gmt', true),
+        'hasRemovedDateMeta' => '' !== (string) get_post_meta($pid, '_gutendocs_date_gmt', true),
       );
       $recSame = gutendocs_upsert_projected_document($recDoc, $map);
       $recTouched = gutendocs_upsert_projected_document(array_merge($recDoc, array('modifiedGmt' => '2025-09-15 18:00:00')), $map);
       $recModAfterTouch = $GLOBALS['__posts'][$pid]->post_modified_gmt;
 
-      // 3. Editor saves: unchanged date omits metadata.date; edited date sends ISO-8601 UTC and updates _gutendocs_date_gmt; auto future placeholder omits metadata.date
-      gutendocs_begin_pending_rest_write(array('post_id' => $pid, 'post_type' => 'post', 'base_hash' => str_repeat('a', 64)));
+      // 3. Editor saves: unchanged date omits metadata.date; edited date sends ISO-8601 UTC; auto future placeholder omits metadata.date
+      gutendocs_begin_pending_rest_write(array('post_id' => $pid, 'post_type' => 'post', 'base_hash' => str_repeat('a', 64), 'prev_date_gmt' => '2025-09-10 14:00:00'));
       gutendocs_on_rest_after_insert($GLOBALS['__posts'][$pid], new WP_REST_Request(array('title' => 'Release')), false);
       $saveUnchanged = end($GLOBALS['__ipc_calls']);
 
       $GLOBALS['__posts'][$pid]->post_date_gmt = '2026-03-15 14:45:00';
       $GLOBALS['__posts'][$pid]->post_date = get_date_from_gmt('2026-03-15 14:45:00');
-      gutendocs_begin_pending_rest_write(array('post_id' => $pid, 'post_type' => 'post', 'base_hash' => str_repeat('d', 64)));
+      gutendocs_begin_pending_rest_write(array('post_id' => $pid, 'post_type' => 'post', 'base_hash' => str_repeat('d', 64), 'prev_date_gmt' => '2025-09-10 14:00:00'));
       gutendocs_on_rest_after_insert($GLOBALS['__posts'][$pid], new WP_REST_Request(array('date_gmt' => '2026-03-15T14:45:00')), false);
       $saveEditedDate = end($GLOBALS['__ipc_calls']);
-      $dateMetaAfterEdit = get_post_meta($pid, '_gutendocs_date_gmt', true);
 
       // Auto-adjusted placeholder future date must NOT leak metadata.date
       $prepFuture = (object) array('post_status' => 'future');
-      gutendocs_begin_pending_rest_write(array('post_id' => $pid, 'post_type' => 'post', 'base_hash' => str_repeat('d', 64)));
+      gutendocs_begin_pending_rest_write(array('post_id' => $pid, 'post_type' => 'post', 'base_hash' => str_repeat('d', 64), 'prev_date_gmt' => '2026-03-15 14:45:00'));
       gutendocs_adjust_rest_prepared_post_dates($prepFuture, new WP_REST_Request(array('status' => 'future')), $GLOBALS['__posts'][$pid]);
       $GLOBALS['__posts'][$pid]->post_status = 'future';
       $GLOBALS['__posts'][$pid]->post_date_gmt = $prepFuture->post_date_gmt;
@@ -2662,10 +2677,15 @@ test('dateGmt, modifiedGmt, and customMeta sync across bridge date helper, raw P
         'pdoRow2' => $pdoRow2,
         'pdoMeta2HasOldKey' => array_key_exists('old_key', $pdoMeta2),
         'pdoMeta2Subtitle' => $pdoMeta2['subtitle'] ?? null,
-        'digestDiffs' => array(
-          'date' => $digest1 !== $dDateDiff,
-          'mod' => $digest1 !== $dModDiff,
-          'customMeta' => $digest1 !== $dMetaDiff,
+        'matchChecks' => array(
+          'same' => $matchSame,
+          'dateDiff' => $matchDateDiff,
+          'modDiff' => $matchModDiff,
+          'hashDiff' => $matchHashDiff,
+          'parentDiff' => $matchParentDiff,
+          'orderDiff' => $matchOrderDiff,
+          'statusDiff' => $matchStatusDiff,
+          'titleDiff' => $matchTitleDiff,
         ),
         'recPost1' => $recPost1,
         'recSameSkipped' => $recSame['skipped'],
@@ -2673,7 +2693,6 @@ test('dateGmt, modifiedGmt, and customMeta sync across bridge date helper, raw P
         'recModAfterTouch' => $recModAfterTouch,
         'saveUnchangedHasDate' => array_key_exists('date', $saveUnchanged['payload']['metadata']),
         'saveEditedDateVal' => $saveEditedDate['payload']['metadata']['date'] ?? null,
-        'dateMetaAfterEdit' => $dateMetaAfterEdit,
         'saveAutoFutureHasDate' => array_key_exists('date', $saveAutoFuture['payload']['metadata']),
       ));
     `;
@@ -2686,7 +2705,10 @@ test('dateGmt, modifiedGmt, and customMeta sync across bridge date helper, raw P
       post_modified: '2025-06-02 10:45:00',
       post_modified_gmt: '2025-06-02 09:45:00',
     });
-    assert.equal(out.pdoMeta1._gutendocs_date_gmt, '2025-05-01 08:30:00');
+    assert.equal(out.pdoMeta1._gutendocs_date_gmt, undefined);
+    assert.equal(out.pdoMeta1._gutendocs_bootstrap_digest, undefined);
+    assert.equal(out.pdoMeta1._gutendocs_snapshot, undefined);
+    assert.equal(out.pdoMeta1._gutendocs_metadata, undefined);
     assert.equal(out.pdoMeta1.subtitle, 'Day one');
     assert.equal(out.pdoMeta1.old_key, 'drop-later');
     assert.equal(out.pdoMeta1._edit_lock, undefined);
@@ -2699,14 +2721,23 @@ test('dateGmt, modifiedGmt, and customMeta sync across bridge date helper, raw P
     assert.equal(out.pdoMeta2HasOldKey, false);
     assert.equal(out.pdoMeta2Subtitle, 'Day one');
 
-    assert.deepEqual(out.digestDiffs, { date: true, mod: true, customMeta: true });
+    assert.deepEqual(out.matchChecks, {
+      same: true,
+      dateDiff: false,
+      modDiff: false,
+      hashDiff: false,
+      parentDiff: false,
+      orderDiff: false,
+      statusDiff: false,
+      titleDiff: false,
+    });
 
     assert.deepEqual(out.recPost1, {
       post_date: '2025-09-10 15:00:00',
       post_date_gmt: '2025-09-10 14:00:00',
       post_modified: '2025-09-12 17:30:00',
       post_modified_gmt: '2025-09-12 16:30:00',
-      storedDateGmt: '2025-09-10 14:00:00',
+      hasRemovedDateMeta: false,
     });
     assert.equal(out.recSameSkipped, true);
     assert.equal(out.recTouchedSkipped, false);
@@ -2714,9 +2745,84 @@ test('dateGmt, modifiedGmt, and customMeta sync across bridge date helper, raw P
 
     assert.equal(out.saveUnchangedHasDate, false);
     assert.equal(out.saveEditedDateVal, '2026-03-15T14:45:00Z');
-    assert.equal(out.dateMetaAfterEdit, '2026-03-15 14:45:00');
     assert.equal(out.saveAutoFutureHasDate, false);
   } finally {
     rmSync(ipcDir, { recursive: true, force: true });
   }
+});
+
+test('GD-56: reconcile.php uses gutendocs_retired quarantine, native escaped admin_notices, digest marker, and X-Gutendocs-Skip-Reconcile', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    class WP_Post { public $ID, $post_type, $post_status, $post_title = 'Doc', $post_name = 'doc', $menu_order = 0, $post_parent = 0; public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; } }
+    class WP_Post_Type { public $cap; public function __construct() { $this->cap = (object) array('edit_posts' => 'edit_pages'); } }
+    $GLOBALS['__posts'] = array(55 => new WP_Post(array('ID' => 55, 'post_type' => 'page', 'post_status' => 'publish')));
+    $GLOBALS['__meta'] = array(55 => array('_gutendocs_key' => 'pages/gone', '_gutendocs_base_hash' => str_repeat('a', 64)));
+    $GLOBALS['__ipc_calls'] = array();
+    function gutendocs_managed_post_types() { return array('page'); }
+    function gutendocs_valid_document_statuses() { return array('publish', 'draft', 'private', 'pending', 'future'); }
+    function wp_json_encode($v) { return json_encode($v); }
+    function get_post($id) { return $GLOBALS['__posts'][(int) $id] ?? null; }
+    function get_posts($args = array()) { return array_values($GLOBALS['__posts']); }
+    function get_post_meta($id, $k, $s = true) { return $GLOBALS['__meta'][(int) $id][$k] ?? ''; }
+    function update_post_meta($id, $k, $v) { $GLOBALS['__meta'][(int) $id][$k] = $v; return true; }
+    function delete_post_meta($id, $k) { unset($GLOBALS['__meta'][(int) $id][$k]); return true; }
+    function kses_remove_filters() {}
+    function kses_init_filters() {}
+    function wp_slash($v) { return $v; }
+    function wp_update_post($arr) { foreach ($arr as $k => $v) $GLOBALS['__posts'][(int) $arr['ID']]->$k = $v; return (int) $arr['ID']; }
+    function get_post_type_object($t) { return $t === 'page' ? new WP_Post_Type() : null; }
+    function current_user_can($cap) { return true; }
+    function sanitize_key($s) { return preg_replace('/[^a-z0-9_\\-]/', '', strtolower((string) $s)); }
+    function esc_html($s) { return htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8'); }
+    function esc_attr($s) { return htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8'); }
+    function gutendocs_ipc_request($op) { $GLOBALS['__ipc_calls'][] = $op; return array('status' => 'ok', 'documents' => array(), 'diagnostics' => array()); }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'reconcile.php'))};
+
+    $tombBefore = gutendocs_is_post_tombstoned(55);
+    gutendocs_quarantine_post(55);
+    $GLOBALS['pagenow'] = 'edit.php';
+    $_GET = array('post_type' => 'page');
+    ob_start(); gutendocs_render_list_diagnostics_notice(); $emptyNotice = ob_get_clean();
+    $GLOBALS['gutendocs_request_pinned']['types']['page']['diagnostics'] = array(
+      array('relativeFile' => 'pages/<bad>.md', 'line' => 3, 'column' => 2, 'message' => 'Bad <script>xss</script>'),
+    );
+    ob_start(); gutendocs_render_list_diagnostics_notice(); $renderedNotice = ob_get_clean();
+    ob_start(); gutendocs_render_list_digest_marker('top'); $digestTop = ob_get_clean();
+    ob_start(); gutendocs_render_list_digest_marker('bottom'); $digestBottom = ob_get_clean();
+
+    $_SERVER['REQUEST_METHOD'] = 'GET';
+    $_SERVER['HTTP_X_GUTENDOCS_SKIP_RECONCILE'] = '1';
+    gutendocs_on_load_edit_reconcile();
+    $ipcAfterSkip = count($GLOBALS['__ipc_calls']);
+    unset($_SERVER['HTTP_X_GUTENDOCS_SKIP_RECONCILE'], $GLOBALS['gutendocs_request_pinned']);
+    gutendocs_on_load_edit_reconcile();
+
+    echo json_encode(array(
+      'tombBefore' => $tombBefore,
+      'tombAfter' => gutendocs_is_post_tombstoned(55),
+      'statusAfter' => $GLOBALS['__posts'][55]->post_status,
+      'hasLegacyMeta' => isset($GLOBALS['__meta'][55]['_gutendocs_deleted']) || isset($GLOBALS['__meta'][55]['_gutendocs_retired_reason']),
+      'emptyNotice' => $emptyNotice,
+      'renderedNotice' => $renderedNotice,
+      'digestTop' => $digestTop,
+      'digestBottom' => $digestBottom,
+      'ipcAfterSkip' => $ipcAfterSkip,
+      'ipcAfterLoad' => count($GLOBALS['__ipc_calls']),
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.equal(out.tombBefore, false);
+  assert.equal(out.tombAfter, true);
+  assert.equal(out.statusAfter, 'gutendocs_retired');
+  assert.equal(out.hasLegacyMeta, false);
+  assert.equal(out.emptyNotice, '');
+  assert.match(out.renderedNotice, /gutendocs-list-diagnostics-notice/);
+  assert.ok(out.renderedNotice.includes('pages/&lt;bad&gt;.md:3:2') && out.renderedNotice.includes('Bad &lt;script&gt;xss&lt;/script&gt;'));
+  assert.equal(out.renderedNotice.includes('<script>'), false);
+  assert.match(out.digestTop, /data-gutendocs-list-digest="[a-f0-9]{64}"/);
+  assert.equal(out.digestBottom, '');
+  assert.equal(out.ipcAfterSkip, 0, 'X-Gutendocs-Skip-Reconcile: 1 must skip reconcile IPC');
+  assert.equal(out.ipcAfterLoad, 1);
 });

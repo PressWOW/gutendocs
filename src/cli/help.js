@@ -6,7 +6,6 @@ Commands:
   check                                                        Validate config, frontmatter, links, and round-trip integrity
   build [--output <folder>] [--include-drafts] [-q|--quiet]    Check once and export the static site (dist/ by default)
   preview [--host HOST] [--port N] [--no-open] [-q|--quiet]    Open the local WordPress site frontend (reuses edit session)
-  update-wordpress [-q|--quiet]                                Check for and install the latest WordPress version
 
 Options:
   -h, --help      Show help
@@ -59,14 +58,6 @@ Options:
   --host HOST     Host interface to bind (default: 127.0.0.1)
   --port N        Port number between 1 and 65535 (default: remembered or random available port)
   --no-open       Do not open the browser automatically
-  -q, --quiet     Suppress progress output on stderr
-  -h, --help      Show help
-`,
-  'update-wordpress': `Usage: gutendocs update-wordpress [-q|--quiet]
-
-Check wordpress.org for the latest stable WordPress release and install it into your local WordPress cache (or project-local storage when configured).
-
-Options:
   -q, --quiet     Suppress progress output on stderr
   -h, --help      Show help
 `,

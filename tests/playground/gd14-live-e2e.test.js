@@ -50,7 +50,7 @@ test(
         // 2. Save via WP REST -> writes through to Markdown preserving unrelated YAML & comment
         const saveRes = await fetch(`${origin}/wp-json/wp/v2/pages/${postId}`, {
           method: 'POST',
-          headers: { ...baseHeaders, 'X-Gutendocs-Key': 'pages/index', 'X-Gutendocs-Base-Hash': hash1 },
+          headers: { ...baseHeaders, 'X-Gutendocs-Base-Hash': hash1 },
           body: JSON.stringify({
             title: 'Live Home',
             content: '<!-- wp:paragraph -->\n<p>Human saved paragraph.</p>\n<!-- /wp:paragraph -->',
@@ -68,7 +68,7 @@ test(
         writeFileSync(indexPath, '---\ncustom_owner: steffi # keep comment\ntitle: Agent Updated\n---\n\nAgent paragraph.\n');
         const staleSave = await fetch(`${origin}/wp-json/wp/v2/pages/${postId}`, {
           method: 'POST',
-          headers: { ...baseHeaders, 'X-Gutendocs-Key': 'pages/index', 'X-Gutendocs-Base-Hash': hash2 },
+          headers: { ...baseHeaders, 'X-Gutendocs-Base-Hash': hash2 },
           body: JSON.stringify({ title: 'Stale Human', content: '<!-- wp:paragraph --><p>Stale</p><!-- /wp:paragraph -->' }),
         });
         assert.equal(staleSave.status, 409);
@@ -88,13 +88,19 @@ test(
         assert.doesNotMatch(recDisk, /Agent paragraph/);
         assert.match(readFileSync(indexPath, 'utf8'), /Agent paragraph\./);
 
-        // 5. Status with includeRecord=1 applies single disk-refresh path (Cut 4 & 5)
-        const statusRes = await fetch(`${origin}/wp-json/gutendocs/v1/status/${postId}?includeRecord=1`, {
+        // 5. Merged GET /status/<id>?includeRecord=1&force=1 sends Cache-Control: no-store, requires auth, and replaces removed /reload/<id>
+        const unauthStatus = await fetch(`${origin}/wp-json/gutendocs/v1/status/${postId}?includeRecord=1&force=1`, { redirect: 'manual' });
+        assert.ok(unauthStatus.status === 401 || unauthStatus.status === 403, `unauth /status must be rejected, got ${unauthStatus.status}`);
+        const removedReload = await fetch(`${origin}/wp-json/gutendocs/v1/reload/${postId}`, { method: 'POST', headers: baseHeaders });
+        assert.equal(removedReload.status, 404, 'removed /gutendocs/v1/reload/<id> must return 404');
+
+        const statusRes = await fetch(`${origin}/wp-json/gutendocs/v1/status/${postId}?includeRecord=1&force=1`, {
           headers: { ...baseHeaders, 'X-Gutendocs-Base-Hash': hash2 },
         });
         assert.equal(statusRes.status, 200);
+        assert.match(statusRes.headers.get('cache-control') || '', /no-store/i);
         const statusJson = await statusRes.json();
-        assert.equal(statusJson.status, 'conflict');
+        assert.equal(statusJson.status, 'ok');
         assert.equal(statusJson.refreshed, true);
         assert.equal(statusJson.record?.title?.raw, 'Agent Updated');
 
@@ -241,7 +247,7 @@ test(
             const postId = keyToPostId[key];
             const res = await fetch(`${origin}/wp-json/wp/v2/${restBaseForKey(key)}/${postId}`, {
               method: 'POST',
-              headers: { ...headers, 'X-Gutendocs-Key': key, 'X-Gutendocs-Base-Hash': baseHash },
+              headers: { ...headers, 'X-Gutendocs-Base-Hash': baseHash },
               body: JSON.stringify(payload),
             });
             assert.equal(res.status, 200, `POST ${key} failed (${res.status}): ${await res.clone().text()}`);
@@ -307,10 +313,10 @@ test(
           assert.doesNotMatch(disk, /^status:/m, `${key} must not inject status: into frontmatter`);
         }
 
-        // Gutenberg status changes update only disk and never trigger a build
+        // Gutenberg status changes update only disk and never trigger a build; returning to publish omits status:
         const draftToPub = await client.save('pages/draft-page', hashes['pages/draft-page'], { status: 'publish' });
         assert.equal(draftToPub.status, 'publish');
-        assert.match(readFileSync(path.join(projectDir, 'docs/pages/draft-page.md'), 'utf8'), /^status:\s*publish$/m);
+        assert.doesNotMatch(readFileSync(path.join(projectDir, 'docs/pages/draft-page.md'), 'utf8'), /^status:/m);
         assertNoBuildOutput('after draft -> publish');
 
         const pubToPriv = await client.save('pages/draft-page', draftToPub.gutendocs.baseHash, { status: 'private' });
@@ -339,14 +345,14 @@ test(
         assert.equal(schedSaved.status, 'future');
         assert.match(readFileSync(path.join(projectDir, 'docs/guides/sched-guide.md'), 'utf8'), /^status:\s*future$/m);
 
-        // future -> publish via REST save (no date/date_gmt supplied) must NOT coerce back to future
+        // future -> publish via REST save (no date/date_gmt supplied) must NOT coerce back to future and omits status:
         for (const [key, relPath] of [
           ['pages/future-page', 'docs/pages/future-page.md'],
           ['guides/future-guide', 'docs/guides/future-guide.md'],
         ]) {
           const pubRes = await client.save(key, hashes[key], { status: 'publish' });
           assert.equal(pubRes.status, 'publish', `${key} future -> publish must not coerce back to future`);
-          assert.match(readFileSync(path.join(projectDir, ...relPath.split('/')), 'utf8'), /^status:\s*publish$/m);
+          assert.doesNotMatch(readFileSync(path.join(projectDir, ...relPath.split('/')), 'utf8'), /^status:/m);
           assert.equal((await client.getEdit(key)).status, 'publish', `${key} follow-up GET must return publish`);
         }
 

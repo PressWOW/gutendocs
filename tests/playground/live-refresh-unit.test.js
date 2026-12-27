@@ -62,7 +62,7 @@ test('Cut 6: writeFileAtomic replaces known file preserving permissions and refu
   });
 });
 
-test('Cut 2: failed create never clobbers agent file; interrupted move preserves external edits; concurrent write conflicts', async () => {
+test('Cut 2: failed create never clobbers agent file; conflict reply carries current disk document; moves keep no-clobber without move-journal', async () => {
   await withTempProject(async (dir, cfg) => {
     const indexPath = path.join(cfg.paths.docs, 'pages', 'index.md');
     writeFileSync(indexPath, '---\ntitle: Home\n---\n\nInitial.\n');
@@ -81,9 +81,9 @@ test('Cut 2: failed create never clobbers agent file; interrupted move preserves
     assert.equal(createRes.status, 'conflict');
     assert.match(readFileSync(agentFile, 'utf8'), /Agent content\./);
 
-    // 2. Concurrent external edit at save boundary returns conflict and preserves external bytes
+    // 2. Concurrent external edit at save boundary returns conflict WITH current disk document & ancestors
     const origHash = store.byKey.get('pages/index').baseHash;
-    writeFileSync(indexPath, '---\ntitle: Home\n---\n\nAgent edited externally.\n');
+    writeFileSync(indexPath, '---\ntitle: Agent Home\n---\n\nAgent edited externally.\n');
     const conflictRes = await store.save({
       key: 'pages/index',
       baseHash: origHash,
@@ -91,33 +91,122 @@ test('Cut 2: failed create never clobbers agent file; interrupted move preserves
       postContent: '<!-- wp:paragraph --><p>Stale human save</p><!-- /wp:paragraph -->',
     });
     assert.equal(conflictRes.status, 'conflict');
+    assert.equal(conflictRes.document?.metadata?.title, 'Agent Home');
+    assert.ok(Array.isArray(conflictRes.ancestors));
     assert.match(readFileSync(indexPath, 'utf8'), /Agent edited externally\./);
 
-    // 3. Interrupted move journal: if agent modified src after dst was written, recovery preserves BOTH files
+    // 3. Move writes destination exclusively (no-clobber), rejects existing destination, and leaves no move-journal.json
     const srcPath = path.join(cfg.paths.docs, 'pages', 'old-name.md');
-    const dstPath = path.join(cfg.paths.docs, 'pages', 'new-name.md');
-    writeFileSync(srcPath, '---\ntitle: Agent Modified Src\n---\n\nKeep me.\n');
-    writeFileSync(dstPath, '---\ntitle: Moved Dst\n---\n\nMoved.\n');
-    mkdirSync(path.join(dir, '.gutendocs'), { recursive: true });
-    writeFileSync(
-      path.join(dir, '.gutendocs', 'move-journal.json'),
-      JSON.stringify({ srcAbs: srcPath, dstAbs: dstPath, srcHash: '0'.repeat(64), dstHash: sha256Hex(readFileSync(dstPath)) }),
-    );
-    const recoveredStore = new DocumentStore({ config: cfg });
-    recoveredStore.initialize();
-    assert.equal(existsSync(srcPath), true, 'externally modified src must NOT be unlinked by journal recovery');
-    assert.equal(existsSync(dstPath), true);
-    assert.equal(existsSync(path.join(dir, '.gutendocs', 'move-journal.json')), false);
+    const occupiedPath = path.join(cfg.paths.docs, 'pages', 'occupied.md');
+    writeFileSync(srcPath, '---\ntitle: Old Name\n---\n\nMove body.\n');
+    writeFileSync(occupiedPath, '---\ntitle: Occupied\n---\n\nAgent destination.\n');
+    store.rescan();
+    const clobberRes = await store.save({
+      key: 'pages/old-name',
+      newKey: 'pages/occupied',
+      baseHash: store.byKey.get('pages/old-name').baseHash,
+      metadata: { title: 'Old Name' },
+      postContent: '<!-- wp:paragraph --><p>Move body.</p><!-- /wp:paragraph -->',
+    });
+    assert.equal(clobberRes.status, 'conflict', 'move onto existing agent file must fail without clobbering');
+    assert.match(readFileSync(occupiedPath, 'utf8'), /Agent destination\./);
+    assert.equal(existsSync(srcPath), true);
 
-    // 4. Interrupted move journal where src is STILL untouched matching srcHash cleans up src safely
+    const moveRes = await store.save({
+      key: 'pages/old-name',
+      newKey: 'pages/new-name',
+      baseHash: store.byKey.get('pages/old-name').baseHash,
+      metadata: { title: 'Old Name' },
+      postContent: '<!-- wp:paragraph --><p>Move body.</p><!-- /wp:paragraph -->',
+    });
+    assert.equal(moveRes.status, 'ok');
+    assert.equal(existsSync(srcPath), false);
+    assert.equal(existsSync(path.join(cfg.paths.docs, 'pages', 'new-name.md')), true);
+    assert.equal(existsSync(path.join(dir, '.gutendocs', 'move-journal.json')), false);
+  });
+});
+
+test('GD-56: DocumentStore.save() omits inferred/default frontmatter on create & edit while keeping overrides and YAML comments', async () => {
+  await withTempProject(async (_dir, cfg) => {
+    const pagesDir = path.join(cfg.paths.docs, 'pages');
+    const guideDir = path.join(pagesDir, 'guide');
+    mkdirSync(guideDir, { recursive: true });
+    writeFileSync(path.join(pagesDir, 'index.md'), '---\ntitle: Home\n---\n\nHome.\n');
+    writeFileSync(path.join(guideDir, 'index.md'), '---\ntitle: Guide\n---\n\nGuide.\n');
+
+    const store = new DocumentStore({ config: cfg });
+    store.initialize();
+
+    // 1. Create matching filename title + directory-inferred parent + default status/order -> zero frontmatter delimiters
+    const created = await store.save({
+      key: 'pages/guide/getting-started',
+      baseHash: null,
+      metadata: { title: 'Getting Started', parent: 'guide/index', status: 'publish', order: 0 },
+      postContent: '<!-- wp:paragraph --><p>Welcome aboard.</p><!-- /wp:paragraph -->',
+    });
+    assert.equal(created.status, 'ok');
+    const createdRaw = readFileSync(path.join(guideDir, 'getting-started.md'), 'utf8');
+    assert.equal(createdRaw, 'Welcome aboard.\n');
+
+    // 1b. Create with custom title NOT matching filename writes explicit title; editing existing explicit filename-matching title preserves it
+    const customTitleCreate = await store.save({
+      key: 'pages/guide/faq',
+      baseHash: null,
+      metadata: { title: 'Frequently Asked Questions', parent: 'guide/index', status: 'publish', order: 0 },
+      postContent: '<!-- wp:paragraph --><p>Answers.</p><!-- /wp:paragraph -->',
+    });
+    assert.equal(customTitleCreate.status, 'ok');
+    const faqRaw = readFileSync(path.join(guideDir, 'faq.md'), 'utf8');
+    assert.match(faqRaw, /^title: Frequently Asked Questions$/m);
+    assert.doesNotMatch(faqRaw, /^parent:/m);
+
+    const explicitTitlePath = path.join(guideDir, 'explicit-name.md');
+    writeFileSync(explicitTitlePath, '---\ntitle: Explicit Name\n---\n\nOld body.\n');
+    store.rescan();
+    const explicitDoc = store.byKey.get('pages/guide/explicit-name');
+    const bodyOnlyEdit = await store.save({
+      key: 'pages/guide/explicit-name',
+      baseHash: explicitDoc.baseHash,
+      metadata: { title: 'Explicit Name', status: 'publish', order: 0 },
+      postContent: '<!-- wp:paragraph --><p>New body.</p><!-- /wp:paragraph -->',
+    });
+    assert.equal(bodyOnlyEdit.status, 'ok');
+    assert.equal(readFileSync(explicitTitlePath, 'utf8'), '---\ntitle: Explicit Name\n---\n\nNew body.\n');
+
+    // 2. Override inferred parent to null -> keeps explicit parent: null
+    const promoted = await store.save({
+      key: 'pages/guide/getting-started',
+      baseHash: created.currentHash,
+      metadata: { title: 'Getting Started', parent: null, status: 'draft', order: 5 },
+      postContent: created.document.postContent,
+    });
+    assert.equal(promoted.status, 'ok');
+    const promotedRaw = readFileSync(path.join(guideDir, 'getting-started.md'), 'utf8');
+    assert.match(promotedRaw, /^parent:\s*null$/m);
+    assert.match(promotedRaw, /^status:\s*draft$/m);
+    assert.match(promotedRaw, /^order:\s*5$/m);
+
+    // 3. Return parent to directory-inferred parent and status/order to defaults -> removes all three keys while preserving YAML comment
+    const withCommentPath = path.join(guideDir, 'getting-started.md');
     writeFileSync(
-      path.join(dir, '.gutendocs', 'move-journal.json'),
-      JSON.stringify({ srcAbs: srcPath, dstAbs: dstPath, srcHash: sha256Hex(readFileSync(srcPath)), dstHash: sha256Hex(readFileSync(dstPath)) }),
+      withCommentPath,
+      '---\n# keep comment\nauthor: steffi\nparent: null\nstatus: draft\norder: 5\n---\n\nWelcome aboard.\n',
     );
-    const cleanRecovery = new DocumentStore({ config: cfg });
-    cleanRecovery.initialize();
-    assert.equal(existsSync(srcPath), false, 'unmodified src after confirmed dst write is cleaned up');
-    assert.equal(existsSync(dstPath), true);
+    store.rescan();
+    const doc = store.byKey.get('pages/guide/getting-started');
+    const reset = await store.save({
+      key: 'pages/guide/getting-started',
+      baseHash: doc.baseHash,
+      metadata: { title: 'Getting Started', parent: 'guide/index', status: 'publish', order: 0 },
+      postContent: doc.postContent,
+    });
+    assert.equal(reset.status, 'ok');
+    const resetRaw = readFileSync(withCommentPath, 'utf8');
+    assert.match(resetRaw, /# keep comment/);
+    assert.match(resetRaw, /author: steffi/);
+    assert.doesNotMatch(resetRaw, /^parent:/m);
+    assert.doesNotMatch(resetRaw, /^status:/m);
+    assert.doesNotMatch(resetRaw, /^order:/m);
   });
 });
 
@@ -318,8 +407,8 @@ test('GD-49: saveThemeFiles copies stock WordPress block theme from coreThemesDi
     writeFileSync(path.join(innerSymlinkDir, 'style.css'), '/* Inner Symlink */\n');
     symlinkSync(path.join(outsideDir, 'style.css'), path.join(innerSymlinkDir, 'leak.css'));
 
-    // Default coreThemesDir should auto-resolve to .gutendocs/wordpress/core/wp-content/themes
-    const store = new DocumentStore({ config: cfg, bundledThemeDir: path.join(REPO_ROOT, 'src', 'theme') });
+    // Shared coreThemesDir passed explicitly into DocumentStore (no project-local .gutendocs/wordpress/core)
+    const store = new DocumentStore({ config: cfg, bundledThemeDir: path.join(REPO_ROOT, 'src', 'theme'), coreThemesDir });
     store.initialize();
 
     // Invalid file path in batch must fail up-front without copying theme or writing partial files

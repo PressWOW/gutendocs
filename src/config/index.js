@@ -24,11 +24,9 @@ export const RESERVED_STATIC_FILENAMES = new Set([
   'index.html', '404.html', 'sitemap.xml', 'robots.txt', 'feed.xml', 'assets', 'pagefind',
 ]);
 export const ALLOWED_TOP_LEVEL_KEYS = Object.freeze([
-  'version', 'title', 'tagline', 'logo', 'siteUrl', 'wordpress', 'wordpressStorage', 'buildWorkers', 'theme', 'paths', 'staticFiles',
+  'version', 'title', 'tagline', 'logo', 'siteUrl', 'wordpress', 'theme', 'paths', 'staticFiles',
   'postTypes', 'defaults', 'sitemap', 'robots',
 ]);
-export const DEFAULT_BUILD_WORKERS = 4;
-export const ALLOWED_WORDPRESS_STORAGE = Object.freeze(['shared', 'project']);
 export const ALLOWED_PATH_KEYS = Object.freeze(['docs', 'plugins', 'themes', 'blocks', 'output']);
 export const INPUT_PATH_KEYS = Object.freeze(['docs', 'plugins', 'themes', 'blocks']);
 export const RESERVED_FOLDER_SLUGS = new Set(['pages', 'page', 'posts', 'post']);
@@ -979,11 +977,6 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
   }
 
   const fail = (key, message, opts) => failAt(locations, key, cfgPath, message, opts);
-  if (hasOwn(rawConfig, 'contentTypes')) {
-    fail('contentTypes', '"contentTypes" metadata inheritance has been retired in gutendocs.json.', {
-      hint: 'Move shared metadata settings to "defaults" or set per-document overrides in Markdown frontmatter. Keep custom folder registrations under "postTypes".',
-    });
-  }
   assertAllowedKeys(rawConfig, ALLOWED_TOP_LEVEL_KEYS, '', cfgPath, locations, `Allowed top-level keys: ${ALLOWED_TOP_LEVEL_KEYS.join(', ')}.`);
 
   if (rawConfig.version !== 1) {
@@ -1047,27 +1040,6 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
       });
     }
     wordpress = rawConfig.wordpress;
-  }
-
-  let wordpressStorage = 'shared';
-  if (rawConfig.wordpressStorage !== undefined) {
-    if (typeof rawConfig.wordpressStorage !== 'string' || !ALLOWED_WORDPRESS_STORAGE.includes(rawConfig.wordpressStorage)) {
-      fail('wordpressStorage', `Invalid "wordpressStorage" (${JSON.stringify(rawConfig.wordpressStorage)}): expected "shared" or "project".`, {
-        target: typeof rawConfig.wordpressStorage === 'string' ? rawConfig.wordpressStorage : undefined,
-        hint: 'Use "shared" (default, shares one WordPress install per version in your user cache) or "project" (keeps a separate install in .gutendocs/wordpress/).',
-      });
-    }
-    wordpressStorage = rawConfig.wordpressStorage;
-  }
-
-  let buildWorkers = DEFAULT_BUILD_WORKERS;
-  if (rawConfig.buildWorkers !== undefined) {
-    if (!Number.isInteger(rawConfig.buildWorkers) || rawConfig.buildWorkers < 1 || rawConfig.buildWorkers > 16) {
-      fail('buildWorkers', `Invalid "buildWorkers" (${JSON.stringify(rawConfig.buildWorkers)}): expected an integer from 1 to 16.`, {
-        hint: `Set "buildWorkers" to an integer between 1 and 16 (default: ${DEFAULT_BUILD_WORKERS}), or omit it.`,
-      });
-    }
-    buildWorkers = rawConfig.buildWorkers;
   }
 
   let theme = 'gutendocs';
@@ -1187,7 +1159,7 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
   const staticFiles = validateStaticFilesList(rawConfig.staticFiles, cfgPath, locations);
   const resolvedPaths = resolveProjectPaths(rawConfig.paths, projectRoot, cfgPath, locations);
   const config = {
-    version: 1, title, tagline, logo, siteUrl, wordpress, wordpressStorage, buildWorkers, theme, staticFiles, postTypes, defaults,
+    version: 1, title, tagline, logo, siteUrl, wordpress, theme, staticFiles, postTypes, defaults,
     sitemap, robots, projectRoot: resolvedPaths.realProjectRoot, configPath: cfgPath,
     configExists: Boolean(configExists), paths: resolvedPaths.absolute, relativePaths: resolvedPaths.relative,
   };
@@ -1271,8 +1243,6 @@ function stripDefaultOverrides(merged, validated, defaultTitle) {
     ['logo', validated.logo !== null, validated.logo],
     ['siteUrl', validated.siteUrl !== null, merged.siteUrl],
     ['wordpress', validated.wordpress !== 'latest', validated.wordpress],
-    ['wordpressStorage', validated.wordpressStorage !== 'shared', validated.wordpressStorage],
-    ['buildWorkers', validated.buildWorkers !== DEFAULT_BUILD_WORKERS, validated.buildWorkers],
     ['theme', validated.theme !== 'gutendocs', validated.theme],
     ['sitemap', validated.sitemap !== true, validated.sitemap],
     ['robots', !isDeepStrictEqual(validated.robots, { rules: [...DEFAULT_ROBOTS_RULES] }), structuredClone(merged.robots)],

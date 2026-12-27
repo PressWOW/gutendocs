@@ -48,7 +48,7 @@ test('CLI entrypoint has executable bit and responds to --help, --version, and u
   assert.match(helpOut, /\bcheck\b/);
   assert.match(helpOut, /build/);
   assert.match(helpOut, /\bpreview\b/);
-  assert.match(helpOut, /update-wordpress/);
+  assert.doesNotMatch(helpOut, /^\s+update-wordpress\b/m);
   assert.doesNotMatch(helpOut, /^\s+deploy\b/m);
 
   const unknownErr = createBufferStream();
@@ -58,7 +58,16 @@ test('CLI entrypoint has executable bit and responds to --help, --version, and u
   });
   assert.equal(unknownCode, 1);
   assert.match(unknownErr.toString(), /Unknown command "bogus"/);
-  assert.match(unknownErr.toString(), /init, edit, check, build, preview, update-wordpress/);
+  assert.match(unknownErr.toString(), /init, edit, check, build, preview\b/);
+  assert.doesNotMatch(unknownErr.toString(), /update-wordpress/);
+
+  const removedErr = createBufferStream();
+  const removedCode = await runCli(['update-wordpress'], {
+    stdout: createBufferStream(),
+    stderr: removedErr,
+  });
+  assert.equal(removedCode, 1);
+  assert.match(removedErr.toString(), /Unknown command "update-wordpress"/);
 
   const expectedHead = execFileSync('git', ['-C', REPO_ROOT, 'rev-parse', '--verify', 'HEAD'], {
     encoding: 'utf8',

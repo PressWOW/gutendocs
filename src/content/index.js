@@ -110,7 +110,7 @@ function titleCaseSegment(seg, fallback) {
   return cleaned.split(' ').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 }
 
-function deriveFilenameTitle(filePath) {
+export function deriveFilenameTitle(filePath) {
   if (!filePath || filePath === '<document>') return 'Untitled';
   const norm = String(filePath).replace(/\\/g, '/').replace(/\.md$/i, '');
   const base = posix.basename(norm);
@@ -283,8 +283,15 @@ function mergeAuthoredPatch(document, patch, registry) {
         deleteNestedLeaf(nextAuthored, fullPath);
         continue;
       }
-      const wasAuthored = getNestedLeaf(currentAuthored, fullPath).found;
-      if ((fullPath === 'order' || fullPath === 'status') && !wasAuthored && incoming === child.field.defaultValue) continue;
+      const prevLeaf = getNestedLeaf(currentAuthored, fullPath);
+      const wasAuthored = prevLeaf.found;
+      if ((fullPath === 'order' || fullPath === 'status') && incoming === child.field.defaultValue) {
+        if (!wasAuthored) continue;
+        if (prevLeaf.value !== incoming) {
+          deleteNestedLeaf(nextAuthored, fullPath);
+          continue;
+        }
+      }
       if (fullPath === 'footnotes' && typeof incoming === 'string') {
         const parsedIncoming = tryParseJson(incoming);
         if (parsedIncoming.ok) {

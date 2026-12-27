@@ -2896,7 +2896,7 @@ test('ResponsiveImageProcessor encodes lossless PNG variants concurrently in asc
   });
 });
 
-test('runBuild honors buildWorkers (default 4 for >= 4 pages, custom override, 1 for < 4 pages), pipelines post-processing, preserves deterministic page order, and aborts siblings while reporting lowest-index error', async () => {
+test('runBuild auto-selects build workers (min(4, cpus, docs) for >= 4 pages, 1 for < 4 pages), pipelines post-processing, preserves deterministic page order, and aborts siblings while reporting lowest-index error', async () => {
   await withTempDir(async (dir) => {
     const pagesDir = path.join(dir, 'docs', 'pages');
     mkdirSync(pagesDir, { recursive: true });
@@ -2954,8 +2954,9 @@ test('runBuild honors buildWorkers (default 4 for >= 4 pages, custom override, 1
       },
     });
 
-    assert.equal(capturedWorkers, 4, 'builds with >= 4 documents must default to workers: 4');
-    assert.equal(maxInFlight, 4, 'render phase must fetch with bounded concurrency of 4');
+    const expectedAutoWorkers = Math.min(4, Math.max(1, os.availableParallelism()), 12);
+    assert.equal(capturedWorkers, expectedAutoWorkers, 'builds with >= 4 documents must auto-select min(4, cpus, count) workers');
+    assert.equal(maxInFlight, expectedAutoWorkers, 'render phase must fetch with bounded auto-selected concurrency');
     assert.equal(summary.renderedPages, 12);
     assert.deepEqual(progressUpdates.slice(0, 12), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
@@ -2965,31 +2966,39 @@ test('runBuild honors buildWorkers (default 4 for >= 4 pages, custom override, 1
     const homeHtml = readFileSync(path.join(cfg.paths.output, 'index.html'), 'utf8');
     assert.match(homeHtml, /Content for \//);
 
-    // Verify custom buildWorkers override is honored
-    const customCfg = validateConfig({ version: 1, title: 'Custom Workers', buildWorkers: 2 }, { projectRoot: dir });
-    capturedWorkers = null;
-    maxInFlight = 0;
-    await runBuild({
-      config: customCfg,
-      startSession: mockSession,
-      stdout: null,
-      fetchImpl: async (url) => {
+    // Verify exact 3-page (< 4) vs 4-page (>= 4) auto-worker threshold
+    await withTempDir(async (smallDir) => {
+      const smallPages = path.join(smallDir, 'docs', 'pages');
+      mkdirSync(smallPages, { recursive: true });
+      for (const name of ['index', 'about', 'third']) {
+        writeFileSync(path.join(smallPages, `${name}.md`), `---\ntitle: ${name}\n---\n\nBody ${name}.\n`, 'utf8');
+      }
+      const smallCfg = validateConfig({ version: 1, title: 'Small Site' }, { projectRoot: smallDir });
+      const trackedFetch = async (url) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
         try {
-          const pathname = new URL(url).pathname;
           await new Promise((resolve) => setTimeout(resolve, 5));
           return new Response(
-            `<!doctype html><html><body><article class="gd-article"><main><h1>${pathname}</h1></main></article></body></html>`,
+            `<!doctype html><html><body><article class="gd-article"><main><h1>${new URL(url).pathname}</h1></main></article></body></html>`,
             { status: 200, headers: { 'Content-Type': 'text/html' } },
           );
         } finally {
           inFlight -= 1;
         }
-      },
+      };
+
+      capturedWorkers = null;
+      maxInFlight = 0;
+      await runBuild({ config: smallCfg, startSession: mockSession, stdout: null, fetchImpl: trackedFetch });
+      assert.equal(capturedWorkers, 1, 'builds with 3 documents (< 4) must auto-select 1 worker');
+      assert.equal(maxInFlight, 1, 'builds with 3 documents must render sequentially');
+
+      writeFileSync(path.join(smallPages, 'fourth.md'), '---\ntitle: Fourth\n---\n\nBody fourth.\n', 'utf8');
+      capturedWorkers = null;
+      await runBuild({ config: smallCfg, startSession: mockSession, stdout: null, fetchImpl: trackedFetch });
+      assert.equal(capturedWorkers, expectedAutoWorkers, 'builds with 4 documents (>= 4) must enable parallel workers');
     });
-    assert.equal(capturedWorkers, 2, 'custom buildWorkers: 2 must be forwarded to startSession');
-    assert.equal(maxInFlight, 2, 'custom buildWorkers: 2 must bound concurrent fetches to 2');
 
     // Failure path: page-01 fails after root starts, sibling request receives abort, lowest-index error is thrown
     let siblingAborted = false;

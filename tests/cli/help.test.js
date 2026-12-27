@@ -28,11 +28,6 @@ const SUBCOMMANDS = [
     hasQuiet: true,
     expectedUsage: /Usage: gutendocs preview \[--host HOST\] \[--port N\] \[--no-open\] \[-q\|--quiet\]/,
   },
-  {
-    name: 'update-wordpress',
-    hasQuiet: true,
-    expectedUsage: /Usage: gutendocs update-wordpress \[-q\|--quiet\]/,
-  },
 ];
 
 function createBufferStream({ isTTY = false, columns = 80 } = {}) {
@@ -75,6 +70,7 @@ test('root help invocations (no args, --help, -h, help) exit 0 with usage on std
       assert.equal(sub.stderr, '', `subprocess ${JSON.stringify(args)} wrote to stderr`);
       assert.match(sub.stdout, /Usage: gutendocs <command> \[options\]/);
       assert.doesNotMatch(sub.stdout, /^\s+deploy\b/m, 'root help must not list retired deploy command');
+      assert.doesNotMatch(sub.stdout, /^\s+update-wordpress\b/m, 'root help must not list removed update-wordpress command');
       for (const cmd of SUBCOMMANDS) {
         assert.match(sub.stdout, new RegExp(`\\b${cmd.name}\\b`));
         const cmdLine = sub.stdout
@@ -104,7 +100,7 @@ test('root help invocations (no args, --help, -h, help) exit 0 with usage on std
   });
 });
 
-test('all six subcommands support --help and -h from an empty directory with exit 0 and zero side effects', async () => {
+test('all five subcommands support --help and -h from an empty directory with exit 0 and zero side effects', async () => {
   await withEmptyTempDir(async (dir) => {
     for (const cmd of SUBCOMMANDS) {
       for (const flag of ['--help', '-h']) {
@@ -176,7 +172,7 @@ test('all six subcommands support --help and -h from an empty directory with exi
   });
 });
 
-test('unknown options fail safely with exit 1 and zero side effects across all six subcommands (including init)', async () => {
+test('unknown options fail safely with exit 1 and zero side effects across all five subcommands (including init)', async () => {
   await withEmptyTempDir(async (dir) => {
     // Specifically verify `gutendocs init --unknown-flag` and `gutendocs init -x` create NO folders
     for (const flag of ['--unknown-flag', '-x']) {
@@ -201,7 +197,7 @@ test('unknown options fail safely with exit 1 and zero side effects across all s
     }
 
     // All other subcommands also fail safely with exit 1 and zero side effects on unknown options
-    for (const cmdName of ['edit', 'check', 'build', 'preview', 'update-wordpress']) {
+    for (const cmdName of ['edit', 'check', 'build', 'preview']) {
       const sub = runSubprocess([cmdName, '--unknown-flag'], dir);
       assert.equal(
         sub.status,
@@ -213,12 +209,20 @@ test('unknown options fail safely with exit 1 and zero side effects across all s
       assert.deepEqual(readdirSync(dir), []);
     }
 
-    // Removed deploy command fails via ordinary unknown-command handling even with --help or -h
-    for (const deployArgs of [['deploy'], ['deploy', '--help'], ['deploy', '-h'], ['deploy', 'live']]) {
-      const sub = runSubprocess(deployArgs, dir);
-      assert.equal(sub.status, 1, `Expected exit 1 for ${JSON.stringify(deployArgs)}`);
+    // Removed deploy and update-wordpress commands fail via ordinary unknown-command handling even with --help or -h
+    for (const removedArgs of [
+      ['deploy'],
+      ['deploy', '--help'],
+      ['deploy', '-h'],
+      ['deploy', 'live'],
+      ['update-wordpress'],
+      ['update-wordpress', '--help'],
+      ['update-wordpress', '-h'],
+    ]) {
+      const sub = runSubprocess(removedArgs, dir);
+      assert.equal(sub.status, 1, `Expected exit 1 for ${JSON.stringify(removedArgs)}`);
       assert.equal(sub.stdout, '');
-      assert.match(sub.stderr, /Unknown command "deploy"/);
+      assert.match(sub.stderr, new RegExp(`Unknown command "${removedArgs[0]}"`));
       assert.deepEqual(readdirSync(dir), []);
     }
 

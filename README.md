@@ -79,7 +79,6 @@ Upgrading from an older `gutendocs.json` with a `"deploy"` block? Remove `"deplo
 | `gutendocs check` | Checks config, frontmatter, links, heading anchors, and assets. It does not start WordPress. |
 | `gutendocs build` | Runs `check` once and exports static HTML to `--output <folder>`, `paths.output`, or `dist/`. Drafts are left out of a normal build. |
 | `gutendocs preview` | Opens the frontend (`/`) of the same local WordPress site, starting or reusing the local session. |
-| `gutendocs update-wordpress` | Checks wordpress.org for the latest stable WordPress release and updates local storage. |
 
 ## Repository layout
 

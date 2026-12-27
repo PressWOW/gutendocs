@@ -32,6 +32,7 @@ function runPhp(phpBody) {
       public $post_name;
       public $post_status;
       public $post_content;
+      public $post_date_gmt = '';
       public $menu_order;
       public function __construct($data = array()) {
         $this->ID = (int) ($data['ID'] ?? 0);
@@ -113,6 +114,8 @@ function runPhp(phpBody) {
     $GLOBALS['__managed'] = array('pages' => 'page', 'guides' => 'guide', 'posts' => 'post');
     $GLOBALS['__digest'] = str_repeat('1', 64);
     $GLOBALS['__reconcile_calls'] = array();
+    $GLOBALS['__upsert_calls'] = array();
+    $GLOBALS['__apply_disk_calls'] = array();
     $GLOBALS['__refresh_calls'] = array();
     $GLOBALS['__quarantine_calls'] = array();
     $GLOBALS['__ipc_calls'] = array();
@@ -148,7 +151,10 @@ function runPhp(phpBody) {
     function gutendocs_valid_document_statuses() { return array('publish', 'draft', 'pending', 'private', 'future'); }
     function gutendocs_normalize_post_status($s) { return is_string($s) && '' !== $s ? $s : 'publish'; }
     function gutendocs_is_importing() { return !empty($GLOBALS['__importing']); }
-    function gutendocs_is_post_tombstoned($id) { return !empty($GLOBALS['__meta'][$id]['_gutendocs_deleted']); }
+    function gutendocs_is_post_tombstoned($id) {
+      $p = $GLOBALS['__posts'][(int) $id] ?? null;
+      return $p instanceof WP_Post && 'gutendocs_retired' === $p->post_status;
+    }
     function gutendocs_active_key_to_id_map($post_type = null) {
       $map = array();
       foreach ($GLOBALS['__posts'] as $post) {
@@ -163,6 +169,14 @@ function runPhp(phpBody) {
     function gutendocs_reconcile_post_type_from_disk($type, $force = false) {
       $GLOBALS['__reconcile_calls'][] = array('type' => $type, 'force' => (bool) $force);
       return $GLOBALS['__reconcile_reply'] ?? array('status' => 'ok');
+    }
+    function gutendocs_upsert_projected_document($doc, &$key_to_id) {
+      $GLOBALS['__upsert_calls'][] = $doc['key'] ?? null;
+      return array('ok' => true, 'post_id' => (int) ($key_to_id[$doc['key'] ?? ''] ?? 0));
+    }
+    function gutendocs_apply_disk_documents($type, $doc, $ancestors = array(), $target_post_id = 0, $force = false) {
+      $GLOBALS['__apply_disk_calls'][] = array('type' => $type, 'key' => $doc['key'] ?? null, 'postId' => (int) $target_post_id, 'force' => (bool) $force);
+      return array('ok' => true, 'post_id' => (int) $target_post_id);
     }
     function gutendocs_refresh_single_post_from_disk($id, $force = false) {
       $GLOBALS['__refresh_calls'][] = array('id' => (int) $id, 'force' => (bool) $force);
@@ -318,6 +332,8 @@ function runPhp(phpBody) {
     function reset_state() {
       $GLOBALS['__ipc_calls'] = array();
       $GLOBALS['__reconcile_calls'] = array();
+      $GLOBALS['__upsert_calls'] = array();
+      $GLOBALS['__apply_disk_calls'] = array();
       $GLOBALS['__refresh_calls'] = array();
       $GLOBALS['__quarantine_calls'] = array();
       $GLOBALS['__caps'] = array();
@@ -778,17 +794,22 @@ test('PHP REST reorder endpoint enforces permissions, validation, cycle/stale gu
     $out['staleDigest'] = call_reorder(array('type' => 'page', 'id' => 3, 'position' => 'top', 'targetId' => null, 'baseDigest' => str_repeat('b', 64)));
     $out['missingDoc'] = call_reorder(array('type' => 'page', 'id' => 999, 'position' => 'top', 'targetId' => null, 'baseDigest' => $digest));
 
-    // Happy path
+    // Happy path with changedDocuments updates moved rows directly with ZERO full reconcile calls
     reset_state();
     $GLOBALS['__ipc_handler'] = function () {
       $GLOBALS['__digest'] = str_repeat('c', 64);
-      return array('status' => 'ok', 'changedKeys' => array('pages/sibling'));
+      return array(
+        'status' => 'ok',
+        'changedKeys' => array('pages/sibling'),
+        'changedDocuments' => array(array('key' => 'pages/sibling', 'wpType' => 'page', 'baseHash' => str_repeat('4', 64))),
+      );
     };
     $okResp = gutendocs_rest_reorder_list(new GD_REST_Request(array('type' => 'page', 'id' => 3, 'position' => 'inside', 'targetId' => 1, 'baseDigest' => $digest)));
     $out['happy'] = array(
       'status' => $okResp->get_status(),
       'data' => $okResp->get_data(),
       'ipc' => $GLOBALS['__ipc_calls'],
+      'upserts' => $GLOBALS['__upsert_calls'],
       'reconcile' => $GLOBALS['__reconcile_calls'],
     );
     $GLOBALS['__digest'] = $digest;
@@ -858,7 +879,8 @@ test('PHP REST reorder endpoint enforces permissions, validation, cycle/stale gu
       'pages/sibling': '3'.repeat(64),
     },
   });
-  assert.deepEqual(res.happy.reconcile, [{ type: 'page', force: true }]);
+  assert.deepEqual(res.happy.upserts, ['pages/sibling']);
+  assert.deepEqual(res.happy.reconcile, [], 'changedDocuments must apply directly without full reconcile');
 
   assert.equal(res.ipcErrors.conflictStale.status, 409);
   assert.equal(res.ipcErrors.conflictStale.gdCode, 'STALE_LIST');
@@ -888,9 +910,9 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
       9 => new WP_Post(array('ID' => 9, 'post_type' => 'attachment', 'post_parent' => 0, 'post_name' => 'img', 'post_title' => 'Img')),
     );
     $GLOBALS['__meta'] = array(
-      1 => array('_gutendocs_key' => 'pages/guides/index', '_gutendocs_base_hash' => $h1, '_gutendocs_metadata' => json_encode(array('title' => 'Guides'))),
-      2 => array('_gutendocs_key' => 'pages/guides/setup', '_gutendocs_base_hash' => $h2, '_gutendocs_metadata' => json_encode(array('title' => 'Setup'))),
-      3 => array('_gutendocs_key' => 'pages/index', '_gutendocs_base_hash' => $h3, '_gutendocs_metadata' => json_encode(array('title' => 'Home'))),
+      1 => array('_gutendocs_key' => 'pages/guides/index', '_gutendocs_base_hash' => $h1),
+      2 => array('_gutendocs_key' => 'pages/guides/setup', '_gutendocs_base_hash' => $h2),
+      3 => array('_gutendocs_key' => 'pages/index', '_gutendocs_base_hash' => $h3),
     );
 
     ob_start();
@@ -909,9 +931,8 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
     gutendocs_on_save_post(2, $afterClear, true);
     $clearSave = $GLOBALS['__ipc_calls'][0];
 
-    // 2. Order-only update keeps inferred parent omitted (reset metadata to implicit state after step 1)
+    // 2. Order-only update keeps inferred parent omitted
     reset_state();
-    $GLOBALS['__meta'][2]['_gutendocs_metadata'] = json_encode(array('title' => 'Setup'));
     $afterOrder = clone $GLOBALS['__posts'][2];
     $afterOrder->menu_order = 5;
     gutendocs_capture_prev_parent_on_post_updated(2, $afterOrder, $before);
@@ -944,11 +965,11 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
     $qe = array();
 
     reset_state();
-    $GLOBALS['__meta'][2]['_gutendocs_deleted'] = '1';
+    $GLOBALS['__posts'][2]->post_status = 'gutendocs_retired';
     $_POST = array('action' => 'inline-save', 'post_ID' => '2', 'post_parent' => '1', 'gutendocs_base_hash' => $h2, '_inline_edit' => 'n');
     try { gutendocs_guard_quick_edit_inline_save(); $qe['tombstoned'] = 'no-die'; }
     catch (WpDieException $e) { $qe['tombstoned'] = array('msg' => $e->getMessage(), 'ipc' => count($GLOBALS['__ipc_calls'])); }
-    unset($GLOBALS['__meta'][2]['_gutendocs_deleted']);
+    $GLOBALS['__posts'][2]->post_status = 'publish';
 
     reset_state();
     $_POST = array('action' => 'inline-save', 'post_ID' => '1', 'post_parent' => '2', '_inline_edit' => 'n');
@@ -960,9 +981,14 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
     try { gutendocs_guard_quick_edit_inline_save(); $qe['badHash'] = 'no-die'; }
     catch (WpDieException $e) { $qe['badHash'] = array('msg' => $e->getMessage(), 'ipc' => count($GLOBALS['__ipc_calls'])); }
 
-    // Valid hash forwards to gutendocs_on_save_post -> gutendocs_persist_post_save() in a single save IPC round-trip
+    // Valid hash forwards to gutendocs_on_save_post -> conflict reply with inline disk document rolls back with ZERO extra check/refresh IPC
     reset_state();
-    $GLOBALS['__ipc_handler'] = fn() => array('status' => 'conflict', 'message' => 'Changed on disk.');
+    $GLOBALS['__ipc_handler'] = fn() => array(
+      'status' => 'conflict',
+      'message' => 'Changed on disk.',
+      'document' => array('key' => 'pages/guides/setup', 'wpType' => 'page', 'baseHash' => str_repeat('9', 64)),
+      'ancestors' => array(),
+    );
     $_POST = array('action' => 'inline-save', 'post_ID' => '2', 'post_parent' => '1', 'gutendocs_base_hash' => $h2, '_inline_edit' => 'n');
     gutendocs_guard_quick_edit_inline_save();
     $guardIpc = count($GLOBALS['__ipc_calls']);
@@ -973,6 +999,7 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
         'msg' => $e->getMessage(),
         'guardIpc' => $guardIpc,
         'forwardedHash' => $forwardedHash,
+        'applyDisk' => $GLOBALS['__apply_disk_calls'],
         'refresh' => $GLOBALS['__refresh_calls'],
         'ipcCount' => count($GLOBALS['__ipc_calls']),
         'ipcOp' => $GLOBALS['__ipc_calls'][0]['op'] ?? null,
@@ -1011,7 +1038,8 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
   assert.match(res.qe.staleHash.msg, /Changed on disk/i);
   assert.equal(res.qe.staleHash.guardIpc, 0);
   assert.equal(res.qe.staleHash.forwardedHash, '2'.repeat(64));
-  assert.deepEqual(res.qe.staleHash.refresh, [{ id: 2, force: true }]);
+  assert.deepEqual(res.qe.staleHash.applyDisk, [{ type: 'page', key: 'pages/guides/setup', postId: 2, force: true }]);
+  assert.deepEqual(res.qe.staleHash.refresh, [], 'inline conflict document must skip extra refresh/check IPC');
   assert.equal(res.qe.staleHash.ipcCount, 1);
   assert.equal(res.qe.staleHash.ipcOp, 'save');
   assert.equal(res.qe.staleHash.ipcBaseHash, '2'.repeat(64));
@@ -1039,11 +1067,12 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
   const timerDelays = [];
   let nextTimerId = 1;
   let onSwap = null;
-  let apiCalls = [];
+  let fetchRequests = [];
   let fetchCalls = 0;
   let swapCount = 0;
   let nextDigest = 'digest-2';
   let nextHtmlRows = ['row-after'];
+  let nextDiagText = '';
   let inlineEditorOpen = false;
   let bulkEditVisible = false;
 
@@ -1094,6 +1123,15 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
         wrapChildren.push(node);
         return node;
       },
+      replaceChild(nextNode, oldNode) {
+        const idx = wrapChildren.indexOf(oldNode);
+        if (idx >= 0) {
+          wrapChildren[idx] = nextNode;
+          nextNode.parentNode = this;
+          oldNode.parentNode = null;
+        }
+        return oldNode;
+      },
       removeChild(node) {
         const idx = wrapChildren.indexOf(node);
         if (idx >= 0) { wrapChildren.splice(idx, 1); node.parentNode = null; }
@@ -1101,6 +1139,8 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
       },
     },
   };
+  const liveDigestEl = makeNoticeNode('span');
+  liveDigestEl.setAttribute('data-gutendocs-list-digest', 'digest-1');
   const doc = {
     visibilityState: 'visible',
     readyState: 'complete',
@@ -1118,6 +1158,7 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
     querySelector: (sel) => {
       if (sel === '#the-list tr.inline-editor') return inlineEditorOpen ? {} : null;
       if (sel === '#inline_42 .gutendocs_base_hash') return fakeHashEl;
+      if (sel === '[data-gutendocs-list-digest]') return liveDigestEl;
       if (sel === '.wrap .wp-header-end') return headerEnd;
       if (sel.startsWith('.')) {
         const cls = sel.slice(1);
@@ -1141,6 +1182,11 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
     },
   };
 
+  let resolveDeferredFetch = null;
+  let deferNextFetch = false;
+  let seqVal = 1;
+  let seqFetches = 0;
+
   const win = {
     location: { href: 'http://example.invalid/wp-admin/edit.php?post_type=page' },
     scrollX: 0,
@@ -1161,9 +1207,30 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
       list.push(fn);
       listeners.set(`win:${type}`, list);
     },
-    fetch: async () => {
+    fetch: async (url, opts = {}) => {
+      if (url === '/_gutendocs/fs-seq') {
+        seqFetches += 1;
+        return { ok: true, json: async () => ({ seq: seqVal }) };
+      }
       fetchCalls += 1;
-      return { ok: true, text: async () => `<html><body><tbody id="the-list">${nextHtmlRows.join(',')}</tbody></body></html>` };
+      fetchRequests.push({ url, opts });
+      const buildResponse = () => {
+        const diagHtml = nextDiagText
+          ? `<div class="notice notice-error gutendocs-list-diagnostics-notice" data-gutendocs-diagnostics="1">${nextDiagText}</div>`
+          : '';
+        return {
+          ok: true,
+          text: async () =>
+            `<html><body>${diagHtml}<span data-gutendocs-list-digest="${nextDigest}"></span><tbody id="the-list">${nextHtmlRows.join(',')}</tbody></body></html>`,
+        };
+      };
+      if (deferNextFetch) {
+        deferNextFetch = false;
+        return new Promise((resolve) => {
+          resolveDeferredFetch = () => resolve(buildResponse());
+        });
+      }
+      return buildResponse();
     },
   };
 
@@ -1171,9 +1238,23 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
     parseFromString(html) {
       const match = html.match(/<tbody id="the-list">([^<]*)<\/tbody>/);
       const rows = match && match[1] ? match[1].split(',') : [];
+      const digestMatch = html.match(/data-gutendocs-list-digest="([^"]*)"/);
+      const diagMatch = html.match(/<div class="notice notice-error gutendocs-list-diagnostics-notice"[^>]*>([^<]*)<\/div>/);
+      const diagNode = diagMatch
+        ? Object.assign(makeNoticeNode('div'), {
+            className: 'notice notice-error gutendocs-list-diagnostics-notice',
+            textContent: diagMatch[1],
+          })
+        : null;
       return {
         getElementById: (id) => (id === 'the-list' ? { childNodes: rows } : null),
-        querySelector: () => null,
+        querySelector: (sel) => {
+          if (sel === '[data-gutendocs-list-digest]') {
+            return digestMatch ? { getAttribute: () => digestMatch[1] } : null;
+          }
+          if (sel === '.gutendocs-list-diagnostics-notice') return diagNode;
+          return null;
+        },
       };
     }
   }
@@ -1183,8 +1264,6 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
       this.detail = init.detail;
     }
   }
-  let resolveDeferredApi = null;
-  let deferNextApi = false;
   class MockMutationObserver {
     constructor(cb) {
       mutationCallback = cb;
@@ -1207,17 +1286,7 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
     Boolean,
     Math,
     JSON,
-    gutendocsListSyncState: { postType: 'page', initialDigest: 'digest-1', pollInterval: 2000 },
-    wp: {
-      apiFetch: async (opts) => {
-        apiCalls.push(opts);
-        if (deferNextApi) {
-          deferNextApi = false;
-          return new Promise((resolve) => { resolveDeferredApi = resolve; });
-        }
-        return { status: 'ok', digest: nextDigest, diagnostics: [] };
-      },
-    },
+    gutendocsListSyncState: { postType: 'page', initialDigest: 'digest-1', pollInterval: 2000, fsSeqUrl: '/_gutendocs/fs-seq' },
   };
 
   const ctx = vm.createContext(sandbox);
@@ -1234,12 +1303,14 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
   sync.beginReorder();
   assert.equal(timers.size, 0, 'beginReorder must clear active poll timer');
   await sync.pollNow();
-  assert.equal(apiCalls.length, 0, 'pollNow must defer while reorder is busy');
+  assert.equal(fetchCalls, 0, 'pollNow must defer while reorder is busy');
 
-  // endReorder(digest-2) fetches/swaps #the-list, updates digest, fires onRefresh & CustomEvent
+  // endReorder(digest-2) fetches window.location.href ONCE with X-Gutendocs-Skip-Reconcile: 1, swaps #the-list, and fires events
   const ok = await sync.endReorder('digest-2', { skipFocusRestore: true });
   assert.equal(ok, true);
   assert.equal(fetchCalls, 1);
+  assert.equal(fetchRequests.at(-1).url, win.location.href);
+  assert.equal(fetchRequests.at(-1).opts.headers?.['X-Gutendocs-Skip-Reconcile'], '1');
   assert.equal(swapCount, 1);
   assert.deepEqual(fakeTbody.childNodes, ['row-after']);
   assert.equal(sync.getDigest(), 'digest-2');
@@ -1247,28 +1318,49 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
   assert.equal(listenerEvents[0].digest, 'digest-2');
   assert.equal(events.some((e) => e.type === 'gutendocs:list-refreshed' && e.detail.digest === 'digest-2'), true);
 
-  // Subsequent pollNow matching digest-2 skips refetch
+  // Subsequent pollNow records fs-seq = 1, fetches edit.php once (without Skip-Reconcile), and skips DOM swap when digest matches
   await sync.pollNow();
-  assert.equal(apiCalls.length, 1);
-  assert.equal(fetchCalls, 1);
+  assert.equal(fetchCalls, 2);
+  assert.equal(fetchRequests.at(-1).opts.headers?.['X-Gutendocs-Skip-Reconcile'], undefined);
+  assert.equal(swapCount, 1);
+
+  // Unchanged fs-seq skips edit.php completely; bumping fs-seq wakes immediately and syncs native admin_notices diagnostics
+  const seqBeforeIdle = seqFetches;
+  await sync.pollNow();
+  assert.equal(seqFetches, seqBeforeIdle + 1);
+  assert.equal(fetchCalls, 2, 'unchanged fs-seq must skip edit.php fetch');
+
+  seqVal += 1;
+  nextDiagText = 'pages/broken.md:1:1 - Invalid frontmatter';
+  await sync.pollNow();
+  assert.equal(fetchCalls, 3, 'bumped fs-seq must immediately fetch edit.php');
+  assert.equal(wrapChildren.some((n) => n.className.includes('gutendocs-list-diagnostics-notice') && n.textContent.includes('pages/broken.md')), true);
+  seqVal += 1;
+  nextDiagText = '';
+  await sync.pollNow();
+  assert.equal(wrapChildren.some((n) => n.className.includes('gutendocs-list-diagnostics-notice')), false);
 
   // Cancel path with deferred external change flushes pollNow on endReorder(null)
+  seqVal += 1;
   nextDigest = 'digest-3';
   nextHtmlRows = ['row-external'];
+  const fetchBeforeCancel = fetchCalls;
   sync.beginReorder();
   await sync.pollNow();
-  assert.equal(apiCalls.length, 1, 'deferred poll must not hit API during active drag');
+  assert.equal(fetchCalls, fetchBeforeCancel, 'deferred poll must not fetch during active drag');
   await sync.endReorder(null);
-  assert.equal(apiCalls.length, 2, 'endReorder(null) must flush deferred poll');
+  assert.equal(fetchCalls, fetchBeforeCancel + 1, 'endReorder(null) must flush deferred poll with a single edit.php fetch');
   assert.equal(sync.getDigest(), 'digest-3');
   assert.deepEqual(fakeTbody.childNodes, ['row-external']);
 
-  // Forced refresh path probes /gutendocs/v1/list/page and swaps #the-list
+  // Forced refresh path fetches edit.php once and swaps #the-list
+  seqVal += 1;
   nextDigest = 'digest-4';
   nextHtmlRows = ['row-forced'];
+  const fetchBeforeForced = fetchCalls;
   sync.beginReorder();
   await sync.endReorder(null, { forceRefresh: true, skipFocusRestore: true });
-  assert.equal(apiCalls.at(-1).path, '/gutendocs/v1/list/page');
+  assert.equal(fetchCalls, fetchBeforeForced + 1);
   assert.equal(sync.getDigest(), 'digest-4');
   assert.deepEqual(fakeTbody.childNodes, ['row-forced']);
   assert.equal(listenerEvents.at(-1).digest, 'digest-4');
@@ -1292,17 +1384,17 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
     doc.activeElement = focusedEl;
     const prevFetch = fetchCalls;
     const prevSwap = swapCount;
+    seqVal += 1;
     nextDigest = 'digest-5';
     nextHtmlRows = ['row-toolbar-reorder'];
 
     await sync.pollNow();
-    assert.equal(fetchCalls, prevFetch, 'normal poll must defer while toolbar control is focused');
-    assert.equal(swapCount, prevSwap);
+    assert.equal(swapCount, prevSwap, 'normal poll must defer DOM swap while toolbar control is focused');
 
     sync.beginReorder();
     const toolbarOk = await sync.endReorder('digest-5', { skipFocusRestore: true });
     assert.equal(toolbarOk, true);
-    assert.equal(fetchCalls, prevFetch + 1);
+    assert.equal(fetchCalls, prevFetch + 2);
     assert.equal(swapCount, prevSwap + 1);
     assert.equal(sync.getDigest(), 'digest-5');
     assert.deepEqual(fakeTbody.childNodes, ['row-toolbar-reorder']);
@@ -1329,24 +1421,23 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
   bulkEditVisible = false;
 
   // In-flight pollList() aborted by mid-request pause sets needsRefresh so endReorder(null) flushes immediately
-  deferNextApi = true;
+  seqVal += 1;
+  deferNextFetch = true;
   const inflightFetchBefore = fetchCalls;
   const inflightSwapBefore = swapCount;
-  const inflightApiBefore = apiCalls.length;
   nextDigest = 'digest-inflight';
   nextHtmlRows = ['row-inflight'];
   const inflightPromise = sync.pollNow();
-  assert.equal(typeof resolveDeferredApi, 'function');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(typeof resolveDeferredFetch, 'function');
   sync.beginReorder();
-  resolveDeferredApi({ status: 'ok', digest: 'digest-inflight', diagnostics: [] });
-  resolveDeferredApi = null;
+  resolveDeferredFetch();
+  resolveDeferredFetch = null;
   assert.equal(await inflightPromise, false);
-  assert.equal(fetchCalls, inflightFetchBefore);
   assert.equal(swapCount, inflightSwapBefore);
 
   await sync.endReorder(null);
-  assert.equal(apiCalls.length, inflightApiBefore + 2);
-  assert.equal(fetchCalls, inflightFetchBefore + 1);
+  assert.equal(fetchCalls, inflightFetchBefore + 2);
   assert.equal(swapCount, inflightSwapBefore + 1);
   assert.equal(sync.getDigest(), 'digest-inflight');
   assert.deepEqual(fakeTbody.childNodes, ['row-inflight']);
@@ -1378,23 +1469,21 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
   assert.equal(hashInput.name, 'gutendocs_base_hash');
   assert.equal(hashInput.value, 'e'.repeat(64));
 
+  seqVal += 1;
   nextDigest = 'digest-while-qe';
   nextHtmlRows = ['row-after-qe'];
   const delaysStart = timerDelays.length;
-  const apiStart = apiCalls.length;
   const fetchStart = fetchCalls;
   const swapStart = swapCount;
 
   assert.equal(await sync.pollNow(), false);
-  assert.equal(fetchCalls, fetchStart);
+  assert.equal(fetchCalls, fetchStart + 1);
   assert.equal(swapCount, swapStart);
-  assert.equal(apiCalls.length, apiStart + 1);
   assert.equal(timerDelays.at(-1), 2000);
 
-  // Repeated poll while Quick Edit stays open skips extra wp.apiFetch and never drops below baseIntervalMs
+  // Repeated poll while Quick Edit stays open skips extra edit.php fetch and never drops below baseIntervalMs
   assert.equal(await sync.pollNow(), false);
-  assert.equal(apiCalls.length, apiStart + 1);
-  assert.equal(fetchCalls, fetchStart);
+  assert.equal(fetchCalls, fetchStart + 1);
   assert.equal(swapCount, swapStart);
   assert.equal(timerDelays.slice(delaysStart).every((d) => d >= 2000), true);
 
@@ -1405,7 +1494,7 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
   mutationCallback();
   await swapDone;
   await new Promise((r) => setImmediate(r));
-  assert.equal(fetchCalls, fetchStart + 1);
+  assert.equal(fetchCalls, fetchStart + 2);
   assert.equal(swapCount, swapStart + 1);
   assert.equal(sync.getDigest(), 'digest-while-qe');
   assert.deepEqual(fakeTbody.childNodes, ['row-after-qe']);

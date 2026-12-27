@@ -130,17 +130,11 @@ export function assertSafeProjectStateDir(projectRoot) {
   return {
     gutendocsDir,
     wpDir,
-    coreDir: path.join(wpDir, 'core'),
     dbDir: path.join(wpDir, 'db'),
-    seedDbPath: path.join(wpDir, 'db', 'seed.sqlite'),
-    editorDbDir: path.join(wpDir, 'db', 'editor'),
-    editorDbPath: path.join(wpDir, 'db', 'editor', 'site.sqlite'),
-    buildDbDir: path.join(wpDir, 'db', 'build'),
-    buildDbPath: path.join(wpDir, 'db', 'build', 'site.sqlite'),
-    markerPath: path.join(wpDir, 'install.json'),
-    installLockPath: path.join(wpDir, 'install.lock'),
+    dbPath: path.join(wpDir, 'db', 'site.sqlite'),
+    dbMetaPath: path.join(wpDir, 'db', 'db-meta.json'),
     editLockPath: path.join(wpDir, 'edit.lock'),
-    buildLockPath: path.join(wpDir, 'build.lock'),
+    dbLockPath: path.join(wpDir, 'db.lock'),
   };
 }
 
@@ -153,13 +147,11 @@ export function readLiveLockOwner(lockPath) {
   }
 }
 
-export async function acquireFileLock(lockPath, { timeoutMs = 120_000, signal = undefined, pollMs = 50, purpose = 'operation' } = {}) {
+export function tryAcquireFileLock(lockPath, { purpose = 'operation' } = {}) {
   mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + timeoutMs;
   const token = randomBytes(8).toString('hex');
 
-  while (true) {
-    if (signal?.aborted) throw makeAbortError('Lock wait aborted.', 'wordpress', signal.reason);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
       try {
@@ -191,8 +183,20 @@ export async function acquireFileLock(lockPath, { timeoutMs = 120_000, signal = 
         continue;
       }
     } catch {
-      // lock released or raced
+      continue;
     }
+    return null;
+  }
+  return null;
+}
+
+export async function acquireFileLock(lockPath, { timeoutMs = 120_000, signal = undefined, pollMs = 50, purpose = 'operation' } = {}) {
+  const deadline = Date.now() + timeoutMs;
+
+  while (true) {
+    if (signal?.aborted) throw makeAbortError('Lock wait aborted.', 'wordpress', signal.reason);
+    const lock = tryAcquireFileLock(lockPath, { purpose });
+    if (lock) return lock;
 
     if (Date.now() >= deadline) {
       throw makeError(`Timed out waiting for project lock (${purpose}).`, {
@@ -353,23 +357,17 @@ function assertSafeDirNoSymlink(targetDir, label) {
 
 export function resolveWordPressStorageLayout(
   projectRoot,
-  { storage = 'shared', wpVersion = null, sharedCacheRoot = getSharedWordPressCacheRoot() } = {},
+  { wpVersion = null, sharedCacheRoot = getSharedWordPressCacheRoot() } = {},
 ) {
-  const projectLayout = assertSafeProjectStateDir(projectRoot);
-  if (storage === 'project' || !wpVersion) {
-    return {
-      ...projectLayout,
-      storage: 'project',
-      sharedCacheRoot: null,
-      installDir: projectLayout.wpDir,
-    };
+  if (typeof wpVersion !== 'string' || !wpVersion.trim()) {
+    throw makeError('A resolved WordPress version is required for shared WordPress cache layout.');
   }
+  const projectLayout = assertSafeProjectStateDir(projectRoot);
   const safeSharedRoot = assertSafeDirNoSymlink(sharedCacheRoot, 'shared WordPress cache');
-  const versionDir = path.join(safeSharedRoot, wpVersion);
+  const versionDir = path.join(safeSharedRoot, wpVersion.trim());
   const safeVersionDir = assertSafeDirNoSymlink(versionDir, `shared WordPress ${wpVersion} cache`);
   return {
     ...projectLayout,
-    storage: 'shared',
     sharedCacheRoot: safeSharedRoot,
     installDir: safeVersionDir,
     coreDir: path.join(safeVersionDir, 'core'),
@@ -402,11 +400,10 @@ export function listInstalledSharedWordPressVersions(sharedCacheRoot = getShared
   return installed;
 }
 
-export function ensureModeDatabase(layout, mode, { wpVersion = null } = {}) {
-  const targetDir = mode === 'edit' ? layout.editorDbDir : layout.buildDbDir;
-  const targetDb = mode === 'edit' ? layout.editorDbPath : layout.buildDbPath;
-  const metaPath = path.join(targetDir, 'db-meta.json');
-  if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+export function ensureProjectDatabase(layout, { wpVersion = null } = {}) {
+  const targetDir = assertSafeDirNoSymlink(layout.dbDir, 'project database');
+  const targetDb = layout.dbPath ?? path.join(targetDir, 'site.sqlite');
+  const metaPath = layout.dbMetaPath ?? path.join(targetDir, 'db-meta.json');
 
   let needsSeed = !isValidSqliteFile(targetDb);
   if (!needsSeed && wpVersion) {
@@ -416,7 +413,7 @@ export function ensureModeDatabase(layout, mode, { wpVersion = null } = {}) {
     } catch {
       meta = null;
     }
-    if (meta && meta.wordpressVersion && !matchesWordPressPin(meta.wordpressVersion, wpVersion)) {
+    if (meta?.wordpressVersion && !matchesWordPressPin(meta.wordpressVersion, wpVersion)) {
       needsSeed = true;
     } else if (!meta) {
       writeAtomicJson(metaPath, { wordpressVersion: wpVersion });
@@ -431,6 +428,14 @@ export function ensureModeDatabase(layout, mode, { wpVersion = null } = {}) {
     }
   }
   return { dbDir: targetDir, dbPath: targetDb };
+}
+
+export function createEphemeralDatabase(layout, targetDir) {
+  mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  const dbPath = path.join(targetDir, 'site.sqlite');
+  copyFileSync(layout.seedDbPath, dbPath);
+  chmodSync(dbPath, 0o600);
+  return { dbDir: targetDir, dbPath };
 }
 
 function tryNativeUnzipWordPress(zipPath, targetCoreDir, signal) {
@@ -476,25 +481,15 @@ function tryNativeUnzipWordPress(zipPath, targetCoreDir, signal) {
 
 export async function ensureProjectWordPressInstall({
   projectRoot, wpVersion, playgroundCliPath, childEnv, cacheDir,
-  storage = 'shared', sharedCacheRoot = getSharedWordPressCacheRoot(),
+  sharedCacheRoot = getSharedWordPressCacheRoot(),
   cachedZip = null, progress = null, onInspect = null, signal = undefined, startupTimeoutMs = 120_000, spawnImpl = spawn,
 }) {
-  const layout = resolveWordPressStorageLayout(projectRoot, { storage, wpVersion, sharedCacheRoot });
+  const layout = resolveWordPressStorageLayout(projectRoot, { wpVersion, sharedCacheRoot });
   const initial = inspectProjectWordPressInstall(layout, wpVersion);
   onInspect?.(initial);
   if (initial.valid) {
     ensureBridgeLayout(layout.coreDir);
     return { layout, installed: false, wordpressVersion: initial.installedVersion };
-  }
-
-  if (layout.storage === 'project') {
-    const activeEdit = readLiveLockOwner(layout.editLockPath);
-    if (activeEdit && activeEdit.pid !== process.pid) {
-      throw makeError(`Cannot update local WordPress to ${wpVersion} while "gutendocs edit" is running.`, {
-        path: layout.wpDir,
-        hint: 'Stop the running "gutendocs edit" session, then retry your command.',
-      });
-    }
   }
 
   const lock = await acquireFileLock(layout.installLockPath, {
@@ -511,15 +506,6 @@ export async function ensureProjectWordPressInstall({
     if (recheck.valid) {
       ensureBridgeLayout(layout.coreDir);
       return { layout, installed: false, wordpressVersion: recheck.installedVersion };
-    }
-    if (layout.storage === 'project') {
-      const activeEditNow = readLiveLockOwner(layout.editLockPath);
-      if (activeEditNow && activeEditNow.pid !== process.pid) {
-        throw makeError('Cannot update local WordPress while "gutendocs edit" is running.', {
-          path: layout.wpDir,
-          hint: 'Stop the running "gutendocs edit" session, then retry your command.',
-        });
-      }
     }
 
     const stagingCore = path.join(stagingDir, 'core');
@@ -640,16 +626,6 @@ rename('/gutendocs-ipc/.install-ready.tmp', '/gutendocs-ipc/install-ready.json')
     try {
       renameSync(stagingCore, layout.coreDir);
       copyFileAtomic(stagingSeedDb, layout.seedDbPath);
-      if (layout.storage === 'project') {
-        for (const [dbDirPath, dbPath] of [
-          [layout.editorDbDir, layout.editorDbPath],
-          [layout.buildDbDir, layout.buildDbPath],
-        ]) {
-          for (const suffix of ['-wal', '-shm', '-journal']) rmSync(`${dbPath}${suffix}`, { force: true });
-          copyFileAtomic(layout.seedDbPath, dbPath);
-          writeAtomicJson(path.join(dbDirPath, 'db-meta.json'), { wordpressVersion: installedCoreVersion });
-        }
-      }
       writeAtomicJson(layout.markerPath, {
         schemaVersion: WP_INSTALL_SCHEMA_VERSION,
         wordpressVersion: installedCoreVersion,

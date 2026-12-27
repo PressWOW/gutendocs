@@ -222,13 +222,14 @@ test('ordinary slug save passes baseHash directly without interactive rename-imp
     assert.equal(calls.length, 1, 'must not issue /gutendocs/v1/impact preflight request');
     assert.equal(calls[0].headers['X-Keep'], 'yes');
     assert.equal(calls[0].headers['X-Gutendocs-Base-Hash'], 'a'.repeat(64));
+    assert.equal(Object.hasOwn(calls[0].headers, 'X-Gutendocs-Key'), false, 'unused X-Gutendocs-Key must not be sent');
     assert.equal(h.getSync().getState().key, 'pages/guide/setup');
   } finally {
     h.cleanup();
   }
 });
 
-test('Workflow 6: Save my copy posts dirty snapshot to /gutendocs/v1/recover/{id} and reloads only after durable write', async () => {
+test('Workflow 6: Save my copy posts dirty snapshot to /gutendocs/v1/recover/{id} and reloads via GET /status/{id}?includeRecord=1&force=1', async () => {
   const calls = [];
   const h = loadEditorSyncHarness({
     apiFetchHandler: async (opts) => {
@@ -236,8 +237,8 @@ test('Workflow 6: Save my copy posts dirty snapshot to /gutendocs/v1/recover/{id
       if (String(opts.path || '').includes('/gutendocs/v1/recover/101')) {
         return { ok: true, relativePath: '.gutendocs/recovery/pages-guide-install-123.md' };
       }
-      if (String(opts.path || '').includes('/gutendocs/v1/reload/101')) {
-        return { ok: true, key: 'pages/guide/install', baseHash: 'd'.repeat(64), record: { id: 101, title: { raw: 'Agent Version' } } };
+      if (String(opts.path || '').includes('/gutendocs/v1/status/101?includeRecord=1&force=1')) {
+        return { status: 'ok', key: 'pages/guide/install', baseHash: 'd'.repeat(64), currentHash: 'd'.repeat(64), record: { id: 101, title: { raw: 'Agent Version' } } };
       }
       return { status: 'ok' };
     },
@@ -251,8 +252,36 @@ test('Workflow 6: Save my copy posts dirty snapshot to /gutendocs/v1/recover/{id
     assert.equal(calls[0].path, '/gutendocs/v1/recover/101');
     assert.equal(calls[0].data.title, 'My Dirty Title');
     assert.equal(calls[0].data.content, '<p>My unsaved work</p>');
-    assert.equal(calls[1].path, '/gutendocs/v1/reload/101');
+    assert.equal(calls[1].path, '/gutendocs/v1/status/101?includeRecord=1&force=1');
+    assert.equal(calls[1].method, 'GET');
     assert.ok(h.storeState.notices.some((n) => n.id === 'gutendocs-recovery-saved-notice' && n.content.includes('.gutendocs/recovery/')));
+
+    // Direct "Reload from disk" action on conflict notice calls merged GET /status/101?includeRecord=1&force=1
+    const h2 = loadEditorSyncHarness({
+      apiFetchHandler: async (opts) => {
+        calls.push(opts);
+        const p = String(opts.path || '');
+        if (p.includes('/gutendocs/v1/status/101?includeRecord=1&force=1')) {
+          return { status: 'ok', key: 'pages/guide/install', baseHash: 'e'.repeat(64), currentHash: 'e'.repeat(64), record: { id: 101, title: { raw: 'Reloaded Agent Version' } } };
+        }
+        return { status: 'conflict', reason: 'changed', currentHash: 'e'.repeat(64) };
+      },
+    });
+    try {
+      h2.storeState.isEditedPostDirty = true;
+      await h2.getSync().pollNow();
+      const notice = h2.storeState.notices.find((n) => n.id === 'gutendocs-disk-conflict-notice');
+      const reloadAction = notice?.actions?.find((a) => /Reload from disk/i.test(a.label));
+      assert.ok(reloadAction && typeof reloadAction.onClick === 'function', 'conflict notice must expose Reload from disk action');
+      const beforeReload = calls.length;
+      await reloadAction.onClick();
+      assert.equal(calls.length, beforeReload + 1);
+      assert.equal(calls.at(-1).path, '/gutendocs/v1/status/101?includeRecord=1&force=1');
+      assert.equal(calls.at(-1).method, 'GET');
+      assert.equal(h2.getSync().getState().baseHash, 'e'.repeat(64));
+    } finally {
+      h2.cleanup();
+    }
   } finally {
     h.cleanup();
   }
@@ -314,6 +343,16 @@ test('recovery pauses redundant status checks, suppresses focus poll while confl
   const h = loadEditorSyncHarness({
     apiFetchHandler: async (opts) => {
       const p = String(opts.path || '');
+      if (p.includes('/gutendocs/v1/status/101?includeRecord=1&force=1')) {
+        otherCalls.push(opts);
+        return {
+          status: 'ok',
+          key: 'pages/guide/install',
+          baseHash: 'd'.repeat(64),
+          currentHash: 'd'.repeat(64),
+          record: { id: 101, title: { raw: 'Agent Version 1' } },
+        };
+      }
       if (p.includes('/gutendocs/v1/status/101')) {
         statusCalls.push(opts);
         if (phase === 'conflict-1') {
@@ -334,14 +373,6 @@ test('recovery pauses redundant status checks, suppresses focus poll while confl
       if (p.includes('/gutendocs/v1/recover/101')) {
         await recoverGate;
         return { ok: true, relativePath: '.gutendocs/recovery/copy.md' };
-      }
-      if (p.includes('/gutendocs/v1/reload/101')) {
-        return {
-          ok: true,
-          key: 'pages/guide/install',
-          baseHash: 'd'.repeat(64),
-          record: { id: 101, title: { raw: 'Agent Version 1' } },
-        };
       }
       return { status: 'ok' };
     },
@@ -433,7 +464,7 @@ test('recovery failure resumes polling cleanly and preserves stale-write protect
         }
         return { ok: true, relativePath: '.gutendocs/recovery/copy.md' };
       }
-      if (p.includes('/gutendocs/v1/reload/101')) {
+      if (p.includes('/gutendocs/v1/status/101?includeRecord=1&force=1')) {
         const err = new Error('Reload conflict');
         err.data = { status: 500 };
         throw err;
