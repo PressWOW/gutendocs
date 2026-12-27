@@ -1728,6 +1728,7 @@ test('GD-33: site-editor.php persists tagline & site_logo via /wp/v2/settings wi
 
 test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears stale site_logo, and fails on unresolvable logo', () => {
   const ipcDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-boot-settings-'));
+  writeFileSync(path.join(ipcDir, 'bootstrap-documents.json'), '[]');
   try {
     const phpScript = `
       define('ABSPATH', '/tmp/');
@@ -1735,7 +1736,7 @@ test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears s
       class WP_Rewrite { public function set_permalink_structure($s) {} public function flush_rules($h = false) {} }
       $GLOBALS['wp_rewrite'] = new WP_Rewrite();
       $GLOBALS['__options'] = array('site_logo' => 777);
-      $GLOBALS['__cfg'] = array('mode' => 'edit', 'ipcDir' => ${JSON.stringify(ipcDir)}, 'theme' => 'gutendocs', 'title' => 'Docs', 'tagline' => 'Tagline v1', 'logo' => 'pages/assets/brand.png', 'documents' => array());
+      $GLOBALS['__cfg'] = array('mode' => 'edit', 'ipcDir' => ${JSON.stringify(ipcDir)}, 'theme' => 'gutendocs', 'title' => 'Docs', 'tagline' => 'Tagline v1', 'logo' => 'pages/assets/brand.png');
       $GLOBALS['__attachments'] = array();
       $GLOBALS['__post_meta'] = array();
       $GLOBALS['__user_meta'] = array();
@@ -2177,24 +2178,27 @@ test('bootstrap import skips unchanged posts via native post/meta comparison and
       $GLOBALS['__posts'] = array();
       $GLOBALS['__meta'] = array();
       $GLOBALS['__writes'] = 0;
+      $fileDocs = array(
+        array(
+          'key' => 'pages/index',
+          'wpType' => 'page',
+          'postId' => 101,
+          'slug' => 'index',
+          'route' => '/',
+          'baseHash' => 'hash-v1',
+          'metadata' => array('title' => 'Home', 'status' => 'publish', 'order' => 0),
+          'overrides' => array(),
+          'featuredImage' => null,
+          'postContent' => '<p>Hello v1</p>',
+        ),
+      );
       $GLOBALS['__cfg'] = array(
         'mode' => 'edit',
         'ipcDir' => ${JSON.stringify(ipcDir)},
         'theme' => 'gutendocs',
         'title' => 'Docs',
         'documents' => array(
-          array(
-            'key' => 'pages/index',
-            'wpType' => 'page',
-            'postId' => 101,
-            'slug' => 'index',
-            'route' => '/',
-            'baseHash' => 'hash-v1',
-            'metadata' => array('title' => 'Home', 'status' => 'publish', 'order' => 0),
-            'overrides' => array(),
-            'featuredImage' => null,
-            'postContent' => '<p>Hello v1</p>',
-          ),
+          array_merge($fileDocs[0], array('key' => 'pages/inline-ignored', 'postId' => 999, 'slug' => 'inline-ignored', 'route' => '/inline-ignored/')),
         ),
       );
 
@@ -2244,10 +2248,15 @@ test('bootstrap import skips unchanged posts via native post/meta comparison and
       require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
       require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
 
-      // 1. Cold import writes post once and flushes rewrite rules once
+      // 0. Inline $config['documents'] is ignored when bootstrap-documents.json is absent
+      $docsWithoutFile = gutendocs_bootstrap_documents();
+
+      // 1. Cold import reads bootstrap-documents.json, writes post once, and flushes rewrite rules once
+      file_put_contents(${JSON.stringify(ipcDir)} . '/bootstrap-documents.json', json_encode($fileDocs));
       gutendocs_bootstrap_import();
       $w1 = $GLOBALS['__writes'];
       $f1 = $GLOBALS['wp_rewrite']->flushes;
+      $importedInlineDoc = isset($GLOBALS['__posts'][999]);
 
       // 2. Warm restart with identical doc performs ZERO post writes and ZERO rewrite flushes
       @unlink(${JSON.stringify(ipcDir)} . '/bootstrap-status.json');
@@ -2255,9 +2264,8 @@ test('bootstrap import skips unchanged posts via native post/meta comparison and
       $w2 = $GLOBALS['__writes'];
       $f2 = $GLOBALS['wp_rewrite']->flushes;
 
-      // 3. Changing doc content via bootstrap-documents.json triggers exactly 1 post write (takes precedence over config)
+      // 3. Changing doc content in bootstrap-documents.json triggers exactly 1 post write
       @unlink(${JSON.stringify(ipcDir)} . '/bootstrap-status.json');
-      $fileDocs = $GLOBALS['__cfg']['documents'];
       $fileDocs[0]['postContent'] = '<p>Hello v2</p>';
       $fileDocs[0]['baseHash'] = 'hash-v2';
       file_put_contents(${JSON.stringify(ipcDir)} . '/bootstrap-documents.json', json_encode($fileDocs));
@@ -2268,9 +2276,11 @@ test('bootstrap import skips unchanged posts via native post/meta comparison and
       $bridgeSrc = file_get_contents(${JSON.stringify(path.join(BRIDGE_DIR, 'gutendocs-bridge.php'))});
       $disablesRevisions = false !== strpos($bridgeSrc, "add_filter( 'wp_revisions_to_keep', '__return_zero'");
 
-      echo json_encode(array('w1' => $w1, 'w2' => $w2, 'w3' => $w3, 'f1' => $f1, 'f2' => $f2, 'contentAfterFileDocs' => $contentAfterFileDocs, 'disablesRevisions' => $disablesRevisions));
+      echo json_encode(array('docsWithoutFile' => $docsWithoutFile, 'importedInlineDoc' => $importedInlineDoc, 'w1' => $w1, 'w2' => $w2, 'w3' => $w3, 'f1' => $f1, 'f2' => $f2, 'contentAfterFileDocs' => $contentAfterFileDocs, 'disablesRevisions' => $disablesRevisions));
     `;
     const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+    assert.deepEqual(out.docsWithoutFile, [], 'gutendocs_bootstrap_documents() must ignore inline $config["documents"]');
+    assert.equal(out.importedInlineDoc, false, 'inline $config["documents"] must never be imported');
     assert.equal(out.w1, 1);
     assert.equal(out.w2, 1, 'unchanged post must be skipped on warm restart');
     assert.equal(out.w3, 2, 'changed post from bootstrap-documents.json must be updated');

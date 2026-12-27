@@ -149,7 +149,13 @@ test('arg parsers and help text cover -q/--quiet, build --output, loopback edit/
     openBrowser: false,
     quiet: true,
   });
-  assert.throws(() => parsePreviewArgs(['--include-drafts']), /--include-drafts/);
+  const previewUsage = 'Usage: gutendocs preview [--host HOST] [--port N] [--no-open] [-q|--quiet]';
+  for (const flag of ['--not-a-flag', '--include-drafts']) {
+    assert.throws(
+      () => parsePreviewArgs([flag]),
+      (err) => err?.stage === 'cli' && err.message === `Unknown option for "preview": ${flag}` && err.hint === previewUsage,
+    );
+  }
   assert.equal(parseInteractiveArgs(['--host', '127.0.0.1'], 'preview').hasExplicitHost, true);
   assert.equal(parseInteractiveArgs([], 'preview').hasExplicitHost, false);
   assert.throws(() => parsePreviewArgs(['--port', '70000']), (err) => err.stage === 'cli');

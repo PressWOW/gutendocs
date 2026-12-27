@@ -9,7 +9,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readFileSync,
   readSync,
   realpathSync,
@@ -377,29 +376,6 @@ export function resolveWordPressStorageLayout(
   };
 }
 
-export function listInstalledSharedWordPressVersions(sharedCacheRoot = getSharedWordPressCacheRoot()) {
-  if (!sharedCacheRoot || !existsSync(sharedCacheRoot)) return [];
-  let entries;
-  try {
-    entries = readdirSync(sharedCacheRoot, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const installed = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const versionDir = path.join(sharedCacheRoot, entry.name);
-    const fakeLayout = {
-      coreDir: path.join(versionDir, 'core'),
-      seedDbPath: path.join(versionDir, 'seed.sqlite'),
-      markerPath: path.join(versionDir, 'install.json'),
-    };
-    const check = inspectProjectWordPressInstall(fakeLayout, entry.name);
-    if (check.valid) installed.push(check.installedVersion);
-  }
-  return installed;
-}
-
 export function ensureProjectDatabase(layout, { wpVersion = null } = {}) {
   const targetDir = assertSafeDirNoSymlink(layout.dbDir, 'project database');
   const targetDb = layout.dbPath ?? path.join(targetDir, 'site.sqlite');
@@ -413,10 +389,8 @@ export function ensureProjectDatabase(layout, { wpVersion = null } = {}) {
     } catch {
       meta = null;
     }
-    if (meta?.wordpressVersion && !matchesWordPressPin(meta.wordpressVersion, wpVersion)) {
+    if (!meta?.wordpressVersion || !matchesWordPressPin(meta.wordpressVersion, wpVersion)) {
       needsSeed = true;
-    } else if (!meta) {
-      writeAtomicJson(metaPath, { wordpressVersion: wpVersion });
     }
   }
 
@@ -535,18 +509,18 @@ rename('/gutendocs-ipc/.install-ready.tmp', '/gutendocs-ipc/install-ready.json')
 `;
     writeFileSync(blueprintPath, JSON.stringify({ steps: [{ step: 'runPHP', code: installPhp }] }), { mode: 0o600 });
 
-    const observer = progress
-      ? createWordPressDownloadObserver({ version: wpVersion, cacheDir, initialCachedZip: cachedZip, postDownloadPhase: { id: 'install', label: `Installing WordPress ${wpVersion}` } })
-      : null;
     progress?.phase?.('install', `Installing WordPress ${wpVersion}`);
 
     // Fast path: when the WordPress zip is already cached locally, extract natively (~1.5s)
     // instead of unpacking 4,700+ files across the PHP-WASM filesystem boundary (~6s).
     const preExtracted = await tryNativeUnzipWordPress(cachedZip, stagingCore, signal);
     if (signal?.aborted) {
-      observer?.stop();
       throw makeAbortError('WordPress installation aborted.', 'wordpress', signal.reason);
     }
+
+    const observer = progress && !preExtracted
+      ? createWordPressDownloadObserver({ version: wpVersion, cacheDir, postDownloadPhase: { id: 'install', label: `Installing WordPress ${wpVersion}` } })
+      : null;
 
     const installMode = preExtracted ? 'install-from-existing-files' : 'download-and-install';
     const args = [

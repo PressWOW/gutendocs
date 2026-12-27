@@ -633,7 +633,7 @@ export function stageLightweightBlocks(blocks, targetDir) {
       );
     }
 
-    const rawMetadata = entry.metadata ?? entry.blockJson;
+    const rawMetadata = entry.metadata;
     if (!isObj(rawMetadata) || !nonempty(dirPath)) {
       throw blockErr(`Block "${label}" is missing metadata or dirPath for staging.`, { file: dirPath ?? null, target: label });
     }

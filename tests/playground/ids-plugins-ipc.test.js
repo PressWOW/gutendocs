@@ -32,7 +32,9 @@ import {
   discoverThemes,
   ensureProjectWordPressInstall,
   FileIpcServer,
+  findCachedWordPressZip,
   findFreeLoopbackPort,
+  getLatestVersionCachePath,
   inspectProjectWordPressInstall,
   IPC_PROTOCOL_VERSION,
   LATEST_WP_CACHE_TTL_MS,
@@ -485,6 +487,28 @@ test('resolveWordPressVersion caches latest for 24h, refreshes after TTL, and fa
   });
 });
 
+test('findCachedWordPressZip and readCachedLatestWordPressVersion require canonical cache formats', async () => {
+  await withTempDir((dir) => {
+    // Legacy zip filenames are ignored; only <version>.zip is recognized
+    writeFileSync(path.join(dir, 'wordpress-6.8.1.zip'), 'legacy-zip-1');
+    writeFileSync(path.join(dir, 'wp-6.8.1.zip'), 'legacy-zip-2');
+    assert.equal(findCachedWordPressZip('6.8.1', dir), null);
+
+    const canonicalZip = path.join(dir, '6.8.1.zip');
+    writeFileSync(canonicalZip, 'canonical-zip');
+    assert.equal(findCachedWordPressZip('6.8.1', dir), canonicalZip);
+
+    // Numeric checkedAtMs without ISO checkedAt is ignored; valid ISO checkedAt is accepted
+    const cacheFile = getLatestVersionCachePath(dir);
+    writeFileSync(cacheFile, JSON.stringify({ version: '7.2', checkedAtMs: Date.parse('2026-12-26T10:00:00.000Z') }));
+    assert.equal(readCachedLatestWordPressVersion(dir), null);
+
+    const iso = '2026-12-26T10:00:00.000Z';
+    writeFileSync(cacheFile, JSON.stringify({ version: '7.2', checkedAt: iso }));
+    assert.deepEqual(readCachedLatestWordPressVersion(dir), { version: '7.2', checkedAtMs: Date.parse(iso) });
+  });
+});
+
 test('shared WordPress layout isolates projects, rebuilds missing/corrupt/version-changed DB, and supports ephemeral DB copies', async () => {
   await withTempDir((dir) => {
     const sharedRoot = path.join(dir, 'shared-wp');
@@ -528,6 +552,23 @@ test('shared WordPress layout isolates projects, rebuilds missing/corrupt/versio
     rmSync(layoutA.dbPath);
     const dbRestored = ensureProjectDatabase(layoutA, { wpVersion: '7.2' });
     assert.equal(readFileSync(dbRestored.dbPath).subarray(0, 19).toString('utf8'), 'SQLite format 3\0v72');
+
+    // Valid DB with matching db-meta.json is preserved; missing, corrupt, or incomplete db-meta.json re-seeds from seed.sqlite
+    const modifiedSqlite = Buffer.alloc(4096);
+    modifiedSqlite.write('SQLite format 3\0mod', 0, 'utf8');
+
+    writeFileSync(layoutA.dbPath, modifiedSqlite);
+    const dbPreserved = ensureProjectDatabase(layoutA, { wpVersion: '7.2' });
+    assert.equal(readFileSync(dbPreserved.dbPath).subarray(0, 19).toString('utf8'), 'SQLite format 3\0mod');
+
+    for (const badMeta of [null, '{corrupt-json', '{}']) {
+      writeFileSync(layoutA.dbPath, modifiedSqlite);
+      if (badMeta === null) rmSync(layoutA.dbMetaPath);
+      else writeFileSync(layoutA.dbMetaPath, badMeta, 'utf8');
+      const reseeded = ensureProjectDatabase(layoutA, { wpVersion: '7.2' });
+      assert.equal(readFileSync(reseeded.dbPath).subarray(0, 19).toString('utf8'), 'SQLite format 3\0v72');
+      assert.equal(JSON.parse(readFileSync(layoutA.dbMetaPath, 'utf8')).wordpressVersion, '7.2');
+    }
 
     // WP version change re-seeds project DB and updates db-meta.json
     const layoutA73 = resolveWordPressStorageLayout(projA, { wpVersion: '7.3', sharedCacheRoot: sharedRoot });

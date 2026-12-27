@@ -62,11 +62,6 @@ export function parseInteractiveArgs(args, command = 'edit') {
         throw taggedError('cli', `Port ${port} is out of valid range (1-65535).`, { hint: portHint });
       }
       hasExplicitPort = true;
-    } else if (arg === '--include-drafts') {
-      const hint = command === 'preview'
-        ? 'Local WordPress preview already shows saved drafts and private pages. Omit --include-drafts.'
-        : usage;
-      throw taggedError('cli', `Unknown option for "${command}": --include-drafts.`, { hint });
     } else {
       throw taggedError('cli', `Unknown option for "${command}": ${arg}`, { hint: usage });
     }
@@ -298,7 +293,6 @@ export async function runInteractiveCommand({
 
   const realRoot = realpathSync(config.projectRoot);
   const targetPath = TARGET_PATHS[cmd];
-  const editLockTarget = resolveSafeStatePath(realRoot, EDIT_LOCK_SEGMENTS, true);
 
   // Reuse an active verified session from edit.lock without booting a second WordPress instance.
   const activeLock = readSessionLock(realRoot, { pruneStale: true });
@@ -339,7 +333,10 @@ export async function runInteractiveCommand({
     throw taggedError(
       cmd,
       `Another local WordPress session (PID ${activeLock.pid}) is active for this project but not ready.`,
-      { path: editLockTarget.filePath, hint: 'Wait for the existing session to finish starting or stop it, then retry.' },
+      {
+        path: path.join(realRoot, '.gutendocs', ...EDIT_LOCK_SEGMENTS),
+        hint: 'Wait for the existing session to finish starting or stop it, then retry.',
+      },
     );
   }
 
@@ -382,25 +379,6 @@ export async function runInteractiveCommand({
   let links;
   try {
     if (signal?.aborted) throw createAbortError(cmd, signal.reason);
-
-    // Ensure edit.lock carries live session metadata (runner.js writes it natively; fallback covers custom startSession mocks).
-    const currentLock = readSessionLock(realRoot);
-    if (currentLock && !currentLock.ready && session.sessionId && session.healthChallenge) {
-      const { ready: _ready, ...lockFields } = currentLock;
-      writeAtomicJson(editLockTarget.filePath, {
-        ...lockFields,
-        projectRoot: realRoot,
-        sessionId: session.sessionId,
-        healthChallenge: session.healthChallenge,
-        accessMode: listenerPolicy.accessMode,
-        listenHost: session.listenHost ?? listenerPolicy.listenHost,
-        port: session.playgroundPort,
-        localOrigin: session.playgroundOrigin,
-        networkOrigin: session.networkOrigin ?? null,
-        wordpressVersion: session.wordpressVersion,
-        importedCount: session.importedCount,
-      });
-    }
 
     writeRememberedEditAddress(realRoot, {
       host: listenerPolicy.listenHost,

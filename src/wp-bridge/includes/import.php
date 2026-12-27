@@ -586,7 +586,7 @@ function gutendocs_json_encode( $value ): string {
 	return (string) ( function_exists( 'wp_json_encode' ) ? wp_json_encode( $value ) : json_encode( $value ) );
 }
 
-function gutendocs_bootstrap_documents( array $config ): array {
+function gutendocs_bootstrap_documents(): array {
 	$path = gutendocs_ipc_dir() . '/bootstrap-documents.json';
 	if ( is_file( $path ) && is_readable( $path ) ) {
 		$decoded = json_decode( (string) file_get_contents( $path ), true );
@@ -594,7 +594,7 @@ function gutendocs_bootstrap_documents( array $config ): array {
 			return $decoded;
 		}
 	}
-	return (array) ( $config['documents'] ?? array() );
+	return array();
 }
 
 function gutendocs_with_activation_marker( string $stage, string $target, callable $fn ) {
@@ -1236,7 +1236,7 @@ function gutendocs_bootstrap_import(): void {
 
 		// Build expected ID/type set from canonical Node snapshot so deleted, unpublished, or
 		// type-changed rows from earlier runs can NEVER resurrect from reused SQLite state.
-		$documents      = gutendocs_bootstrap_documents( $config );
+		$documents      = gutendocs_bootstrap_documents();
 		$expected_by_id = array();
 		foreach ( $documents as $doc ) {
 			$expected_by_id[ (int) $doc['postId'] ] = array(

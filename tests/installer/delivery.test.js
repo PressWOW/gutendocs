@@ -1730,7 +1730,7 @@ test(
       });
     });
 
-    await t.test('--delete is rejected cleanly with migration guidance before any transfer', async () => {
+    await t.test('--delete is rejected uniformly as an unknown option before any transfer', async () => {
       await withTempDir('gd-deploy-delete-', async (tmp) => {
         const { sitesRoot } = makeSites(tmp);
 
@@ -1741,8 +1741,8 @@ test(
           encoding: 'utf8',
         });
         assert.equal(blocked.status, 2);
-        assert.match(blocked.stderr, /--delete has been retired/i);
-        assert.match(blocked.stderr, /--no-delete/i);
+        assert.match(blocked.stderr, /unknown option: --delete/);
+        assert.doesNotMatch(blocked.stderr, /has been retired/i);
         assert.equal(shim.readCalls().length, 0);
         assert.equal(shim.readRsyncCalls().length, 0);
       });

@@ -610,7 +610,6 @@ export async function runBuild({
   }
 }
 
-export const buildSite = runBuild;
 export default runBuild;
 
 export {

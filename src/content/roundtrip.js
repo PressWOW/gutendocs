@@ -169,5 +169,3 @@ export function verifyDocumentRoundTrip(doc, options = {}) {
 
   return diagnostics;
 }
-
-export const verifyRoundTrip = verifyDocumentRoundTrip;

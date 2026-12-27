@@ -43,7 +43,6 @@ export {
   ensureProjectWordPressInstall,
   getSharedWordPressCacheRoot,
   inspectProjectWordPressInstall,
-  listInstalledSharedWordPressVersions,
   matchesWordPressPin,
   resolveWordPressStorageLayout,
   tryAcquireFileLock,

@@ -431,11 +431,9 @@ test('PHP page-ordering helpers: cycle check, filter/pagination gating, Order al
       'taxonomyQv' => array_merge($baseOrder, array('topic' => 'api')),
     );
     $viewCases = array();
-    $menuViewCases = array();
     foreach ($matrix as $name => $qv) {
       $GLOBALS['__query_vars'] = $qv;
       $viewCases[$name] = gutendocs_is_orderable_list_view('page');
-      $menuViewCases[$name] = gutendocs_is_menu_order_asc_view('page');
     }
     $GLOBALS['__query_vars'] = $baseOrder;
     $viewCases['postTypePost'] = gutendocs_is_orderable_list_view('post');
@@ -580,7 +578,6 @@ test('PHP page-ordering helpers: cycle check, filter/pagination gating, Order al
       'normCleared',
       'normKept',
       'viewCases',
-      'menuViewCases',
       'pagPagedQv',
       'pagPagedGet',
       'pagMaxPages',
@@ -650,7 +647,6 @@ test('PHP page-ordering helpers: cycle check, filter/pagination gating, Order al
     tax_query: false,
     taxonomyQv: false,
   };
-  assert.deepEqual(res.menuViewCases, expectedViews);
   assert.deepEqual(res.viewCases, { ...expectedViews, postTypePost: false, postTypeUnknown: false });
 
   assert.equal(res.pagPagedQv, false);

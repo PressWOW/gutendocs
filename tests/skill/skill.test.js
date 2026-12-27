@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -10,7 +10,7 @@ import { runInNewContext } from 'node:vm';
 import { parse as parseYaml } from 'yaml';
 import { discoverBlocks, stageLightweightBlocks } from '../../src/blocks/index.js';
 import { loadConfig, validateConfig } from '../../src/config/index.js';
-import { KNOWN_PRIOR_BUNDLED_SKILL_SHA256, refreshBundledSkill } from '../../src/cli/commands/init.js';
+import { initializeProject, refreshBundledSkill } from '../../src/cli/commands/init.js';
 import { runCli } from '../../src/cli/index.js';
 import { parseDocument, serializeDocument, validateTree } from '../../src/content/index.js';
 
@@ -169,15 +169,8 @@ test('skill Workflow #2 allows requested extension/config files and points to Cu
   assert.match(step2, /### Custom blocks: blocks\/<slug>\//);
 });
 
-test('gutendocs init scaffolds the bundled skill, auto-refreshes known prior digests, and preserves a customized skill', async () => {
-  const priorBundledSha = 'f56d7cfc01e2a55ba9be83a03feb8c55a1255937eec96ddd44702a53dd577fbf';
+test('gutendocs init scaffolds the bundled skill, refreshes tracked unmodified skills, preserves untracked/customized skills, and fails fast if bundled skill is missing or empty', async () => {
   const currentSha = createHash('sha256').update(Buffer.from(skill, 'utf8')).digest('hex');
-  assert.equal(
-    KNOWN_PRIOR_BUNDLED_SKILL_SHA256.has(priorBundledSha),
-    true,
-    'KNOWN_PRIOR_BUNDLED_SKILL_SHA256 must contain the pre-edit bundled SKILL.md SHA-256',
-  );
-  assert.notEqual(currentSha, priorBundledSha, 'updated SKILL.md digest must differ from prior bundled SHA-256');
 
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-skill-init-'));
   try {
@@ -189,21 +182,22 @@ test('gutendocs init scaffolds the bundled skill, auto-refreshes known prior dig
     const scaffolded = path.join(siteDir, '.agents', 'skills', 'gutendocs', 'SKILL.md');
     const statePath = path.join(siteDir, '.gutendocs', 'skill-state.json');
     assert.equal(readFileSync(scaffolded, 'utf8'), skill);
-
-    // Without .gutendocs/skill-state.json, a file matching a known prior digest refreshes automatically.
-    const priorContent = Buffer.from('# Prior bundled skill snapshot\n', 'utf8');
-    const priorDigest = createHash('sha256').update(priorContent).digest('hex');
-    rmSync(statePath, { force: true });
-    writeFileSync(scaffolded, priorContent);
-    assert.equal(
-      refreshBundledSkill(siteDir, { knownPriorDigests: new Set([priorDigest]) }),
-      'updated',
-      'known prior bundled digest must auto-refresh even without skill-state.json',
-    );
-    assert.equal(readFileSync(scaffolded, 'utf8'), skill);
     assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).sha256, currentSha);
 
-    // Default KNOWN_PRIOR_BUNDLED_SKILL_SHA256 refreshes cleanly with no second argument.
+    // Without .gutendocs/skill-state.json, an untracked pre-marker skill is preserved untouched (even if legacy options are passed).
+    const untrackedContent = Buffer.from('# Untracked pre-marker skill snapshot\n', 'utf8');
+    const untrackedDigest = createHash('sha256').update(untrackedContent).digest('hex');
+    rmSync(statePath, { force: true });
+    writeFileSync(scaffolded, untrackedContent);
+    assert.equal(
+      refreshBundledSkill(siteDir, { knownPriorDigests: new Set([untrackedDigest]) }),
+      'preserved',
+      'untracked skill without skill-state.json must be preserved untouched',
+    );
+    assert.deepEqual(readFileSync(scaffolded), untrackedContent);
+    assert.equal(existsSync(statePath), false);
+
+    // Tracked unmodified skill refreshes cleanly when its digest matches skill-state.json.
     const olderContent = Buffer.from('# Prior tracked snapshot\n', 'utf8');
     const olderDigest = createHash('sha256').update(olderContent).digest('hex');
     writeFileSync(scaffolded, olderContent);
@@ -212,7 +206,7 @@ test('gutendocs init scaffolds the bundled skill, auto-refreshes known prior dig
     assert.equal(readFileSync(scaffolded, 'utf8'), skill);
     assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).sha256, currentSha);
 
-    // Customized skill is preserved verbatim by both refreshBundledSkill (default) and gutendocs init.
+    // Customized skill is preserved verbatim by both refreshBundledSkill and gutendocs init.
     const customized = `${skill}\nLocal project note.\n`;
     writeFileSync(scaffolded, customized, 'utf8');
     assert.equal(
@@ -229,6 +223,17 @@ test('gutendocs init scaffolds the bundled skill, auto-refreshes known prior dig
     assert.equal(again, 0);
     assert.equal(readFileSync(scaffolded, 'utf8'), customized, 'init must not overwrite a customized skill');
     assert.match(rerunOut, /Preserved:.*\.agents\/skills\/gutendocs\/SKILL\.md/);
+
+    // Missing or empty bundled skill fails fast with stage === 'init' before scaffolding any files or fallback.
+    for (const [name, content] of [['missing-skill', null], ['empty-skill', '']]) {
+      const badSkillPath = path.join(dir, `${name}-SKILL.md`);
+      if (content !== null) writeFileSync(badSkillPath, content, 'utf8');
+      assert.throws(
+        () => initializeProject({ cwd: dir, directory: `${name}-site`, bundledSkillPath: badSkillPath }),
+        (err) => err?.stage === 'init' && err.path === badSkillPath,
+      );
+      assert.equal(existsSync(path.join(dir, `${name}-site`)), false);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

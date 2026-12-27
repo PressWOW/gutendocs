@@ -177,10 +177,6 @@ function gutendocs_is_orderable_list_view( ?string $post_type = null ): bool {
 		&& 'asc' === $order;
 }
 
-function gutendocs_is_menu_order_asc_view( ?string $post_type = null ): bool {
-	return gutendocs_is_orderable_list_view( $post_type );
-}
-
 function gutendocs_needs_order_all_param( string $post_type ): bool {
 	global $wp_query;
 

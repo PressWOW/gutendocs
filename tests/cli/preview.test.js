@@ -56,17 +56,33 @@ function createFakeInteractiveSession({
   wordpressVersion = '6.9.1',
   importedCount = 2,
 } = {}) {
-  const wpDir = path.join(realpathSync(projectRoot), '.gutendocs', 'wordpress');
+  const realRoot = realpathSync(projectRoot);
+  const wpDir = path.join(realRoot, '.gutendocs', 'wordpress');
   mkdirSync(wpDir, { recursive: true });
   const editLockPath = path.join(wpDir, 'edit.lock');
-  writeFileSync(
-    editLockPath,
-    JSON.stringify({ pid: process.pid, token, purpose: 'edit', startedAt: new Date().toISOString() }),
-    'utf8',
-  );
-
   const localHost = listenHost === '0.0.0.0' ? '127.0.0.1' : listenHost === '::' ? '::1' : listenHost;
   const playgroundOrigin = `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${port}`;
+  const networkOrigin = networkHost ? `http://${networkHost}:${port}` : null;
+  writeFileSync(
+    editLockPath,
+    JSON.stringify({
+      pid: process.pid,
+      token,
+      purpose: 'edit',
+      startedAt: new Date().toISOString(),
+      projectRoot: realRoot,
+      sessionId,
+      healthChallenge,
+      accessMode,
+      listenHost,
+      port,
+      localOrigin: playgroundOrigin,
+      networkOrigin,
+      wordpressVersion,
+      importedCount,
+    }),
+    'utf8',
+  );
   let stopped = false;
 
   const session = {
@@ -77,7 +93,7 @@ function createFakeInteractiveSession({
     listenHost,
     playgroundPort: port,
     playgroundOrigin,
-    networkOrigin: networkHost ? `http://${networkHost}:${port}` : null,
+    networkOrigin,
     wordpressVersion,
     importedCount,
     keyToPostId: {},

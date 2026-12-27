@@ -656,22 +656,17 @@ test(
       assert.ok(rsyncCalls[1].args.includes('--delete') && rsyncCalls[1].args.includes('--dry-run'));
       assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
 
-      // 5. bin/deploy rejects retired --delete cleanly with exit 2
-      assert.throws(
-        () =>
-          execFileSync(deployBin, ['--dry-run', '--skip-build', '--delete'], {
-            cwd: repoRoot,
-            env: shim.env({ GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot }),
-            stdio: 'pipe',
-          }),
-        (err) => err.status === 2,
-      );
-
-      // 6. bin/deploy rejects unknown options cleanly
-      assert.throws(
-        () => execFileSync(deployBin, ['--not-a-flag'], { cwd: repoRoot, stdio: 'pipe' }),
-        (err) => err.status === 2,
-      );
+      // 5. bin/deploy rejects unknown options (including --delete) uniformly with exit 2
+      for (const flag of ['--delete', '--not-a-flag']) {
+        const rejected = spawnSync(deployBin, ['--dry-run', '--skip-build', flag], {
+          cwd: repoRoot,
+          env: shim.env({ GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot }),
+          encoding: 'utf8',
+        });
+        assert.equal(rejected.status, 2);
+        assert.match(rejected.stderr, new RegExp(`unknown option: ${flag}`));
+        assert.doesNotMatch(rejected.stderr, /has been retired/i);
+      }
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }

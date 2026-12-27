@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { discoverBlocks } from '../../src/blocks/index.js';
 import { parseDocument, serializeDocument } from '../../src/content/index.js';
-import { verifyDocumentRoundTrip, verifyRoundTrip } from '../../src/content/roundtrip.js';
+import { verifyDocumentRoundTrip } from '../../src/content/roundtrip.js';
 
 const registry = discoverBlocks();
 
@@ -15,9 +15,7 @@ function parseWithBlocks(source, file = 'docs/pages/sample.md') {
   });
 }
 
-test('verifyRoundTrip aliases verifyDocumentRoundTrip and passes rich mixed Markdown, directives, tables, code, and Gutenberg blocks', () => {
-  assert.strictEqual(verifyRoundTrip, verifyDocumentRoundTrip);
-
+test('verifyDocumentRoundTrip passes rich mixed Markdown, directives, tables, code, and Gutenberg blocks', () => {
   const mixedSource = [
     '---',
     'title: Mixed Guide',
