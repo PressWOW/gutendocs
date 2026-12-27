@@ -967,7 +967,7 @@ describe('shared-suite', () => {
     // 1) Full run: t2 fails and t3 times out, yet t4 still runs and passes;
     //    t1-slow-pass is flagged over --slow-case-ms=180 WITHOUT failing!
     const r1 = runRunner(
-      ['--full', '--repo-root', dir, '--concurrency=1', '--slow-case-ms=180', '--timing-json', timingPath],
+      ['--full', '--repo-root', dir, '--concurrency=1', '--slow-case-ms=180', '--no-retry', '--timing-json', timingPath],
       { env },
     );
     assert.notEqual(r1.status, 0);
@@ -1458,5 +1458,49 @@ test('--fail-fast enforces strict Tier 1 -> Tier 2 -> Tier 3 barrier', async () 
     );
     assert.equal(resC.status, 0, resC.stderr + resC.stdout);
     assert.deepEqual(readLogLines(orderLog), ['t1-end', 't2-start', 't2-end', 't3-start']);
+  });
+});
+
+test('automatic retry-once recovers flaky cases, skips passing siblings on retry, reports flaky, and still fails persistent errors', async () => {
+  await withTempDir('gutendocs-auto-retry-', async (dir) => {
+    const storeDir = path.join(dir, 'run-store');
+    const runnerTmp = path.join(dir, 'runner-tmp');
+    mkdirSync(runnerTmp, { recursive: true });
+    const env = { GUTENDOCS_RUN_STORE_DIR: storeDir, TMPDIR: runnerTmp, TMP: runnerTmp, TEMP: runnerTmp };
+    const logFile = path.join(dir, 'calls.log');
+    const flakeMarker = path.join(dir, 'flaky-once.marker');
+    const timingPass = path.join(dir, 'timing-pass.json');
+    const timingFail = path.join(dir, 'timing-fail.json');
+    writeFile(dir, 'package.json', JSON.stringify({ type: 'module' }));
+    const nl = String.fromCharCode(10);
+    writeFile(dir, 'tests/flaky.test.js', [
+      'import { appendFileSync, existsSync, writeFileSync } from "node:fs";',
+      'import test from "node:test";',
+      'const log = (v) => appendFileSync(' + JSON.stringify(logFile) + ', v + String.fromCharCode(10));',
+      'const marker = ' + JSON.stringify(flakeMarker) + ';',
+      'test("stable-pass", () => { log("stable-pass"); });',
+      'test("flaky-recovers", () => { log("flaky-recovers"); if (!existsSync(marker)) { writeFileSync(marker, "1"); throw new Error("transient-boom"); } });',
+    ].join(nl));
+    const r1 = runRunner(['--full', '--repo-root', dir, '--concurrency=1', '--timing-json', timingPass], { env });
+    assert.equal(r1.status, 0, r1.stderr + r1.stdout);
+    assert.deepEqual(readLogLines(logFile), ['stable-pass', 'flaky-recovers', 'flaky-recovers']);
+    assert.match(r1.stdout, /FLAKY \(passed on retry 1\/1\)/);
+    assert.match(r1.stdout, /Flaky tests \(passed on retry, 1\)/);
+    const report1 = JSON.parse(readFileSync(timingPass, 'utf8'));
+    assert.equal(report1.flaky.length, 1);
+    assert.deepEqual(report1.flaky[0].namePath, ['flaky-recovers']);
+    assert.equal(report1.failures.length, 0);
+    rmSync(logFile, { force: true });
+    writeFile(dir, 'tests/always-fail.test.js', [
+      'import { appendFileSync } from "node:fs";',
+      'import test from "node:test";',
+      'const log = (v) => appendFileSync(' + JSON.stringify(logFile) + ', v + String.fromCharCode(10));',
+      'test("always-fails", () => { log("always-fails"); throw new Error("real-bug"); });',
+    ].join(nl));
+    const r2 = runRunner(['--full', '--repo-root', dir, '--concurrency=1', '--timing-json', timingFail], { env });
+    assert.notEqual(r2.status, 0);
+    assert.equal(readLogLines(logFile).filter((l) => l === 'always-fails').length, 2);
+    const report2 = JSON.parse(readFileSync(timingFail, 'utf8'));
+    assert.equal(report2.failures.length, 1);
   });
 });

@@ -51,6 +51,7 @@ const DEFAULT_TIER1_HARD_TIMEOUT_MS = 180_000;
 const DEFAULT_TIER2_HARD_TIMEOUT_MS = 600_000;
 const DEFAULT_TIER3_HARD_TIMEOUT_MS = 600_000;
 const DEFAULT_SLOW_CASE_MS = 60_000;
+const DEFAULT_MAX_RETRIES = 1;
 const KILL_GRACE_MS = 600;
 const WATCHDOG_INTERVAL_MS = 80;
 const MIN_SHM_FREE_BYTES = 1.5 * 1024 ** 3;
@@ -107,6 +108,8 @@ Options:
   --hang-timeout-ms <ms>        Inactivity timeout per file (env: GUTENDOCS_TEST_HANG_TIMEOUT_MS)
   --hard-timeout-ms <ms>        Hard wall-clock cap per file (env: GUTENDOCS_TEST_HARD_TIMEOUT_MS)
   --slow-case-ms <ms>           Review threshold per individual case (env: GUTENDOCS_SLOW_CASE_MS, default: 60000; never fails/kills)
+  --retries <n>                 Automatic retries per failed test/file (env: GUTENDOCS_TEST_RETRIES, default: 1; 0 disables)
+  --no-retry                    Disable automatic retry-once on failure (alias for --retries 0)
   --timing-json <path>          Write structured JSON timing report
   --plan-file <path>            Internal: precomputed JSON plan from check-cache.js
   --skip-files-file <path>      Internal: JSON array of already-verified files to skip
@@ -169,6 +172,13 @@ export function createPrefixedWriter(dest, prefixLabel) {
 function parsePositiveInt(raw, flagName) {
   if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) {
     throw new Error(`${flagName} must be a positive integer (got '${raw}')`);
+  }
+  return Number.parseInt(raw, 10);
+}
+
+function parseNonNegativeInt(raw, flagName) {
+  if (typeof raw !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(raw)) {
+    throw new Error(`${flagName} must be a non-negative integer (got '${raw}')`);
   }
   return Number.parseInt(raw, 10);
 }
@@ -292,6 +302,7 @@ export function parseRunnerArgs(argv = [], env = process.env) {
   let hangTimeoutMs = null;
   let hardTimeoutMs = null;
   let slowCaseMs = null;
+  let maxRetries = null;
   let retryRun = null;
   let retryFailed = null;
   const caseIds = [];
@@ -326,6 +337,10 @@ export function parseRunnerArgs(argv = [], env = process.env) {
     }
     if (arg === '--fail-fast') {
       failFast = true;
+      continue;
+    }
+    if (arg === '--no-retry') {
+      maxRetries = 0;
       continue;
     }
     if (['--full', '--select', '--fast', '--tier1', '--tier2', '--tier3', '--explain'].includes(arg)) {
@@ -372,6 +387,9 @@ export function parseRunnerArgs(argv = [], env = process.env) {
         break;
       case '--slow-case-ms':
         slowCaseMs = parsePositiveInt(readVal(true), flag);
+        break;
+      case '--retries':
+        maxRetries = parseNonNegativeInt(readVal(true), flag);
         break;
       case '--base':
         base = readVal();
@@ -490,6 +508,13 @@ export function parseRunnerArgs(argv = [], env = process.env) {
     const envVal = env?.GUTENDOCS_SLOW_CASE_MS;
     slowCaseMs = envVal ? parsePositiveInt(envVal, 'GUTENDOCS_SLOW_CASE_MS') : DEFAULT_SLOW_CASE_MS;
   }
+  if (maxRetries === null) {
+    const envVal = env?.GUTENDOCS_TEST_RETRIES;
+    maxRetries =
+      envVal !== undefined && envVal !== ''
+        ? parseNonNegativeInt(envVal, 'GUTENDOCS_TEST_RETRIES')
+        : DEFAULT_MAX_RETRIES;
+  }
 
   const effectiveMode = mode ?? (explain ? 'select' : 'full');
 
@@ -508,6 +533,7 @@ export function parseRunnerArgs(argv = [], env = process.env) {
     hangTimeoutMs,
     hardTimeoutMs,
     slowCaseMs,
+    maxRetries,
     retryRun,
     retryFailed,
     caseIds,
@@ -1519,121 +1545,101 @@ async function executeTaskRecord({
   getExtraEnv = null,
   workerTmpBase = null,
   runOne = null,
+  maxRetries = 0,
 }) {
   const file = task.file;
   const retryNote =
     task.scope === 'case' && task.targets?.length
-      ? ` [retry ${task.targets.map((t) => t.caseId).join(',')}]`
+      ? ' [retry ' + task.targets.map((t) => t.caseId).join(',') + ']'
       : '';
-  stdout.write(`    [${tierLabel} ${idx + 1}/${total}] start ${file}${retryNote}\n`);
-
+  stdout.write('    [' + tierLabel + ' ' + (idx + 1) + '/' + total + '] start ' + file + retryNote + '\n');
   let resolvedExtraEnv = extraEnv;
   if (typeof getExtraEnv === 'function') {
     resolvedExtraEnv = await getExtraEnv(task);
   }
-
   if (cancelState?.cancelled) {
-    stdout.write(`    [${tierLabel} ${idx + 1}/${total}] CANCELLED ${file} (0ms)\n`);
+    stdout.write('    [' + tierLabel + ' ' + (idx + 1) + '/' + total + '] CANCELLED ' + file + ' (0ms)\n');
     return {
-      file,
-      order: idx + 1,
-      durationMs: 0,
-      caseDurationMs: 0,
-      sharedSetupTeardownMs: 0,
-      suiteHookMs: 0,
-      cases: [],
-      exitCode: 130,
-      signal: null,
-      terminateReason: 'CANCELLED',
-      passed: false,
-      failures: [],
-      output: '',
+      file, order: idx + 1, durationMs: 0, caseDurationMs: 0, sharedSetupTeardownMs: 0, suiteHookMs: 0,
+      cases: [], exitCode: 130, signal: null, terminateReason: 'CANCELLED', passed: false, failures: [], flaky: [], retryAttempts: 0, output: '',
     };
   }
-
-  let res;
-  try {
-    res = runOne
-      ? await runOne(repoRoot, [...passthroughArgs, file], {
-          stdout,
-          stderr,
-          prefixLabel: path.basename(file),
-          task,
-          extraEnv: resolvedExtraEnv,
-        })
-      : await spawnTrackedTestFile({
-          repoRoot,
-          task,
-          passthroughArgs,
-          stdout,
-          stderr,
-          hangTimeoutMs,
-          hardTimeoutMs,
-          cancelState,
-          baseEnv,
-          extraEnv: resolvedExtraEnv,
-          workerTmpBase,
-        });
-  } catch (err) {
-    const msg = err?.message || String(err);
-    const failure = {
-      scope: 'file',
-      status: 'crashed',
-      file,
-      namePath: null,
-      occurrenceOrdinal: null,
-      line: null,
-      column: null,
-      durationMs: 0,
-      errorMessage: msg,
-      recoveryScope: file,
-    };
-    emitImmediateFailure(stderr, failure);
-    res = {
-      exitCode: 1,
-      signal: null,
-      durationMs: 0,
-      output: `${msg}\n`,
-      terminateReason: null,
-      failures: [failure],
-    };
-  }
-
-  const failures = Array.isArray(res.failures) ? res.failures : [];
-  const record = {
-    file,
-    order: idx + 1,
-    durationMs: res.durationMs,
-    caseDurationMs: res.caseDurationMs ?? 0,
-    sharedSetupTeardownMs:
-      res.sharedSetupTeardownMs ?? Math.max(0, (res.durationMs ?? 0) - (res.caseDurationMs ?? 0)),
-    suiteHookMs: res.suiteHookMs ?? 0,
-    cases: Array.isArray(res.cases) ? res.cases : [],
-    exitCode: res.exitCode,
-    signal: res.signal ?? null,
-    terminateReason: res.terminateReason ?? null,
-    passed: res.exitCode === 0 && res.terminateReason !== 'CANCELLED' && failures.length === 0,
-    failures,
-    output: res.output ?? '',
+  const runAttempt = async (attemptTask) => {
+    try {
+      return runOne
+        ? await runOne(repoRoot, [...passthroughArgs, file], { stdout, stderr, prefixLabel: path.basename(file), task: attemptTask, extraEnv: resolvedExtraEnv })
+        : await spawnTrackedTestFile({ repoRoot, task: attemptTask, passthroughArgs, stdout, stderr, hangTimeoutMs, hardTimeoutMs, cancelState, baseEnv, extraEnv: resolvedExtraEnv, workerTmpBase });
+    } catch (err) {
+      const msg = err?.message || String(err);
+      const failure = { scope: 'file', status: 'crashed', file, namePath: null, occurrenceOrdinal: null, line: null, column: null, durationMs: 0, errorMessage: msg, recoveryScope: file };
+      emitImmediateFailure(stderr, failure);
+      return { exitCode: 1, signal: null, durationMs: 0, output: msg + '\n', terminateReason: null, failures: [failure] };
+    }
   };
-
-  if (res.terminateReason === 'CANCELLED') {
-    stdout.write(
-      `    [${tierLabel} ${idx + 1}/${total}] CANCELLED ${file} (${formatMs(record.durationMs)})\n`,
-    );
+  let res = await runAttempt(task);
+  let failures = Array.isArray(res.failures) ? res.failures : [];
+  let passed = res.exitCode === 0 && res.terminateReason !== 'CANCELLED' && failures.length === 0;
+  let totalDurationMs = res.durationMs ?? 0;
+  let totalCaseDurationMs = res.caseDurationMs ?? 0;
+  let totalSharedSetupTeardownMs = res.sharedSetupTeardownMs ?? Math.max(0, (res.durationMs ?? 0) - (res.caseDurationMs ?? 0));
+  let totalSuiteHookMs = res.suiteHookMs ?? 0;
+  let mergedCases = Array.isArray(res.cases) ? [...res.cases] : [];
+  let combinedOutput = res.output ?? '';
+  let flaky = [];
+  let retryAttempts = 0;
+  if (!passed && res.terminateReason !== 'CANCELLED' && !cancelState?.cancelled && maxRetries > 0) {
+    const firstFailures = failures.length > 0 ? failures : [{
+      scope: 'file', status: res.terminateReason === 'HANG' ? 'hung' : res.terminateReason === 'TIMEOUT' ? 'timeout' : 'failed',
+      file, namePath: null, occurrenceOrdinal: null, line: null, column: null, durationMs: res.durationMs ?? 0,
+      errorMessage: 'Exited with code ' + res.exitCode + (res.signal ? ', signal ' + res.signal : ''), recoveryScope: file,
+    }];
+    for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
+      if (cancelState?.cancelled) break;
+      retryAttempts = attempt;
+      const canRetryCases = res.terminateReason === null && failures.length > 0 && failures.every((f) => f.scope === 'case' && Array.isArray(f.namePath) && f.namePath.length > 0);
+      const retryTask = canRetryCases ? { scope: 'case', file, targets: failures.map((f, i) => ({ caseId: 'auto-r' + attempt + '-' + (i + 1), namePath: f.namePath, occurrenceOrdinal: f.occurrenceOrdinal ?? 1, line: f.line ?? null })) } : task;
+      const scopeDesc = canRetryCases ? (retryTask.targets.length + ' failed case(s)') : 'full file';
+      stdout.write('    [' + tierLabel + ' ' + (idx + 1) + '/' + total + '] RETRY ' + attempt + '/' + maxRetries + ' ' + file + ' (' + scopeDesc + ')\n');
+      const retryRes = await runAttempt(retryTask);
+      const retryFailures = Array.isArray(retryRes.failures) ? retryRes.failures : [];
+      const retryPassed = retryRes.exitCode === 0 && retryRes.terminateReason !== 'CANCELLED' && retryFailures.length === 0;
+      totalDurationMs += retryRes.durationMs ?? 0;
+      totalCaseDurationMs += retryRes.caseDurationMs ?? 0;
+      totalSharedSetupTeardownMs += retryRes.sharedSetupTeardownMs ?? Math.max(0, (retryRes.durationMs ?? 0) - (retryRes.caseDurationMs ?? 0));
+      totalSuiteHookMs += retryRes.suiteHookMs ?? 0;
+      if (retryRes.output) combinedOutput = combinedOutput ? (combinedOutput + '\n' + retryRes.output) : retryRes.output;
+      if (Array.isArray(retryRes.cases) && retryRes.cases.length > 0) mergedCases = [...mergedCases, ...retryRes.cases];
+      res = retryRes; failures = retryFailures; passed = retryPassed;
+      if (retryRes.terminateReason === 'CANCELLED') break;
+      if (passed) {
+        flaky = firstFailures.map((f) => ({
+          scope: f.scope, file: f.file, namePath: f.namePath ?? null, occurrenceOrdinal: f.occurrenceOrdinal ?? null, line: f.line ?? null,
+          firstStatus: f.status ?? 'failed', firstErrorMessage: f.errorMessage ?? 'Test failed', retryAttempt: attempt, retryDurationMs: retryRes.durationMs ?? 0,
+        }));
+        break;
+      }
+    }
+  }
+  const record = {
+    file, order: idx + 1, durationMs: totalDurationMs, caseDurationMs: totalCaseDurationMs, sharedSetupTeardownMs: totalSharedSetupTeardownMs, suiteHookMs: totalSuiteHookMs,
+    cases: mergedCases, exitCode: passed ? 0 : res.exitCode, signal: passed ? null : (res.signal ?? null), terminateReason: passed ? null : (res.terminateReason ?? null),
+    passed, failures: passed ? [] : failures, flaky, retryAttempts, output: combinedOutput,
+  };
+  if (record.terminateReason === 'CANCELLED') {
+    stdout.write('    [' + tierLabel + ' ' + (idx + 1) + '/' + total + '] CANCELLED ' + file + ' (' + formatMs(record.durationMs) + ')\n');
+  } else if (record.passed && flaky.length > 0) {
+    stdout.write('    [' + tierLabel + ' ' + (idx + 1) + '/' + total + '] FLAKY (passed on retry ' + retryAttempts + '/' + maxRetries + ') ' + file + ' (' + formatMs(record.durationMs) + ')\n');
   } else {
+    const retrySuffix = !record.passed && retryAttempts > 0 ? (' after ' + retryAttempts + ' retry') : '';
     const statusLabel = record.passed
       ? 'PASS'
       : record.terminateReason === 'HANG'
-        ? `HANG (killed after ${hangTimeoutMs}ms)`
+        ? 'HANG (killed after ' + hangTimeoutMs + 'ms' + retrySuffix + ')'
         : record.terminateReason === 'TIMEOUT'
-          ? `TIMEOUT (killed after ${hardTimeoutMs}ms)`
-          : `FAIL (${record.signal ? `exit ${record.exitCode}, signal ${record.signal}` : `exit ${record.exitCode}`})`;
-    stdout.write(
-      `    [${tierLabel} ${idx + 1}/${total}] ${statusLabel} ${file} (${formatMs(record.durationMs)})\n`,
-    );
+          ? 'TIMEOUT (killed after ' + hardTimeoutMs + 'ms' + retrySuffix + ')'
+          : 'FAIL (' + (record.signal ? ('exit ' + record.exitCode + ', signal ' + record.signal) : ('exit ' + record.exitCode)) + retrySuffix + ')';
+    stdout.write('    [' + tierLabel + ' ' + (idx + 1) + '/' + total + '] ' + statusLabel + ' ' + file + ' (' + formatMs(record.durationMs) + ')\n');
   }
-
   return record;
 }
 
@@ -1645,6 +1651,7 @@ function summarizeTierPoolResults(results, durationMs, cancelledFiles, unrunFile
     results,
     failed,
     failures: results.flatMap((r) => r.failures),
+    flaky: results.flatMap((r) => r.flaky || []),
     cancelledFiles,
     unrunFiles,
     combinedOutput: results.map((r) => r.output).join('\n'),
@@ -1678,6 +1685,7 @@ export async function runFilePool({
   getExtraEnv = null,
   workerTmpBase = null,
   runOne = null,
+  maxRetries = 0,
 }) {
   const start = performance.now();
   const results = [];
@@ -1709,6 +1717,7 @@ export async function runFilePool({
         getExtraEnv,
         workerTmpBase,
         runOne,
+        maxRetries,
       });
       results.push(record);
       if (record.terminateReason === 'CANCELLED') {
@@ -1762,6 +1771,7 @@ export async function runOverlappingTiers({
   getTierExtraEnv = null,
   workerTmpBase = null,
   runOne = null,
+  maxRetries = 0,
 }) {
   const mkState = (name, displayName, tasks, hangTimeoutMs, hardTimeoutMs, startBanner) => ({
     name,
@@ -1865,6 +1875,7 @@ export async function runOverlappingTiers({
             typeof getTierExtraEnv === 'function' ? () => getTierExtraEnv(tier.name, task) : null,
           workerTmpBase,
           runOne,
+          maxRetries,
         })
           .then((record) => {
             tier.results.push(record);
@@ -1961,6 +1972,7 @@ function printEndSummary({
   isFocused,
   status,
   failures,
+  flaky = [],
   slowCases,
   slowCaseMs,
   timingBreakdown,
@@ -1971,8 +1983,9 @@ function printEndSummary({
 }) {
   const lines = [];
   const retryTag = retryOf ? `, retryOf=${retryOf}` : '';
+  const flakyTag = flaky.length > 0 ? ', flaky=' + flaky.length : '';
   lines.push(
-    `==> Test summary (runId=${runId}${retryTag}, status=${status}): total=${formatMs(timing.totalDurationMs)}, tier1=${formatMs(timing.tier1.durationMs)}, tier2=${formatMs(timing.tier2.durationMs)}, tier3=${formatMs(timing.tier3.durationMs)}, exit=${timing.exitCode}`,
+    `==> Test summary (runId=${runId}${retryTag}, status=${status}${flakyTag}): total=${formatMs(timing.totalDurationMs)}, tier1=${formatMs(timing.tier1.durationMs)}, tier2=${formatMs(timing.tier2.durationMs)}, tier3=${formatMs(timing.tier3.durationMs)}, exit=${timing.exitCode}`,
   );
 
   if (isFocused) {
@@ -2000,6 +2013,18 @@ function printEndSummary({
       lines.push(
         `    ${sc.file} > ${formatCaseLabel(sc.namePath, sc.occurrenceOrdinal)} (${formatMs(sc.durationMs)}, ${sc.status})`,
       );
+    }
+  }
+
+  if (flaky.length > 0) {
+    lines.push('==> Flaky tests (passed on retry, ' + flaky.length + '):');
+    for (const item of flaky) {
+      if (item.scope === 'case') {
+        const loc = item.line ? ':' + item.line : '';
+        lines.push('    [FLAKY] ' + item.file + loc + ' > ' + formatCaseLabel(item.namePath, item.occurrenceOrdinal) + ' (passed on retry ' + item.retryAttempt + '; first failure: ' + item.firstErrorMessage + ')');
+      } else {
+        lines.push('    [FLAKY] ' + item.file + ' (passed on retry ' + item.retryAttempt + '; first failure: ' + item.firstErrorMessage + ')');
+      }
     }
   }
 
@@ -2433,6 +2458,7 @@ export async function runTestsCli(
   let combinedOutput = '';
   let failedDiagnosticOutput = '';
   const allFailures = [];
+  const allFlaky = [];
   const cancelledFiles = [];
   const unrunFiles = [];
   let exitCode = 0;
@@ -2451,6 +2477,7 @@ export async function runTestsCli(
       failedDiagnosticOutput += `${res.failedDiagnosticOutput}\n`;
     }
     allFailures.push(...res.failures);
+    if (Array.isArray(res.flaky)) allFlaky.push(...res.flaky);
     cancelledFiles.push(...res.cancelledFiles);
     unrunFiles.push(...res.unrunFiles);
     if (res.failed.length > 0 && exitCode === 0) {
@@ -2480,6 +2507,7 @@ export async function runTestsCli(
           baseEnv: env,
           extraEnv: sharedExtraEnv,
           workerTmpBase,
+          maxRetries: opts.maxRetries,
         });
         recordTierOutcome('tier1', { ...t1Res, skipped: false });
         stdout.write(
@@ -2513,6 +2541,7 @@ export async function runTestsCli(
           baseEnv: env,
           extraEnv: sharedExtraEnv,
           workerTmpBase,
+          maxRetries: opts.maxRetries,
         });
         recordTierOutcome('tier2', { ...t2Res, skipped: false });
         stdout.write(
@@ -2551,6 +2580,7 @@ export async function runTestsCli(
           baseEnv: env,
           getExtraEnv: () => getTierExtraEnv('tier3'),
           workerTmpBase,
+          maxRetries: opts.maxRetries,
         });
         recordTierOutcome('tier3', { ...t3Res, skipped: false });
         stdout.write(
@@ -2590,6 +2620,7 @@ export async function runTestsCli(
         baseEnv: env,
         getTierExtraEnv,
         workerTmpBase,
+        maxRetries: opts.maxRetries,
       });
       recordTierOutcome('tier1', overlapped.tier1);
       recordTierOutcome('tier2', overlapped.tier2);
@@ -2639,6 +2670,7 @@ export async function runTestsCli(
   };
 
   timing.failures = numberedFailures;
+  timing.flaky = allFlaky;
   timing.slowCases = slowCases;
   timing.timingBreakdown = timingBreakdown;
   timing.cancelledFiles = cancelledFiles;
@@ -2688,6 +2720,7 @@ export async function runTestsCli(
       slowCaseThresholdMs: opts.slowCaseMs,
       slowCases,
       failures: numberedFailures,
+      flaky: allFlaky,
       cancelledFiles,
       unrunFiles,
     });
@@ -2703,6 +2736,7 @@ export async function runTestsCli(
     isFocused,
     status,
     failures: numberedFailures,
+    flaky: allFlaky,
     slowCases,
     slowCaseMs: opts.slowCaseMs,
     timingBreakdown,

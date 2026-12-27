@@ -265,7 +265,7 @@ test('check-cache E2E groups run independently (repeat, dirty->commit, cross-wor
         fx.resetMarkers();
         const deployFail = await fx.runCmdAsync('bash', ['bin/deploy', '--dry-run'], { cwd: mainWt, env });
         assert.notEqual(deployFail.status, 0);
-        assert.equal(fx.countLines(fx.tier1Marker), 1);
+        assert.equal(fx.countLines(fx.tier1Marker), 2);
         assert.equal(fx.countLines(fx.cliLog), 0);
         assert.equal(existsSync(mainStamp), false, 'failing pre-deploy check must clear check-passed stamp');
 
@@ -330,7 +330,7 @@ test('check-cache E2E groups run independently (repeat, dirty->commit, cross-wor
         const mergeDivFail = await fx.runCmdAsync('bash', ['bin/merge'], { cwd: wtDiv, env });
         assert.notEqual(mergeDivFail.status, 0);
         assert.equal(fx.countLines(fx.tier1Marker), 1);
-        assert.equal(fx.countLines(fx.tier2Marker), 1);
+        assert.equal(fx.countLines(fx.tier2Marker), 2);
         assert.equal(fx.git(['rev-parse', 'HEAD'], env).trim(), preMergeMainSha);
 
         rmSync(fx.failTier2Flag, { force: true });
@@ -388,7 +388,7 @@ test('check-cache E2E groups run independently (repeat, dirty->commit, cross-wor
         fx.resetMarkers();
         assert.notEqual((await fx.runCmdAsync('bash', ['bin/check', '--full'])).status, 0);
         assert.equal(fx.countLines(fx.tier1Marker), 0);
-        assert.equal(fx.countLines(fx.tier2Marker), 1);
+        assert.equal(fx.countLines(fx.tier2Marker), 2);
         assert.equal(existsSync(stampPath), false);
 
         // Failing --full invalidates the tree cache entry; non-file-cacheable baseline re-runs until clean pass re-caches
@@ -455,12 +455,12 @@ test('check-cache E2E groups run independently (repeat, dirty->commit, cross-wor
         writeFileSync(fx.failTier1Flag, '1', 'utf8');
         fx.resetMarkers();
         assert.notEqual((await fx.runCmdAsync('bash', ['bin/check'])).status, 0);
-        assert.equal(fx.countLines(fx.tier1Marker), 1);
+        assert.equal(fx.countLines(fx.tier1Marker), 2);
         assert.equal(existsSync(stampPath), false);
 
         fx.resetMarkers();
         assert.notEqual((await fx.runCmdAsync('bash', ['bin/check'])).status, 0);
-        assert.equal(fx.countLines(fx.tier1Marker), 1, 'failed run must not cache or skip repeat run');
+        assert.equal(fx.countLines(fx.tier1Marker), 2, 'failed run must not cache or skip repeat run');
 
         rmSync(fx.failTier1Flag, { force: true });
         writeFileSync(stampPath, `${failHead}\n`, 'utf8');
@@ -551,7 +551,7 @@ test('check-cache E2E groups run independently (repeat, dirty->commit, cross-wor
         fx.resetMarkers();
         const forcedFail = await fx.runCmdAsync('bash', ['bin/check', '--force']);
         assert.notEqual(forcedFail.status, 0, 'forced failing run must exit non-zero');
-        assert.equal(fx.countLines(fx.tier1Marker), 1);
+        assert.equal(fx.countLines(fx.tier1Marker), 2);
         assert.equal(existsSync(stampPath), false, 'forced failing run must clear stamp');
         const explainAfterFail = await fx.runCmdAsync('bash', ['bin/check', '--explain']);
         assert.equal(explainAfterFail.status, 0, explainAfterFail.stderr + explainAfterFail.stdout);
@@ -561,7 +561,7 @@ test('check-cache E2E groups run independently (repeat, dirty->commit, cross-wor
         fx.resetMarkers();
         const nonForcedFail = await fx.runCmdAsync('bash', ['bin/check']);
         assert.notEqual(nonForcedFail.status, 0, 'non-forced check after invalidated pass must fail');
-        assert.equal(fx.countLines(fx.tier1Marker), 1, 'non-forced check must re-run invalidated tests');
+        assert.equal(fx.countLines(fx.tier1Marker), 2, 'non-forced check must re-run invalidated tests');
         assert.equal(existsSync(stampPath), false);
 
         // Once fixed, non-forced run misses cache, re-runs, passes, stamps, and re-caches

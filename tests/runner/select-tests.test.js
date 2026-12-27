@@ -238,10 +238,23 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   const sel = (files, allTests = POST_SPLIT_TESTS, importGraph = g) =>
     selectTests({ mode: 'select', changedFiles: files, allTests, importGraph });
 
-  // Internal-only: baseline + hygiene only
+  // Internal-only: baseline + hygiene only (includes design/, repo/editor/agent metadata, non-runtime root docs)
   for (const p of [
     'internal-docs/feature-requests/note.md',
+    'design/homepage/mockup.html',
     '.paseo/engineers/test-architect/memory.md',
+    '.agents/skills/demo/SKILL.md',
+    '.claude/settings.json',
+    '.cursor/rules/style.mdc',
+    '.vscode/settings.json',
+    '.gitignore',
+    '.gitattributes',
+    '.editorconfig',
+    '.main-only',
+    'skills-lock.json',
+    'CHANGELOG.md',
+    'CONTRIBUTING.md',
+    'SECURITY.md',
     'AGENTS.md',
     'CLAUDE.md',
     'paseo.json',
@@ -274,25 +287,32 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(licenseSel.tier2, []);
   assert.deepEqual(licenseSel.tier3, []);
 
-  // Marketing site
-  const mkt = sel(['public-docs/marketing/docs/pages/index.md']);
-  assert.deepEqual(mkt.tier1, [
-    'tests/installer/delivery.test.js',
-    'tests/baseline.test.js',
-    'tests/cli/check.test.js',
-    'tests/hygiene.test.js',
-    'tests/public-docs/sites.test.js',
-  ]);
-  assert.deepEqual(mkt.tier2, ['tests/public-docs/marketing-build.e2e.test.js']);
-  assert.deepEqual(mkt.tier3, []);
-
-  // Docs site
-  const docs = sel(['public-docs/docs/docs/pages/getting-started/index.md']);
-  assert.ok(docs.tier1.includes('tests/public-docs/sites.test.js'));
-  assert.ok(docs.tier1.includes('tests/cli/check.test.js'));
-  assert.ok(docs.tier1.includes('tests/skill/skill.test.js'));
-  assert.deepEqual(docs.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
-  assert.deepEqual(docs.tier3, []);
+  // Unified public-docs category (any path under public-docs/ runs the combined public-docs test set)
+  for (const pdPath of [
+    'public-docs/marketing/docs/pages/index.md',
+    'public-docs/marketing/static/install.sh',
+    'public-docs/docs/docs/pages/getting-started/index.md',
+    'public-docs/overview.md',
+  ]) {
+    const pd = sel([pdPath]);
+    assert.equal(pd.mode, 'select', pdPath);
+    assert.deepEqual(pd.tier1, [
+      'tests/installer/install-sh.test.js',
+      'tests/installer/delivery.test.js',
+      'tests/cli/distribution.test.js',
+      'tests/baseline.test.js',
+      'tests/cli/check.test.js',
+      'tests/hygiene.test.js',
+      'tests/installer/install-ps1.test.js',
+      'tests/public-docs/sites.test.js',
+      'tests/skill/skill.test.js',
+    ], pdPath);
+    assert.deepEqual(pd.tier2, [
+      'tests/public-docs/docs-build.e2e.test.js',
+      'tests/public-docs/marketing-build.e2e.test.js',
+    ], pdPath);
+    assert.deepEqual(pd.tier3, [], pdPath);
+  }
 
   // Bundled skill (SKILL.md and references/blocks.md)
   const guidance015 = sel([
@@ -309,6 +329,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(guidance015.tier2, [
     'tests/public-docs/docs-build.e2e.test.js',
     'tests/skill/skill-build.e2e.test.js',
+    'tests/public-docs/marketing-build.e2e.test.js',
   ]);
   assert.deepEqual(guidance015.tier3, []);
   assert.ok(guidance015.omittedTier2Groups.length > 0);
@@ -1508,7 +1529,7 @@ test('bin/check --explain is read-only while --fast and failed re-check clear .g
     const explicitFullProc = await fx.runCmdAsync('bash', ['bin/check', '--full']);
     assert.notEqual(explicitFullProc.status, 0);
     assert.match(explicitFullProc.stdout, /mode=full/);
-    assert.equal(fx.countLines(fx.tier2Marker), 1);
+    assert.equal(fx.countLines(fx.tier2Marker), 2);
     assert.equal(existsSync(stampPath), false);
     rmSync(fx.failTier2Flag, { force: true });
 
@@ -1724,20 +1745,21 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     ]);
   });
 
-  // 3. Site isolation
-  for (const mktPath of [
+  // 3. Unified public-docs category
+  for (const pdPath of [
     'public-docs/marketing/themes/landing/style.css',
     'public-docs/marketing/docs/pages/index.md',
     'public-docs/marketing/docs/pages/about.md',
+    'public-docs/docs/docs/pages/getting-started/index.md',
+    'public-docs/README.md',
   ]) {
-    const r = sel([mktPath]);
-    assert.deepEqual(r.tier2, ['tests/public-docs/marketing-build.e2e.test.js'], mktPath);
-    assert.deepEqual(r.tier3, [], mktPath);
+    const r = sel([pdPath]);
+    assert.deepEqual(r.tier2, [
+      'tests/public-docs/docs-build.e2e.test.js',
+      'tests/public-docs/marketing-build.e2e.test.js',
+    ], pdPath);
+    assert.deepEqual(r.tier3, [], pdPath);
   }
-  const docsPage = sel(['public-docs/docs/docs/pages/getting-started/index.md']);
-  assert.deepEqual(docsPage.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
-  assert.deepEqual(docsPage.tier3, []);
-
   // 4. Reader-only block view scripts
   const codeView = sel(['src/blocks/code/view.js']);
   assert.deepEqual(codeView.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
@@ -1818,7 +1840,10 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'public-docs/marketing/docs/pages/index.md',
     'src/blocks/code/editor.js',
   ]);
-  assert.deepEqual(mixedMarketingEditor.tier2, ['tests/public-docs/marketing-build.e2e.test.js']);
+  assert.deepEqual(mixedMarketingEditor.tier2, [
+    'tests/public-docs/docs-build.e2e.test.js',
+    'tests/public-docs/marketing-build.e2e.test.js',
+  ]);
   assert.deepEqual(mixedMarketingEditor.tier3, [
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
@@ -1985,13 +2010,19 @@ test('selectTests classifies tests/installer as Tier 1 and routes installer path
         'tests/installer/delivery.test.js',
         'tests/cli/distribution.test.js',
         'tests/baseline.test.js',
+        'tests/cli/check.test.js',
         'tests/hygiene.test.js',
         'tests/installer/install-ps1.test.js',
         'tests/public-docs/sites.test.js',
+        'tests/skill/skill.test.js',
       ],
       p,
     );
-    assert.deepEqual(r.tier2, ['tests/public-docs/marketing-build.e2e.test.js'], p);
+    assert.deepEqual(
+      r.tier2,
+      ['tests/public-docs/docs-build.e2e.test.js', 'tests/public-docs/marketing-build.e2e.test.js'],
+      p,
+    );
     assert.deepEqual(r.tier3, [], p);
   }
 

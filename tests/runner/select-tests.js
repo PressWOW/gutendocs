@@ -232,8 +232,32 @@ export function normalizeRepoPath(rawPath) {
   return segments.filter((seg) => seg !== '.').join('/');
 }
 
+const INTERNAL_ONLY_PREFIXES = Object.freeze([
+  'internal-docs/',
+  'design/',
+  '.paseo/',
+  '.agents/',
+  '.claude/',
+  '.cursor/',
+  '.vscode/',
+]);
+
+const INTERNAL_ONLY_EXACT = new Set([
+  '.gitignore',
+  '.gitattributes',
+  '.editorconfig',
+  '.main-only',
+  'skills-lock.json',
+  'CHANGELOG.md',
+  'CONTRIBUTING.md',
+  'SECURITY.md',
+]);
+
 export function isMergeInternalPath(repoPath) {
-  return repoPath.startsWith('internal-docs/') || repoPath.startsWith('.paseo/');
+  return (
+    INTERNAL_ONLY_PREFIXES.some((prefix) => repoPath.startsWith(prefix)) ||
+    INTERNAL_ONLY_EXACT.has(repoPath)
+  );
 }
 
 export function isInternalOnlyPath(repoPath) {
@@ -1042,47 +1066,22 @@ function matchManifestRule(file) {
     };
   }
 
-  // 4. Dogfooded sites and bundled skill
-  if (file.startsWith('public-docs/marketing/static/')) {
+  // 4. Unified public-docs category and bundled skill
+  if (file.startsWith('public-docs/')) {
     return {
       kind: 'ruled',
-      reason: `Marketing static installer asset (${file})`,
+      reason: `Public docs content (${file})`,
       apply(selected, classified) {
+        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
+        addFastTarget(selected, classified, 'tests/skill/skill.test.js');
         addFastTarget(selected, classified, 'tests/installer/install-sh.test.js');
         addFastTarget(selected, classified, 'tests/installer/install-ps1.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
         addFastTarget(selected, classified, 'tests/cli/distribution.test.js');
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-        addResolved(selected, classified.allSet, [
-          'tests/public-docs/marketing-build.e2e.test.js',
-        ]);
-      },
-    };
-  }
-  if (file.startsWith('public-docs/marketing/')) {
-    return {
-      kind: 'ruled',
-      reason: `Marketing site content (${file})`,
-      apply(selected, classified) {
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-        addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
-        addResolved(selected, classified.allSet, [
-          'tests/cli/check.test.js',
-          'tests/public-docs/marketing-build.e2e.test.js',
-        ]);
-      },
-    };
-  }
-  if (file.startsWith('public-docs/docs/')) {
-    return {
-      kind: 'ruled',
-      reason: `Docs site content (${file})`,
-      apply(selected, classified) {
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-        addFastTarget(selected, classified, 'tests/skill/skill.test.js');
         addResolved(selected, classified.allSet, [
           'tests/cli/check.test.js',
           'tests/public-docs/docs-build.e2e.test.js',
+          'tests/public-docs/marketing-build.e2e.test.js',
         ]);
       },
     };

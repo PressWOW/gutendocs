@@ -185,7 +185,7 @@ test('failing run invalidates ONLY failed file hash while preserving unrelated p
     const forcedFail = await fx.runCmdAsync('bash', ['bin/check', '--full', '--force']);
     assert.notEqual(forcedFail.status, 0);
     assert.equal(fx.countLines(passALog), 1);
-    assert.equal(fx.countLines(failBLog), 1);
+    assert.equal(fx.countLines(failBLog), 2);
 
     const cacheAfterFail = readFileCache(cacheDir);
     assert.equal(cacheAfterFail.entries['tests/installer/pass-a.test.js']?.length, 1, 'unrelated passing file must stay cached');
