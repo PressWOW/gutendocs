@@ -1,6 +1,7 @@
-import { equivalent, markup, opening, shape, stable } from './blocks.js';
+import { isDeepStrictEqual } from 'node:util';
+import { equivalent, markup, opening, shape } from './blocks.js';
 import { projectInlineMarkers, stripInlineMarkers } from './inline.js';
-import { directiveOpening, propose } from './inverse.js';
+import { directiveOpening, propose, proposeButton } from './inverse.js';
 import { parseTree } from './mixed.js';
 
 // Intern structural fingerprints so identical siblings can be matched in linear time.
@@ -145,14 +146,14 @@ function itemBody(item) {
   return item.slice(marker.length).replaceAll('\n' + ' '.repeat(marker.length), '\n');
 }
 
-function aliases(directives, node, old) {
-  return [...directives]
-    .filter(([, mapping]) => mapping.name === node.name)
-    .map(([slug, mapping]) => {
+function rankMappings(candidates, node, old, sameAttrs) {
+  if (!candidates?.length) return [];
+  if (candidates.length === 1) return candidates;
+  return candidates
+    .map(({ slug, mapping }) => {
       const defaults = Object.entries(mapping.defaults ?? {});
-      const exact = defaults.every(([key, value]) => value === node.attrs[key]);
-      const unchanged =
-        slug === old?.slug && JSON.stringify(stable(node.attrs)) === JSON.stringify(stable(old.attrs));
+      const exact = defaults.every(([key, value]) => isDeepStrictEqual(value, node.attrs[key]));
+      const unchanged = slug === old?.slug && sameAttrs;
       return { slug, mapping, rank: unchanged ? Infinity : exact ? defaults.length : -1 };
     })
     .sort((a, b) => b.rank - a.rank);
@@ -172,30 +173,42 @@ function mixedMarkup(node, children) {
 /** Reuse source slices, then try Markdown, mixed syntax, and serialized markup. */
 export function patchBody(doc, submitted) {
   const { source, eol, directives } = doc;
+  const directivesByName = new Map();
+  for (const [slug, mapping] of directives) {
+    let list = directivesByName.get(mapping.name);
+    if (!list) directivesByName.set(mapping.name, (list = []));
+    list.push({ slug, mapping });
+  }
   const id = fingerprints();
   const raw = (node) => source.slice(node.start, node.end);
   const newline = (value) => value.replace(/\r?\n/g, eol);
-  function verifies(candidate, node) {
+  const verifyCtx = { ...doc, source: '', preview: undefined, mdCache: new Map() };
+  function verifies(candidate, node, parent) {
     if (candidate === undefined) return false;
+    verifyCtx.source = candidate;
     try {
-      return equivalent(parseTree({ ...doc, source: candidate, preview: undefined }).children, [node]);
+      return equivalent(parseTree(verifyCtx, 0, false, parent?.name ?? null).children, [node]);
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
       return false;
     }
   }
-  function render(node, old) {
+  function render(node, old, parent = null) {
     const item = old?.ast?.type === 'listItem';
     if (old && id(node) === id(old) && (!old.slug || directives.has(old.slug))) {
       return item ? itemBody(raw(old)) : raw(old);
     }
     const matches = align(old?.children ?? [], node.children, id);
-    const children = node.children.map((child, i) => render(child, matches[i]));
-    const mappings = directives.size ? aliases(directives, node, old) : [];
+    const children = node.children.map((child, i) => render(child, matches[i], node));
+    const sameAttrs = old ? isDeepStrictEqual(old.attrs, node.attrs) : false;
+    const mappings = rankMappings(directivesByName.get(node.name), node, old, sameAttrs);
     const preferred = mappings[0];
     const list = old?.ast?.type === 'list';
-    if (old && !list && (!old.slug || old.slug === preferred?.slug)) {
-      const sameAttrs = JSON.stringify(stable(old.attrs)) === JSON.stringify(stable(node.attrs));
+    if (
+      old &&
+      !list &&
+      (!old.slug || ((sameAttrs || (!old.single && !old.mapping?.noAttrs)) && old.slug === preferred?.slug))
+    ) {
       let cursor = old.start;
       let candidate = '';
       if (!sameAttrs && old.kind !== 'markdown') {
@@ -217,26 +230,49 @@ export function patchBody(doc, submitted) {
             candidate,
             old.parts.join(''),
             node.parts.join(''),
-            old.kind === 'markdown',
+            old.kind === 'markdown' || old.single,
             old.name === 'core/table',
           );
         }
         if (item && candidate !== undefined) return candidate;
-        if (verifies(candidate, node)) return candidate;
+        if (verifies(candidate, node, parent)) return candidate;
       } else if (old.children.length && children.length && old.kind !== 'markdown') {
         // Retain delimiters and edge whitespace when only slot length changes.
         candidate += source.slice(cursor, old.children[0].start);
-        candidate += joinChildren(old.children, matches, children);
+        candidate += joinChildren(
+          old.children,
+          matches,
+          children,
+          old.mapping?.childName === 'core/button' ? eol : eol + eol,
+        );
         candidate += source.slice(old.children.at(-1).end, old.end);
-        if (verifies(candidate, node)) return candidate;
+        if (verifies(candidate, node, parent)) return candidate;
       }
     }
-    for (const { slug, mapping } of mappings) {
-      const body = children.join(eol + eol);
-      let marks = old?.marks ?? ':::';
-      for (const run of body.matchAll(/^:{3,}/gm)) if (run[0].length >= marks.length) marks = run[0] + ':';
-      const candidate = directiveOpening(slug, mapping, node.attrs, marks) + eol + body + eol + marks;
-      if (verifies(candidate, node)) return candidate;
+    if (old?.kind !== 'block') {
+      if (
+        node.name === 'core/buttons' &&
+        children.length === 1 &&
+        (!old || old.single) &&
+        directives.get('button')?.leaf &&
+        verifies(children[0], node, parent)
+      ) {
+        return children[0];
+      }
+      for (const { slug, mapping } of mappings) {
+        if (mapping.leaf) {
+          const leafCandidate = proposeButton(node);
+          if (leafCandidate !== undefined && verifies(leafCandidate, node, parent)) return newline(leafCandidate);
+          continue;
+        }
+        if (mapping.noAttrs && !isDeepStrictEqual(node.attrs, mapping.defaults ?? {})) continue;
+        const body = children.join(mapping.childName === 'core/button' ? eol : eol + eol);
+        let marks = old?.marks?.length >= 3 ? old.marks : ':::';
+        for (const run of body.matchAll(/^:{3,}/gm)) if (run[0].length >= marks.length) marks = run[0] + ':';
+        const openLine = mapping.noAttrs ? marks + slug : directiveOpening(slug, mapping, node.attrs, marks);
+        const candidate = openLine + eol + (body ? body + eol : '') + marks;
+        if (verifies(candidate, node, parent)) return candidate;
+      }
     }
     if (list) {
       const markers = old.children.map((child) => raw(child).match(markerPattern)?.[0] ?? '');
@@ -254,14 +290,14 @@ export function patchBody(doc, submitted) {
         return marker + child.replaceAll('\n', '\n' + ' '.repeat(marker.length));
       });
       const candidate = joinChildren(old.children, matches, items, eol);
-      if (verifies(candidate, node)) return candidate;
+      if (verifies(candidate, node, parent)) return candidate;
     }
     const clean = propose(node, children, old, doc.fencedCode);
     if (node.name === 'core/list-item' && clean !== undefined) return clean;
-    if (clean !== undefined && verifies(clean, node)) return newline(clean);
+    if (clean !== undefined && verifies(clean, node, parent)) return newline(clean);
     if (children.length) {
       const mixed = mixedMarkup(node, children);
-      if (verifies(mixed, node)) return newline(mixed);
+      if (verifies(mixed, node, parent)) return newline(mixed);
     }
     return newline(markup(node));
   }

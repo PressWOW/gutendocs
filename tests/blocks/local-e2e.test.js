@@ -135,7 +135,7 @@ function assertClueStyleAndViewLoaded(distDir, pageRel, htmlAst) {
 }
 
 test(
-  'live build renders dynamic render.php custom block from Markdown on first build, keeps deterministic per-page bundled tab IDs, and bundles plain core/code copy script',
+  'live build renders dynamic render.php custom block and core layout directives from Markdown on first build, keeps deterministic per-page bundled tab IDs, and bundles plain core/code copy script',
   { timeout: 180_000 },
   async () => {
     const projectDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd57-dynamic-'));
@@ -151,6 +151,8 @@ test(
           '---',
           'title: Clue Home',
           '---',
+          '',
+          '## Install',
           '',
           `:::clue[${escapedTitle}]`,
           'This is inside the **custom** clue directive.',
@@ -208,6 +210,16 @@ test(
       assert.match(savedBuffer.toString(), /:::clue\[Watch & <check> "quoted"\]/);
       writeFileSync(path.join(projectDir, 'docs', 'pages', 'saved.md'), savedBuffer);
 
+      writeFileSync(
+        path.join(projectDir, 'docs', 'pages', 'layout.md'),
+        [
+          '---\ntitle: Layout Showcase\n---\n',
+          '::::group\nOuter group.\n\n:::group\nInner group.\n::button [**Get** *started* `now`](./index.md "Start here")\n:::\n::::\n',
+          '::::columns\n:::column\n### Left\n\n::button [Jump to install](./index.md#install)\n:::\n\n:::column\n### Right\n\nRight column copy.\n:::\n::::\n',
+          ':::buttons\n::button [Docs home](./index.md)\n::button [External](https://example.com/docs)\n:::\n',
+        ].join('\n'),
+      );
+
       const config = loadConfig(projectDir);
       const stdout = createBufferStream();
       const stderr = createBufferStream();
@@ -215,9 +227,9 @@ test(
 
       assert.equal(summary.warnings.length, 1, `expected only the deferred dynamic anchor warning, got: ${JSON.stringify(summary.warnings)}`);
       assert.match(summary.warnings[0], /unverified-dynamic-target.*#php-generated-heading/);
-      assert.equal(summary.renderedPages, 3);
-      assert.equal(summary.indexedPages, 3);
-      assert.match(stdout.toString(), /Built 3 pages, \d+ assets?, indexed 3 pages -> dist\//);
+      assert.equal(summary.renderedPages, 4);
+      assert.equal(summary.indexedPages, 4);
+      assert.match(stdout.toString(), /Built 4 pages, \d+ assets?, indexed 4 pages -> dist\//);
 
       const distDir = config.paths.output;
       for (const [rel, expectedTone] of [
@@ -268,6 +280,42 @@ test(
         homeScripts.some((full) => readFileSync(full, 'utf8').includes('data-gd-plain-code')),
         'index.html with plain core/code must bundle the plain code copy script',
       );
+
+      // Core layout directives export native HTML, rewritten .md routes, and inline formatting
+      const layoutAst = parse5.parse(readFileSync(path.join(distDir, 'layout', 'index.html'), 'utf8'));
+      const layoutArticle = findElements(layoutAst, (n) => n.tagName === 'article')[0];
+      const byClass = (root, tag, cls) =>
+        findElements(root, (n) => n.tagName === tag && (getAttr(n, 'class') || '').split(/\s+/).includes(cls));
+
+      const outerGroup = byClass(layoutArticle, 'div', 'wp-block-group').filter((n) => textOf(n).includes('Outer group.')).at(-1);
+      assert.ok(outerGroup);
+      assert.ok(byClass(outerGroup, 'div', 'wp-block-group').some((n) => n !== outerGroup && textOf(n).includes('Inner group.')));
+
+      const cols = byClass(byClass(layoutArticle, 'div', 'wp-block-columns')[0], 'div', 'wp-block-column');
+      assert.equal(cols.length, 2);
+      assert.ok(textOf(cols[0]).includes('Left') && textOf(cols[0]).includes('Jump to install'));
+      assert.ok(textOf(cols[1]).includes('Right') && textOf(cols[1]).includes('Right column copy.'));
+
+      const buttonGroups = byClass(layoutArticle, 'div', 'wp-block-buttons');
+      assert.equal(buttonGroups.length, 3);
+      const links = buttonGroups.flatMap((g) =>
+        byClass(g, 'div', 'wp-block-button').flatMap((b) =>
+          byClass(b, 'a', 'wp-block-button__link').filter((a) => (getAttr(a, 'class') || '').split(/\s+/).includes('wp-element-button')),
+        ),
+      );
+      const byText = new Map(links.map((a) => [textOf(a).trim(), a]));
+      assert.equal(links.length, 4);
+      assert.equal(getAttr(byText.get('Jump to install'), 'href'), '../#install');
+      assert.equal(getAttr(byText.get('Docs home'), 'href'), '../');
+      assert.equal(getAttr(byText.get('External'), 'href'), 'https://example.com/docs');
+
+      const formatted = byText.get('Get started now');
+      assert.equal(getAttr(formatted, 'href'), '../');
+      assert.equal(getAttr(formatted, 'title'), 'Start here');
+      assert.equal(textOf(findElements(formatted, (n) => n.tagName === 'strong')[0]), 'Get');
+      assert.equal(textOf(findElements(formatted, (n) => n.tagName === 'em')[0]), 'started');
+      assert.equal(textOf(findElements(formatted, (n) => n.tagName === 'code')[0]), 'now');
+      assert.doesNotMatch(textOf(layoutArticle), /:{2,}(?:group|columns|column|buttons|button)\b/);
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
     }

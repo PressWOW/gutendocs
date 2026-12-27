@@ -454,6 +454,11 @@ test('every Markdown and directive example in the skill parses and round-trips',
 
     assert.ok(verifiedInlineSinceParagraph, 'skill must include a fenced inline since paragraph example');
     for (const blockName of [
+      'core/group',
+      'core/columns',
+      'core/column',
+      'core/buttons',
+      'core/button',
       'gutendocs/callout',
       'gutendocs/tabs',
       'gutendocs/tab',

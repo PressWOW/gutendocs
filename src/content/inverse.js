@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { parseFragment } from 'parse5';
 import { markup, opening, stable } from './blocks.js';
 import { formatCommentMarkdown, formatTooltipMarkdown, parseCommentElement, parseTooltipElement } from './inline.js';
@@ -153,10 +154,22 @@ export function propose(node, children, old, fencedCode) {
   }
 }
 
+export function proposeButton(node) {
+  if (node.name !== 'core/button' || node.children.length || Object.keys(node.attrs).length) return;
+  const html = node.parts.join('');
+  if (!html.includes('wp-block-button__link')) return;
+  const div = parseFragment(html).childNodes.find((n) => n.tagName === 'div');
+  const a = div?.childNodes.find((n) => n.tagName === 'a');
+  if (!a || !attr(a, 'href')?.trim() || attr(a, 'class') !== 'wp-block-button__link wp-element-button') return;
+  if (a.attrs.some((x) => x.name !== 'class' && x.name !== 'href' && x.name !== 'title')) return;
+  const link = inline(a);
+  return /[\r\n]/.test(link) ? undefined : '::button ' + link;
+}
+
 export function directiveOpening(slug, mapping, attrs, marks) {
   const values = { ...attrs };
   for (const [key, value] of Object.entries(mapping.defaults ?? {})) {
-    if (values[key] === value) delete values[key];
+    if (isDeepStrictEqual(values[key], value)) delete values[key];
   }
   let suffix = Object.keys(values).length ? ' ' + JSON.stringify(stable(values)) : '';
   if (Object.keys(values).length === 1 && typeof values.title === 'string') {

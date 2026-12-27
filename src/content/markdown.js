@@ -4,7 +4,7 @@ import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
 import { attribute, block, escape, literalHTML, rewrite, surround } from './blocks.js';
 import { inlineFromMarkdown, inlineSyntax, renderCommentHtml, renderTooltipHtml } from './inline.js';
 
-const tableSyntax = {
+export const tableSyntax = {
   extensions: [gfmTable()],
   mdastExtensions: [gfmTableFromMarkdown()],
 };
@@ -13,6 +13,8 @@ export const markdownSyntax = {
   extensions: [gfmTable(), inlineSyntax()],
   mdastExtensions: [gfmTableFromMarkdown(), inlineFromMarkdown()],
 };
+
+const PLAIN_BUTTON_LINK_RE = /^\[([^\[\]\\`*_<>&\r\n:]+)\]\(([A-Za-z0-9._~:/?#@-]+)\)$/;
 
 function table(node, inline) {
   const rows = node.children.map(({ children }, row) => {
@@ -30,23 +32,71 @@ function table(node, inline) {
   );
 }
 
+/** Parse and render a single inline Markdown link for `::button [Label](url)`. */
+export function renderButtonLink(ctx, start, end) {
+  const source = ctx.source.slice(start, end);
+  const plain = PLAIN_BUTTON_LINK_RE.exec(source);
+  if (plain && plain[1].trim()) {
+    const href = (ctx.preview && ctx.preview(plain[2], 'href')) || plain[2];
+    return `<div class="wp-block-button"><a class="wp-block-button__link wp-element-button" href="${attribute(href)}">${plain[1]}</a></div>`;
+  }
+  const bad = 'Expected a single inline Markdown link: ::button [Label](url)';
+  if (!source.startsWith('[') || !source.endsWith(')')) ctx.error(start, bad);
+  const [para, extra] = markdown(ctx, start, end);
+  const link =
+    !extra && para?.ast?.type === 'paragraph' && para.ast.children.length === 1 && para.ast.children[0].type === 'link'
+      ? para.ast.children[0]
+      : null;
+  if (!link || link.position.start.offset !== 0 || link.position.end.offset !== source.length) {
+    ctx.error(start, bad);
+  }
+  if (typeof link.url !== 'string' || !link.url.trim()) {
+    ctx.error(start, 'Button link URL cannot be empty: ::button [Label](url)');
+  }
+  const html = para.parts[0];
+  const label = html.slice(html.indexOf('>', 5) + 1, -8);
+  if (!label.replace(/<[^>]+>/g, '').trim() && !/<img\b/i.test(label)) {
+    ctx.error(start, 'Button link label cannot be empty: ::button [Label](url)');
+  }
+  return '<div class="wp-block-button"><a class="wp-block-button__link wp-element-button"' + html.slice(5, -4) + '</div>';
+}
+
 /** Render a Markdown region. Offsets remain relative to the full document. */
-export function markdown(ctx, start, end) {
+export function markdown(ctx, start, end, preParsedRoot = null) {
   const source = ctx.source.slice(start, end);
   if (!source.trim()) return [];
-  const root = fromMarkdown(source, /:(?:tooltip|comment)\[/.test(source) ? markdownSyntax : tableSyntax);
-  const refs = new Map();
-  function collect(node) {
-    if (node.type === 'definition' && !refs.has(node.identifier)) refs.set(node.identifier, node);
-    node.children?.forEach(collect);
+  const cache = !preParsedRoot && !ctx.preview ? ctx.mdCache : null;
+  if (cache) {
+    const lead = /^(?:[ \t]*\r?\n)+/.exec(source)?.[0].length ?? 0;
+    const trail = /(?:\r?\n[ \t]*)+$/.exec(source)?.[0].length ?? 0;
+    const trimmed = source.slice(lead, source.length - trail);
+    const base = start + lead;
+    let cached = cache.get(trimmed);
+    if (!cached) {
+      cached = renderMarkdown(ctx, trimmed, 0, null);
+      cache.set(trimmed, cached);
+    }
+    return cached.map((node) => ({ ...node, start: base + node.start, end: base + node.end }));
   }
-  collect(root);
+  return renderMarkdown(ctx, source, start, preParsedRoot);
+}
+
+function renderMarkdown(ctx, source, start, preParsedRoot) {
+  const root = preParsedRoot ?? fromMarkdown(source, /:(?:tooltip|comment)\[/.test(source) ? markdownSyntax : tableSyntax);
+  const refs = new Map();
+  if (source.includes(']:')) {
+    function collect(node) {
+      if (node.type === 'definition' && !refs.has(node.identifier)) refs.set(node.identifier, node);
+      node.children?.forEach(collect);
+    }
+    collect(root);
+  }
   const raw = (n) => source.slice(n.position.start.offset, n.position.end.offset);
+  const title = (n) => (n.title ? ' title="' + attribute(n.title) + '"' : '');
   const image = (n) => {
     const ref = refs.get(n.identifier) ?? n;
     return '<img src="' + attribute(ref.url) + '" alt="' + attribute(n.alt ?? '') + '"' + title(ref) + '/>';
   };
-  const title = (n) => (n.title ? ' title="' + attribute(n.title) + '"' : '');
   function renderInline(n, inLink, rawDepth, inComment) {
     switch (n.type) {
       case 'text':

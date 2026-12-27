@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import { statSync } from 'node:fs';
 import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { equivalent, escape, markup, rewrite } from './blocks.js';
+import { CORE_DIRECTIVES, equivalent, escape, markup, rewrite } from './blocks.js';
 import { DocumentStoreError, scanProjectDocuments as rawScanProjectDocuments, sha256Hex } from './discovery.js';
 import { DEFAULT_METADATA_REGISTRY, fail, frontmatter, patchMetadata, sanitizeCustomMeta, validateMetadata } from './metadata.js';
 import { parseTree } from './mixed.js';
@@ -28,7 +28,7 @@ export {
   resolveHeadingIds, slugifyHeading,
 } from './headings.js';
 export { AliasError, normalizeAlias, validateAliases } from './aliases.js';
-export { DocumentStoreError, sha256Hex };
+export { CORE_DIRECTIVES, DocumentStoreError, sha256Hex };
 
 function statModifiedGmt(absPath) {
   if (!absPath) return null;

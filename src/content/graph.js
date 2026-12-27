@@ -433,7 +433,10 @@ function collectRawDocumentReferences(doc) {
         extractBlockAttributes(node, source, addRef);
         if (SKIP_CODE_BLOCKS.has(node.name)) return;
       }
-      if (node.single) return;
+      if (node.single) {
+        if (node.kind === 'directive') extractMarkdownRegion(source, node.start, node.end, addRef);
+        return;
+      }
 
       const children = node.children ?? [];
       let cursor = node.openEnd;

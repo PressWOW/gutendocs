@@ -309,6 +309,20 @@ test('invalid block manifest or stray sidecar inside blocks/ emits block-registr
       },
       filePattern: /^blocks\/legacy-block\/(?:gutendocs|block)\.json:1:1: error \[block-registry-invalid\]/,
     },
+    {
+      name: 'reserved core layout directive slug in block.json',
+      files: {
+        'gutendocs.json': JSON.stringify({ version: 1, title: 'Reserved Directive' }),
+        'blocks/custom-cta/block.json': JSON.stringify({
+          apiVersion: 3,
+          name: 'demo/custom-cta',
+          title: 'Custom CTA',
+          category: 'design',
+          gutendocs: { directive: 'cta', aliases: ['button'] },
+        }),
+      },
+      filePattern: /^blocks\/custom-cta\/block\.json:1:1: error \[block-registry-invalid\]/,
+    },
   ];
 
   for (const tc of cases) {

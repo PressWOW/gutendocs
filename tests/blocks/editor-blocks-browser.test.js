@@ -461,6 +461,18 @@ function createFixtureProject() {
     ].join('\n'),
   );
 
+  writeFile(
+    projectDir,
+    'docs/pages/layout-directives.md',
+    [
+      '---\ntitle: Core Layout Directives\norder: 10\n---\n',
+      '::::group\nOuter group paragraph.\n\n:::group\nInner group paragraph.\n:::\n::::\n',
+      '::::columns\n:::column\nFirst column text.\n:::\n\n:::column\nSecond column text.\n:::\n::::\n',
+      '::button [**Go** *now* `v1`](./lone-card.md "Go title")\n',
+      ':::buttons\n::button [Keep One](./showcase.md)\n::button [Keep Two](./hint-demo.md)\n:::\n',
+    ].join('\n'),
+  );
+
   return projectDir;
 }
 
@@ -2206,6 +2218,162 @@ describe(
             build: { width: buildMetric.hint.rect.width, border: buildMetric.hint.borderLeftColor, bg: buildMetric.hint.backgroundColor, outerHTML: buildMetric.hint.outerHTML },
           });
           assertCleanSession(edPage, 'demo-hint-editor');
+        } finally {
+          await harness.close();
+        }
+      },
+    );
+
+    it(
+      'core layout directives open cleanly, support canvas editing, inserter defaults, ::button upgrade, .md link preservation, and Live View rendering',
+      { timeout: 120_000 },
+      async () => {
+        const harness = await newContext({ width: 1440, height: 900 });
+        try {
+          const page = await harness.newPage();
+          const postId = session.keyToPostId['pages/layout-directives'];
+          const mdPath = path.join(projectDir, 'docs', 'pages', 'layout-directives.md');
+          const coreNames = ['core/group', 'core/columns', 'core/column', 'core/buttons', 'core/button'];
+          const assertEditorState = async (expectedCounts) => {
+            const state = await page.evaluate(() => {
+              const blocks = [];
+              const walk = (list) => {
+                for (const b of list || []) {
+                  blocks.push({
+                    name: b.name,
+                    isValid: b.isValid,
+                    content: b.attributes?.content != null ? String(b.attributes.content) : '',
+                    text: b.attributes?.text != null ? String(b.attributes.text) : '',
+                    url: b.attributes?.url != null ? String(b.attributes.url) : '',
+                  });
+                  if (b.innerBlocks?.length) walk(b.innerBlocks);
+                }
+              };
+              walk(window.wp.data.select('core/block-editor').getBlocks());
+              const iframe = document.querySelector('iframe[name="editor-canvas"]');
+              const text = `${iframe?.contentDocument?.body?.innerText || ''}\n${document.body?.innerText || ''}`.toLowerCase();
+              return {
+                dirty: window.wp.data.select('core/editor').isEditedPostDirty(),
+                blocks,
+                hasRecovery: /attempt (?:block )?recovery|unexpected or invalid content/.test(text),
+              };
+            });
+            assert.equal(state.dirty, false);
+            assert.equal(state.hasRecovery, false);
+            assert.deepEqual(state.blocks.filter((b) => b.name === 'core/missing' || b.isValid === false), []);
+            assert.deepEqual(
+              Object.fromEntries(coreNames.map((n) => [n, state.blocks.filter((b) => b.name === n).length])),
+              expectedCounts,
+            );
+            return state.blocks;
+          };
+
+          await page.navigate(`${session.playgroundOrigin}/wp-admin/post.php?post=${postId}&action=edit`);
+          await page.waitForEditorReady(postId);
+          await assertEditorState({ 'core/group': 2, 'core/columns': 1, 'core/column': 2, 'core/buttons': 2, 'core/button': 3 });
+
+          for (const [sel, suffix, label] of [
+            ['.wp-block-group .wp-block-group p', ' Edited.', 'nested group paragraph'],
+            ['.wp-block-columns > .wp-block-column:nth-of-type(1) p', ' Col1.', 'first column paragraph'],
+            ['.wp-block-columns > .wp-block-column:nth-of-type(2) p', ' Col2.', 'second column paragraph'],
+          ]) {
+            await page.clickCanvasElement(sel, { label });
+            await page.pressKey('End', 'End', 35);
+            await page.raw.send('Input.insertText', { text: suffix });
+          }
+
+          await page.evaluate(() => {
+            const { select, dispatch } = window.wp.data;
+            const { createBlock, getBlockVariations } = window.wp.blocks;
+            const editor = dispatch('core/block-editor');
+            const top = select('core/block-editor').getBlocks();
+            const solo = top.find((b) => b.name === 'core/buttons' && b.innerBlocks.length === 1);
+            editor.insertBlock(createBlock('core/button', { text: 'Second Action', url: './cards-stack.md' }), 1, solo.clientId);
+
+            const groupVar = (getBlockVariations('core/group') || []).find((v) => v.isDefault || v.name === 'group');
+            editor.insertBlocks(
+              [
+                createBlock('core/group', groupVar?.attributes ? { ...groupVar.attributes } : {}, [
+                  createBlock('core/paragraph', { content: 'Inserted group body.' }),
+                ]),
+                createBlock('core/columns', {}, [
+                  createBlock('core/column', {}, [createBlock('core/paragraph', { content: 'Inserted left.' })]),
+                  createBlock('core/column', {}, [createBlock('core/paragraph', { content: 'Inserted right.' })]),
+                ]),
+                createBlock('core/buttons', {}, [createBlock('core/button', { text: 'Inserted CTA', url: './showcase.md' })]),
+              ],
+              top.length,
+            );
+          });
+
+          await page.waitFor('layout-directives dirty', `window.wp.data.select('core/editor').isEditedPostDirty() === true`, 10_000);
+          await page.clickOuterElement({ kind: 'regex', source: '^(Save|Update)$', flags: 'i', tagSelector: 'button' }, { label: 'Gutenberg Save button' });
+          await page.waitFor(
+            'layout-directives save completed',
+            `!window.wp.data.select('core/editor').isSavingPost() && !window.wp.data.select('core/editor').isEditedPostDirty()`,
+            30_000,
+          );
+
+          const savedMd = readFileSync(mdPath, 'utf8');
+          assert.doesNotMatch(savedMd, /127\.0\.0\.1|localhost|\[::1\]/i);
+          for (const expected of [
+            'Inner group paragraph. Edited.',
+            'First column text. Col1.',
+            'Second column text. Col2.',
+            ':::buttons\n::button [**Go** *now* `v1`](./lone-card.md "Go title")\n::button [Second Action](./cards-stack.md)\n:::',
+            ':::buttons\n::button [Keep One](./showcase.md)\n::button [Keep Two](./hint-demo.md)\n:::',
+            ':::group\nInserted group body.\n:::',
+            '::::columns\n:::column\nInserted left.\n:::\n\n:::column\nInserted right.\n:::\n::::',
+            '\n::button [Inserted CTA](./showcase.md)\n',
+          ]) {
+            assert.ok(savedMd.includes(expected), `Missing in saved Markdown:\n${expected}`);
+          }
+
+          await page.reload();
+          await page.waitForEditorReady(postId);
+          const reopened = await assertEditorState({ 'core/group': 3, 'core/columns': 2, 'core/column': 4, 'core/buttons': 3, 'core/button': 5 });
+          assert.ok(reopened.some((b) => b.name === 'core/paragraph' && b.content.includes('Inserted group body.')));
+          assert.ok(reopened.some((b) => b.name === 'core/button' && b.text.includes('Inserted CTA') && b.url === './showcase.md'));
+
+          const live = await openLiveViewFromEditor(page, harness.ctx, session.playgroundOrigin, '/layout-directives/');
+          const preview = await live.page.evaluate(() => ({
+            nestedGroup: Array.from(document.querySelectorAll('article .wp-block-group')).some((g) => Boolean(g.querySelector('.wp-block-group'))),
+            colSets: Array.from(document.querySelectorAll('article .wp-block-columns')).map((set) =>
+              Array.from(set.querySelectorAll(':scope > .wp-block-column')).map((c) => {
+                const r = c.getBoundingClientRect();
+                return { left: r.left, right: r.right, top: r.top };
+              }),
+            ),
+            buttons: Array.from(document.querySelectorAll('article .wp-block-buttons .wp-block-button a.wp-block-button__link')).map((a) => ({
+              text: a.textContent.trim(),
+              href: a.getAttribute('href'),
+              title: a.getAttribute('title'),
+              formatted: Boolean(a.querySelector('strong') && a.querySelector('em') && a.querySelector('code')),
+            })),
+          }));
+
+          assert.equal(preview.nestedGroup, true);
+          assert.equal(preview.colSets.length, 2);
+          for (const cols of preview.colSets) {
+            assert.equal(cols.length, 2);
+            assert.ok(Math.abs(cols[0].top - cols[1].top) <= 4 && cols[1].left >= cols[0].right);
+          }
+          const byText = new Map(preview.buttons.map((b) => [b.text, b]));
+          assert.equal(byText.get('Go now v1')?.formatted, true);
+          assert.equal(byText.get('Go now v1')?.title, 'Go title');
+          for (const [label, route] of [
+            ['Go now v1', /\/lone-card\/$/],
+            ['Second Action', /\/cards-stack\/$/],
+            ['Keep One', /\/showcase\/$/],
+            ['Keep Two', /\/hint-demo\/$/],
+            ['Inserted CTA', /\/showcase\/$/],
+          ]) {
+            assert.match(byText.get(label)?.href || '', route, `Live View href mismatch for ${label}`);
+          }
+
+          assertCleanSession(live.page, 'layout-directives-live');
+          if (live.ownedPopup) await live.page.close();
+          assertCleanSession(page, 'layout-directives-editor');
         } finally {
           await harness.close();
         }

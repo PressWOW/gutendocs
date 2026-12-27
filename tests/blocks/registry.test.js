@@ -9,6 +9,7 @@ import { parseDocument, serializeDocument } from '../../src/content/index.js';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const BUNDLED_BLOCKS_DIR = join(REPO_ROOT, 'src', 'blocks');
+const CORE_LAYOUT_DIRECTIVES = ['group', 'columns', 'column', 'buttons', 'button'];
 
 const DEFAULT_EDITOR_JS = (name) => `wp.blocks.registerBlockType(${JSON.stringify(name)}, {
   edit: () => wp.element.createElement(wp.blockEditor.InnerBlocks),
@@ -61,6 +62,9 @@ test('bundled blocks use inline gutendocs in block.json with zero sidecars', () 
 
   for (const directive of ['note', 'tip', 'warning', 'danger', 'tabs', 'tab', 'steps', 'cards', 'card', 'since']) {
     assert.ok(registry.directives.has(directive), `missing bundled directive "${directive}"`);
+  }
+  for (const slug of CORE_LAYOUT_DIRECTIVES) {
+    assert.equal(registry.directives.get(slug)?.name, `core/${slug}`, `missing core directive "${slug}"`);
   }
   for (const slug of directiveBlocks) {
     const plugin = registry.blocks.get(`gutendocs/${slug}`);
@@ -366,6 +370,10 @@ test('rejects stray block-local gutendocs.json, misplaced root mapping keys, unk
         addRawBlock(blocks, 'clash', { ...base, name: 'demo/clash', gutendocs: { directive: 'note' } }, baseFiles);
       },
     ],
+    ...CORE_LAYOUT_DIRECTIVES.flatMap((slug) => [
+      [`local directive vs reserved "${slug}"`, (blocks) => addRawBlock(blocks, `d-${slug}`, { ...base, name: `demo/d-${slug}`, gutendocs: { directive: slug } }, baseFiles)],
+      [`local alias vs reserved "${slug}"`, (blocks) => addRawBlock(blocks, `a-${slug}`, { ...base, name: `demo/a-${slug}`, gutendocs: { directive: `x-${slug}`, aliases: [slug] } }, baseFiles)],
+    ]),
   ]) {
     const { blocks } = createTempBlocks(t);
     setup(blocks);
@@ -485,6 +493,9 @@ test('buildDirectives works standalone, rejects non-finite numbers, missing dire
     ],
   ]);
   const directives = buildDirectives(blocks);
+  for (const slug of CORE_LAYOUT_DIRECTIVES) {
+    assert.equal(directives.get(slug)?.name, `core/${slug}`, `buildDirectives must pre-seed "${slug}"`);
+  }
   const entry = directives.get('metric');
   assert.equal(entry.name, 'my-docs/metric');
   assert.deepEqual(entry.defaults, { tone: 'metric' });

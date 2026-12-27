@@ -159,10 +159,41 @@ Fix any file and line errors `gutendocs check` reports, then run `gutendocs buil
 
 ## Markdown and Gutenberg blocks together
 
-Plain CommonMark plus pipe tables cover paragraphs, headings, lists, quotes, tables, separators, images, and code fences. For other Gutenberg blocks, write balanced block comments with wrapper tags on their own lines and Markdown inside:
+Plain CommonMark plus pipe tables cover paragraphs, headings, lists, quotes, tables, separators, images, and code fences.
+
+Three WordPress layout blocks also have a Markdown form with default settings. Write a group as `:::group`, columns as `::::columns` with `:::column` inside, and a linked button as `::button [Label](url)` on its own or inside `:::buttons`:
+
+```md title="Layout blocks in Markdown"
+::::columns
+:::column
+### Writers
+
+Edit visually in Gutenberg.
+:::
+
+:::column
+Details sit in the second column.
+
+::button [Buttons](../blocks/buttons.md)
+:::
+::::
+
+:::group
+Related blocks stay in one container.
+:::
+
+:::buttons
+::button [Get started](../getting-started/index.md)
+::button [Content blocks](../blocks/index.md)
+:::
+```
+
+Give an outer container more colons than the containers inside it, as `::::columns` does over `:::column`. A standalone `::button` keeps two colons even inside `:::group` or `:::column`. See [Group](../blocks/group.md), [Columns](../blocks/columns.md), and [Buttons](../blocks/buttons.md) for the full rules.
+
+For other Gutenberg blocks, and for a group, column, or button with set widths, colors, an **Outline** button style, `target` or `rel`, or a Row, Stack, or Grid group layout, write balanced block comments with wrapper tags on their own lines and Markdown inside. Saving in Gutenberg keeps that markup when the Markdown form would lose the setting:
 
 ```md title="Mixed Markdown and Gutenberg block"
-<!-- wp:group {"layout":{"type":"constrained"}} -->
+<!-- wp:group {"layout":{"type":"flex","flexWrap":"nowrap"}} -->
 <div class="wp-block-group">
 
 ## Inside the group

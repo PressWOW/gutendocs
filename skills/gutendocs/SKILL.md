@@ -1,6 +1,6 @@
 ---
 name: gutendocs
-description: Author, edit, extend, check, preview, and build static documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (including Gutenberg block markup), frontmatter, inline tooltips, inline comments, aliases, SEO metadata, featured images, built-in or custom blocks, themes, plugins, or gutendocs.json, or when installing, updating, or running gutendocs init, edit, check, build, or preview. Not for generic WordPress sites or non-Gutendocs static site generators.
+description: Author, edit, extend, check, preview, and build static documentation in a Gutendocs project. Use when editing Gutendocs Markdown pages or posts (directives or Gutenberg block markup), frontmatter, inline tooltips, inline comments, aliases, SEO metadata, featured images, built-in or custom blocks, themes, plugins, or gutendocs.json, or installing, updating, or running gutendocs init, edit, check, build, or preview. Not for generic WordPress sites or non-Gutendocs static site generators.
 ---
 
 # Gutendocs
@@ -264,9 +264,56 @@ Add internal inline comments in Markdown or with the **Comment** toolbar button 
 - Visibility and build stripping: visible in Markdown, Gutenberg, WordPress **View**, and `gutendocs preview`, and stripped from `gutendocs build` output (`dist/`, Pagefind search, feeds, and metadata, including `--include-drafts`) while keeping the marked text and formatting.
 - Privacy: sharing the Markdown source repository or local WordPress preview still shares internal comments. Never put secrets in comments if the repository is shared.
 
+### Core layout directives
+
+Directives use three tiers: `:` for inline formats (`:tooltip`, `:comment`), `::` for single-line leaf blocks (`::button`), and `:::`+ for containers at column 0 (closing with the same colon count; outer nested containers use more colons than inner ones). Five reserved slugs map directly to native WordPress core layout blocks with default settings (`core/group`, `core/columns`, `core/column`, `core/buttons`, `core/button`):
+
+Group (`:::group` for default constrained `core/group`; nest with more colons such as `::::group` around `:::group`):
+
+```markdown
+:::group
+### Overview
+
+Group related Markdown blocks in one container.
+:::
+```
+
+Columns (`::::columns` wrapping `:::column` children):
+
+```markdown
+::::columns
+:::column
+### Writers
+
+Edit visually in Gutenberg.
+:::
+
+:::column
+### Developers
+
+Edit the same Markdown files directly.
+:::
+::::
+```
+
+Buttons (standalone 2-colon `::button [Label](url)` with no wrapper, or multiple `::button` lines inside `:::buttons`):
+
+```markdown
+::button [Install](./install.md)
+
+:::buttons
+::button [Install](./install.md)
+::button [Configure](./configure.md)
+:::
+```
+
+- `::button` rules: use two colons (never `:::button`), followed by a space and one inline Markdown link `[Label](url)` (optional `"Title"`, `<url with spaces>`, and inline `**bold**`, `*italic*`, `` `code` ``, or `:comment[...]`; never place `:tooltip[...]` inside links). Empty labels, empty URLs, reference links, multiple links, and trailing text fail validation; unknown `::slug` lines stay literal text. Relative `.md` links in `::button` are validated by `gutendocs check` and rewritten in preview and `gutendocs build`. Inside `:::group` or `:::column`, a standalone `::button` does not increase outer colon counts.
+- Nesting, tails, and reserved slugs: `:::column` is valid only directly inside `::::columns` or `<!-- wp:columns -->`; `::::columns` accepts only `:::column` children; `:::buttons` accepts only `::button` or styled `<!-- wp:button -->` children (`::button` also works inside styled `<!-- wp:buttons -->`). Core container directives reject `[Title]` and `{...}` tails; empty containers round-trip cleanly. The slugs `group`, `columns`, `column`, `buttons`, and `button` are reserved and cannot be claimed by custom blocks in `blocks/<slug>/block.json`.
+- Gutenberg fallback: use Gutenberg block markup when a core layout block needs non-default settings or styles, such as Row/Stack/Grid or semantic-tag `core/group`, column widths, `verticalAlignment`, `isStackedOnMobile: false`, colors, borders, spacing, unlinked buttons, Outline style (`is-style-outline`), `target`/`rel`, `tagName: "button"`, button width, `<br>` in labels, or custom classes.
+
 ### Built-in documentation blocks
 
-Directives start at column 0 with at least three colons and a registered lowercase slug, closing with the same colon count (outer nested directives need more colons). Attributes use compact `[Title]` (escape `]` as `\]`) or a space plus a single-line JSON object. Unregistered or uppercase slugs (`:::info`, `:::NOTE`) render as plain text.
+Built-in documentation directives use the container tier (`:::`+ at column 0) and take attributes as compact `[Title]` (escape `]` as `\]`) or a space plus a single-line JSON object. Unregistered or uppercase slugs (`:::info`, `:::NOTE`) stay plain text.
 
 Callouts (`note`, `tip`, `warning`, `danger`):
 
@@ -343,10 +390,10 @@ Exact block names: `gutendocs/callout`, `gutendocs/tabs`, `gutendocs/tab`, `gute
 
 ### Gutenberg comment fallback
 
-Prefer Markdown and directives. For layout blocks with no directive, write real Gutenberg block comments with wrapper tags on their own lines around inner Markdown:
+Prefer Markdown and directives. For styled or non-default core layout blocks (such as Row/Stack/Grid groups, sized columns, Outline buttons, or `target`/`rel`) and blocks with no directive, write real Gutenberg block comments with wrapper tags on their own lines around inner Markdown:
 
 ```markdown
-<!-- wp:group {"layout":{"type":"constrained"}} -->
+<!-- wp:group {"layout":{"type":"flex","flexWrap":"nowrap"}} -->
 <div class="wp-block-group">
 
 ## Try it
@@ -446,7 +493,7 @@ This builds cleanly on a first `gutendocs build` before ever opening Gutenberg, 
 
 - Dynamic blocks (`render.php`): return `h(InnerBlocks.Content)` in `save()` for blocks with inner blocks, or `save: () => null` when there are no inner blocks (no wrapper HTML or `useBlockProps.save()`). For plain-text attributes escaped with `esc_html()` in `render.php`, use a plain-text control in `editor.js` (`<input type="text">` or `wp.components.TextControl`, not `RichText`) to avoid HTML entity drift so `<`, `>`, `&`, and quotes match identically across Gutenberg, local preview, and exported static HTML.
 - Static `save()` blocks: omit `"gutendocs"` and `render.php`, return static wrapper markup via `useBlockProps.save()` in `save()`, and author the block in Markdown using Gutenberg block markup.
-- Metadata and Markdown mapping: `block.json` is the only block metadata file (no `$schema` needed; stray `gutendocs.json` files or root-level mapping keys in a block folder fail validation). Use a unique custom `namespace/name` (not `core/*` or `core-embed/*`). Optional `"gutendocs"` allows only four keys: `directive` (required unique lowercase slug), `aliases` (array of unique lowercase slugs), `aliasAttribute` (declared attribute accepting every slug), and `required` (array of declared attribute names), with no `null` values, no unknown keys, and no `"source"` attributes on mapped blocks. Gutendocs strips `"gutendocs"` and `"$schema"` when staging `block.json` for WordPress without modifying source files.
+- Metadata and Markdown mapping: `block.json` is the only block metadata file (no `$schema` needed; stray `gutendocs.json` files or root-level mapping keys in a block folder fail validation). Use a unique custom `namespace/name` (not `core/*` or `core-embed/*`). Optional `"gutendocs"` allows only four keys: `directive` (required unique lowercase slug), `aliases` (array of unique lowercase slugs), `aliasAttribute` (declared attribute accepting every slug), and `required` (array of declared attribute names), with no `null` values, no unknown keys, no `"source"` attributes on mapped blocks, and no collisions with built-in or reserved core slugs (`group`, `columns`, `column`, `buttons`, `button`). Gutendocs strips `"gutendocs"` and `"$schema"` when staging `block.json` for WordPress without modifying source files.
 - Asset auto-discovery and explicit paths: when omitted in `block.json`, Gutendocs auto-discovers `editor.js` (`editorScript`), `style.css` (`style`), `view.js` (`viewScript`), and `render.php` (`render`) if present in the block folder; opt out of `editorScript`, `style`, or `viewScript` with `[]` (`render` has no `[]` opt-out). Explicit `file:./...` in-folder paths work across standard WordPress resource fields (`render`, `editorScript`, `script`, `viewScript`, `style`, `editorStyle`, `viewStyle`, `viewScriptModule`, plus sibling `.asset.php`). Without `.asset.php`, default Gutenberg editor globals (`wp.blocks`, `wp.element`, `wp.blockEditor`, `wp.components`, `wp.i18n`) are pre-registered.
 - Verify a custom block: (1) run `gutendocs check` (checks block metadata, directive attributes, links, and inner Markdown headings offline); (2) run `gutendocs build` and confirm rendered block HTML, bundled styles, and any dynamic heading anchors in `dist/`; (3) open, edit, and save the page in Gutenberg (`gutendocs edit`), edit the Markdown on disk, and reopen without block recovery.
 

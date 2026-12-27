@@ -313,6 +313,10 @@ test(
         'wp-block-gutendocs-card',
         'wp-block-gutendocs-since',
         'wp-block-group',
+        'wp-block-columns',
+        'wp-block-column',
+        'wp-block-buttons',
+        'wp-block-button',
         'wp-block-demo-hint',
       ]) {
         assert.ok(

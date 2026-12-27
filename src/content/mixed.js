@@ -1,6 +1,6 @@
 import { parseFragment } from 'parse5';
 import { block, escape, literalHTML, rewrite, surround } from './blocks.js';
-import { markdown, markdownSyntax } from './markdown.js';
+import { markdown, markdownSyntax, renderButtonLink, tableSyntax } from './markdown.js';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 
 const namePattern = /^[a-z][a-z0-9_-]*(?:\/[a-z][a-z0-9_-]*)?$/;
@@ -35,18 +35,38 @@ function delimiter(ctx, start, end) {
   };
 }
 
-function directive(ctx, match, marks, slug, tail) {
-  const mapping = ctx.directives.get(slug);
-  if (!mapping) return;
+const CODE_HINT_RE = /`|~~~| {4}|\t|:(?:tooltip|comment)\[/;
+
+function leafDirective(ctx, offset, length, marks, slug, tail, mapping, parent) {
+  const lead = /^[ \t]+/.exec(tail)?.[0] ?? '';
+  const trimmed = tail.slice(lead.length).replace(/[ \t]+$/, '');
+  if (!trimmed) ctx.error(offset, 'Expected ::button [Label](url)');
+  if (!lead) ctx.error(offset, 'Expected whitespace after ::' + slug + ': ::button [Label](url)');
+  const payloadStart = offset + marks.length + slug.length + lead.length;
+  const html = renderButtonLink(ctx, payloadStart, payloadStart + trimmed.length);
+  const meta = { kind: 'directive', start: offset, openEnd: offset + length, slug, marks, mapping, single: true };
+  const button = { ...block(mapping.name, {}, [html]), ...meta, closeStart: meta.openEnd, end: meta.openEnd };
+  return parent.name === mapping.parentName
+    ? button
+    : { ...block(mapping.parentName, {}, ['<div class="wp-block-buttons">', '</div>'], [button]), ...meta };
+}
+
+function directive(ctx, match, marks, slug, tail, mapping, parent) {
   const offset = match.index;
+  if (marks.length === 2) return leafDirective(ctx, offset, match[0].length, marks, slug, tail, mapping, parent);
+  if (mapping.leaf) ctx.error(offset, 'Use ::button [Label](url) instead of ' + marks + slug);
+  if (mapping.parentName && parent.name !== mapping.parentName) {
+    ctx.error(offset, marks + slug + ' must be inside ' + mapping.parentName);
+  }
   let attrs = {};
   if (tail.trim()) {
+    if (mapping.noAttrs) ctx.error(offset, 'Attributes and titles are not allowed on ' + marks + slug);
     const compact = /^\[((?:\\.|[^\]\\])*)\]\s*$/.exec(tail);
     if (compact) attrs.title = compact[1].replace(/\\([\\\]])/g, '$1');
     else if (/^\s+\{/.test(tail)) attrs = attributes(ctx, tail.trim(), offset);
     else ctx.error(offset, 'Expected [Title] or a space and JSON after :::' + slug);
   }
-  attrs = { ...mapping.defaults, ...attrs };
+  attrs = mapping.defaults ? { ...structuredClone(mapping.defaults), ...attrs } : attrs;
   if (mapping.validate && !mapping.validate(attrs)) ctx.error(offset, 'Invalid attributes for :::' + slug);
   return {
     ...block(mapping.name, attrs, []),
@@ -55,6 +75,7 @@ function directive(ctx, match, marks, slug, tail) {
     openEnd: offset + match[0].length,
     slug,
     marks,
+    mapping,
   };
 }
 
@@ -62,9 +83,9 @@ function directive(ctx, match, marks, slug, tail) {
 // text. Blank standalone wrapper tags so they don't hide Markdown slots.
 function codeRanges(source, start) {
   const raw = source.slice(start);
-  if (!/`|~~~| {4}|\t|:(?:tooltip|comment)\[/.test(raw)) return [];
   const ranges = [];
   const body = raw.replace(/^[ \t]*<\/?[a-z][^<>\r\n]*>[ \t]*$/gim, (line) => ' '.repeat(line.length));
+  const ast = fromMarkdown(body, /:(?:tooltip|comment)\[/.test(body) ? markdownSyntax : tableSyntax);
   function collect(n) {
     if (n.type === 'code' || n.type === 'inlineCode' || n.type === 'gdTooltip' || n.type === 'gdCommentOpen') {
       const from = start + n.position.start.offset;
@@ -77,8 +98,8 @@ function codeRanges(source, start) {
     }
     n.children?.forEach(collect);
   }
-  collect(fromMarkdown(body, /:(?:tooltip|comment)\[/.test(raw) ? markdownSyntax : undefined));
-  return ranges;
+  collect(ast);
+  return { ranges, ast: body === raw ? ast : null };
 }
 
 function escaped(source, offset) {
@@ -87,26 +108,44 @@ function escaped(source, offset) {
   return count % 2 === 1;
 }
 
-function scan(ctx, start, editor) {
+function scan(ctx, start, editor, parentName = null) {
   const { source } = ctx;
-  const root = { children: [], start, openEnd: start, closeStart: source.length, end: source.length };
+  const root = { name: parentName, children: [], start, openEnd: start, closeStart: source.length, end: source.length };
   const stack = [root];
   const tokens = editor
     ? /<!--/g
-    : /<!--|<(pre|code|script|style|textarea)\b[^>]*>|^(:{3,})([a-z0-9-]*)([^\r\n]*)/gim;
+    : /<!--|<(pre|code|script|style|textarea)\b[^>]*>|^(:{2,})([a-z0-9-]*)([^\r\n]*)/gim;
   let ranges,
+    codeAst = null,
+    firstCodeHint = -1,
     current = 0;
   tokens.lastIndex = start;
   for (let match; (match = tokens.exec(source));) {
     const [token, literal, marks, slug, tail] = match;
     const offset = match.index;
     const parent = stack.at(-1);
+    const isClosingFence = Boolean(marks && !slug && !tail.trim() && parent.kind === 'directive');
+    const mapping = marks && !isClosingFence ? ctx.directives.get(slug) : null;
     if (!editor) {
+      if (marks && !isClosingFence && (!mapping || (marks.length === 2 && !mapping.leaf))) {
+        tokens.lastIndex = offset + marks.length;
+        continue;
+      }
       if (escaped(source, offset)) continue;
-      ranges ??= codeRanges(source, start);
-      while (ranges[current]?.end <= offset) current++;
-      const range = ranges[current];
-      if (range?.from <= offset && !(range.indented && parent.kind === 'block')) continue;
+      if (firstCodeHint === -1) {
+        const idx = source.slice(start).search(CODE_HINT_RE);
+        firstCodeHint = idx < 0 ? Infinity : start + idx;
+      }
+      if (offset > firstCodeHint) {
+        if (!ranges) {
+          const computed = codeRanges(source, start);
+          ranges = computed.ranges;
+          codeAst = computed.ast;
+        }
+        while (ranges[current]?.end <= offset) current++;
+        const range = ranges[current];
+        if (range?.from <= offset && !(range.indented && parent.kind === 'block')) continue;
+      }
     }
     let node;
     if (token === '<!--') {
@@ -125,16 +164,12 @@ function scan(ctx, start, editor) {
       if (closing.exec(source)) tokens.lastIndex = closing.lastIndex;
       continue;
     } else if (marks) {
-      if (!slug && !tail.trim() && parent.kind === 'directive') {
+      if (isClosingFence) {
         if (marks.length < parent.marks.length) continue;
         if (marks !== parent.marks) ctx.error(offset, 'Expected closing ' + parent.marks);
         node = { closing: true, name: parent.name, kind: 'directive' };
       } else {
-        node = directive(ctx, match, marks, slug, tail);
-        if (!node) {
-          tokens.lastIndex = offset + marks.length;
-          continue;
-        }
+        node = directive(ctx, match, marks, slug, tail, mapping, parent);
         const outer = stack.findLast((entry) => entry.marks);
         if (outer && marks.length >= outer.marks.length)
           ctx.error(offset, 'Use more colons on the outer directive');
@@ -150,12 +185,12 @@ function scan(ctx, start, editor) {
       parent.children.push(node);
       if (node.single) {
         node.closeStart = node.end = node.openEnd;
-        node.parts = [''];
+        if (!node.parts.length) node.parts = [''];
       } else stack.push(node);
     }
   }
   if (stack.length > 1) ctx.error(stack.at(-1).start, 'Unclosed ' + stack.at(-1).name + ' block');
-  return root;
+  return { root, codeAst };
 }
 
 // A wrapper occupies complete lines at the edges of an inner-block slot.
@@ -216,12 +251,13 @@ function isInlineSinceNode(child) {
 }
 
 /** Parse source Markdown or serialized editor markup into the same ordered tree. */
-export function parseTree(ctx, start = 0, editor = false) {
-  const root = scan(ctx, start, editor);
+export function parseTree(ctx, start = 0, editor = false, parentName = null) {
+  const { root, codeAst } = scan(ctx, start, editor, parentName);
   function expand(node) {
     if (node.single) return;
     const children = [];
     let cursor = node.openEnd;
+    const reuseAst = node === root && !node.children.length ? codeAst : null;
     const gap = (end) => {
       if (editor) {
         if (node === root) {
@@ -240,7 +276,7 @@ export function parseTree(ctx, start = 0, editor = false) {
             end: fragEnd,
           });
         }
-      } else if (node.kind !== 'block') children.push(...markdown(ctx, cursor, end));
+      } else if (node.kind !== 'block') children.push(...markdown(ctx, cursor, end, reuseAst));
       else if (!leafBlocks.has(node.name.replace(/^core\//, ''))) children.push(...slot(ctx, cursor, end));
     };
     for (const child of node.children) {
@@ -278,7 +314,19 @@ export function parseTree(ctx, start = 0, editor = false) {
         node.children = nextChildren;
         node.parts = nextParts;
       }
-    } else node.parts = surround('', '', children);
+    } else {
+      if (node.mapping?.childName) {
+        for (const child of children) {
+          if (child.name !== node.mapping.childName) {
+            ctx.error(
+              child.start,
+              node.marks + node.slug + ' can only contain ' + node.mapping.childName + ' blocks',
+            );
+          }
+        }
+      }
+      node.parts = surround(node.mapping?.open ?? '', node.mapping?.close ?? '', children);
+    }
   }
   expand(root);
   return root;

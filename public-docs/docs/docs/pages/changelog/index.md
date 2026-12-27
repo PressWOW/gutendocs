@@ -16,6 +16,7 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Added
 
+- Write WordPress layout blocks in plain Markdown: group blocks with `:::group`, columns with `::::columns` and `:::column`, and linked buttons with `::button [Label](url)` on its own or inside `:::buttons`. Groups, columns, and buttons with set widths, colors, or other Gutenberg settings keep their block markup on save so no styling is lost. See [Group](../blocks/group.md), [Columns](../blocks/columns.md), and [Buttons](../blocks/buttons.md).
 - Set `date` in frontmatter to control WordPress publish dates (`post_date` / `post_date_gmt`), and edit publish dates in Gutenberg to save them back to frontmatter.
 - Each Markdown file's modification time now populates WordPress `post_modified` / `post_modified_gmt` during editing and static builds.
 - Custom frontmatter keys sync bidirectionally with WordPress post meta (including registered plugin post meta), letting WordPress plugins read frontmatter values and write custom fields back to Markdown on save.

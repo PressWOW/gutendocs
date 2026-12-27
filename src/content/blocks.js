@@ -3,6 +3,23 @@ import { parseFragment } from 'parse5';
 export const escape = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 export const attribute = (text) => escape(text).replaceAll('"', '&quot;');
 
+const coreContainer = (slug, extra) =>
+  Object.freeze({
+    name: 'core/' + slug,
+    open: `<div class="wp-block-${slug}">`,
+    close: '</div>',
+    noAttrs: true,
+    ...extra,
+  });
+
+export const CORE_DIRECTIVES = Object.freeze({
+  group: coreContainer('group', { defaults: Object.freeze({ layout: Object.freeze({ type: 'constrained' }) }) }),
+  columns: coreContainer('columns', { childName: 'core/column' }),
+  column: coreContainer('column', { parentName: 'core/columns' }),
+  buttons: coreContainer('buttons', { childName: 'core/button' }),
+  button: Object.freeze({ name: 'core/button', leaf: true, parentName: 'core/buttons' }),
+});
+
 export function block(name, attrs, parts, children = []) {
   return { name: name.includes('/') ? name : 'core/' + name, attrs, parts, children };
 }
@@ -33,7 +50,7 @@ export function literalHTML(html) {
 
 export function markup(node, children = node.children.map((child) => markup(child))) {
   const body = node.parts.map((part, i) => part + (children[i] ?? '')).join('');
-  if (node.single ?? !body) return opening(node, true);
+  if (!body && (node.single ?? true)) return opening(node, true);
   return opening(node) + '\n' + body + '\n<!-- /wp:' + node.name.replace(/^core\//, '') + ' -->';
 }
 
@@ -74,7 +91,7 @@ export function rewrite(html, resolve) {
   const edits = [];
   function walk(node) {
     for (const { name, value } of node.attrs ?? []) {
-      if (!['src', 'href'].includes(name)) continue;
+      if (name !== 'src' && name !== 'href') continue;
       const url = resolve(value, name);
       if (!url || url === value) continue;
       const location = node.sourceCodeLocation.attrs[name];

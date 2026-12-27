@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { createDirectiveRegistry } from '../content/index.js';
+import { CORE_DIRECTIVES, createDirectiveRegistry } from '../content/index.js';
 
 const RESOURCE_FIELDS = {
   editorScript: { filename: 'editor.js', exts: ['.js'], allowArray: true },
@@ -553,6 +553,11 @@ function readBlock(directory, slug, builtin, cache) {
 export function buildDirectives(blocks) {
   const entries = [];
   const slugOwners = new Map();
+
+  for (const [slug, mapping] of Object.entries(CORE_DIRECTIVES)) {
+    slugOwners.set(slug, mapping.name);
+    entries.push([slug, mapping]);
+  }
 
   for (const plugin of blocks.values()) {
     if (!plugin.mapping) continue;
