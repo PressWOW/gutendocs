@@ -33,7 +33,7 @@ Open with `:::group` on its own line and close with `:::` on its own line. Write
 :::group
 ### Grouped section
 
-This paragraph is edited as Markdown and stored as Markdown.
+This heading and paragraph sit inside one Group container and are still plain Markdown.
 :::
 ```
 

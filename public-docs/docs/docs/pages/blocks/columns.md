@@ -19,13 +19,13 @@ Use Columns (`core/columns`) with one Column (`core/column`) per column to place
 :::column
 ### Writers
 
-Edit pages visually in Gutenberg and preview the built result in one click.
+Edit visually in Gutenberg.
 :::
 
 :::column
 ### Developers
 
-Edit the same Markdown files in Git and validate them with `gutendocs check`.
+Edit the same Markdown files directly.
 :::
 ::::
 
