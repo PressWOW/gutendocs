@@ -68,6 +68,9 @@ const POST_SPLIT_TESTS = [
   'tests/cli/preview.test.js',
   'tests/cli/progress-wiring.test.js',
   'tests/cli/progress.test.js',
+  'tests/cli/scaffold-browser.e2e.test.js',
+  'tests/cli/scaffold.e2e.test.js',
+  'tests/cli/scaffold.test.js',
   'tests/config/config.test.js',
   'tests/config/v1.1-config.test.js',
   'tests/content/aliases.test.js',
@@ -156,10 +159,10 @@ function makeBufStream() {
 
 test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
-  assert.equal(post.all.length, 69);
-  assert.equal(post.tier1.length, 43);
-  assert.equal(post.tier2.length, 16);
-  assert.equal(post.tier3.length, 10);
+  assert.equal(post.all.length, 72);
+  assert.equal(post.tier1.length, 44);
+  assert.equal(post.tier2.length, 17);
+  assert.equal(post.tier3.length, 11);
   assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
   assert.deepEqual(post.tier2, [...TIER2_LPT_ORDER]);
   assert.deepEqual(post.tier3, [...TIER3_LPT_ORDER]);
@@ -210,18 +213,18 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   const full = selectTests({ mode: 'full', allTests: POST_SPLIT_TESTS, importGraph: g });
   const sel = selectTests({ mode: 'select', changedFiles: ['AGENTS.md'], allTests: POST_SPLIT_TESTS, importGraph: g });
 
-  assert.equal(fast.tier1.length, 43);
+  assert.equal(fast.tier1.length, 44);
   assert.deepEqual(fast.tier2, []);
   assert.deepEqual(fast.tier3, []);
   assert.deepEqual(tier1.selected, fast.selected);
   assert.equal(tier1.mode, 'tier1');
   assert.deepEqual(tier2.tier1, []);
-  assert.equal(tier2.tier2.length, 16);
+  assert.equal(tier2.tier2.length, 17);
   assert.deepEqual(tier2.tier3, []);
   assert.deepEqual(tier3.tier1, []);
   assert.deepEqual(tier3.tier2, []);
-  assert.equal(tier3.tier3.length, 10);
-  assert.equal(full.selected.length, 69);
+  assert.equal(tier3.tier3.length, 11);
+  assert.equal(full.selected.length, 72);
   assert.equal(sel.mode, 'select');
   assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
   assert.deepEqual(sel.tier2, []);
@@ -291,12 +294,13 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(docs.tier2, ['tests/public-docs/docs-build.e2e.test.js']);
   assert.deepEqual(docs.tier3, []);
 
-  // Bundled skill
+  // Bundled skill (SKILL.md and references/blocks.md)
   const guidance015 = sel([
     'public-docs/docs/docs/pages/agent-skill/index.md',
     'public-docs/docs/docs/pages/authoring/index.md',
     'public-docs/docs/docs/pages/getting-started/index.md',
     'skills/gutendocs/SKILL.md',
+    'skills/gutendocs/references/blocks.md',
   ]);
   assert.ok(guidance015.tier1.includes('tests/skill/skill.test.js'));
   assert.ok(guidance015.tier1.includes('tests/cli/cli.test.js'));
@@ -338,6 +342,23 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(cliInit.tier2, ['tests/build/gd14-metadata-discovery.e2e.test.js']);
   assert.deepEqual(cliInit.tier3, []);
 
+  // CLI skill (Tier 1 only: cli + skill tests)
+  const cliSkill = sel(['src/cli/commands/skill.js']);
+  assert.equal(cliSkill.mode, 'select');
+  assert.ok(cliSkill.tier1.includes('tests/cli/cli.test.js'));
+  assert.ok(cliSkill.tier1.includes('tests/cli/help.test.js'));
+  assert.ok(cliSkill.tier1.includes('tests/skill/skill.test.js'));
+  assert.deepEqual(cliSkill.tier2, []);
+  assert.deepEqual(cliSkill.tier3, []);
+
+  // CLI scaffold (Tier 1 cli + Tier 2 theme E2E + Tier 3 block browser E2E)
+  const cliScaffold = sel(['src/cli/commands/scaffold.js']);
+  assert.equal(cliScaffold.mode, 'select');
+  assert.ok(cliScaffold.tier1.includes('tests/cli/scaffold.test.js'));
+  assert.ok(cliScaffold.tier1.includes('tests/cli/help.test.js'));
+  assert.deepEqual(cliScaffold.tier2, ['tests/cli/scaffold.e2e.test.js']);
+  assert.deepEqual(cliScaffold.tier3, ['tests/cli/scaffold-browser.e2e.test.js']);
+
   // CLI check
   const cliCheck = sel(['src/cli/commands/check.js']);
   assert.ok(cliCheck.tier1.includes('tests/cli/check.test.js'));
@@ -376,7 +397,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   // CLI index / progress
   for (const p of ['src/cli/index.js', 'src/cli/progress.js']) {
     const r = sel([p]);
-    assert.equal(r.tier1.length, 43);
+    assert.equal(r.tier1.length, 44);
     assert.deepEqual(r.tier2, [
       'tests/public-docs/docs-build.e2e.test.js',
       'tests/playground/live-integration.test.js',
@@ -689,7 +710,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
 
   const contentCore = sel(['src/content/markdown.js']);
   assert.equal(contentCore.mode, 'select');
-  assert.equal(contentCore.tier1.length, 43);
+  assert.equal(contentCore.tier1.length, 44);
   assert.ok(!contentCore.tier2.includes('tests/theme/theme-live.e2e.test.js'));
   assert.equal(contentCore.tier2.length, TIER2_LPT_ORDER.length - 1);
   assert.equal(contentCore.tier3.length, TIER3_LPT_ORDER.length);
@@ -704,6 +725,19 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.equal(configCoreReal.tier2.length, realClassified.tier2.length);
   assert.equal(configCoreReal.tier2.includes('tests/theme/theme-live.e2e.test.js'), true);
   assert.equal(configCoreReal.tier3.length, realClassified.tier3.length);
+
+  // Real repo graph check: src/cli/commands/skill.js and src/cli/commands/scaffold.js stay isolated
+  const realSkillSel = sel(['src/cli/commands/skill.js'], realTests, realGraph);
+  assert.equal(realSkillSel.mode, 'select');
+  assert.ok(realSkillSel.tier1.includes('tests/skill/skill.test.js'));
+  assert.deepEqual(realSkillSel.tier2, []);
+  assert.deepEqual(realSkillSel.tier3, []);
+
+  const realScaffoldSel = sel(['src/cli/commands/scaffold.js'], realTests, realGraph);
+  assert.equal(realScaffoldSel.mode, 'select');
+  assert.ok(realScaffoldSel.tier1.includes('tests/cli/scaffold.test.js'));
+  assert.deepEqual(realScaffoldSel.tier2, ['tests/cli/scaffold.e2e.test.js']);
+  assert.deepEqual(realScaffoldSel.tier3, ['tests/cli/scaffold-browser.e2e.test.js']);
 
   // Infra files trigger FULL
   for (const infra of [
@@ -1694,7 +1728,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   for (const mktPath of [
     'public-docs/marketing/themes/landing/style.css',
     'public-docs/marketing/docs/pages/index.md',
-    'public-docs/marketing/docs/pages/licensing.md',
+    'public-docs/marketing/docs/pages/about.md',
   ]) {
     const r = sel([mktPath]);
     assert.deepEqual(r.tier2, ['tests/public-docs/marketing-build.e2e.test.js'], mktPath);
@@ -1832,6 +1866,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/playground/gd29-admin-network-browser.test.js',
     'tests/playground/gd29-dirty-guards-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
+    'tests/cli/scaffold-browser.e2e.test.js',
     'tests/blocks/code-copy-browser.test.js',
   ]);
 

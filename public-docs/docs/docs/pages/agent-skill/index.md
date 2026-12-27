@@ -1,31 +1,41 @@
 ---
-# docs-goal: Load the bundled skill, give a coding agent a bounded task, review its edits, and keep a customized skill current.
+# docs-goal: Install the skill globally, give a coding agent a bounded task, review its edits, and keep the global skill current.
 # docs-audience: Single reader using coding agents
 # docs-proficiency: Intermediate
 title: Agent skill
 order: 60
 parent: write-pages/index
 seo:
-  description: Load the bundled Gutendocs coding agent skill, run a bounded task on your project, review diffs, hand off safely with Gutenberg, and update a customized skill.
+  description: Install the Gutendocs coding agent skill globally, run a bounded task on your project, review diffs, and hand off safely with Gutenberg.
 ---
 
-`gutendocs init` (and empty-folder `gutendocs edit`) installs a coding agent skill at:
+Install the coding agent skill once for your user account. Rerunning the command replaces any edits you made to the bundled files (`SKILL.md` and the bundled `references/` files), keeps any extra files you added in `~/.agents/skills/gutendocs/`, and leaves project-local `.agents/skills/gutendocs/` copies alone:
 
-```text title="Project skill path"
-.agents/skills/gutendocs/SKILL.md
+```sh title="Install the skill globally"
+gutendocs skill install --global
 ```
 
-The skill teaches coding agents Gutendocs folder rules, frontmatter conventions, directives, CLI commands, and how to extend a project without guessing.
+The command works outside any project. It installs `SKILL.md` and the `references/` files (`blocks.md`, `project.md`, and `custom-blocks.md`) to:
 
-Running `gutendocs init`, `gutendocs edit`, or `gutendocs preview` refreshes an unmodified bundled skill automatically after CLI updates while leaving a customized skill file untouched.
+```text title="Global skill path"
+~/.agents/skills/gutendocs/
+```
+
+`gutendocs init`, `gutendocs edit`, and `gutendocs preview` do not create `.agents/skills/gutendocs/` in a project.
+
+The skill covers operating the CLI, managing a local project, and editing content safely. Agents load a reference file only when the task needs it: `references/blocks.md` for directives and Gutenberg block markup, `references/project.md` for `gutendocs.json`, frontmatter, theme slots, and plugins, and `references/custom-blocks.md` for creating or editing custom blocks.
+
+## If a project still has a local skill
+
+An existing `.agents/skills/gutendocs/` in a project takes precedence over the global copy for that project. `gutendocs skill install --global` and `gutendocs init` print a note when they see one. They do not delete or change it.
+
+To use the global skill instead, move only `.agents/skills/gutendocs/` out of the project. Keep the copy if you customized it.
 
 ## Confirm your agent loaded the skill
 
-`.agents/skills/` follows the Agent Skills convention, though discovery varies by tool:
-
-1. Open the project in your coding agent and check its loaded or available skills list for `gutendocs`.
-2. If your agent uses a different path, point it at `.agents/skills/gutendocs/SKILL.md` and tell it to follow that file.
-3. If you want to verify before editing, ask the agent what frontmatter and directive syntax it would use for a new top-level page and confirm its answer matches the skill.
+1. Open your project in your coding agent and check its loaded or available skills list for `gutendocs`.
+2. If your agent uses a different path, point it at `~/.agents/skills/gutendocs/SKILL.md` and tell it to follow that file.
+3. Ask the agent what frontmatter and directive syntax it would use for a new top-level page, and check the answer against the skill before it edits.
 
 ## Run a bounded task on the starter project
 
@@ -35,12 +45,12 @@ On a starter project created with `gutendocs init my-docs`, give your agent a fo
 Add a top-level Quick reference page at docs/pages/quick-reference.md with a short note callout and a steps block for checking and building, and link to it from docs/pages/index.md. Keep existing content on the home page unchanged.
 ```
 
-Verify the agent's work before accepting it:
+Verify the work before you accept it:
 
-1. Open and read `docs/pages/quick-reference.md` directly on disk to check `parent: null`, the callout, the steps block, and every technical claim. Open `docs/pages/index.md` to confirm the relative link `quick-reference.md` and verify that existing content stayed unchanged.
-2. If your project is in a Git repository, run `git status` and `git diff` to review new and modified files.
-3. Run `gutendocs check`, then `gutendocs build` (or `gutendocs preview` to inspect the local WordPress frontend). `gutendocs check` validates structure, frontmatter, links, anchors, and assets; it does not verify prose accuracy.
-4. Open the changed pages in `gutendocs edit` to confirm they load cleanly in Gutenberg.
+1. Read `docs/pages/quick-reference.md` on disk. Check `parent: null`, the callout, the steps block, and every technical claim. Read `docs/pages/index.md` and check the relative link `quick-reference.md` and that existing content is unchanged.
+2. If the project is a Git repository, run `git status` and `git diff`.
+3. Run `gutendocs check`, then `gutendocs build`. You can also run `gutendocs preview` and open the site frontend (`/`) at the printed `Local:` address. `gutendocs check` validates structure, frontmatter, links, anchors, and assets. It does not verify prose accuracy.
+4. Run `gutendocs edit`, open the WordPress Pages list (`/wp-admin/edit.php?post_type=page`) at the printed `Local:` address, and confirm the changed pages load in Gutenberg.
 
 :::tip[Point the agent at an existing page]
 When adding a page to a real project, point your agent at a similar page in `docs/pages/` and ask it to match that page's structure and tone.
@@ -58,23 +68,14 @@ Gutendocs does not merge simultaneous edits to the same file. Follow this order:
 
 If a file changes on disk while you still have unsaved edits in Gutenberg, see [When the file changes on disk](../authoring/index.md#when-the-file-changes-on-disk) for the **Save my copy** and **Reload from disk** recovery flow.
 
-To build a custom block with your agent using the bundled skill, follow [Create a custom block](../customize/create-a-custom-block.md).
+To create a custom block or theme with your agent, use `gutendocs scaffold block <slug>` or `gutendocs scaffold theme <slug> --type=classic|block`. See [Create a custom block](../customize/create-a-custom-block.md) and [CLI reference](../getting-started/cli-reference.md).
 
-## Update a customized skill without losing changes
+## Update the global skill
 
-Because Gutendocs never overwrites a customized `.agents/skills/gutendocs/SKILL.md`, compare against a fresh temporary project after updating the CLI:
+Run the install command again after updating the CLI. Rerunning it replaces any edits you made to the bundled files, keeps any extra files you added in `~/.agents/skills/gutendocs/`, and leaves project-local `.agents/skills/gutendocs/` copies alone:
 
-1. Check your installed CLI revision with `gutendocs --version` (see [CLI reference](../getting-started/cli-reference.md) for updating the CLI).
-2. Scaffold a temporary project outside your working repository:
-
-```sh title="Scaffold temporary skill copy"
-gutendocs init ../gutendocs-skill-check
+```sh title="Update the global skill"
+gutendocs skill install --global
 ```
 
-3. Diff your customized skill against the bundled copy:
-
-```sh title="Compare customized skill"
-diff -u .agents/skills/gutendocs/SKILL.md ../gutendocs-skill-check/.agents/skills/gutendocs/SKILL.md
-```
-
-4. Copy over the upstream updates you want while keeping your project-specific rules, then remove `../gutendocs-skill-check`.
+Files that match the bundled copies are skipped. Changed bundled files are updated. Custom files and subfolders you added in `~/.agents/skills/gutendocs/` stay in place.

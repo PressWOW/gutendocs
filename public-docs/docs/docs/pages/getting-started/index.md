@@ -41,7 +41,7 @@ Create a new project folder and enter it:
 gutendocs init my-docs && cd my-docs
 ```
 
-This creates the starter home page at `docs/pages/index.md` along with the default project folders and agent skill (see [CLI reference](cli-reference.md#what-gutendocs-init-creates) for the full list). Defaults apply until you add an optional `gutendocs.json`.
+This creates the starter home page at `docs/pages/index.md`, `docs/posts/`, and `.gitignore` (see [CLI reference](cli-reference.md#what-gutendocs-init-creates) for the full list). Defaults apply until you add an optional `gutendocs.json`. The command does not copy the agent skill into the project. Install the skill once with `gutendocs skill install --global`; see [Agent skill](../agent-skill/index.md).
 
 If you are already inside an empty folder, running `gutendocs edit` sets up the same starter automatically.
 
@@ -53,7 +53,7 @@ Start the local editor:
 gutendocs edit
 ```
 
-`gutendocs edit` opens WordPress Pages in your browser signed in automatically. Keep this terminal window open while you edit.
+`gutendocs edit` opens the WordPress Pages list (`/wp-admin/edit.php?post_type=page`) in your browser signed in automatically. Use the printed `Local:` address in the terminal if you need to open it again; the port is not fixed. Keep this terminal window open while you edit.
 
 1. Open **My Docs**.
 2. Select the note block titled `Next steps`.
@@ -103,7 +103,7 @@ Open the local WordPress site frontend directly to inspect your edited page:
 gutendocs preview
 ```
 
-`gutendocs preview` opens the local WordPress site (separate from `dist/`) showing `Before you begin` and `Create a project folder.`
+`gutendocs preview` opens the site frontend (`/`) on the same local WordPress site at the printed `Local:` address (separate from `dist/`), showing `Before you begin` and `Create a project folder.`
 
 ![Local WordPress frontend showing the My Docs home page with the Before you begin callout and text Create a project folder.](preview-before-you-begin.png)
 

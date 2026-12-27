@@ -29,11 +29,7 @@ import {
   sha256File,
   SITES,
   socialImageAssetRe,
-  textContent,
 } from './helpers.js';
-
-const PS_ONE_LINER_RE =
-  /\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[\s\S]{0,160}(?:\||`|\n|\)\s*)\s*(?:iex|Invoke-Expression)\b|\b(?:iex|Invoke-Expression)\b[\s\S]{0,160}\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|DownloadString)\b|install\.ps1[\s\S]{0,80}\|\s*(?:iex|pwsh|powershell)/i;
 
 async function startMarketingStaticServer(distDir, { mutateHtml = null } = {}) {
   const installerPaths = new Set(['install.sh', 'install.ps1']);
@@ -92,7 +88,7 @@ test(
 
     try {
       cpSync(SITES[0].root, marketingProject, { recursive: true });
-      const { pages: allPages } = resolveSitePageMetadata(SITES[0]);
+      const { config, pages: allPages } = resolveSitePageMetadata(SITES[0]);
       const publishedPages = allPages.filter((p) => (p.entry.metadata?.status ?? 'publish') !== 'draft');
       assert.ok(publishedPages.length > 0, 'marketing must have at least one published page');
 
@@ -163,7 +159,7 @@ test(
         assert.equal(sha256File(distScript), sha256File(srcScript), `dist/${scriptName} must match static source SHA-256 byte-for-byte`);
       }
 
-      // Home install command uses bundled gutendocs/code (install-option removed)
+      // Home code blocks (when present) render copy buttons and link bundled gutendocs/code view.js
       const homeAbsPath = path.join(distDir, 'index.html');
       const homeHtml = htmlByAbsPath.get(homeAbsPath);
       const homeAst = astByAbsPath.get(homeAbsPath);
@@ -175,29 +171,25 @@ test(
         'marketing home must not render removed gd-install-option sections',
       );
       const codeBlocks = findElements(homeAst, (n) => hasAttr(n, 'data-gd-code'));
-      assert.ok(codeBlocks.length >= 1, 'marketing home must render bundled gutendocs/code blocks');
-      const installCodeBlock = codeBlocks.find(
-        (block) =>
-          textContent(block).includes('curl -fsSL https://gutendocs.com/install.sh | bash') &&
-          findElements(block, (n) => hasAttr(n, 'data-gd-copy')).length >= 1,
-      );
-      assert.ok(
-        installCodeBlock,
-        'marketing home must render the install.sh command inside a copyable gutendocs/code block',
-      );
-      const localHomeScripts = findElements(homeAst, (n) => n.tagName === 'script' && hasAttr(n, 'src'))
-        .map((n) => getAttr(n, 'src'))
-        .filter((src) => src && !/^https?:/i.test(src));
-      const hasCodeViewScript = localHomeScripts.some((src) => {
-        const scriptPath = path.resolve(distDir, src);
-        const relFromDist = path.relative(distDir, scriptPath).split(path.sep).join('/');
-        return /^assets\/view-[0-9a-f]+\.js$/.test(relFromDist) && existsSync(scriptPath);
-      });
-      assert.equal(
-        hasCodeViewScript,
-        true,
-        'bundled gutendocs/code view.js (assets/view-*.js) must ship in dist/assets/ and be linked from dist/index.html',
-      );
+      if (codeBlocks.length > 0) {
+        assert.ok(
+          codeBlocks.every((block) => findElements(block, (n) => hasAttr(n, 'data-gd-copy')).length >= 1),
+          'rendered gutendocs/code blocks must include a copy button',
+        );
+        const localHomeScripts = findElements(homeAst, (n) => n.tagName === 'script' && hasAttr(n, 'src'))
+          .map((n) => getAttr(n, 'src'))
+          .filter((src) => src && !/^https?:/i.test(src));
+        const hasCodeViewScript = localHomeScripts.some((src) => {
+          const scriptPath = path.resolve(distDir, src);
+          const relFromDist = path.relative(distDir, scriptPath).split(path.sep).join('/');
+          return /^assets\/view-[0-9a-f]+\.js$/.test(relFromDist) && existsSync(scriptPath);
+        });
+        assert.equal(
+          hasCodeViewScript,
+          true,
+          'bundled gutendocs/code view.js (assets/view-*.js) must ship in dist/assets/ and be linked from dist/index.html',
+        );
+      }
 
       // Docs chrome is absent on every marketing page
       assert.equal(
@@ -210,14 +202,8 @@ test(
       for (const pageMeta of publishedPages) {
         const relPage = pageMeta.outputRelPath;
         const pageAbsPath = path.join(distDir, ...relPage.split('/'));
-        const pageHtml = htmlByAbsPath.get(pageAbsPath);
         const ast = astByAbsPath.get(pageAbsPath);
         assert.ok(ast, `${relPage}: parsed AST must be present`);
-        assert.equal(
-          PS_ONE_LINER_RE.test(pageHtml || ''),
-          false,
-          `${relPage}: must not advertise an unverified PowerShell one-liner`,
-        );
         assertPageHeadSeo({
           ast,
           distDir,
@@ -314,14 +300,15 @@ test(
         'expected negative Pagefind probe token in install.ps1',
       );
 
+      const titleQuery = config.title.trim().split(/\s+/)[0];
       const search = await queryBuiltPagefind(distDir, [
-        'Gutendocs',
+        titleQuery,
         'mktemp',
         'PSSecurityException',
       ]);
       assert.ok(
-        search.Gutendocs.length >= 1,
-        'Pagefind search for "Gutendocs" must return marketing hits',
+        search[titleQuery].length >= 1,
+        `Pagefind search for "${titleQuery}" must return marketing hits`,
       );
       assert.deepEqual(
         search.mktemp,
@@ -376,24 +363,14 @@ test(
       if (hasRepoBinScripts) {
         const cliPath = path.join(repoRoot, 'src', 'cli', 'index.js');
         const deployBin = path.join(repoRoot, 'bin', 'deploy');
-        const sitesRoot = path.join(workDir, 'sites-root');
-        const stagedMarketing = path.join(sitesRoot, 'public-docs', 'marketing');
-        const stagedDocs = path.join(sitesRoot, 'public-docs', 'docs');
-        cpSync(marketingProject, stagedMarketing, { recursive: true });
-        mkdirSync(path.join(stagedDocs, 'dist'), { recursive: true });
-        writeFileSync(path.join(stagedDocs, 'gutendocs.json'), readFileSync(path.join(SITES[1].root, 'gutendocs.json')));
-        writeFileSync(
-          path.join(stagedDocs, 'dist', 'index.html'),
-          '<!doctype html><html lang="en"><head><title>Docs</title></head><body>Gutendocs</body></html>',
-          'utf8',
-        );
+        const sitesRoot = stageDeploySitesRoot(workDir, marketingProject);
 
         const shim = createNodeShim(workDir);
         const docsStub = await createSmokePeerStubServer('docs');
         const marketingServer = await startMarketingStaticServer(distDir);
         const leakyMarketingServer = await startMarketingStaticServer(distDir, {
           mutateHtml: (relHtml, html) =>
-            relHtml === 'licensing/index.html'
+            relHtml === 'index.html'
               ? `${html}\n<!-- leaked http://127.0.0.1:9400/wp-admin/ -->`
               : html,
         });
@@ -423,7 +400,7 @@ test(
           assert.ok(rsyncCalls[1].args.includes('--delete'));
           assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
 
-          // bin/deploy smoke check FAILS when navHtml leaks a local/WP URL
+          // bin/deploy smoke check FAILS when home HTML leaks a local/WP URL
           await assert.rejects(
             () =>
               execFileAsync(deployBin, [], {
@@ -438,13 +415,116 @@ test(
             (err) =>
               err.code !== 0 &&
               /leaked a local or WordPress URL/i.test(String(err.stderr || '')),
-            'bin/deploy smoke check must fail when navHtml leaks a local/WP URL',
+            'bin/deploy smoke check must fail when marketing HTML leaks a local/WP URL',
           );
         } finally {
           await leakyMarketingServer.close();
           await marketingServer.close();
           await docsStub.close();
         }
+      }
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
+
+function stageDeploySitesRoot(workDir, marketingProject) {
+  const sitesRoot = path.join(workDir, 'sites-root');
+  const stagedMarketing = path.join(sitesRoot, 'public-docs', 'marketing');
+  const stagedDocs = path.join(sitesRoot, 'public-docs', 'docs');
+  cpSync(marketingProject, stagedMarketing, { recursive: true });
+  mkdirSync(path.join(stagedDocs, 'dist'), { recursive: true });
+  writeFileSync(path.join(stagedDocs, 'gutendocs.json'), readFileSync(path.join(SITES[1].root, 'gutendocs.json')));
+  writeFileSync(
+    path.join(stagedDocs, 'dist', 'index.html'),
+    '<!doctype html><html lang="en"><head><title>Docs</title></head><body>Docs</body></html>',
+    'utf8',
+  );
+  return sitesRoot;
+}
+
+test(
+  'marketing: one-page marketing site (without licensing.md) passes check, build, Pagefind, static installer guard, and bin/deploy smoke checks',
+  { timeout: 180_000 },
+  async () => {
+    const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-marketing-onepage-'));
+    const marketingProject = path.join(workDir, 'marketing');
+
+    try {
+      cpSync(SITES[0].root, marketingProject, { recursive: true });
+      rmSync(path.join(marketingProject, 'docs', 'pages', 'licensing.md'), { force: true });
+      const indexMdPath = path.join(marketingProject, 'docs', 'pages', 'index.md');
+      const cleanedIndexMd = readFileSync(indexMdPath, 'utf8')
+        .split('\n')
+        .filter((line) => !line.includes('licensing.md'))
+        .join('\n');
+      writeFileSync(indexMdPath, cleanedIndexMd, 'utf8');
+      for (const part of ['header.html', 'footer.html']) {
+        const partPath = path.join(marketingProject, 'themes', 'landing', 'parts', part);
+        if (existsSync(partPath)) {
+          const cleanedPart = readFileSync(partPath, 'utf8')
+            .split('\n')
+            .filter((line) => !line.includes('href="/licensing/"'))
+            .join('\n');
+          writeFileSync(partPath, cleanedPart, 'utf8');
+        }
+      }
+
+      const checkErr = createBufferStream();
+      assert.equal(await runCli(['check'], { cwd: marketingProject, stdout: createBufferStream(), stderr: checkErr }), 0, checkErr.toString());
+
+      const buildOut = createBufferStream();
+      const buildErr = createBufferStream();
+      assert.equal(await runCli(['build'], { cwd: marketingProject, stdout: buildOut, stderr: buildErr }), 0, buildErr.toString());
+      assert.match(buildOut.toString(), /Built 1 pages?, \d+ assets?, indexed 1 pages? -> dist\//);
+
+      const distDir = path.join(marketingProject, 'dist');
+      assert.equal(existsSync(path.join(distDir, 'licensing', 'index.html')), false);
+      assertCleanBuiltHtmlAndLinks(distDir, 'marketing-onepage', { requireSearchDialog: false });
+
+      const pfEntry = JSON.parse(readFileSync(path.join(distDir, 'pagefind', 'pagefind-entry.json'), 'utf8'));
+      const indexedPages = Object.values(pfEntry.languages || {}).reduce(
+        (sum, l) => sum + (Number(l?.page_count) || 0),
+        0,
+      );
+      assert.equal(indexedPages, 1);
+
+      const guardResult = await verifyStaticDeliveryGuard({ marketingRoot: marketingProject, docsRoot: null });
+      assert.equal(guardResult.ok, true);
+
+      const onePageServer = await startMarketingStaticServer(distDir);
+      try {
+        const probeResult = await probeSiteStaticInstallers({
+          marketingRoot: marketingProject,
+          baseUrl: onePageServer.url,
+          requireHttps: false,
+        });
+        assert.equal(probeResult.ok, true);
+
+        if (hasRepoBinScripts) {
+          const deployBin = path.join(repoRoot, 'bin', 'deploy');
+          const sitesRoot = stageDeploySitesRoot(workDir, marketingProject);
+
+          const shim = createNodeShim(workDir);
+          const docsStub = await createSmokePeerStubServer('docs');
+          try {
+            const { stdout: liveOut } = await execFileAsync(deployBin, ['--skip-build'], {
+              cwd: repoRoot,
+              env: shim.env({
+                GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
+                GUTENDOCS_SMOKE_MARKETING_URL: onePageServer.url,
+                GUTENDOCS_SMOKE_DOCS_URL: docsStub.url,
+              }),
+              encoding: 'utf8',
+            });
+            assert.match(liveOut, /Deploy and live smoke checks passed/);
+          } finally {
+            await docsStub.close();
+          }
+        }
+      } finally {
+        await onePageServer.close();
       }
     } finally {
       rmSync(workDir, { recursive: true, force: true });

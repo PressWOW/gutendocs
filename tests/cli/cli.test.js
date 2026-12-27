@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -45,9 +44,11 @@ test('CLI entrypoint has executable bit and responds to --help, --version, and u
   assert.match(helpOut, /Usage: gutendocs/);
   assert.match(helpOut, /init/);
   assert.match(helpOut, /edit/);
+  assert.match(helpOut, /\bpreview\b/);
   assert.match(helpOut, /\bcheck\b/);
   assert.match(helpOut, /build/);
-  assert.match(helpOut, /\bpreview\b/);
+  assert.match(helpOut, /\bscaffold\b/);
+  assert.match(helpOut, /\bskill\b/);
   assert.doesNotMatch(helpOut, /^\s+update-wordpress\b/m);
   assert.doesNotMatch(helpOut, /^\s+deploy\b/m);
 
@@ -58,7 +59,9 @@ test('CLI entrypoint has executable bit and responds to --help, --version, and u
   });
   assert.equal(unknownCode, 1);
   assert.match(unknownErr.toString(), /Unknown command "bogus"/);
-  assert.match(unknownErr.toString(), /init, edit, check, build, preview\b/);
+  for (const cmd of ['init', 'edit', 'preview', 'check', 'build', 'scaffold', 'skill']) {
+    assert.match(unknownErr.toString(), new RegExp(`\\b${cmd}\\b`));
+  }
   assert.doesNotMatch(unknownErr.toString(), /update-wordpress/);
 
   const removedErr = createBufferStream();
@@ -404,43 +407,35 @@ test('resolveCliVersion resolves checkout, worktree, detached HEAD, missing git,
   }
 });
 
-test('gutendocs init scaffolds starter docs, skill, and .gitignore without creating gutendocs.json or clobbering existing files', async () => {
+test('gutendocs init scaffolds starter docs and .gitignore without creating gutendocs.json, project-local skill, or skill-state.json, and notes existing project-local skills', async () => {
+  const LOCAL_SKILL_NOTICE_RE = /\.agents\/skills\/gutendocs.*takes precedence/i;
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-init-test-'));
+  const fakeHome = path.join(dir, 'fake-home');
+  mkdirSync(fakeHome, { recursive: true });
+  const env = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome };
   try {
     const projectDir = path.join(dir, 'my-docs');
     const out1 = createBufferStream();
     const err1 = createBufferStream();
 
-    const code1 = await runCli(['init', 'my-docs'], { cwd: dir, stdout: out1, stderr: err1 });
+    const code1 = await runCli(['init', 'my-docs'], { cwd: dir, stdout: out1, stderr: err1, env });
     assert.equal(code1, 0);
     assert.equal(err1.toString(), '');
 
-    // Workflow 2: gutendocs.json is on-demand only — init must NOT create it
+    // gutendocs.json is on-demand only; init does not scaffold project-local skill or skill-state.json
     assert.equal(existsSync(path.join(projectDir, 'gutendocs.json')), false, 'init must not create gutendocs.json');
+    assert.equal(existsSync(path.join(projectDir, '.agents')), false, 'init must not create .agents/skills/gutendocs/');
+    assert.equal(existsSync(path.join(projectDir, '.gutendocs')), false, 'init must not create .gutendocs/skill-state.json');
+    assert.doesNotMatch(out1.toString(), LOCAL_SKILL_NOTICE_RE);
 
-    // Starter docs with Markdown + callout, posts dir, skill, .gitignore
+    // Starter docs, posts dir, .gitignore
     const indexMd = readFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), 'utf8');
-    assert.match(indexMd, /^---\ntitle: "My Docs"\n---/);
-    assert.match(indexMd, /:::note\[/);
-    assert.match(indexMd, /gutendocs preview/);
-    assert.match(indexMd, /gutendocs build/);
-    assert.doesNotMatch(indexMd, /gutendocs deploy/);
+    assert.ok(indexMd.trim().length > 0, 'init must create a non-empty starter docs/pages/index.md');
     assert.equal(statSync(path.join(projectDir, 'docs', 'posts')).isDirectory(), true);
-    const skillPath = path.join(projectDir, '.agents', 'skills', 'gutendocs', 'SKILL.md');
-    const statePath = path.join(projectDir, '.gutendocs', 'skill-state.json');
-    assert.equal(existsSync(skillPath), true);
-    assert.equal(existsSync(statePath), true);
 
     const gitignore = readFileSync(path.join(projectDir, '.gitignore'), 'utf8');
     assert.match(gitignore, /^dist\/$/m);
     assert.match(gitignore, /^\.gutendocs\/$/m);
-
-    // Workflow 11: re-run init auto-refreshes an unchanged prior bundled skill
-    const bundledBytes = readFileSync(path.join(REPO_ROOT, 'skills', 'gutendocs', 'SKILL.md'));
-    const priorBytes = Buffer.from('# Prior bundled skill\n', 'utf8');
-    const priorSha = createHash('sha256').update(priorBytes).digest('hex');
-    writeFileSync(skillPath, priorBytes);
-    writeFileSync(statePath, JSON.stringify({ version: 1, sha256: priorSha }));
 
     // Modify existing docs and .gitignore -> existing files must be preserved!
     writeFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), '---\ntitle: Custom\n---\n\nKeep me.\n');
@@ -448,11 +443,11 @@ test('gutendocs init scaffolds starter docs, skill, and .gitignore without creat
 
     const out2 = createBufferStream();
     const err2 = createBufferStream();
-    const code2 = await runCli(['init'], { cwd: projectDir, stdout: out2, stderr: err2 });
+    const code2 = await runCli(['init'], { cwd: projectDir, stdout: out2, stderr: err2, env });
     assert.equal(code2, 0);
     assert.equal(existsSync(path.join(projectDir, 'gutendocs.json')), false);
-    assert.deepEqual(readFileSync(skillPath), bundledBytes, 'unchanged prior bundled skill must auto-refresh');
-    assert.match(out2.toString(), /\.agents\/skills\/gutendocs\/SKILL\.md \(updated\)/);
+    assert.equal(existsSync(path.join(projectDir, '.agents')), false);
+    assert.equal(existsSync(path.join(projectDir, '.gutendocs')), false);
     assert.match(
       readFileSync(path.join(projectDir, 'docs', 'pages', 'index.md'), 'utf8'),
       /Keep me\./,
@@ -462,13 +457,36 @@ test('gutendocs init scaffolds starter docs, skill, and .gitignore without creat
     assert.match(mergedGitignore, /^dist\/$/m);
     assert.match(mergedGitignore, /^\.gutendocs\/$/m);
 
-    // Workflow 11: custom-edited skill is preserved verbatim on re-run
+    // Pre-existing project-local skill prints a non-fatal shadowing note without modifying or deleting it
+    const localSkillDir = path.join(projectDir, '.agents', 'skills', 'gutendocs');
+    const localSkillPath = path.join(localSkillDir, 'SKILL.md');
+    mkdirSync(localSkillDir, { recursive: true });
     const customSkill = Buffer.from('# Team custom skill\n', 'utf8');
-    writeFileSync(skillPath, customSkill);
+    writeFileSync(localSkillPath, customSkill);
+
     const out3 = createBufferStream();
-    assert.equal(await runCli(['init'], { cwd: projectDir, stdout: out3, stderr: createBufferStream() }), 0);
-    assert.deepEqual(readFileSync(skillPath), customSkill);
-    assert.match(out3.toString(), /Preserved:.*\.agents\/skills\/gutendocs\/SKILL\.md/);
+    const err3 = createBufferStream();
+    assert.equal(await runCli(['init'], { cwd: projectDir, stdout: out3, stderr: err3, env }), 0);
+    assert.equal(err3.toString(), '');
+    assert.deepEqual(readFileSync(localSkillPath), customSkill, 'init must not overwrite or delete project-local skill');
+    assert.equal(existsSync(path.join(projectDir, '.gutendocs')), false);
+    assert.match(out3.toString(), LOCAL_SKILL_NOTICE_RE);
+
+    // `gutendocs init <subdir>` checks targetDir (not cwd): emits notice for target with local skill, none for clean subdir
+    const subNoticeOut = createBufferStream();
+    assert.equal(await runCli(['init', 'my-docs'], { cwd: dir, stdout: subNoticeOut, stderr: createBufferStream(), env }), 0);
+    assert.match(subNoticeOut.toString(), LOCAL_SKILL_NOTICE_RE);
+
+    const cleanSubOut = createBufferStream();
+    assert.equal(await runCli(['init', 'child-site'], { cwd: projectDir, stdout: cleanSubOut, stderr: createBufferStream(), env }), 0);
+    assert.doesNotMatch(cleanSubOut.toString(), LOCAL_SKILL_NOTICE_RE);
+
+    // Running init inside <home> itself must NOT emit the project-local shadowing note
+    mkdirSync(path.join(fakeHome, '.agents', 'skills', 'gutendocs'), { recursive: true });
+    writeFileSync(path.join(fakeHome, '.agents', 'skills', 'gutendocs', 'SKILL.md'), '# Global\n', 'utf8');
+    const homeOut = createBufferStream();
+    assert.equal(await runCli(['init'], { cwd: fakeHome, stdout: homeOut, stderr: createBufferStream(), env }), 0);
+    assert.doesNotMatch(homeOut.toString(), LOCAL_SKILL_NOTICE_RE);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -496,16 +514,6 @@ test('gutendocs init preflights file/dir collisions before writing any files', a
         checkGitignoreAbsent: true,
       },
       {
-        name: 'file blocking .agents/skills/gutendocs/',
-        args: ['init'],
-        setup: (p) => {
-          mkdirSync(path.join(p, '.agents', 'skills'), { recursive: true });
-          writeFileSync(path.join(p, '.agents', 'skills', 'gutendocs'), 'blocking file', 'utf8');
-        },
-        checkIndexAbsent: true,
-        checkGitignoreAbsent: true,
-      },
-      {
         name: 'file blocking target root',
         args: ['init', 'blocking-file'],
         setup: (p) => writeFileSync(path.join(p, 'blocking-file'), 'blocking root', 'utf8'),
@@ -524,13 +532,6 @@ test('gutendocs init preflights file/dir collisions before writing any files', a
         args: ['init'],
         setup: (p) => mkdirSync(path.join(p, 'docs', 'pages', 'index.md'), { recursive: true }),
         checkIndexAbsent: false,
-        checkGitignoreAbsent: true,
-      },
-      {
-        name: 'directory blocking .agents/skills/gutendocs/SKILL.md',
-        args: ['init'],
-        setup: (p) => mkdirSync(path.join(p, '.agents', 'skills', 'gutendocs', 'SKILL.md'), { recursive: true }),
-        checkIndexAbsent: true,
         checkGitignoreAbsent: true,
       },
     ];
@@ -568,10 +569,6 @@ test('gutendocs init rejects symlinked file targets, dangling symlinks, and syml
     // 1. Live symlinked file targets
     const fileCases = [
       { rel: path.join('docs', 'pages', 'index.md'), parents: ['docs', path.join('docs', 'pages')] },
-      {
-        rel: path.join('.agents', 'skills', 'gutendocs', 'SKILL.md'),
-        parents: ['.agents', path.join('.agents', 'skills'), path.join('.agents', 'skills', 'gutendocs')],
-      },
       { rel: '.gitignore', parents: [] },
     ];
     for (const [idx, fc] of fileCases.entries()) {
@@ -612,20 +609,6 @@ test('gutendocs init rejects symlinked file targets, dangling symlinks, and syml
           symlinkSync(danglingTarget, path.join(p, 'docs', 'posts'));
         },
       },
-      {
-        args: ['init'],
-        setup: (p) => {
-          mkdirSync(path.join(p, '.agents'), { recursive: true });
-          symlinkSync(danglingTarget, path.join(p, '.agents', 'skills'));
-        },
-      },
-      {
-        args: ['init'],
-        setup: (p) => {
-          mkdirSync(path.join(p, '.agents', 'skills'), { recursive: true });
-          symlinkSync(danglingTarget, path.join(p, '.agents', 'skills', 'gutendocs'));
-        },
-      },
       { args: ['init', 'dangling-project'], setup: (p) => symlinkSync(danglingTarget, path.join(p, 'dangling-project')) },
       {
         args: ['init', path.join('dangling-parent', 'sub')],
@@ -646,7 +629,7 @@ test('gutendocs init rejects symlinked file targets, dangling symlinks, and syml
       assert.equal(existsSync(path.join(proj, 'docs', 'pages', 'index.md')), false);
     }
 
-    // 3. Symlinked ancestor and leaf directories (docs, docs/pages, docs/posts, .agents, .agents/skills, .agents/skills/gutendocs, targetDir, relative intermediate)
+    // 3. Symlinked ancestor and leaf directories (docs, docs/pages, docs/posts, targetDir, relative intermediate)
     const dirCases = [
       { args: ['init'], setup: (p) => symlinkSync(outsideDir, path.join(p, 'docs')) },
       {
@@ -661,21 +644,6 @@ test('gutendocs init rejects symlinked file targets, dangling symlinks, and syml
         setup: (p) => {
           mkdirSync(path.join(p, 'docs'), { recursive: true });
           symlinkSync(outsideDir, path.join(p, 'docs', 'posts'));
-        },
-      },
-      { args: ['init'], setup: (p) => symlinkSync(outsideDir, path.join(p, '.agents')) },
-      {
-        args: ['init'],
-        setup: (p) => {
-          mkdirSync(path.join(p, '.agents'), { recursive: true });
-          symlinkSync(outsideDir, path.join(p, '.agents', 'skills'));
-        },
-      },
-      {
-        args: ['init'],
-        setup: (p) => {
-          mkdirSync(path.join(p, '.agents', 'skills'), { recursive: true });
-          symlinkSync(outsideDir, path.join(p, '.agents', 'skills', 'gutendocs'));
         },
       },
       { args: ['init', 'linked-target'], setup: (p) => symlinkSync(outsideDir, path.join(p, 'linked-target')) },
@@ -736,19 +704,15 @@ test('gutendocs init rejects symlinked file targets, dangling symlinks, and syml
   }
 });
 
-test('gutendocs init appends missing .gitignore rules byte-preservingly and copies exact bundled skill bytes', async () => {
+test('gutendocs init appends missing .gitignore rules byte-preservingly and preserves existing project files', async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-init-preserve-'));
   try {
-    // 1. Fresh init copies exact bytes of bundled skills/gutendocs/SKILL.md and preserves customized skill on re-run
+    // 1. Fresh init preserves existing project files verbatim on re-run without creating .agents/
     const freshDir = path.join(root, 'fresh');
     mkdirSync(freshDir, { recursive: true });
     assert.equal(await runCli(['init'], { cwd: freshDir, stdout: createBufferStream(), stderr: createBufferStream() }), 0);
+    assert.equal(existsSync(path.join(freshDir, '.agents')), false);
 
-    const bundledSkillBytes = readFileSync(path.join(REPO_ROOT, 'skills', 'gutendocs', 'SKILL.md'));
-    const writtenSkillPath = path.join(freshDir, '.agents', 'skills', 'gutendocs', 'SKILL.md');
-    assert.deepEqual(readFileSync(writtenSkillPath), bundledSkillBytes);
-
-    const customSkillBytes = Buffer.from('---\nname: gutendocs\n---\r\nCustom team rules.\r\n', 'utf8');
     const customConfigBytes = Buffer.from('{\r\n  "version": 1,\r\n  "title":   "Custom Spacing"\r\n}\r\n', 'utf8');
     const customIndexBytes = Buffer.from('---\r\ntitle: Custom Home\r\n---\r\n\r\nKeep CRLF bytes.\r\n', 'utf8');
     const unrelatedReadmeBytes = Buffer.from('# Unrelated README\r\nDo not touch.\n', 'utf8');
@@ -758,14 +722,12 @@ test('gutendocs init appends missing .gitignore rules byte-preservingly and copi
     const readmePath = path.join(freshDir, 'README.md');
     const extraDocPath = path.join(freshDir, 'docs', 'pages', 'custom.md');
 
-    writeFileSync(writtenSkillPath, customSkillBytes);
     writeFileSync(configPath, customConfigBytes);
     writeFileSync(indexPath, customIndexBytes);
     writeFileSync(readmePath, unrelatedReadmeBytes);
     writeFileSync(extraDocPath, unrelatedDocBytes);
 
     assert.equal(await runCli(['init'], { cwd: freshDir, stdout: createBufferStream(), stderr: createBufferStream() }), 0);
-    assert.deepEqual(readFileSync(writtenSkillPath), customSkillBytes);
     assert.deepEqual(readFileSync(configPath), customConfigBytes);
     assert.deepEqual(readFileSync(indexPath), customIndexBytes);
     assert.deepEqual(readFileSync(readmePath), unrelatedReadmeBytes);

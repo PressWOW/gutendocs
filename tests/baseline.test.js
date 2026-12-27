@@ -382,11 +382,22 @@ test('npm pack --dry-run enforces CC0-1.0 license, entrypoints, GD-50 runtime fi
   const byPath = new Map(packEntry.files.map((entry) => [entry.path, entry]));
   const paths = [...byPath.keys()];
 
+  const bundledSkillFiles = [];
+  const collectSkillFiles = (absDir, relPrefix) => {
+    for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+      const rel = `${relPrefix}/${entry.name}`;
+      if (entry.isDirectory()) collectSkillFiles(path.join(absDir, entry.name), rel);
+      else if (entry.isFile()) bundledSkillFiles.push(rel);
+    }
+  };
+  collectSkillFiles(path.join(REPO_ROOT, 'skills', 'gutendocs'), 'skills/gutendocs');
+
   for (const required of [
     'package.json',
     'LICENSE',
     'README.md',
     'skills/gutendocs/SKILL.md',
+    ...bundledSkillFiles,
     'src/cli/index.js',
     'src/cli/version.js',
     'src/build/staging.js',

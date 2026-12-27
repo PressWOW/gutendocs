@@ -6,20 +6,23 @@ title: CLI reference
 order: 10
 parent: look-it-up/index
 seo:
-  description: Complete reference for gutendocs init, edit, check, build, and preview, including flags, exit codes, installation variants, and CI checks.
+  description: Complete reference for gutendocs init, edit, check, build, preview, scaffold, and skill, including flags, exit codes, installation variants, and CI checks.
 ---
 
-Exact syntax, flags, exit codes, and installation options for the five Gutendocs commands. For a hands-on walkthrough from an empty folder, see [Getting started](index.md).
+Exact syntax, flags, exit codes, and installation options for the Gutendocs commands. For a hands-on walkthrough from an empty folder, see [Getting started](index.md).
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
 | `gutendocs init [directory]` | Scaffolds a starter project (uses the current folder when omitted). |
-| `gutendocs edit [--host HOST] [--port N] [--no-open] [-q\|--quiet]` | Opens WordPress admin Pages (`/wp-admin/edit.php?post_type=page`) for the local site. |
+| `gutendocs edit [--host HOST] [--port N] [--no-open] [-q\|--quiet]` | Opens the WordPress Pages list (`/wp-admin/edit.php?post_type=page`) for the local site. |
 | `gutendocs check` | Validates config, frontmatter, links, heading anchors, images, blocks, and round-trip integrity offline. |
 | `gutendocs build [--output <folder>] [--include-drafts] [-q\|--quiet]` | Runs `check` once and exports static HTML, assets, and Pagefind search. |
 | `gutendocs preview [--host HOST] [--port N] [--no-open] [-q\|--quiet]` | Opens the frontend (`/`) of the same local WordPress site used by `edit`. |
+| `gutendocs scaffold block <slug>` | Creates a native block starter under `paths.blocks/<slug>/`. |
+| `gutendocs scaffold theme <slug> --type=classic\|block` | Creates a theme starter under `paths.themes/<slug>/`. |
+| `gutendocs skill install --global` | Installs the agent skill to `~/.agents/skills/gutendocs/`. |
 
 Global flags: `-h` or `--help` (prints usage to `stdout` with no side effects, supported on `gutendocs` and every subcommand), and `-v` or `--version` (prints one version line).
 
@@ -71,7 +74,7 @@ gutendocs --version
 
 ### Update and uninstall
 
-To update, stop active sessions and run the same install command again. If an install fails, it reports the error with no rollback; fix the cause and rerun the command. Updates change only the CLI and leave project files and customized or untracked `.agents/skills/gutendocs/SKILL.md` files untouched.
+To update, stop active sessions and run the same install command again. If an install fails, it reports the error with no rollback; fix the cause and rerun the command. Updates change only the CLI and leave project files untouched. See [Install the agent skill](#install-the-agent-skill) to update the global skill.
 
 ```sh title="Uninstall Gutendocs"
 npm uninstall -g @presswow/gutendocs
@@ -94,10 +97,50 @@ Keep the cloned directory while using this global install. Run `npm uninstall -g
 | --- | --- |
 | `docs/pages/index.md` | Starter home page. |
 | `docs/posts/` | Empty posts folder. |
-| `.agents/skills/gutendocs/SKILL.md` | Bundled coding agent skill. |
 | `.gitignore` | Ignores `dist/` and `.gutendocs/`. |
 
-`gutendocs init` does not create `gutendocs.json`; defaults apply until you add one. Running `gutendocs init` in an existing project adds missing files, refreshes an unmodified bundled skill automatically, and preserves existing files and customized skills.
+`gutendocs init` does not create `gutendocs.json`; defaults apply until you add one. It does not create `.agents/skills/gutendocs/`. Running `gutendocs init` in an existing project adds missing files and preserves existing files. If the project has `.agents/skills/gutendocs/`, the command prints a note that the project copy takes precedence over the global skill. It leaves that folder unchanged.
+
+## Install the agent skill
+
+Rerunning the command replaces any edits you made to the bundled files (`SKILL.md` and the bundled `references/` files), keeps any extra files you added in `~/.agents/skills/gutendocs/`, and leaves project-local `.agents/skills/gutendocs/` copies alone:
+
+```sh title="Install the skill globally"
+gutendocs skill install --global
+```
+
+The command works outside any project. It installs `SKILL.md` and the `references/` files (`blocks.md`, `project.md`, and `custom-blocks.md`) to `~/.agents/skills/gutendocs/`. Without `--global`, the command exits `1` and prints a usage hint.
+
+On later runs, files that match the bundled copies are skipped and changed bundled files are updated. Custom files and subfolders in `~/.agents/skills/gutendocs/` stay in place. If the target has a symlink or a file and directory collision, the command stops before writing.
+
+If the current folder (other than your home folder) has `.agents/skills/gutendocs/`, the command prints a note that the project copy takes precedence over the global copy. It leaves the project copy unchanged.
+
+## Scaffold a block or theme
+
+```sh title="Scaffold a block"
+gutendocs scaffold block hint
+```
+
+```sh title="Scaffold themes"
+gutendocs scaffold theme guide-classic --type=classic
+gutendocs scaffold theme guide-block --type=block
+```
+
+`paths.blocks` and `paths.themes` in `gutendocs.json` set the parent folders. The defaults are `blocks/` and `themes/`. Scaffolding never creates or edits `gutendocs.json`, never overwrites an existing target, and never changes the active theme.
+
+A block starter has 4 files in `paths.blocks/<slug>/`: `block.json`, `render.php`, `editor.js`, and `style.css`. The block name is `site/<slug>`, and the files are auto-discovered. Write it in Markdown as `:::<slug>[Title]` and run `gutendocs build`. The block builds before you open Gutenberg and saves there without a recovery prompt. A block slug starts with a lowercase letter, and a theme slug starts with a lowercase letter or a digit. Both use lowercase alphanumeric segments separated by single hyphens and reject Windows reserved names. Reserved, built-in, and existing block slugs are rejected.
+
+A theme starter goes in `paths.themes/<slug>/`. `--type=classic` writes 3 starter files: `style.css`, `functions.php`, and `index.php`. `--type=block` writes 6 PHP-free files: `style.css`, `theme.json`, `parts/header.html`, `parts/footer.html`, `templates/singular.html`, and `templates/index.html`. `--type` is required once. It accepts `--type=<value>` or `--type <value>` and can come before or after `<slug>`. The slug `gutendocs` is rejected.
+
+Multiple themes can sit side by side. Select one by name in `gutendocs.json`:
+
+```json title="gutendocs.json"
+{
+  "version": 1,
+  "title": "My Docs",
+  "theme": "guide-block"
+}
+```
 
 ## Help and progress output
 
@@ -105,7 +148,7 @@ Keep the cloned directory while using this global install. Run `npm uninstall -g
 
 ## Editor and preview options
 
-`gutendocs edit` (opens `/wp-admin/edit.php?post_type=page`) and `gutendocs preview` (opens `/`) share one local WordPress site and project database. Either command can start first (auto-initializing an empty folder) and the other reuses the running session without starting a second WordPress instance. Neither command reads or builds `dist/`.
+`gutendocs edit` (opens the WordPress Pages list at `/wp-admin/edit.php?post_type=page`) and `gutendocs preview` (opens `/`) share one local WordPress site and project database. Use the printed `Local:` address to open the site; the port is chosen at startup and is not a fixed URL. Either command can start first (auto-initializing an empty folder) and the other reuses the running session without starting a second WordPress instance. Neither command reads or builds `dist/`.
 
 | Option | Effect |
 | --- | --- |

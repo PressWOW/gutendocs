@@ -2,36 +2,46 @@ export const ROOT_HELP_TEXT = `Usage: gutendocs <command> [options]
 
 Commands:
   init [directory]                                             Scaffold a minimal Gutendocs project
-  edit [--host HOST] [--port N] [--no-open] [-q|--quiet]       Open WordPress admin (Pages) for the local site
+  edit [--host HOST] [--port N] [--no-open] [-q|--quiet]       Open WordPress admin Pages list for the local site
+  preview [--host HOST] [--port N] [--no-open] [-q|--quiet]    Open the local WordPress site frontend (reuses edit session)
   check                                                        Validate config, frontmatter, links, and round-trip integrity
   build [--output <folder>] [--include-drafts] [-q|--quiet]    Check once and export the static site (dist/ by default)
-  preview [--host HOST] [--port N] [--no-open] [-q|--quiet]    Open the local WordPress site frontend (reuses edit session)
+  scaffold block <slug> | theme <slug> --type=classic|block    Scaffold a native WordPress block or theme starter
+  skill install --global                                       Install the Gutendocs agent skill in ~/.agents/skills/gutendocs/
 
 Options:
   -h, --help      Show help
   -v, --version   Show version
 `;
 
+const INTERACTIVE_OPTIONS = `Options:
+  --host HOST     Host interface to bind (default: 127.0.0.1)
+  --port N        Port number between 1 and 65535 (default: remembered or random available port)
+  --no-open       Do not open the browser automatically
+  -q, --quiet     Suppress progress output on stderr
+  -h, --help      Show help
+`;
+
 export const COMMAND_HELP_TEXT = Object.freeze({
   init: `Usage: gutendocs init [directory]
 
-Scaffold a minimal Gutendocs project.
+Scaffold a minimal Gutendocs project (docs/pages/index.md, docs/posts/, and .gitignore).
 
 Options:
   -h, --help      Show help
 `,
   edit: `Usage: gutendocs edit [--host HOST] [--port N] [--no-open] [-q|--quiet]
 
-Open WordPress admin at Pages (/wp-admin/edit.php?post_type=page) for the local site.
+Open WordPress admin at the Pages list (/wp-admin/edit.php?post_type=page) using the printed Local: address.
 Starts the local WordPress site if not running, or reuses the active session shared with preview.
 
-Options:
-  --host HOST     Host interface to bind (default: 127.0.0.1)
-  --port N        Port number between 1 and 65535 (default: remembered or random available port)
-  --no-open       Do not open the browser automatically
-  -q, --quiet     Suppress progress output on stderr
-  -h, --help      Show help
-`,
+${INTERACTIVE_OPTIONS}`,
+  preview: `Usage: gutendocs preview [--host HOST] [--port N] [--no-open] [-q|--quiet]
+
+Open the site frontend (/) using the printed Local: address for the same local WordPress site used by edit.
+Starts the local WordPress site if not running, or reuses the active session.
+
+${INTERACTIVE_OPTIONS}`,
   check: `Usage: gutendocs check
 
 Validate config, frontmatter, links, and round-trip integrity.
@@ -49,16 +59,25 @@ Options:
   -q, --quiet        Suppress progress output on stderr
   -h, --help         Show help
 `,
-  preview: `Usage: gutendocs preview [--host HOST] [--port N] [--no-open] [-q|--quiet]
+  scaffold: `Usage:
+  gutendocs scaffold block <slug>
+  gutendocs scaffold theme <slug> --type=classic|block
 
-Open the frontend (/) of the same local WordPress site used by edit.
-Starts the local WordPress site if not running, or reuses the active session.
+Scaffold a native WordPress custom block under paths.blocks/<slug>/ (default: blocks/<slug>/)
+or a classic PHP or block (FSE) theme under paths.themes/<slug>/ (default: themes/<slug>/).
+Does not create or modify gutendocs.json.
 
 Options:
-  --host HOST     Host interface to bind (default: 127.0.0.1)
-  --port N        Port number between 1 and 65535 (default: remembered or random available port)
-  --no-open       Do not open the browser automatically
-  -q, --quiet     Suppress progress output on stderr
+  --type=classic|block  Theme starter type (required for "scaffold theme"; also --type classic|block)
+  -h, --help            Show help
+`,
+  skill: `Usage: gutendocs skill install --global
+
+Install or update the bundled Gutendocs coding agent skill into ~/.agents/skills/gutendocs/ for the current user.
+Works outside any project without gutendocs.json and preserves custom files in ~/.agents/skills/gutendocs/.
+
+Options:
+  --global        Install into the current user's ~/.agents/skills/gutendocs/ directory (required)
   -h, --help      Show help
 `,
 });

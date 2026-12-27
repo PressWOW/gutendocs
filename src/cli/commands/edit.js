@@ -281,12 +281,10 @@ export async function runInteractiveCommand({
   const { host, port, openBrowser, hasExplicitHost, hasExplicitPort } = parsed;
   const listenerPolicy = resolveListenerPolicy({ host, mode: 'edit', interfaces });
 
-  const { initializeProject, refreshBundledSkill } = await import('./init.js');
-  const wasEmpty = isEmptyWorkspaceDir(cwd);
-  if (wasEmpty) initializeProject({ cwd, directory: '.' });
+  const { initializeProject } = await import('./init.js');
+  if (isEmptyWorkspaceDir(cwd)) initializeProject({ cwd, directory: '.' });
 
   const config = loadConfig(cwd);
-  if (!wasEmpty) refreshBundledSkill(config.projectRoot);
 
   progress?.heading?.({ command: cmd, title: config.title });
   if (signal?.aborted) throw createAbortError(cmd, signal.reason);

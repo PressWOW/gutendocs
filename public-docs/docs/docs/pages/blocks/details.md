@@ -18,7 +18,7 @@ Use the Details block (`core/details`) for optional background notes, long outpu
 <!-- wp:details -->
 <details class="wp-block-details"><summary>What files does gutendocs init create?</summary>
 
-`gutendocs init` creates `docs/pages/index.md`, `docs/posts/`, `.agents/skills/gutendocs/SKILL.md`, and `.gitignore`.
+`gutendocs init` creates `docs/pages/index.md`, `docs/posts/`, and `.gitignore`.
 
 </details>
 <!-- /wp:details -->

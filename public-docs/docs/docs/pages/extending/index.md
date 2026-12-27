@@ -29,7 +29,7 @@ Place each custom block in its own lowercase slug folder under `blocks/<slug>/`.
 
 WordPress registers and renders each block with `register_block_type()` across `edit`, `preview`, and `build`, and Gutendocs leaves your source `block.json` untouched.
 
-For a complete step-by-step dynamic block example (`demo/hint` with `render.php`, `editor.js`, and `style.css`), see [Create a custom block](../customize/create-a-custom-block.md).
+Run `gutendocs scaffold block <slug>` to create a native starter with 4 auto-discovered files (`block.json`, `render.php`, `editor.js`, `style.css`) under `paths.blocks/<slug>/`. The block name is `site/<slug>`. Scaffolding rejects reserved and existing slugs and never edits `gutendocs.json`. For a step-by-step example, see [Create a custom block](../customize/create-a-custom-block.md).
 
 For a **static `save()` block** that needs no server rendering, omit `"gutendocs"` and `render.php`, return static wrapper markup via `useBlockProps.save()` in `editor.js`, and store the block in Markdown as Gutenberg block markup.
 
@@ -62,6 +62,8 @@ The bracket shorthand `:::hint[Title]` maps to `attributes.title`. Multi-attribu
 ## Themes
 
 Select the active theme with `"theme"` in `gutendocs.json` (default: `"gutendocs"`). Only the bundled `gutendocs` theme is PHP-free; project and stock themes may include PHP.
+
+Run `gutendocs scaffold theme <slug> --type=classic|block` to create a starter under `paths.themes/<slug>/`. `--type=classic` writes 3 starter files (`style.css`, `functions.php`, `index.php`). `--type=block` writes 6 PHP-free files (`style.css`, `theme.json`, `parts/header.html`, `parts/footer.html`, `templates/singular.html`, `templates/index.html`). Multiple themes can coexist in the `paths.themes` folder (default `themes/`). Scaffolding never edits `gutendocs.json` or switches the active theme; set `"theme": "<slug>"` yourself to select a new theme. The slug `gutendocs` is rejected.
 
 ### How Gutendocs selects a theme
 

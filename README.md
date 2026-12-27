@@ -1,6 +1,6 @@
 # Gutendocs
 
-Gutendocs is a static documentation generator built on Markdown, WordPress, and Gutenberg, dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`).
+Gutendocs is a static documentation generator built on Markdown, WordPress, and Gutenberg.
 
 Edit pages visually in Gutenberg or edit the same local Markdown files directly with your editor and coding agents. When you save in Gutenberg, Gutendocs updates the Markdown file on disk. Saving does not publish the site. Run `gutendocs build` to export a searchable static site for any static host, with no WordPress server, PHP, or database in production.
 
@@ -32,7 +32,15 @@ gutendocs init my-docs
 cd my-docs
 ```
 
-`gutendocs init` creates `docs/pages/index.md`, `docs/posts/`, `.agents/skills/gutendocs/SKILL.md`, and `.gitignore` (see [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/#what-gutendocs-init-creates) for the complete file list). It does not create `gutendocs.json`; add one only when overriding defaults. Running `gutendocs edit` in an empty folder sets up the same starter automatically.
+`gutendocs init` creates `docs/pages/index.md`, `docs/posts/`, and `.gitignore` (see [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/#what-gutendocs-init-creates) for the complete file list). It does not create `gutendocs.json`; add one only when overriding defaults. Running `gutendocs edit` in an empty folder sets up the same starter automatically.
+
+Install the coding agent skill once for your user account (it works outside any project and is not copied into projects):
+
+```sh
+gutendocs skill install --global
+```
+
+That installs `SKILL.md` and the `references/` files (`blocks.md`, `project.md`, and `custom-blocks.md`) to `~/.agents/skills/gutendocs/`. Re-running it updates bundled files and keeps any custom files you added there. If a project still has `.agents/skills/gutendocs/`, that copy takes precedence for that project; Gutendocs warns about it and leaves it in place.
 
 Open the starter page in Gutenberg:
 
@@ -40,7 +48,7 @@ Open the starter page in Gutenberg:
 gutendocs edit
 ```
 
-`gutendocs edit` starts the local WordPress site and opens Pages (`/wp-admin/edit.php?post_type=page`) signed in automatically. Open **My Docs**, change the `Next steps` note title to `Before you begin` and its text to `Create a project folder.`, then click **Save**. `docs/pages/index.md` updates on disk:
+`gutendocs edit` starts the local WordPress site and opens the WordPress Pages list (`/wp-admin/edit.php?post_type=page`) signed in automatically. Use the printed `Local:` address in the terminal to reach it; the port is not fixed. Open **My Docs**, change the `Next steps` note title to `Before you begin` and its text to `Create a project folder.`, then click **Save**. `docs/pages/index.md` updates on disk:
 
 ```md
 :::note[Before you begin]
@@ -79,6 +87,9 @@ gutendocs preview
 | `gutendocs check` | Validates config, frontmatter, links, heading anchors, and assets offline. |
 | `gutendocs build` | Runs `check` once and exports static HTML to `--output <folder>`, `paths.output`, or `dist/`. |
 | `gutendocs preview` | Opens `/` on the same local WordPress site, starting or reusing the local session. |
+| `gutendocs scaffold block <slug>` | Creates a native block starter (4 files) under `paths.blocks/<slug>/`. |
+| `gutendocs scaffold theme <slug> --type=classic\|block` | Creates a theme starter under `paths.themes/<slug>/` (3 files for `classic`, 6 for `block`). |
+| `gutendocs skill install --global` | Installs the agent skill to `~/.agents/skills/gutendocs/`. |
 
 ## Repository layout
 

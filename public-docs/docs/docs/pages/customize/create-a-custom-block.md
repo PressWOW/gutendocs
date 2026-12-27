@@ -6,14 +6,20 @@ title: Create a custom block
 order: 10
 parent: customize/index
 seo:
-  description: Create a dynamic WordPress custom block in blocks/hint/ with block.json and render.php, build from Markdown first, then edit and save it in Gutenberg.
+  description: Scaffold a dynamic WordPress custom block with gutendocs scaffold block, build from Markdown first, then edit and save it in Gutenberg.
 ---
 
-Build a custom WordPress block (`demo/hint`) with a title, inner blocks, and a `:::hint` Markdown directive in a starter project created in [Getting started](../getting-started/index.md) (`gutendocs init my-docs`). No build tool is required, and the block renders on your first `gutendocs build` before Gutenberg ever opens.
+Build a custom WordPress block with a title, inner blocks, and a Markdown directive in a starter project created in [Getting started](../getting-started/index.md) (`gutendocs init my-docs`). No build tool is required, and the block renders on your first `gutendocs build` before Gutenberg ever opens.
 
-## 1. Create the block folder
+## 1. Scaffold the block
 
-Create `blocks/hint/` at the root of `my-docs/` with four files:
+Run the scaffold command in `my-docs/`:
+
+```sh title="Scaffold a block"
+gutendocs scaffold block hint
+```
+
+The command creates 4 native files under `paths.blocks/<slug>/` (default `blocks/hint/`). It never edits `gutendocs.json` and never overwrites an existing folder. The generated files are:
 
 ```text title="blocks/hint/"
 blocks/hint/
@@ -28,7 +34,7 @@ blocks/hint/
 ```json title="blocks/hint/block.json"
 {
   "apiVersion": 3,
-  "name": "demo/hint",
+  "name": "site/hint",
   "title": "Hint",
   "category": "text",
   "attributes": {
@@ -60,7 +66,7 @@ $title = isset( $attributes['title'] ) ? (string) $attributes['title'] : '';
 (() => {
   const { createElement: h } = wp.element;
   const { InnerBlocks, useBlockProps } = wp.blockEditor;
-  wp.blocks.registerBlockType('demo/hint', {
+  wp.blocks.registerBlockType('site/hint', {
     edit: ({ attributes, setAttributes }) =>
       h('aside', useBlockProps(),
         h('input', {
@@ -82,13 +88,13 @@ Without a sibling `.asset.php`, Gutendocs pre-registers `wp.blocks`, `wp.element
 Add styling in `style.css`:
 
 ```css title="blocks/hint/style.css"
-.wp-block-demo-hint {
+.wp-block-site-hint {
   margin: 1.5rem 0;
   padding: 1rem 1.25rem;
   border-left: 4px solid currentColor;
   background: rgba(127, 127, 127, 0.08);
 }
-.wp-block-demo-hint > strong {
+.wp-block-site-hint > strong {
   display: block;
   margin-bottom: 0.5rem;
 }
@@ -122,7 +128,7 @@ To inspect the exported static site in `dist/` (separate from `gutendocs preview
 python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
 ```
 
-Open `http://localhost:<port>/` in your browser using the matching port (`8000` above; see [Host the built site](../run-your-site/host-the-built-site.md)). On the exported page, confirm the Hint block shows the bold title `Keep media nearby`, the paragraph below it, and the left border and shading from `style.css`. If you inspect the HTML source in `dist/index.html`, the wrapper is `<aside class="wp-block-demo-hint">`.
+Open the address the HTTP server prints in your browser (`8000` above; see [Host the built site](../run-your-site/host-the-built-site.md)). On the exported page, confirm the Hint block shows the bold title `Keep media nearby`, the paragraph below it, and the left border and shading from `style.css`. If you inspect the HTML source in `dist/index.html`, the wrapper is `<aside class="wp-block-site-hint">`.
 
 ## 4. Edit and save in Gutenberg
 
@@ -131,6 +137,8 @@ Open the local editor:
 ```sh title="Open WordPress admin"
 gutendocs edit
 ```
+
+Use the printed `Local:` address and open the WordPress Pages list (`/wp-admin/edit.php?post_type=page`).
 
 1. Open **My Docs**. The Hint block loads in Gutenberg with no block recovery prompt.
 2. Change the Hint title input from `Keep media nearby` to `Media & files`.
@@ -150,6 +158,6 @@ Run `gutendocs build` in your project terminal, then reload the page in your bro
 
 ## Reproduce this block with a coding agent
 
-The bundled coding agent skill at `.agents/skills/gutendocs/SKILL.md` includes this exact `block.json` + `render.php` pattern and verification sequence. You can ask your coding agent to scaffold a new block under `blocks/<slug>/` using the skill, then verify it with `gutendocs check`, `gutendocs build`, and `gutendocs edit`.
+With the global skill installed (`gutendocs skill install --global` to `~/.agents/skills/gutendocs/`), ask your coding agent to run `gutendocs scaffold block <slug>` for a new block, then verify it with `gutendocs check`, `gutendocs build`, and `gutendocs edit`.
 
 For the full `block.json` auto-discovery table, `aliases`, `aliasAttribute`, `required`, and static `save()` blocks without `render.php`, see [Extending Gutendocs](../extending/index.md#custom-blocks).

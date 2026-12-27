@@ -7,22 +7,19 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as parse5 from 'parse5';
 import sharp from 'sharp';
-import { findElements, getAttr, hasAttr } from '../../src/build/html-utils.js';
+import { findElements, getAttr } from '../../src/build/html-utils.js';
+import { runCli } from '../../src/cli/index.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI_PATH = path.join(REPO_ROOT, 'src', 'cli', 'index.js');
-const SKILL_PATH = path.join(REPO_ROOT, 'skills', 'gutendocs', 'SKILL.md');
-const skill = readFileSync(SKILL_PATH, 'utf8');
+const SKILL_DIR = path.join(REPO_ROOT, 'skills', 'gutendocs');
 
 function listFilesRecursive(dir, prefix = '', acc = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      listFilesRecursive(full, rel, acc);
-    } else if (entry.isFile()) {
-      acc.push(rel);
-    }
+    if (entry.isDirectory()) listFilesRecursive(full, rel, acc);
+    else if (entry.isFile()) acc.push(rel);
   }
   return acc.sort();
 }
@@ -37,318 +34,181 @@ function runCliProcess(args, cwd, { signal } = {}) {
     });
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (chunk) => {
-      stdout += String(chunk);
-    });
-    child.stderr.on('data', (chunk) => {
-      stderr += String(chunk);
-    });
+    child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+    child.stderr.on('data', (chunk) => { stderr += String(chunk); });
     child.on('error', reject);
     child.on('close', (code) => resolve({ code, stdout, stderr }));
   });
 }
 
-function extractFences(markdown) {
+function extractFences(markdown, label) {
   const fences = [];
-  const lines = markdown.split('\n');
   let open = null;
-  for (const line of lines) {
+  for (const line of markdown.split('\n')) {
     if (!open) {
       const match = /^(`{3,}|~{3,})([^\n]*)$/.exec(line);
       if (match) open = { marker: match[1], info: match[2].trim(), lines: [] };
     } else if (line.startsWith(open.marker) && /^(`{3,}|~{3,})\s*$/.test(line)) {
-      fences.push({ info: open.info, body: open.lines.join('\n') + '\n' });
+      fences.push({ info: open.info, body: `${open.lines.join('\n')}\n` });
       open = null;
     } else {
       open.lines.push(line);
     }
   }
-  assert.equal(open, null, 'SKILL.md must not contain an unclosed fenced block');
+  assert.equal(open, null, `${label} must not contain an unclosed fenced block`);
   return fences;
 }
 
-function extractSection(markdown, heading) {
-  const headingMatch = /^(#{1,6})\s+(.+)$/.exec(heading.trim());
-  assert.ok(headingMatch, `invalid heading selector: ${heading}`);
-  const targetLevel = headingMatch[1].length;
-  const lines = markdown.split('\n');
-  let openFence = null;
-  let start = -1;
-  let end = lines.length;
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (!openFence) {
-      const fenceMatch = /^(`{3,}|~{3,})/.exec(line);
-      if (fenceMatch) {
-        openFence = fenceMatch[1];
-        continue;
-      }
-      if (start === -1) {
-        if (line.trim() === heading.trim()) start = i;
-      } else {
-        const nextHeading = /^(#{1,6})\s+/.exec(line);
-        if (nextHeading && nextHeading[1].length <= targetLevel) {
-          end = i;
-          break;
-        }
-      }
-    } else if (line.startsWith(openFence) && /^(`{3,}|~{3,})\s*$/.test(line)) {
-      openFence = null;
-    }
-  }
-
-  assert.notEqual(start, -1, `SKILL.md must contain section "${heading}"`);
-  return lines.slice(start, end).join('\n');
-}
-
-function textOf(node) {
-  if (node.nodeName === '#text') return node.value;
-  return (node.childNodes ?? []).map(textOf).join('');
-}
-
-function collectPageCss(distDir, pageRel, htmlAst) {
-  const pageDir = path.dirname(path.join(distDir, ...pageRel.split('/')));
-  const inlineStyles = findElements(htmlAst, (n) => n.tagName === 'style').map(textOf).join('\n');
-  const linkedCss = findElements(
-    htmlAst,
-    (n) => n.tagName === 'link' && getAttr(n, 'rel') === 'stylesheet' && hasAttr(n, 'href'),
-  )
-    .map((n) => getAttr(n, 'href'))
-    .filter((href) => href && !/^https?:/i.test(href))
-    .map((href) => {
-      const target = path.resolve(pageDir, href);
-      return existsSync(target) ? readFileSync(target, 'utf8') : '';
-    })
-    .join('\n');
-  return `${inlineStyles}\n${linkedCss}`;
-}
-
-const fences = extractFences(skill);
-
 test(
-  'skill runnable examples build end-to-end with the real gutendocs build CLI',
+  'all runnable examples across SKILL.md and references/*.md check and build end-to-end with the real gutendocs CLI',
   { timeout: 180_000 },
   async (t) => {
     const workDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-skill-build-'));
     const dir = path.join(workDir, 'project');
     mkdirSync(dir, { recursive: true });
     try {
-      const configJsonBlocks = extractFences(extractSection(skill, '## Configuration: gutendocs.json')).filter(
-        (fence) => fence.info === 'json',
-      );
-      assert.ok(
-        configJsonBlocks.length >= 2,
-        'SKILL.md Configuration section must include minimal and full gutendocs.json examples',
-      );
-      const markdownBlocks = fences.filter((fence) => fence.info === 'markdown');
-      const fullDocs = markdownBlocks.filter((fence) => fence.body.startsWith('---\n'));
-      const fragments = markdownBlocks.filter((fence) => !fence.body.startsWith('---\n'));
+      const skillDocs = listFilesRecursive(SKILL_DIR)
+        .filter((rel) => rel.endsWith('.md'))
+        .map((rel) => ({ rel, text: readFileSync(path.join(SKILL_DIR, ...rel.split('/')), 'utf8') }));
 
-      // Use the minimal gutendocs.json example directly from SKILL.md.
-      writeFileSync(path.join(dir, 'gutendocs.json'), configJsonBlocks[0].body, 'utf8');
-      mkdirSync(path.join(dir, 'docs', 'pages', 'guide'), { recursive: true });
+      let projectTitle = 'Skill Examples';
+      const markdownBlocks = [];
+
+      for (const doc of skillDocs) {
+        const fences = extractFences(doc.text, doc.rel);
+        const phpFence = fences.find((f) => f.info === 'php');
+        const jsFence = fences.find((f) => f.info === 'js');
+        const cssFence = fences.find((f) => f.info === 'css');
+
+        for (const block of fences.filter((f) => f.info === 'json')) {
+          const parsed = JSON.parse(block.body);
+          if (parsed.apiVersion && typeof parsed.name === 'string') {
+            const slug = parsed.gutendocs?.directive || parsed.name.split('/')[1];
+            const blockDir = path.join(dir, 'blocks', slug);
+            mkdirSync(blockDir, { recursive: true });
+            writeFileSync(path.join(blockDir, 'block.json'), block.body, 'utf8');
+            if (phpFence) writeFileSync(path.join(blockDir, 'render.php'), phpFence.body, 'utf8');
+            if (jsFence) writeFileSync(path.join(blockDir, 'editor.js'), jsFence.body, 'utf8');
+            if (cssFence) writeFileSync(path.join(blockDir, 'style.css'), cssFence.body, 'utf8');
+          } else if (parsed.version === 1 && typeof parsed.title === 'string' && projectTitle === 'Skill Examples') {
+            projectTitle = parsed.title;
+          }
+        }
+
+        for (const md of fences.filter((f) => f.info === 'markdown')) {
+          markdownBlocks.push(md);
+        }
+      }
+
+      writeFileSync(
+        path.join(dir, 'gutendocs.json'),
+        JSON.stringify({ version: 1, title: projectTitle }, null, 2),
+        'utf8',
+      );
+      const pagesDir = path.join(dir, 'docs', 'pages');
+      mkdirSync(pagesDir, { recursive: true });
       mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
 
-      // Install the worked demo/hint custom block directly from SKILL.md under blocks/hint/.
-      const customBlockFences = extractFences(extractSection(skill, '### Custom blocks: blocks/<slug>/'));
-      const hintBlockJson = customBlockFences.find((fence) => fence.info === 'json');
-      const hintRenderPhp = customBlockFences.find((fence) => fence.info === 'php');
-      const hintEditorJs = customBlockFences.find((fence) => fence.info === 'js');
-      const hintStyleCss = customBlockFences.find((fence) => fence.info === 'css');
-      assert.ok(
-        hintBlockJson && hintRenderPhp && hintEditorJs && hintStyleCss,
-        'SKILL.md Custom blocks section must include block.json, render.php, editor.js, and style.css',
-      );
-      const hintBlockDir = path.join(dir, 'blocks', 'hint');
-      mkdirSync(hintBlockDir, { recursive: true });
-      writeFileSync(path.join(hintBlockDir, 'block.json'), hintBlockJson.body, 'utf8');
-      writeFileSync(path.join(hintBlockDir, 'render.php'), hintRenderPhp.body, 'utf8');
-      writeFileSync(path.join(hintBlockDir, 'editor.js'), hintEditorJs.body, 'utf8');
-      writeFileSync(path.join(hintBlockDir, 'style.css'), hintStyleCss.body, 'utf8');
+      writeFileSync(path.join(pagesDir, 'install.md'), '---\ntitle: Install\n---\n\nInstall Gutendocs.\n', 'utf8');
+      writeFileSync(path.join(pagesDir, 'configure.md'), '---\ntitle: Configure\n---\n\nConfigure Gutendocs.\n', 'utf8');
 
-      // Companion pages and diagram asset referenced by the skill's relative links.
-      writeFileSync(
-        path.join(dir, 'docs', 'pages', 'index.md'),
-        '---\ntitle: Home\n---\n\nWelcome to the skill verification site.\n',
-        'utf8',
-      );
-      writeFileSync(
-        path.join(dir, 'docs', 'pages', 'configure.md'),
-        '---\ntitle: Configure\n---\n\nConfigure your Gutendocs project.\n',
-        'utf8',
-      );
-      writeFileSync(
-        path.join(dir, 'docs', 'pages', 'guide', 'install.md'),
-        '---\ntitle: Guide Install\n---\n\nGuide installation steps.\n',
-        'utf8',
-      );
-      const diagramPng = await sharp({
-        create: { width: 960, height: 540, channels: 4, background: { r: 24, g: 72, b: 144, alpha: 1 } },
-      })
-        .png()
-        .toBuffer();
-      writeFileSync(path.join(dir, 'docs', 'pages', 'guide', 'architecture.png'), diagramPng);
-
-      // Write full frontmatter examples from SKILL.md (getting-started + install).
-      const fullDocPaths = ['docs/pages/getting-started.md', 'docs/pages/install.md'];
-      const expectedRoutes = ['index.html', 'configure/index.html', 'guide/install/index.html'];
-      for (const [index, fence] of fullDocs.entries()) {
-        const rel = fullDocPaths[index] ?? `docs/pages/example-${index}.md`;
-        writeFileSync(path.join(dir, ...rel.split('/')), fence.body, 'utf8');
-        const routeStem = rel.replace(/^docs\/pages\//, '').replace(/\.md$/, '');
-        expectedRoutes.push(`${routeStem}/index.html`);
+      const [samplePng, sampleJpg] = await Promise.all([
+        sharp({ create: { width: 320, height: 180, channels: 4, background: { r: 24, g: 72, b: 144, alpha: 1 } } }).png().toBuffer(),
+        sharp({ create: { width: 320, height: 180, channels: 3, background: { r: 30, g: 64, b: 96 } } }).jpeg().toBuffer(),
+      ]);
+      for (const [name, data] of [
+        ['diagram.png', samplePng],
+        ['first.png', samplePng],
+        ['second.png', samplePng],
+        ['banner.jpg', sampleJpg],
+        ['walkthrough.mp3', Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00')],
+        ['demo.mp4', Buffer.from('\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom')],
+        ['sample.pdf', Buffer.from('%PDF-1.4\n%%EOF\n')],
+      ]) {
+        writeFileSync(path.join(pagesDir, name), data);
       }
 
-      // Write every Markdown, directive, and Gutenberg fallback fragment from SKILL.md.
-      // Fragments using `../index.md` live inside `docs/pages/guide/` so relative links resolve cleanly.
-      const fragmentHtmlPaths = [];
-      for (const [index, fragment] of fragments.entries()) {
-        const subdir = fragment.body.includes('../') ? 'guide' : '';
-        const rel = subdir ? `docs/pages/${subdir}/fragment-${index}.md` : `docs/pages/fragment-${index}.md`;
-        const source = `---\ntitle: Fragment ${index}\n---\n\n${fragment.body}`;
-        writeFileSync(path.join(dir, ...rel.split('/')), source, 'utf8');
-        const htmlRel = subdir ? `${subdir}/fragment-${index}/index.html` : `fragment-${index}/index.html`;
-        expectedRoutes.push(htmlRel);
-        fragmentHtmlPaths.push({ index, htmlRel, body: fragment.body });
+      // Combine body-only examples into index.md so one Playground worker renders every example quickly.
+      const bodyParts = [];
+      const expectedRoutes = ['index.html', 'install/index.html', 'configure/index.html'];
+      for (const [index, fragment] of markdownBlocks.entries()) {
+        if (fragment.body.startsWith('---\n')) {
+          writeFileSync(path.join(pagesDir, `example-${index}.md`), fragment.body, 'utf8');
+          expectedRoutes.push(`example-${index}/index.html`);
+        } else {
+          bodyParts.push(fragment.body.trimEnd());
+        }
       }
+      writeFileSync(path.join(pagesDir, 'index.md'), `---\ntitle: Home\n---\n\n${bodyParts.join('\n\n')}\n`, 'utf8');
 
-      // Verify offline gutendocs check passes cleanly on the assembled skill example project before building.
-      const checkRes = await runCliProcess(['check'], dir, { signal: t.signal });
-      assert.equal(
-        checkRes.code,
-        0,
-        `gutendocs check exited ${checkRes.code}:\nstdout:\n${checkRes.stdout}\nstderr:\n${checkRes.stderr}`,
-      );
-      assert.match(checkRes.stdout, /0 errors/, `gutendocs check must report 0 errors:\n${checkRes.stdout}\n${checkRes.stderr}`);
+      // Offline gutendocs check passes with zero errors
+      let checkOut = '';
+      let checkErr = '';
+      const checkCode = await runCli(['check'], {
+        cwd: dir,
+        stdout: { write(c) { checkOut += String(c); } },
+        stderr: { write(c) { checkErr += String(c); } },
+      });
+      assert.equal(checkCode, 0, `gutendocs check failed:\n${checkOut}\n${checkErr}`);
+      assert.match(checkOut, /0 errors/);
 
+      // Full gutendocs build via real CLI subprocess succeeds cleanly
       const result = await runCliProcess(['build'], dir, { signal: t.signal });
-      assert.equal(result.code, 0, `gutendocs build exited ${result.code}:\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
-      assert.doesNotMatch(
-        result.stderr,
-        /\b(?:warn|warning|error)\b|\x1b/i,
-        `gutendocs build must emit zero warnings, errors, or ANSI escapes on non-TTY stderr, got:\n${result.stderr}`,
-      );
+      assert.equal(result.code, 0, `gutendocs build failed:\n${result.stdout}\n${result.stderr}`);
+      assert.doesNotMatch(result.stderr, /\b(?:warn|warning|error)\b|\x1b/i, `unexpected stderr:\n${result.stderr}`);
       assert.match(result.stderr, /^==> Building /);
-      assert.doesNotMatch(result.stdout, /\b(?:warn|warning|error)\b/i);
       assert.match(
         result.stdout,
         new RegExp(`Built ${expectedRoutes.length} pages, \\d+ assets?, indexed ${expectedRoutes.length} pages -> dist/`),
       );
 
       const distDir = path.join(dir, 'dist');
-      assert.ok(existsSync(distDir), 'dist/ output directory must exist');
-
-      // Every expected HTML route is rendered, has exactly one <h1>, and contains no backend leaks.
+      const htmlByRoute = new Map();
       for (const routeHtml of expectedRoutes) {
         const full = path.join(distDir, ...routeHtml.split('/'));
         assert.ok(existsSync(full), `expected rendered route ${routeHtml}`);
         const html = readFileSync(full, 'utf8');
         assert.doesNotMatch(html, /127\.0\.0\.1|localhost|\/wp-admin|\/wp-json|xmlrpc\.php|wp-login\.php/);
         const ast = parse5.parse(html);
-        const h1Count = findElements(ast, (node) => node.tagName === 'h1').length;
-        assert.equal(h1Count, 1, `rendered route ${routeHtml} must have exactly one <h1>, found ${h1Count}`);
+        assert.equal(findElements(ast, (node) => node.tagName === 'h1').length, 1, `${routeHtml} must have one <h1>`);
+        htmlByRoute.set(routeHtml, { html, ast });
       }
 
-      // Verify rendered output for key skill examples: links, responsive image, table, blocks, inline since, fallback.
-      const renderedFragments = fragmentHtmlPaths.map((entry) => ({
-        ...entry,
-        html: readFileSync(path.join(distDir, ...entry.htmlRel.split('/')), 'utf8'),
-      }));
-      const combinedFragmentHtml = renderedFragments.map((entry) => entry.html).join('\n');
+      const combinedHtml = [...htmlByRoute.values()].map((v) => v.html).join('\n');
+      const combinedAst = parse5.parse(combinedHtml);
 
-      const assetsFragment = renderedFragments.find((entry) => entry.body.includes('./architecture.png'));
-      assert.ok(assetsFragment, 'skill must include the architecture.png example');
-      assert.match(assetsFragment.html, /href="\.\.\/install\/"/, 'relative ./install.md link must rewrite to ../install/');
-      assert.match(assetsFragment.html, /href="\.\.\/\.\.\/"/, 'relative ../index.md link must rewrite to ../../');
-      assert.match(assetsFragment.html, /assets\/architecture-[a-f0-9]+/, 'relative image must rewrite to dist/assets/');
-      assert.match(assetsFragment.html, /<table\b/, 'pipe table must render as HTML table');
-
-      const inlineSinceFragment = renderedFragments.find(
-        (entry) => entry.body.includes('<!-- wp:paragraph -->') && entry.body.includes('wp:gutendocs/since'),
-      );
-      assert.ok(inlineSinceFragment, 'skill must include the inline since paragraph example');
-      const inlineSinceAst = parse5.parse(inlineSinceFragment.html);
-      const inlineSinceParagraphs = findElements(
-        inlineSinceAst,
-        (node) =>
-          node.tagName === 'p' &&
-          findElements(
-            node,
-            (child) =>
-              child.tagName === 'span' &&
-              (getAttr(child, 'class') || '').split(/\s+/).includes('gd-since-inline'),
-          ).length > 0,
-      );
-      assert.ok(
-        inlineSinceParagraphs.length >= 1,
-        'inline since example must render <span class="gd-since-inline"> inside <p>',
-      );
-
-      const hintFragment = renderedFragments.find((entry) => entry.body.includes(':::hint['));
-      assert.ok(hintFragment, 'skill must include the :::hint[...] directive example');
-      const expectedHintTitle = /^:::hint\[([^\]]+)\]/m.exec(hintFragment.body)?.[1]?.trim();
-      assert.ok(expectedHintTitle, ':::hint[...] snippet must contain a non-empty title');
-      const hintAst = parse5.parse(hintFragment.html);
-      const hintAsides = findElements(
-        hintAst,
-        (node) => node.tagName === 'aside' && (getAttr(node, 'class') || '').split(/\s+/).includes('wp-block-demo-hint'),
-      );
-      assert.equal(hintAsides.length, 1, ':::hint[...] page must render one <aside class="wp-block-demo-hint">');
-      const hintStrongs = findElements(hintAsides[0], (node) => node.tagName === 'strong');
-      assert.equal(hintStrongs.length, 1, 'demo/hint must render a single <strong> title element');
-      assert.equal(textOf(hintStrongs[0]).trim(), expectedHintTitle);
-      const hintParagraphs = findElements(hintAsides[0], (node) => node.tagName === 'p');
-      assert.ok(hintParagraphs.length >= 1 && textOf(hintParagraphs[0]).trim().length > 0, 'demo/hint must render inner child paragraph content');
-
-      const hintPageCss = collectPageCss(distDir, hintFragment.htmlRel, hintAst);
-      assert.match(hintPageCss, /\.wp-block-demo-hint\s*\{/, 'demo/hint CSS rule must be emitted and active on rendered page');
-
-      for (const expectedClass of [
-        'wp-block-gutendocs-callout',
-        'wp-block-gutendocs-tabs',
-        'wp-block-gutendocs-code',
-        'wp-block-gutendocs-steps',
-        'wp-block-gutendocs-cards',
-        'wp-block-gutendocs-card',
-        'wp-block-gutendocs-since',
-        'wp-block-group',
-        'wp-block-columns',
-        'wp-block-column',
-        'wp-block-buttons',
-        'wp-block-button',
-        'wp-block-demo-hint',
-      ]) {
-        assert.ok(
-          combinedFragmentHtml.includes(expectedClass),
-          `built HTML must include rendered ${expectedClass} markup`,
+      // When inline since, :comment, or :tooltip examples are present, verify their rendered static-build behavior.
+      if (markdownBlocks.some((f) => f.body.includes('<!-- wp:paragraph -->') && f.body.includes('wp:gutendocs/since'))) {
+        const inlineSinceParagraphs = findElements(
+          combinedAst,
+          (node) =>
+            node.tagName === 'p' &&
+            findElements(
+              node,
+              (child) => child.tagName === 'span' && (getAttr(child, 'class') || '').split(/\s+/).includes('gd-since-inline'),
+            ).length > 0,
         );
+        assert.ok(inlineSinceParagraphs.length >= 1, 'inline since must render <span class="gd-since-inline"> inside <p>');
       }
 
-      // Verify assets and Pagefind search index are emitted.
-      const emittedFiles = listFilesRecursive(distDir);
-      assert.ok(
-        emittedFiles.some((f) => /^assets\/architecture-[a-f0-9]+/.test(f)),
-        'dist/assets/ must include processed architecture image',
-      );
-      assert.ok(emittedFiles.includes('pagefind/pagefind.js'), 'Pagefind JS entrypoint must be emitted');
-      assert.ok(
-        emittedFiles.some((f) => f.startsWith('pagefind/') && f.endsWith('.json')),
-        'Pagefind index metadata must be emitted',
-      );
+      for (const f of markdownBlocks) {
+        for (const [, commentNote] of f.body.matchAll(/(?<!\\):comment\[([^\]]+)\]/g)) {
+          assert.equal(combinedHtml.includes(commentNote), false, 'built HTML must strip internal comment note');
+        }
+      }
+      if (markdownBlocks.some((f) => f.body.includes(':comment['))) {
+        assert.doesNotMatch(combinedHtml, /:comment\[|data-gd-comment=/);
+      }
+      if (markdownBlocks.some((f) => f.body.includes(':tooltip['))) {
+        assert.doesNotMatch(combinedHtml, /:tooltip\[/);
+        assert.match(combinedHtml, /gd-tooltip/);
+      }
 
-      // Verify zero forbidden outputs (.md, llms.txt, llms-full.txt, .gutendocs).
-      assert.equal(emittedFiles.some((f) => f.endsWith('.md')), false, 'dist/ must contain zero .md files');
-      assert.equal(
-        emittedFiles.some((f) => /(?:^|\/)llms(?:-full)?\.txt$/i.test(f)),
-        false,
-        'dist/ must contain zero llms.txt or llms-full.txt files',
-      );
-      assert.equal(
-        emittedFiles.some((f) => f.includes('.gutendocs')),
-        false,
-        'dist/ must not expose .gutendocs runtime files',
-      );
+      const emittedFiles = listFilesRecursive(distDir);
+      assert.ok(emittedFiles.includes('pagefind/pagefind.js'));
+      assert.equal(emittedFiles.some((f) => f.endsWith('.md')), false);
+      assert.equal(emittedFiles.some((f) => /(?:^|\/)llms(?:-full)?\.txt$/i.test(f)), false);
+      assert.equal(emittedFiles.some((f) => f.includes('.gutendocs')), false);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }

@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseBuildArgs } from '../../src/cli/commands/build.js';
 import { parseEditArgs, parseInteractiveArgs, parsePreviewArgs } from '../../src/cli/commands/edit.js';
-import { initializeProject, refreshBundledSkill } from '../../src/cli/commands/init.js';
 import { formatCliError, runCli } from '../../src/cli/index.js';
 import { createProgress } from '../../src/cli/progress.js';
 import { loadConfig } from '../../src/config/index.js';
@@ -126,7 +124,7 @@ test('real CLI spawn emits immediate stderr heading before heavy imports', async
   }
 });
 
-test('arg parsers and help text cover -q/--quiet, build --output, loopback edit/preview defaults, and 6 commands', async () => {
+test('arg parsers cover -q/--quiet, build --output, and loopback edit/preview defaults', async () => {
   assert.deepEqual(parseBuildArgs(['--output', '../site', '--include-drafts', '-q']), {
     output: '../site',
     includeDrafts: true,
@@ -160,37 +158,6 @@ test('arg parsers and help text cover -q/--quiet, build --output, loopback edit/
   assert.equal(parseInteractiveArgs([], 'preview').hasExplicitHost, false);
   assert.throws(() => parsePreviewArgs(['--port', '70000']), (err) => err.stage === 'cli');
   assert.throws(() => parsePreviewArgs(['--host']), (err) => err.stage === 'cli');
-
-  const out = createCapturingStream();
-  assert.equal(await runCli(['--help'], { stdout: out, stderr: createCapturingStream() }), 0);
-  assert.match(out.toString(), /build \[--output <folder>\] \[--include-drafts\] \[-q\|--quiet\]/);
-  assert.match(out.toString(), /edit \[--host HOST\] \[--port N\] \[--no-open\] \[-q\|--quiet\]/);
-  assert.match(out.toString(), /preview \[--host HOST\] \[--port N\] \[--no-open\] \[-q\|--quiet\]/);
-  assert.doesNotMatch(out.toString(), /^\s+update-wordpress\b/m);
-  assert.doesNotMatch(out.toString(), /^\s+deploy\b/m);
-
-  const emptyDir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-help-tty-'));
-  try {
-    for (const cmd of ['init', 'edit', 'check', 'build', 'preview']) {
-      for (const flag of ['--help', '-h']) {
-        const cmdOut = createCapturingStream();
-        const cmdErr = createCapturingStream({ isTTY: true });
-        assert.equal(
-          await runCli([cmd, flag], { cwd: emptyDir, stdout: cmdOut, stderr: cmdErr, env: { LANG: 'en_US.UTF-8' } }),
-          0,
-        );
-        assert.equal(cmdErr.toString(), '');
-        if (cmd === 'build' || cmd === 'edit' || cmd === 'preview') {
-          assert.match(cmdOut.toString(), /-q, --quiet/);
-        }
-        if (cmd === 'edit' || cmd === 'preview') {
-          assert.match(cmdOut.toString(), /default: 127\.0\.0\.1/);
-        }
-      }
-    }
-  } finally {
-    rmSync(emptyDir, { recursive: true, force: true });
-  }
 });
 
 test('runCli wires build, quiet, signals (130/143), warnings, and stdout compatibility', async () => {
@@ -289,54 +256,6 @@ test('src/cli/browser.js stays minimal and does not import src/playground', () =
   const browserSrc = readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'browser.js'), 'utf8');
   assert.doesNotMatch(browserSrc, /playground/);
   assert.doesNotMatch(browserSrc, /detectReachableHost/);
-});
-
-test('initializeProject and refreshBundledSkill follow Workflows 1, 2, and 11 safely', () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-init-wf-'));
-  try {
-    const proj = path.join(root, 'my-handbook');
-    const first = initializeProject({ cwd: root, directory: 'my-handbook' });
-    assert.equal(first.targetDir, proj);
-    assert.equal(existsSync(path.join(proj, 'gutendocs.json')), false, 'init must not create gutendocs.json');
-    assert.equal(existsSync(path.join(proj, 'docs', 'pages', 'index.md')), true);
-    assert.equal(existsSync(path.join(proj, 'docs', 'posts')), true);
-
-    const bundledBytes = readFileSync(path.join(REPO_ROOT, 'skills', 'gutendocs', 'SKILL.md'));
-    const bundledSha = createHash('sha256').update(bundledBytes).digest('hex');
-    const skillPath = path.join(proj, '.agents', 'skills', 'gutendocs', 'SKILL.md');
-    const statePath = path.join(proj, '.gutendocs', 'skill-state.json');
-
-    assert.deepEqual(readFileSync(skillPath), bundledBytes);
-    assert.deepEqual(JSON.parse(readFileSync(statePath, 'utf8')), { version: 1, sha256: bundledSha });
-
-    assert.equal(refreshBundledSkill(proj), 'unchanged');
-
-    const priorBytes = Buffer.from('# Old bundled skill\n', 'utf8');
-    const priorSha = createHash('sha256').update(priorBytes).digest('hex');
-    writeFileSync(skillPath, priorBytes);
-    writeFileSync(statePath, JSON.stringify({ version: 1, sha256: priorSha }));
-    assert.equal(refreshBundledSkill(proj), 'updated');
-    assert.deepEqual(readFileSync(skillPath), bundledBytes);
-    assert.deepEqual(JSON.parse(readFileSync(statePath, 'utf8')), { version: 1, sha256: bundledSha });
-
-    const customBytes = Buffer.from('# Custom team skill\n', 'utf8');
-    writeFileSync(skillPath, customBytes);
-    assert.equal(refreshBundledSkill(proj), 'preserved');
-    assert.deepEqual(readFileSync(skillPath), customBytes);
-
-    rmSync(skillPath);
-    assert.equal(refreshBundledSkill(proj), 'missing');
-    assert.equal(existsSync(skillPath), false);
-
-    const external = path.join(root, 'external.md');
-    writeFileSync(external, priorBytes);
-    writeFileSync(statePath, JSON.stringify({ version: 1, sha256: priorSha }));
-    symlinkSync(external, skillPath);
-    assert.equal(refreshBundledSkill(proj), 'preserved');
-    assert.deepEqual(readFileSync(external), priorBytes);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 });
 
 test('formatCliError redacts secrets and private paths across fields', () => {

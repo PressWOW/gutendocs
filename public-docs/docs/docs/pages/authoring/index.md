@@ -85,8 +85,9 @@ Keep source files in Git and leave generated folders ignored (`.gitignore` exclu
 | --- | --- |
 | `docs/` (Markdown files and images beside them) | `dist/` (or custom `paths.output`) |
 | `gutendocs.json` (when present) | `.gutendocs/` (local database, session state, recovery) |
-| `.agents/skills/gutendocs/SKILL.md` | OS or editor scratch files |
-| `blocks/`, `themes/`, `plugins/`, `static/` (when present) | Secrets, keys, or credentials |
+| `blocks/`, `themes/`, `plugins/`, `static/` (when present) | OS or editor scratch files; secrets, keys, or credentials |
+
+The agent skill is installed globally at `~/.agents/skills/gutendocs/` and is not part of the project. See [Agent skill](../agent-skill/index.md).
 
 Because Gutenberg saves preserve untouched Markdown and YAML bytes, `git diff` stays limited to the lines you changed. Run `git status` as well so you spot untracked pages and images uploaded under `docs/.../assets/`. To run `gutendocs check` automatically in CI, see [CLI reference](../getting-started/cli-reference.md).
 

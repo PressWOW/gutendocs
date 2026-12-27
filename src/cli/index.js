@@ -107,7 +107,7 @@ export async function runCli(
     switch (command) {
       case 'init': {
         const { runInitCommand } = await import('./commands/init.js');
-        await runInitCommand({ args: rest, cwd, stdout });
+        await runInitCommand({ args: rest, cwd, stdout, env });
         return 0;
       }
       case 'check': {
@@ -129,10 +129,20 @@ export async function runCli(
           runBuildCommand({ args: rest, cwd, stdout, stderr, buildHandler, progress, signal }),
         );
       }
+      case 'scaffold': {
+        const { runScaffoldCommand } = await import('./commands/scaffold.js');
+        await runScaffoldCommand({ args: rest, cwd, stdout });
+        return 0;
+      }
+      case 'skill': {
+        const { runSkillCommand } = await import('./commands/skill.js');
+        await runSkillCommand({ args: rest, cwd, stdout, env });
+        return 0;
+      }
       default:
         throw Object.assign(new Error(`Unknown command "${command}".`), {
           stage: 'cli',
-          hint: 'Run "gutendocs --help" to see available commands (init, edit, check, build, preview).',
+          hint: 'Run "gutendocs --help" to see available commands (init, edit, preview, check, build, scaffold, skill).',
         });
     }
   } catch (err) {

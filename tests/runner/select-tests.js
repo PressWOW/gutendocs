@@ -24,6 +24,7 @@ export const TIER2_LPT_ORDER = Object.freeze([
   'tests/build/gd14-metadata-discovery.e2e.test.js',
   'tests/build/e2e.test.js',
   'tests/build/hierarchy-order.e2e.test.js',
+  'tests/cli/scaffold.e2e.test.js',
   'tests/skill/skill-build.e2e.test.js',
   'tests/public-docs/marketing-build.e2e.test.js',
   'tests/theme/theme-live.e2e.test.js',
@@ -40,6 +41,7 @@ export const TIER3_LPT_ORDER = Object.freeze([
   'tests/playground/gd29-admin-network-browser.test.js',
   'tests/playground/gd29-dirty-guards-browser.test.js',
   'tests/blocks/custom-block-browser.e2e.test.js',
+  'tests/cli/scaffold-browser.e2e.test.js',
   'tests/blocks/code-copy-browser.test.js',
 ]);
 
@@ -179,6 +181,7 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/page-ordering-browser.test.js': 'editor-browser',
   'tests/blocks/editor-blocks-browser.test.js': 'editor-browser',
   'tests/blocks/custom-block-browser.e2e.test.js': 'editor-browser',
+  'tests/cli/scaffold-browser.e2e.test.js': 'editor-browser',
   'tests/blocks/code-copy-browser.test.js': 'reader-browser',
   'tests/playground/live-integration.test.js': 'playground-runtime',
   'tests/playground/plugin-compat.e2e.test.js': 'playground-runtime',
@@ -196,6 +199,7 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/public-docs/sites.test.js': 'public-sites',
   'tests/skill/skill-build.e2e.test.js': 'skill-and-theme',
   'tests/skill/skill.test.js': 'skill-and-theme',
+  'tests/cli/scaffold.e2e.test.js': 'skill-and-theme',
   'tests/theme/theme-live.e2e.test.js': 'skill-and-theme',
   'tests/theme/theme-compat-block.e2e.test.js': 'skill-and-theme',
   'tests/theme/theme-compat-classic.e2e.test.js': 'skill-and-theme',
@@ -1147,6 +1151,31 @@ function matchManifestRule(file) {
       },
     };
   }
+  if (file === 'src/cli/commands/skill.js') {
+    return {
+      kind: 'ruled',
+      reason: 'CLI skill command (src/cli/commands/skill.js)',
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        for (const f of getTier1ByPrefix(classified, 'tests/cli/')) selected.add(f);
+        addFastTarget(selected, classified, 'tests/skill/skill.test.js');
+      },
+    };
+  }
+  if (file === 'src/cli/commands/scaffold.js') {
+    return {
+      kind: 'ruled',
+      reason: 'CLI scaffold command (src/cli/commands/scaffold.js)',
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        for (const f of getTier1ByPrefix(classified, 'tests/cli/')) selected.add(f);
+        addResolved(selected, classified.allSet, [
+          'tests/cli/scaffold.e2e.test.js',
+          'tests/cli/scaffold-browser.e2e.test.js',
+        ]);
+      },
+    };
+  }
   if (file === 'src/cli/commands/check.js') {
     return {
       kind: 'ruled',
@@ -1281,6 +1310,7 @@ function matchManifestRule(file) {
           addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
           addResolved(selected, classified.allSet, [
             'tests/cli/check.test.js',
+            'tests/cli/scaffold.test.js',
             'tests/wp-bridge/bridge.test.js',
             'tests/build/unit.test.js',
             'tests/blocks/local-e2e.test.js',
@@ -1293,6 +1323,7 @@ function matchManifestRule(file) {
             'tests/skill/skill-build.e2e.test.js',
             'tests/blocks/code-copy-browser.test.js',
             'tests/blocks/custom-block-browser.e2e.test.js',
+            'tests/cli/scaffold-browser.e2e.test.js',
           ]);
         },
       };
@@ -1362,6 +1393,7 @@ function matchManifestRule(file) {
           addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
           addResolved(selected, classified.allSet, [
             'tests/cli/check.test.js',
+            'tests/cli/scaffold.test.js',
             'tests/wp-bridge/bridge.test.js',
             'tests/playground/editor-browser.test.js',
             'tests/blocks/editor-blocks-browser.test.js',

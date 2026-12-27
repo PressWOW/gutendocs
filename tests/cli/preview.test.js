@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -14,12 +13,10 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { readSessionLock, runEditCommand, runPreviewCommand } from '../../src/cli/commands/edit.js';
 import { runCli } from '../../src/cli/index.js';
 import { HEALTH_PROBE_PATH, resolveListenerPolicy } from '../../src/playground/runner.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const FAKE_TAILSCALE_INTERFACES = {
   lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
   tailscale0: [{ address: '100.64.0.42', family: 'IPv4', internal: false }],
@@ -289,33 +286,36 @@ test('stale edit.lock is pruned when owner PID is gone; unready live lock report
   });
 });
 
-test('preview auto-initializes empty folder, refreshes untouched skill, and preserves customized skill', async () => {
+test('edit and preview auto-initialize empty folders without creating project-local skill or skill-state.json, and leave existing local skills untouched', async () => {
   await withTempDir(async (dir) => {
-    const proj = path.join(dir, 'fresh');
-    mkdirSync(proj, { recursive: true });
     const stubSession = async () => ({
       mode: 'edit', playgroundOrigin: 'http://127.0.0.1:45301', networkOrigin: null, playgroundPort: 45301,
       wordpressVersion: '6.9.1', importedCount: 1, keyToPostId: {}, warnings: [],
       exitPromise: new Promise(() => {}), stop: async () => {},
     });
 
-    await runPreviewCommand({ args: ['--no-open'], cwd: proj, stdout: createBufferStream(), waitForSignal: false, startSession: stubSession });
-    const skillPath = path.join(proj, '.agents', 'skills', 'gutendocs', 'SKILL.md');
-    const statePath = path.join(proj, '.gutendocs', 'skill-state.json');
-    const bundledBytes = readFileSync(path.join(REPO_ROOT, 'skills', 'gutendocs', 'SKILL.md'));
-    assert.equal(existsSync(path.join(proj, 'docs', 'pages', 'index.md')), true);
-    assert.deepEqual(readFileSync(skillPath), bundledBytes);
+    for (const [label, runCmd] of [
+      ['preview', runPreviewCommand],
+      ['edit', runEditCommand],
+    ]) {
+      const proj = path.join(dir, `fresh-${label}`);
+      mkdirSync(proj, { recursive: true });
 
-    const priorBytes = Buffer.from('# Prior skill\n', 'utf8');
-    writeFileSync(skillPath, priorBytes);
-    writeFileSync(statePath, JSON.stringify({ version: 1, sha256: createHash('sha256').update(priorBytes).digest('hex') }));
-    await runPreviewCommand({ args: ['--no-open'], cwd: proj, stdout: createBufferStream(), waitForSignal: false, startSession: stubSession });
-    assert.deepEqual(readFileSync(skillPath), bundledBytes);
+      await runCmd({ args: ['--no-open'], cwd: proj, stdout: createBufferStream(), waitForSignal: false, startSession: stubSession });
+      assert.equal(existsSync(path.join(proj, 'docs', 'pages', 'index.md')), true, `${label}: auto-init index.md`);
+      assert.equal(existsSync(path.join(proj, '.agents')), false, `${label}: auto-init must not create .agents/skills/gutendocs/`);
+      assert.equal(existsSync(path.join(proj, '.gutendocs', 'skill-state.json')), false, `${label}: must not create skill-state.json`);
 
-    const customBytes = Buffer.from('# Customized team skill\n', 'utf8');
-    writeFileSync(skillPath, customBytes);
-    await runPreviewCommand({ args: ['--no-open'], cwd: proj, stdout: createBufferStream(), waitForSignal: false, startSession: stubSession });
-    assert.deepEqual(readFileSync(skillPath), customBytes);
+      // Existing project-local skill is neither overwritten nor deleted
+      const skillDir = path.join(proj, '.agents', 'skills', 'gutendocs');
+      const skillPath = path.join(skillDir, 'SKILL.md');
+      mkdirSync(skillDir, { recursive: true });
+      const customBytes = Buffer.from('# Customized team skill\n', 'utf8');
+      writeFileSync(skillPath, customBytes);
+      await runCmd({ args: ['--no-open'], cwd: proj, stdout: createBufferStream(), waitForSignal: false, startSession: stubSession });
+      assert.deepEqual(readFileSync(skillPath), customBytes, `${label}: must preserve existing project-local skill`);
+      assert.equal(existsSync(path.join(proj, '.gutendocs', 'skill-state.json')), false);
+    }
   });
 });
 

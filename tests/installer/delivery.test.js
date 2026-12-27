@@ -832,7 +832,7 @@ test('content graph, gutendocs check, rendered link checks, and AssetPipeline tr
   });
 
   await withTempDir('gd-static-links-', async (tmp) => {
-    const writeFixture = (name, staticFiles, indexBody, licensingBody = '# Licensing\n') => {
+    const writeFixture = (name, staticFiles, indexBody, guideBody = '# Guide\n') => {
       const root = path.join(tmp, name);
       mkdirSync(path.join(root, 'docs', 'pages'), { recursive: true });
       if (staticFiles.length > 0) {
@@ -848,7 +848,7 @@ test('content graph, gutendocs check, rendered link checks, and AssetPipeline tr
         ...(staticFiles.length > 0 ? { staticFiles } : {}),
       });
       writeFileSync(path.join(root, 'docs', 'pages', 'index.md'), `---\ntitle: Home\n---\n\n${indexBody}\n`, 'utf8');
-      writeFileSync(path.join(root, 'docs', 'pages', 'licensing.md'), `---\ntitle: Licensing\n---\n\n${licensingBody}\n`, 'utf8');
+      writeFileSync(path.join(root, 'docs', 'pages', 'guide.md'), `---\ntitle: Guide\n---\n\n${guideBody}\n`, 'utf8');
       return root;
     };
 
@@ -866,16 +866,19 @@ test('content graph, gutendocs check, rendered link checks, and AssetPipeline tr
       assert.equal(validation.errors.length, 0);
       assert.equal(validation.warnings.length, 0);
 
-      const staticRefs = graph.references.filter((r) => r.kind === 'static');
+      const staticRefs = graph.references
+        .filter((r) => r.kind === 'static')
+        .map((r) => ({ rawTarget: r.rawTarget, resolvedTarget: r.resolvedTarget }))
+        .sort((a, b) => a.rawTarget.localeCompare(b.rawTarget));
       assert.deepEqual(
-        staticRefs.map((r) => ({ rawTarget: r.rawTarget, resolvedTarget: r.resolvedTarget })),
+        staticRefs,
         [
-          { rawTarget: 'https://gutendocs.com/install.sh', resolvedTarget: '/install.sh' },
-          { rawTarget: '/install.sh', resolvedTarget: '/install.sh' },
-          { rawTarget: './install.sh', resolvedTarget: '/install.sh' },
           { rawTarget: '../install.ps1', resolvedTarget: '/install.ps1' },
+          { rawTarget: './install.sh', resolvedTarget: '/install.sh' },
+          { rawTarget: '/install.sh', resolvedTarget: '/install.sh' },
           { rawTarget: 'https://gutendocs.com/install.ps1', resolvedTarget: '/install.ps1' },
-        ],
+          { rawTarget: 'https://gutendocs.com/install.sh', resolvedTarget: '/install.sh' },
+        ].sort((a, b) => a.rawTarget.localeCompare(b.rawTarget)),
       );
 
       const checkRes = await runProjectCheck({ cwd: root });
@@ -884,7 +887,7 @@ test('content graph, gutendocs check, rendered link checks, and AssetPipeline tr
       assert.equal(checkRes.warningCount, 0);
 
       const homeDoc = graph.documents.find((d) => d.route === '/');
-      const licensingDoc = graph.documents.find((d) => d.route === '/licensing/');
+      const guideDoc = graph.documents.find((d) => d.route === '/guide/');
       assert.deepEqual(
         diagnoseRenderedLinks(graph, {
           key: homeDoc.key,
@@ -894,7 +897,7 @@ test('content graph, gutendocs check, rendered link checks, and AssetPipeline tr
       );
       assert.deepEqual(
         diagnoseRenderedLinks(graph, {
-          key: licensingDoc.key,
+          key: guideDoc.key,
           html: '<a href="../install.sh">a</a><a href="/install.ps1">b</a>',
         }),
         [],
@@ -916,7 +919,7 @@ test('content graph, gutendocs check, rendered link checks, and AssetPipeline tr
         'install.sh',
       );
       assert.equal(
-        await pipeline.rewriteHyperlink('/install.sh', { doc: licensingDoc, fromOutputRelPath: 'licensing/index.html' }),
+        await pipeline.rewriteHyperlink('/install.sh', { doc: guideDoc, fromOutputRelPath: 'guide/index.html' }),
         '../install.sh',
       );
       assert.equal(
@@ -924,7 +927,7 @@ test('content graph, gutendocs check, rendered link checks, and AssetPipeline tr
         'install.sh',
       );
       assert.equal(
-        await pipeline.rewriteHyperlink('../install.ps1', { doc: licensingDoc, fromOutputRelPath: 'licensing/index.html' }),
+        await pipeline.rewriteHyperlink('../install.ps1', { doc: guideDoc, fromOutputRelPath: 'guide/index.html' }),
         '../install.ps1',
       );
     });
@@ -1656,15 +1659,14 @@ test(
     };
 
     const mktRoutes = {
-      '/': '<!doctype html><html><body>Gutendocs <a href="licensing/">Licensing</a><link rel="stylesheet" href="assets/a.css"></body></html>',
-      '/licensing/': '<!doctype html><html><body>CC0 1.0 Universal</body></html>',
+      '/': '<!doctype html><html><head><link rel="stylesheet" href="assets/a.css"></head><body><h1>Home</h1></body></html>',
       '/assets/a.css': 'body{}',
       '/pagefind/pagefind.js': 'export {};',
-      '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: 2 } } }),
+      '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: 1 } } }),
     };
     const docsRoutes = {
-      '/': '<!doctype html><html><body>Gutendocs <a href="getting-started/">Getting started</a><link rel="stylesheet" href="assets/a.css"></body></html>',
-      '/getting-started/': '<!doctype html><html><body>Getting started</body></html>',
+      '/': '<!doctype html><html><head><link rel="stylesheet" href="assets/a.css"></head><body><a href="getting-started/">Start</a></body></html>',
+      '/getting-started/': '<!doctype html><html><body><h1>Start</h1></body></html>',
       '/assets/a.css': 'body{}',
       '/pagefind/pagefind.js': 'export {};',
       '/pagefind/pagefind-entry.json': JSON.stringify({ languages: { en: { page_count: 10 } } }),
