@@ -235,29 +235,69 @@ export function normalizeRepoPath(rawPath) {
 const INTERNAL_ONLY_PREFIXES = Object.freeze([
   'internal-docs/',
   'design/',
+  'docs/',
+  'documentation/',
   '.paseo/',
   '.agents/',
   '.claude/',
   '.cursor/',
+  '.codex/',
   '.vscode/',
+  '.idea/',
+  '.github/',
 ]);
 
 const INTERNAL_ONLY_EXACT = new Set([
   '.gitignore',
   '.gitattributes',
+  '.gitmodules',
+  '.mailmap',
   '.editorconfig',
   '.main-only',
   'skills-lock.json',
+  'CODEOWNERS',
+  'renovate.json',
   'CHANGELOG.md',
   'CONTRIBUTING.md',
   'SECURITY.md',
 ]);
 
+// Dot ignore files at the root or nested: .gitignore, .distignore, .dockerignore, .npmignore,
+// .prettierignore, .eslintignore, .stylelintignore, .phpcsignore, .cursorignore, .aiignore, ...
+const IGNORE_FILE_PATTERN = /^.[a-z0-9._-]*ignore$/i;
+
+// Root project/legal/doc metadata, any letter case, with or without an extension (.md, .txt, .rst, .adoc, ...).
+const ROOT_METADATA_PATTERN =
+  /^(LICENSE|LICENCE|COPYING|NOTICE|AUTHORS|CONTRIBUTORS|PATENTS|CHANGELOG|CHANGES|HISTORY|NEWS|README|CONTRIBUTING|SECURITY|CODE_OF_CONDUCT|SUPPORT|FUNDING|CITATION|MAINTAINERS)(.[a-z0-9]+)?$/i;
+
+const MARKDOWN_PATTERN = /.(md|mdx|markdown)$/i;
+
+// Paths that have their own dedicated runtime/test rules even though they are markdown or root metadata.
+const NON_MERGE_INTERNAL_EXCEPTIONS = new Set([
+  'README.md',
+  'AGENTS.md',
+  'CLAUDE.md',
+  'src/wp-bridge/README.md',
+]);
+
 export function isMergeInternalPath(repoPath) {
-  return (
-    INTERNAL_ONLY_PREFIXES.some((prefix) => repoPath.startsWith(prefix)) ||
-    INTERNAL_ONLY_EXACT.has(repoPath)
-  );
+  if (!repoPath || repoPath.startsWith('public-docs/')) return false;
+  if (INTERNAL_ONLY_PREFIXES.some((prefix) => repoPath.startsWith(prefix))) return true;
+  if (INTERNAL_ONLY_EXACT.has(repoPath)) return true;
+  const base = path.posix.basename(repoPath);
+  if (base === '.DS_Store') return true;
+  if (IGNORE_FILE_PATTERN.test(base)) return true;
+  if (NON_MERGE_INTERNAL_EXCEPTIONS.has(repoPath)) return false;
+  if (!repoPath.includes('/') && ROOT_METADATA_PATTERN.test(base)) return true;
+  // Markdown is documentation wherever it lives, except public-docs/, test fixtures, bundled skill, and explicit runtime exceptions.
+  if (
+    MARKDOWN_PATTERN.test(base) &&
+    !repoPath.startsWith('tests/fixtures/') &&
+    !repoPath.startsWith('skills/gutendocs/')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function isInternalOnlyPath(repoPath) {
@@ -1124,6 +1164,13 @@ function matchManifestRule(file) {
           'tests/public-docs/docs-build.e2e.test.js',
         ]);
       },
+    };
+  }
+  if (file.startsWith('bin/') && !INFRA_FULL_FILES.has(file)) {
+    return {
+      kind: 'ruled',
+      reason: `Operational bin script (${file})`,
+      apply() {},
     };
   }
   // 6. CLI subcommand isolation

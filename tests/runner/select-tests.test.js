@@ -242,22 +242,60 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   for (const p of [
     'internal-docs/feature-requests/note.md',
     'design/homepage/mockup.html',
+    'docs/architecture.md',
+    'documentation/notes.txt',
     '.paseo/engineers/test-architect/memory.md',
     '.agents/skills/demo/SKILL.md',
     '.claude/settings.json',
     '.cursor/rules/style.mdc',
+    '.codex/config.toml',
     '.vscode/settings.json',
+    '.idea/workspace.xml',
+    '.github/workflows/verify-windows-install.yml',
+    '.github/CODEOWNERS',
     '.gitignore',
     '.gitattributes',
+    '.gitmodules',
+    '.mailmap',
     '.editorconfig',
     '.main-only',
+    '.distignore',
+    '.dockerignore',
+    '.prettierignore',
+    'nested/.eslintignore',
+    '.DS_Store',
+    'src/.DS_Store',
     'skills-lock.json',
+    'CODEOWNERS',
+    'renovate.json',
+    'LICENSE',
+    'LICENCE',
+    'LICENSE.md',
+    'LICENCE.txt',
+    'COPYING',
+    'NOTICE',
+    'AUTHORS',
+    'CONTRIBUTORS.md',
+    'PATENTS',
     'CHANGELOG.md',
+    'CHANGES.txt',
+    'HISTORY.rst',
+    'NEWS',
+    'README.txt',
     'CONTRIBUTING.md',
     'SECURITY.md',
+    'CODE_OF_CONDUCT.md',
+    'SUPPORT.md',
+    'FUNDING.yml',
+    'CITATION.cff',
+    'MAINTAINERS',
     'AGENTS.md',
     'CLAUDE.md',
     'paseo.json',
+    'notes/scratch.md',
+    'src/build/NOTES.mdx',
+    'bin/mac',
+    'bin/release',
   ]) {
     const r = sel([p]);
     assert.equal(r.mode, 'select', p);
@@ -2016,20 +2054,27 @@ test('selectTests classifies tests/installer as Tier 1 and routes installer path
     assert.deepEqual(r.tier3, [], p);
   }
 
-  for (const ghPath of [
+  for (const nonRuntimePath of [
     '.github/workflows/verify-windows-install.yml',
     '.github/workflows/other.yml',
     '.github/CODEOWNERS',
+    'bin/mac',
+    'LICENCE',
+    'LICENSE',
   ]) {
-    assert.equal(sel([ghPath]).mode, 'full', ghPath);
+    const nr = sel([nonRuntimePath]);
+    assert.equal(nr.mode, 'select', nonRuntimePath);
+    assert.deepEqual(nr.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js'], nonRuntimePath);
+    assert.deepEqual(nr.tier2, [], nonRuntimePath);
+    assert.deepEqual(nr.tier3, [], nonRuntimePath);
   }
   for (const infra of [
     'bin/check',
+    'bin/merge',
     'bin/sync-public',
     'package.json',
     'package-lock.json',
     'tests/runner/select-tests.js',
-    'bin/mac',
   ]) {
     assert.equal(sel([infra]).mode, 'full', infra);
   }
