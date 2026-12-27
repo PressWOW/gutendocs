@@ -1,8 +1,5 @@
 /**
  * Gutendocs Bridge - Shared Admin Script Helpers
- *
- * License: CC0-1.0
- * SPDX-License-Identifier: CC0-1.0
  */
 /* global wp */
 (() => {

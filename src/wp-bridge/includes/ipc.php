@@ -1,9 +1,6 @@
 <?php
 /**
  * Gutendocs Bridge - Mounted File IPC Client
- *
- * License: CC0-1.0
- * SPDX-License-Identifier: CC0-1.0
  */
 
 defined( 'ABSPATH' ) || exit;

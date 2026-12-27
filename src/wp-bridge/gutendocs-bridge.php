@@ -2,10 +2,7 @@
 /**
  * Gutendocs WordPress Bridge (Must-Use Plugin)
  *
- * License: CC0-1.0
- * SPDX-License-Identifier: CC0-1.0
- *
- * Isolated CC0-1.0 WordPress integration for Gutendocs. Communicates with the
+ * Isolated WordPress integration for Gutendocs. Communicates with the
  * Node.js Gutendocs runtime exclusively across the private mounted file IPC
  * directory outside the webroot.
  */

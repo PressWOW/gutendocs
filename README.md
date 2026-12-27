@@ -94,9 +94,3 @@ That writes `SKILL.md` and `references/` (`blocks.md`, `project.md`, and `custom
 - `skills/gutendocs/` - Bundled coding-agent skill.
 - `public-docs/marketing/` - `gutendocs.com` site, built with Gutendocs.
 - `public-docs/docs/` - `docs.gutendocs.com` site, built with Gutendocs.
-
-## License
-
-All Gutendocs-owned code, WordPress bridge files, bundled theme and blocks, agent skill, documentation, and assets are dedicated to the public domain under **CC0 1.0 Universal (`CC0-1.0`)**. See [LICENSE](LICENSE).
-
-Third-party npm dependencies, WordPress Core, and WordPress Playground are fetched separately and remain under their own licenses (including `GPL-2.0-or-later` for WordPress and WordPress Playground). CC0 1.0 does not apply to third-party software.

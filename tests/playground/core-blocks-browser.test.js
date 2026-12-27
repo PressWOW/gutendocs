@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: CC0-1.0
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
@@ -22,7 +21,6 @@ import {
   getAttr,
   getTextContent,
   hasAttr,
-  hasClass,
 } from '../../src/build/html-utils.js';
 import { runBuildCommand } from '../../src/cli/commands/build.js';
 import { runEditCommand } from '../../src/cli/commands/edit.js';

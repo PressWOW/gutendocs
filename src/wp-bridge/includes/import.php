@@ -1,9 +1,6 @@
 <?php
 /**
  * Gutendocs Bridge - Content Types, Native Blocks, Theme/Plugin Activation, and Reconciling Import
- *
- * License: CC0-1.0
- * SPDX-License-Identifier: CC0-1.0
  */
 
 defined( 'ABSPATH' ) || exit;

@@ -94,7 +94,6 @@ test('install.ps1 metadata, LF-only, no BOM, ASCII-only, and single complete-dow
     assert.equal(gitMode.status, 0);
     assert.match(gitMode.stdout, /^100644\s+[0-9a-f]{40,64}\s+0\tpublic-docs\/marketing\/static\/install\.ps1$/m);
   }
-  assert.match(PS1_TEXT, /CC0 1\.0 Universal \(CC0-1\.0\)/);
   assert.equal(PS1_BYTES.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), false, 'no UTF-8 BOM');
   assert.equal(PS1_BYTES.includes(0x0d), false, 'LF-only');
   for (let i = 0; i < PS1_BYTES.length; i++) {

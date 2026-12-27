@@ -463,14 +463,16 @@ export async function probeStaticEndpoints({
   const probePositive = async (file) => {
     const cleanName = String(file.name).replace(/^\/+/, '');
     const expectedBuf = Buffer.isBuffer(file.expectedBytes) ? file.expectedBytes : Buffer.from(file.expectedBytes);
-    const expectedSha = crypto.createHash('sha256').update(expectedBuf).digest('hex');
-
     const lower = cleanName.toLowerCase();
+    let expectedSha;
     if (lower.endsWith('.sh') || lower.endsWith('.ps1')) {
       const srcCheck = validateStaticScriptBytes(expectedBuf, cleanName);
       if (!srcCheck.ok) {
         throw new Error(`Reviewed source "${cleanName}" failed validation: ${srcCheck.errors.join(' ')}`);
       }
+      expectedSha = srcCheck.sha256;
+    } else {
+      expectedSha = crypto.createHash('sha256').update(expectedBuf).digest('hex');
     }
 
     const url = new URL(cleanName, normalizedBase).href;
@@ -534,19 +536,12 @@ export async function probeStaticEndpoints({
       throw new Error(`Byte length mismatch for ${url}: got ${bodyBuf.length} bytes, expected ${expectedBuf.length}.`);
     }
 
-    const bodySha = crypto.createHash('sha256').update(bodyBuf).digest('hex');
-    if (bodySha !== expectedSha || !bodyBuf.equals(expectedBuf)) {
+    if (!bodyBuf.equals(expectedBuf)) {
+      const bodySha = crypto.createHash('sha256').update(bodyBuf).digest('hex');
       throw new Error(`SHA-256 mismatch for ${url}: got ${bodySha}, expected ${expectedSha}.`);
     }
 
-    if (lower.endsWith('.sh') || lower.endsWith('.ps1')) {
-      const fetchedCheck = validateStaticScriptBytes(bodyBuf, cleanName);
-      if (!fetchedCheck.ok) {
-        throw new Error(`Fetched ${url} failed script byte checks: ${fetchedCheck.errors.join(' ')}`);
-      }
-    }
-
-    return { name: cleanName, url, status: 200, byteLength: bodyBuf.length, sha256: bodySha };
+    return { name: cleanName, url, status: 200, byteLength: bodyBuf.length, sha256: expectedSha };
   };
 
   const negatives = negativePaths ?? buildDefaultNegativeProbePaths(files.map((file) => file.name));

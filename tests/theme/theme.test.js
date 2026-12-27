@@ -206,7 +206,6 @@ test('style.css defines valid WordPress headers, zero-specificity prose fallback
 
   assert.equal(headers['Theme Name'], 'Gutendocs');
   assert.equal(headers['Text Domain'], 'gutendocs');
-  assert.equal(headers.License, 'CC0-1.0');
   assert.ok(headers.Description && headers.Description.length > 20);
   assert.match(headers.Version ?? '', /^\d+\.\d+\.\d+$/);
   assert.ok(

@@ -1,5 +1,5 @@
 /**
- * Gutendocs Inline Tooltips & Comments - Gutenberg RichText Formats & Popovers (CC0-1.0)
+ * Gutendocs Inline Tooltips & Comments - Gutenberg RichText Formats & Popovers
  */
 /* global wp */
 (() => {

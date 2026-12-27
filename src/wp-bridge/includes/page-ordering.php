@@ -1,9 +1,6 @@
 <?php
 /**
  * Gutendocs Bridge - Direct Hierarchical Page Ordering in WP Admin List
- *
- * License: CC0-1.0
- * SPDX-License-Identifier: CC0-1.0
  */
 
 defined( 'ABSPATH' ) || exit;

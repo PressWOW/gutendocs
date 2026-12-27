@@ -266,7 +266,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     assert.deepEqual(r.tier3, [], p);
   }
 
-  // Root public/legal
+  // Root public docs
   const readmeSel = sel(['README.md']);
   assert.deepEqual(readmeSel.tier1, [
     'tests/baseline.test.js',
@@ -276,16 +276,6 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   ]);
   assert.deepEqual(readmeSel.tier2, []);
   assert.deepEqual(readmeSel.tier3, []);
-
-  const licenseSel = sel(['LICENSE']);
-  assert.deepEqual(licenseSel.tier1, [
-    'tests/baseline.test.js',
-    'tests/hygiene.test.js',
-    'tests/playground/ids-plugins-ipc.test.js',
-    'tests/public-docs/sites.test.js',
-  ]);
-  assert.deepEqual(licenseSel.tier2, []);
-  assert.deepEqual(licenseSel.tier3, []);
 
   // Unified public-docs category (any path under public-docs/ runs the combined public-docs test set)
   for (const pdPath of [

@@ -1,5 +1,5 @@
 /**
- * Gutendocs Inline Tooltips - Frontend Accessible Tooltip Runtime (CC0-1.0)
+ * Gutendocs Inline Tooltips - Frontend Accessible Tooltip Runtime
  */
 (() => {
   'use strict';

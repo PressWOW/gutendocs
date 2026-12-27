@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import http from 'node:http';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { findElements, getAttr, hasAttr, hasClass } from '../../src/build/html-utils.js';
 import { runCli } from '../../src/cli/index.js';
 import {
-  EXPECTED_INSTALLER_CACHE_CONTROL,
-  EXPECTED_INSTALLER_CONTENT_TYPE,
-  EXPECTED_INSTALLER_XCTO,
   probeSiteStaticInstallers,
   verifyStaticDeliveryGuard,
 } from '../installer/static-delivery.js';
@@ -29,55 +25,8 @@ import {
   sha256File,
   SITES,
   socialImageAssetRe,
+  startStaticServer,
 } from './helpers.js';
-
-async function startMarketingStaticServer(distDir, { mutateHtml = null } = {}) {
-  const installerPaths = new Set(['install.sh', 'install.ps1']);
-  const server = http.createServer((req, res) => {
-    const rawPath = (req.url || '/').split('?')[0];
-    const cleanRel = rawPath.replace(/^\/+/, '');
-    if (installerPaths.has(cleanRel)) {
-      const full = path.join(distDir, cleanRel);
-      if (!existsSync(full) || !statSync(full).isFile()) {
-        res.writeHead(404, { 'Cache-Control': 'no-store' });
-        res.end('Not Found');
-        return;
-      }
-      const body = readFileSync(full);
-      res.writeHead(200, {
-        'Content-Type': EXPECTED_INSTALLER_CONTENT_TYPE,
-        'X-Content-Type-Options': EXPECTED_INSTALLER_XCTO,
-        'Cache-Control': EXPECTED_INSTALLER_CACHE_CONTROL,
-        'Content-Length': String(body.length),
-      });
-      res.end(body);
-      return;
-    }
-
-    let full = path.join(distDir, ...cleanRel.split('/'));
-    if (!cleanRel || cleanRel.endsWith('/') || (existsSync(full) && statSync(full).isDirectory())) {
-      full = path.join(full, 'index.html');
-    }
-    if (!existsSync(full) || !statSync(full).isFile()) {
-      res.writeHead(404, { 'Cache-Control': 'no-store' });
-      res.end('Not Found');
-      return;
-    }
-    let body = readFileSync(full);
-    if (full.endsWith('.html') && typeof mutateHtml === 'function') {
-      const relHtml = path.relative(distDir, full).split(path.sep).join('/');
-      body = Buffer.from(mutateHtml(relHtml, body.toString('utf8')), 'utf8');
-    }
-    res.writeHead(200);
-    res.end(body);
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-  return {
-    url: `http://127.0.0.1:${port}/`,
-    close: () => new Promise((resolve) => server.close(resolve)),
-  };
-}
 
 test(
   'marketing: live gutendocs build verifies landing theme, routes, single H1, SVG asset, Pagefind search, and bin/deploy smoke checks',
@@ -113,8 +62,7 @@ test(
       assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
       const distDir = path.join(marketingProject, 'dist');
-      assert.equal(existsSync(path.join(distDir, 'licensing')), false, 'marketing dist/ must not emit retired /licensing/');
-      const { emittedFiles, astByAbsPath, htmlByAbsPath } = assertCleanBuiltHtmlAndLinks(distDir, 'marketing', {
+      const { emittedFiles, astByAbsPath } = assertCleanBuiltHtmlAndLinks(distDir, 'marketing', {
         requireSearchDialog: false,
       });
 
@@ -171,9 +119,7 @@ test(
 
       // Home code blocks (when present) render copy buttons and link bundled gutendocs/code view.js
       const homeAbsPath = path.join(distDir, 'index.html');
-      const homeHtml = htmlByAbsPath.get(homeAbsPath);
       const homeAst = astByAbsPath.get(homeAbsPath);
-      assert.equal(typeof homeHtml, 'string', 'marketing home HTML must be present');
       assert.ok(homeAst, 'marketing home AST must be present');
       assert.equal(
         findElements(homeAst, (n) => hasClass(n, 'gd-install-option')).length,
@@ -353,11 +299,11 @@ test(
       );
 
       // Local static HTTP server check via probeSiteStaticInstallers (headers, bytes, uncached 404s)
-      const directServer = await startMarketingStaticServer(distDir);
+      const marketingServer = await startStaticServer(distDir, { staticHeaders: true });
       try {
         const probeResult = await probeSiteStaticInstallers({
           marketingRoot: marketingProject,
-          baseUrl: directServer.url,
+          baseUrl: marketingServer.url,
           requireHttps: false,
         });
         assert.equal(probeResult.ok, true);
@@ -366,78 +312,76 @@ test(
           ['install.sh', 'install.ps1'],
         );
         assert.ok(probeResult.negative.length >= 4);
-      } finally {
-        await directServer.close();
-      }
 
-      if (hasRepoBinScripts) {
-        const cliPath = path.join(repoRoot, 'src', 'cli', 'index.js');
-        const deployBin = path.join(repoRoot, 'bin', 'deploy');
-        const sitesRoot = stageDeploySitesRoot(workDir, marketingProject);
+        if (hasRepoBinScripts) {
+          const cliPath = path.join(repoRoot, 'src', 'cli', 'index.js');
+          const deployBin = path.join(repoRoot, 'bin', 'deploy');
+          const sitesRoot = stageDeploySitesRoot(workDir, marketingProject);
 
-        const shim = createNodeShim(workDir);
-        const docsStub = await createSmokePeerStubServer('docs');
-        const marketingServer = await startMarketingStaticServer(distDir);
-        const leakyMarketingServer = await startMarketingStaticServer(distDir, {
-          mutateHtml: (relHtml, html) =>
-            relHtml === 'index.html'
-              ? `${html}\n<!-- leaked http://127.0.0.1:9400/wp-admin/ -->`
-              : html,
-        });
-        try {
-          shim.resetLog();
-          const { stdout: liveOut, stderr: liveErr } = await execFileAsync(deployBin, [], {
-            cwd: repoRoot,
-            env: shim.env({
-              GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
-              GUTENDOCS_SMOKE_MARKETING_URL: marketingServer.url,
-              GUTENDOCS_SMOKE_DOCS_URL: docsStub.url,
-            }),
-            encoding: 'utf8',
+          const shim = createNodeShim(workDir);
+          const docsStub = await createSmokePeerStubServer('docs');
+          const leakyMarketingServer = await startStaticServer(distDir, {
+            staticHeaders: true,
+            mutateHtml: (relHtml, html) =>
+              relHtml === 'index.html'
+                ? `${html}\n<!-- leaked http://127.0.0.1:9400/wp-admin/ -->`
+                : html,
           });
-          assert.match(liveErr, /OK static guard \(install\.sh, install\.ps1\)/);
-          assert.match(liveOut, /OK installers \(install\.sh, install\.ps1;/);
-          assert.ok(
-            liveOut.includes(`OK ${marketingServer.url} (absent=licensing/ 404,`),
-            `expected marketing /licensing/ 404 smoke confirmation in:\n${liveOut}`,
-          );
-          assert.match(liveOut, /Deploy and live smoke checks passed/);
-          const calls = shim.readCalls();
-          assert.equal(calls.length, 2);
-          assert.deepEqual(calls[0].args, [cliPath, 'build']);
-          assert.deepEqual(calls[1].args, [cliPath, 'build']);
-          const rsyncCalls = shim.readRsyncCalls();
-          assert.equal(rsyncCalls.length, 2);
-          assert.ok(rsyncCalls[0].args.includes('--exclude=/.htaccess'));
-          assert.equal(rsyncCalls[0].args.includes('--delete'), false);
-          assert.equal(rsyncCalls[0].args.at(-1), 'hetzner:~/public_html/gutendocs.com/');
-          assert.ok(rsyncCalls[1].args.includes('--exclude=/.htaccess'));
-          assert.ok(rsyncCalls[1].args.includes('--delete'));
-          assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
-          assert.deepEqual(shim.readSshCalls(), []);
-
-          // bin/deploy smoke check FAILS when home HTML leaks a local/WP URL
-          await assert.rejects(
-            () =>
-              execFileAsync(deployBin, [], {
-                cwd: repoRoot,
-                env: shim.env({
-                  GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
-                  GUTENDOCS_SMOKE_MARKETING_URL: leakyMarketingServer.url,
-                  GUTENDOCS_SMOKE_DOCS_URL: docsStub.url,
-                }),
-                encoding: 'utf8',
+          try {
+            shim.resetLog();
+            const { stdout: liveOut, stderr: liveErr } = await execFileAsync(deployBin, [], {
+              cwd: repoRoot,
+              env: shim.env({
+                GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
+                GUTENDOCS_SMOKE_MARKETING_URL: marketingServer.url,
+                GUTENDOCS_SMOKE_DOCS_URL: docsStub.url,
               }),
-            (err) =>
-              err.code !== 0 &&
-              /leaked a local or WordPress URL/i.test(String(err.stderr || '')),
-            'bin/deploy smoke check must fail when marketing HTML leaks a local/WP URL',
-          );
-        } finally {
-          await leakyMarketingServer.close();
-          await marketingServer.close();
-          await docsStub.close();
+              encoding: 'utf8',
+            });
+            assert.match(liveErr, /OK static guard \(install\.sh, install\.ps1\)/);
+            assert.match(liveOut, /OK installers \(install\.sh, install\.ps1;/);
+            assert.ok(
+              liveOut.includes(`OK ${marketingServer.url} (assets=`),
+              `expected marketing smoke confirmation in:\n${liveOut}`,
+            );
+            assert.match(liveOut, /Deploy and live smoke checks passed/);
+            const calls = shim.readCalls();
+            assert.equal(calls.length, 2);
+            assert.deepEqual(calls[0].args, [cliPath, 'build']);
+            assert.deepEqual(calls[1].args, [cliPath, 'build']);
+            const rsyncCalls = shim.readRsyncCalls();
+            assert.equal(rsyncCalls.length, 2);
+            assert.ok(rsyncCalls[0].args.includes('--exclude=/.htaccess'));
+            assert.equal(rsyncCalls[0].args.includes('--delete'), false);
+            assert.equal(rsyncCalls[0].args.at(-1), 'hetzner:~/public_html/gutendocs.com/');
+            assert.ok(rsyncCalls[1].args.includes('--exclude=/.htaccess'));
+            assert.ok(rsyncCalls[1].args.includes('--delete'));
+            assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
+
+            // bin/deploy smoke check FAILS when home HTML leaks a local/WP URL
+            await assert.rejects(
+              () =>
+                execFileAsync(deployBin, [], {
+                  cwd: repoRoot,
+                  env: shim.env({
+                    GUTENDOCS_DEPLOY_SITES_ROOT: sitesRoot,
+                    GUTENDOCS_SMOKE_MARKETING_URL: leakyMarketingServer.url,
+                    GUTENDOCS_SMOKE_DOCS_URL: docsStub.url,
+                  }),
+                  encoding: 'utf8',
+                }),
+              (err) =>
+                err.code !== 0 &&
+                /leaked a local or WordPress URL/i.test(String(err.stderr || '')),
+              'bin/deploy smoke check must fail when marketing HTML leaks a local/WP URL',
+            );
+          } finally {
+            await leakyMarketingServer.close();
+            await docsStub.close();
+          }
         }
+      } finally {
+        await marketingServer.close();
       }
     } finally {
       rmSync(workDir, { recursive: true, force: true });

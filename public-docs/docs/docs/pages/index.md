@@ -40,5 +40,3 @@ Also in these docs:
 Your Markdown files under `docs/` are the single copy of your site. `gutendocs edit` starts a local WordPress server and prints a `Local:` link to the list of pages, `gutendocs preview` opens the same local site, and `gutendocs build` writes static HTML, images, and Pagefind search to `dist/` with no WordPress server to host.
 
 This documentation is built with Gutendocs from [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs) (product overview at [gutendocs.com](https://gutendocs.com)).
-
-Gutendocs is [CC0](https://github.com/PressWOW/gutendocs/blob/main/LICENSE). Third-party licenses apply.

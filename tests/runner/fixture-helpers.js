@@ -267,14 +267,13 @@ async function buildTemplateVariant({ withDeploySites = false, preChecked = fals
       runGit(repoDir, ['config', 'core.hooksPath', '.githooks'], env);
     }
 
-    writeFile(repoDir, 'LICENSE', 'Creative Commons Legal Code\nCC0 1.0 Universal\n');
     writeFile(repoDir, 'README.md', '# Fixture\n');
     writeFile(repoDir, 'AGENTS.md', '# Agents\n');
     symlinkSync('AGENTS.md', path.join(repoDir, 'CLAUDE.md'));
     writeFile(repoDir, 'paseo.json', '{}\n');
     writeFile(repoDir, '.paseo/engineers.json', '{}\n');
     writeFile(repoDir, 'internal-docs/notes.md', 'initial\n');
-    writeFile(repoDir, 'src/wp-bridge/gutendocs-bridge.php', '<?php\n// SPDX-License-Identifier: CC0-1.0\n');
+    writeFile(repoDir, 'src/wp-bridge/gutendocs-bridge.php', '<?php\n');
     writeFile(repoDir, 'src/content/sample.js', 'export const v = 1;\n');
     writeFile(
       repoDir,
@@ -305,11 +304,10 @@ if (args[0] === 'build') {
       name: '@presswow/gutendocs',
       version: '0.0.0',
       type: 'module',
-      license: 'CC0-1.0',
       publishConfig: { access: 'public' },
       engines: { node: '>=24.18.0', npm: '>=11.16.0' },
       bin: { gutendocs: 'src/cli/index.js' },
-      files: ['src/', 'skills/', 'LICENSE', 'README.md'],
+      files: ['src/', 'skills/', 'README.md'],
       scripts: { test: 'node tests/runner/run-tests.js --full' },
     };
     writeFile(repoDir, 'package.json', `${JSON.stringify(pkg, null, 2)}\n`);

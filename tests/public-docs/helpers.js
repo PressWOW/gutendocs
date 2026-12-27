@@ -28,6 +28,8 @@ import { isGeneratedRedirectStub } from '../../src/build/redirects.js';
 import { joinSiteUrl, loadConfig, resolveEntryMetadata } from '../../src/config/index.js';
 import { parseDocument, validateTree } from '../../src/content/index.js';
 
+export { loadConfig };
+
 export const execFileAsync = promisify(execFile);
 
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -161,7 +163,7 @@ export function extractRssPermalinkGuids(xml) {
   return [...xml.matchAll(/<guid\s+isPermaLink="true">([^<]+)<\/guid>/g)].map((match) => match[1]);
 }
 
-export function collectHeadMetadata(ast, label) {
+function collectHeadMetadata(ast, label) {
   const headEl = findElements(ast, (n) => n.tagName === 'head')[0];
   assert.ok(headEl, `${label}: missing <head> element`);
 
@@ -217,7 +219,7 @@ export function collectHeadMetadata(ast, label) {
   return { title, metaByName, metaByProperty, canonicalHrefs, rssHrefs };
 }
 
-export function assertExportedSocialPng(distDir, siteUrl, imageUrl, expectedRelPathRe, label) {
+function assertExportedSocialPng(distDir, siteUrl, imageUrl, expectedRelPathRe, label) {
   assert.ok(
     typeof imageUrl === 'string' && imageUrl.startsWith(siteUrl),
     `${label}: social image URL "${imageUrl}" must start with "${siteUrl}"`,
@@ -245,7 +247,6 @@ export function assertPageHeadSeo({
   expectedCanonical,
   expectedTitle,
   expectedDescription,
-  expectedOgType = 'website',
   expectedRobots = 'index,follow',
   expectedSocialImageRe,
   expectedRssHrefs,
@@ -261,7 +262,7 @@ export function assertPageHeadSeo({
   assert.equal(head.metaByProperty.get('og:url'), expectedCanonical, `${label}: og:url mismatch`);
   assert.equal(head.metaByProperty.get('og:title'), expectedTitle, `${label}: og:title mismatch`);
   assert.equal(head.metaByProperty.get('og:description'), expectedDescription, `${label}: og:description mismatch`);
-  assert.equal(head.metaByProperty.get('og:type'), expectedOgType, `${label}: og:type mismatch`);
+  assert.equal(head.metaByProperty.get('og:type'), 'website', `${label}: og:type mismatch`);
   const ogImage = head.metaByProperty.get('og:image');
   assertExportedSocialPng(distDir, siteUrl, ogImage, expectedSocialImageRe, label);
   assert.equal(head.metaByName.get('twitter:card'), 'summary_large_image', `${label}: twitter:card mismatch`);
@@ -269,7 +270,6 @@ export function assertPageHeadSeo({
   assert.equal(head.metaByName.get('twitter:description'), expectedDescription, `${label}: twitter:description mismatch`);
   assert.equal(head.metaByName.get('twitter:image'), ogImage, `${label}: twitter:image mismatch`);
   assert.deepEqual(head.rssHrefs, expectedRssHrefs, `${label}: RSS discovery link mismatch`);
-  return head;
 }
 
 export function resolveSitePageMetadata(site) {
@@ -590,7 +590,7 @@ export function assertCleanBuiltHtmlAndLinks(distDir, siteName, { requireSearchD
     }
   }
 
-  return { emittedFiles, htmlFiles, astByAbsPath, htmlByAbsPath };
+  return { emittedFiles, astByAbsPath };
 }
 
 export async function queryBuiltPagefind(distDir, queries) {
@@ -675,7 +675,15 @@ export function collectPageCss(distDir, pageRelPath, ast, cssCache = new Map()) 
   return combined;
 }
 
-export async function startStaticServer(rootDir, { mutateHtml = null, dropPaths = [] } = {}) {
+const STATIC_INSTALLER_FILES = new Set(['install.sh', 'install.ps1']);
+const installerHeaders = (body) => ({
+  'Content-Type': 'text/plain; charset=utf-8',
+  'X-Content-Type-Options': 'nosniff',
+  'Cache-Control': 'no-store, no-transform',
+  'Content-Length': String(body.length),
+});
+
+export async function startStaticServer(rootDir, { mutateHtml = null, dropPaths = [], staticHeaders = false } = {}) {
   const dropped = new Set(dropPaths);
   const server = http.createServer((req, res) => {
     const rawPath = (req.url || '/').split('?')[0];
@@ -695,6 +703,11 @@ export async function startStaticServer(rootDir, { mutateHtml = null, dropPaths 
       return;
     }
     let body = readFileSync(full);
+    if (staticHeaders && STATIC_INSTALLER_FILES.has(cleanRel)) {
+      res.writeHead(200, installerHeaders(body));
+      res.end(body);
+      return;
+    }
     if (full.endsWith('.html') && typeof mutateHtml === 'function') {
       const relHtml = path.relative(rootDir, full).split(path.sep).join('/');
       body = Buffer.from(mutateHtml(relHtml, body.toString('utf8')), 'utf8');
@@ -725,7 +738,7 @@ export function socialImageAssetRe(docsRelativePath) {
  *
  * @param {'marketing'|'docs'} siteKind
  */
-export async function createSmokePeerStubServer(siteKind, { onRequest = null } = {}) {
+export async function createSmokePeerStubServer(siteKind) {
   const routes =
     siteKind === 'marketing'
       ? {
@@ -754,17 +767,9 @@ export async function createSmokePeerStubServer(siteKind, { onRequest = null } =
 
   const server = http.createServer((req, res) => {
     const reqPath = (req.url || '/').split('?')[0];
-    if (typeof onRequest === 'function' && onRequest(req, res, reqPath) === true) {
-      return;
-    }
     if (staticInstallers?.has(reqPath)) {
       const body = staticInstallers.get(reqPath);
-      res.writeHead(200, {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'no-store, no-transform',
-        'Content-Length': String(body.length),
-      });
+      res.writeHead(200, installerHeaders(body));
       res.end(body);
       return;
     }
@@ -788,10 +793,8 @@ export function createNodeShim(workDir) {
   const binDir = path.join(workDir, 'shim-bin');
   const logFile = path.join(workDir, 'node-shim.jsonl');
   const rsyncLogFile = path.join(workDir, 'rsync-shim.jsonl');
-  const sshLogFile = path.join(workDir, 'ssh-shim.jsonl');
   const shimPath = path.join(binDir, 'node');
   const rsyncShimPath = path.join(binDir, 'rsync');
-  const sshShimPath = path.join(binDir, 'ssh');
   mkdirSync(binDir, { recursive: true });
   writeFileSync(
     shimPath,
@@ -809,23 +812,19 @@ fi
     'utf8',
   );
   chmodSync(shimPath, 0o755);
-  const writeArgLogShim = (filePath, logEnvVar) => {
-    writeFileSync(
-      filePath,
-      `#!/usr/bin/env bash
+  writeFileSync(
+    rsyncShimPath,
+    `#!/usr/bin/env bash
 set -euo pipefail
 if [[ $# -gt 0 ]]; then
-    printf '%s\\0' "$PWD" "$#" "$@" >> "$${logEnvVar}"
+    printf '%s\\0' "$PWD" "$#" "$@" >> "$RSYNC_SHIM_LOG"
 else
-    printf '%s\\0' "$PWD" "0" >> "$${logEnvVar}"
+    printf '%s\\0' "$PWD" "0" >> "$RSYNC_SHIM_LOG"
 fi
 `,
-      'utf8',
-    );
-    chmodSync(filePath, 0o755);
-  };
-  writeArgLogShim(rsyncShimPath, 'RSYNC_SHIM_LOG');
-  writeArgLogShim(sshShimPath, 'SSH_SHIM_LOG');
+    'utf8',
+  );
+  chmodSync(rsyncShimPath, 0o755);
   const parseNulCalls = (file) => {
     if (!existsSync(file)) return [];
     const raw = readFileSync(file, 'utf8');
@@ -843,10 +842,6 @@ fi
     return calls;
   };
   return {
-    binDir,
-    logFile,
-    rsyncLogFile,
-    sshLogFile,
     env(extra = {}) {
       const env = {
         ...process.env,
@@ -854,7 +849,6 @@ fi
         REAL_NODE: process.execPath,
         SHIM_LOG: logFile,
         RSYNC_SHIM_LOG: rsyncLogFile,
-        SSH_SHIM_LOG: sshLogFile,
         ...extra,
       };
       delete env.DISPLAY;
@@ -867,13 +861,9 @@ fi
     readRsyncCalls() {
       return parseNulCalls(rsyncLogFile);
     },
-    readSshCalls() {
-      return parseNulCalls(sshLogFile);
-    },
     resetLog() {
       rmSync(logFile, { force: true });
       rmSync(rsyncLogFile, { force: true });
-      rmSync(sshLogFile, { force: true });
     },
   };
 }

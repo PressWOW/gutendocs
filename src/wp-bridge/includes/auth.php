@@ -2,9 +2,6 @@
 /**
  * Gutendocs Bridge - Edit-Mode Direct Local Administrator & Origin Resolution
  *
- * License: CC0-1.0
- * SPDX-License-Identifier: CC0-1.0
- *
  * In edit mode only, supplies the local default administrator via `determine_current_user`
  * when no user is authenticated, mirroring native WordPress auth cookies on the first browser
  * request so wp-admin (`auth_redirect()`) and REST nonces (`rest_cookie_check_errors()`) work

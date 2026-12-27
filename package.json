@@ -23,7 +23,6 @@
     "wordpress",
     "pagefind"
   ],
-  "license": "CC0-1.0",
   "publishConfig": {
     "access": "public"
   },
@@ -37,7 +36,6 @@
   "files": [
     "src/",
     "skills/",
-    "LICENSE",
     "README.md"
   ],
   "scripts": {

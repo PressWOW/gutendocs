@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: CC0-1.0
-
 import { compareUtf8Bytes } from '../content/ids.js';
 
 function compareTitleText(a, b) {

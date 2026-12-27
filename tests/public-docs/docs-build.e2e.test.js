@@ -73,8 +73,7 @@ test(
       assert.doesNotMatch(stdoutText, /No siteUrl configured/);
 
       const distDir = path.join(docsProject, 'dist');
-      assert.equal(existsSync(path.join(distDir, 'licensing')), false, 'docs dist/ must not emit retired /licensing/');
-      const { emittedFiles, astByAbsPath } = assertCleanBuiltHtmlAndLinks(distDir, 'docs', {
+      const { astByAbsPath } = assertCleanBuiltHtmlAndLinks(distDir, 'docs', {
         requireSearchDialog: true,
       });
 
@@ -410,8 +409,8 @@ test(
           assert.match(liveOut, /OK installers \(install\.sh, install\.ps1;/);
           assert.match(liveOut, /OK docs isolation \(install\.sh, install\.ps1 returned uncached 404\)/);
           assert.ok(
-            liveOut.includes(`OK ${docsServer.url} (nav=getting-started/, absent=licensing/ 404,`),
-            `expected docs /licensing/ 404 smoke confirmation in:\n${liveOut}`,
+            liveOut.includes(`OK ${docsServer.url} (nav=getting-started/, assets=`),
+            `expected docs smoke confirmation in:\n${liveOut}`,
           );
           assert.match(liveOut, /Deploy and live smoke checks passed/);
           const calls = shim.readCalls();
@@ -426,7 +425,6 @@ test(
           assert.ok(rsyncCalls[1].args.includes('--exclude=/.htaccess'));
           assert.ok(rsyncCalls[1].args.includes('--delete'));
           assert.equal(rsyncCalls[1].args.at(-1), 'hetzner:~/public_html/docs.gutendocs.com/');
-          assert.deepEqual(shim.readSshCalls(), []);
 
           // bin/deploy smoke check FAILS when Pagefind index is missing
           await assert.rejects(

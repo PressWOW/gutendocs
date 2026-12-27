@@ -126,13 +126,6 @@ function parseRangeLowerBound(rangeStr) {
   return minBranch ?? [0, 0, 0];
 }
 
-test('root LICENSE uses CC0 1.0 Universal and src/wp-bridge/LICENSE is absent', () => {
-  const license = readRepoFile('LICENSE');
-  assert.match(license, /Creative Commons Legal Code/);
-  assert.match(license, /CC0 1\.0 Universal/);
-  assert.equal(existsSync(path.join(REPO_ROOT, 'src', 'wp-bridge', 'LICENSE')), false);
-});
-
 test('package.json matches the distribution metadata contract', () => {
   const pkgRaw = readRepoFile('package.json');
   const pkg = JSON.parse(pkgRaw);
@@ -141,13 +134,11 @@ test('package.json matches the distribution metadata contract', () => {
   assert.match(pkg.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   assert.equal(typeof pkg.description, 'string');
   assert.ok(pkg.description.trim().length > 0);
-  assert.doesNotMatch(pkg.description, /source-available|BSL/i);
   assert.equal(pkg.type, 'module');
   assert.deepEqual(pkg.engines, {
     node: '>=24.18.0',
     npm: '>=11.16.0',
   });
-  assert.equal(pkg.license, 'CC0-1.0');
   assert.deepEqual(pkg.publishConfig, { access: 'public' });
   assert.deepEqual(pkg.repository, {
     type: 'git',
@@ -166,7 +157,7 @@ test('package.json matches the distribution metadata contract', () => {
   assert.doesNotMatch(pkgRaw, /gutendocs-internal/i);
   assert.equal(pkg.bin?.gutendocs, 'src/cli/index.js');
   assert.ok(Array.isArray(pkg.files));
-  for (const entry of ['src/', 'skills/', 'LICENSE', 'README.md']) {
+  for (const entry of ['src/', 'skills/', 'README.md']) {
     assert.ok(pkg.files.includes(entry), `files must include ${entry}`);
   }
   for (const excluded of ['CHANGELOG.md', 'public-docs/', 'tests/']) {
@@ -187,7 +178,6 @@ test('package-lock.json root matches package.json and engines cover all locked d
   assert.equal(lock.version, pkg.version);
   assert.equal(rootEntry.name, pkg.name);
   assert.equal(rootEntry.version, pkg.version);
-  assert.equal(rootEntry.license, pkg.license);
   assert.deepEqual(rootEntry.bin, pkg.bin);
   assert.deepEqual(rootEntry.engines, pkg.engines);
   assert.equal(rootEntry.devDependencies?.ajv, '8.18.0');
@@ -263,7 +253,7 @@ test('package-lock.json covers initial platform targets for pagefind and sharp w
   }
 });
 
-test('src/ preserves strict PHP, CC0-1.0 bridge, and zero in-process @wp-playground boundaries', () => {
+test('src/ preserves strict PHP, wp-bridge isolation, and zero in-process @wp-playground boundaries', () => {
   const srcFiles = listFilesRecursive(path.join(REPO_ROOT, 'src'));
   const relFiles = srcFiles.map((f) => path.relative(REPO_ROOT, f).replace(/\\/g, '/'));
 
@@ -273,28 +263,18 @@ test('src/ preserves strict PHP, CC0-1.0 bridge, and zero in-process @wp-playgro
   const themePhp = relFiles.filter((f) => f.startsWith('src/theme/') && /\.php$/i.test(f));
   assert.deepEqual(themePhp, [], 'src/theme/ must remain zero-PHP');
 
-  // Every PHP file inside src/wp-bridge/ must carry a CC0-1.0 header
-  const bridgePhpFiles = relFiles.filter((f) => f.startsWith('src/wp-bridge/') && /\.php$/i.test(f));
-  assert.ok(bridgePhpFiles.includes('src/wp-bridge/gutendocs-bridge.php'));
-  assert.ok(bridgePhpFiles.includes('src/wp-bridge/health-probe.php'));
-  for (const bridgePhp of bridgePhpFiles) {
-    const contents = readRepoFile(bridgePhp);
-    assert.match(contents, /CC0-1\.0/, `${bridgePhp} must declare CC0-1.0`);
-  }
+  assert.ok(relFiles.includes('src/wp-bridge/gutendocs-bridge.php'));
+  assert.ok(relFiles.includes('src/wp-bridge/health-probe.php'));
+  assert.ok(relFiles.includes('src/wp-bridge/assets/editor-sync.js'));
 
-  // WordPress integration JS lives under src/wp-bridge/ and never declares BSL 1.1
-  const bridgeJsFiles = relFiles.filter((f) => f.startsWith('src/wp-bridge/') && /\.(?:js|mjs|cjs)$/.test(f));
-  assert.ok(bridgeJsFiles.includes('src/wp-bridge/assets/editor-sync.js'));
-  for (const bridgeJs of bridgeJsFiles) {
-    const contents = readRepoFile(bridgeJs);
-    assert.doesNotMatch(contents, /BUSL-1\.1|BSL 1\.1/, `${bridgeJs} must not declare retired BSL 1.1`);
-  }
-
-  // Zero JS imports may cross the src/wp-bridge/ license boundary in either direction
+  // Zero JS imports may cross the src/wp-bridge/ runtime boundary or import @wp-playground/ in-process
   const jsFiles = srcFiles.filter((f) => /\.(?:js|mjs|cjs|ts|mts|cts)$/.test(f));
   const staticOrDynamicImportRe =
     /(?:import(?:\s+[^;'"]*from)?\s*|require\s*\(\s*|createRequire\s*\([^)]*\)\s*\(\s*|import\s*\(\s*)['"]([^'"]+)['"]/g;
+  const playgroundImportRe =
+    /(?:^|[^a-zA-Z0-9_])(?:import(?:\s+[^;'"]*from)?\s*|require\s*\(\s*|createRequire\s*\([^)]*\)\s*\(\s*|import\s*\(\s*)['"][^'"]*@wp-playground\//;
   const boundaryViolations = [];
+  const playgroundViolations = [];
   for (const file of jsFiles) {
     const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
     const inBridge = rel.startsWith('src/wp-bridge/');
@@ -310,19 +290,12 @@ test('src/ preserves strict PHP, CC0-1.0 bridge, and zero in-process @wp-playgro
         }
       }
     }
-  }
-  assert.deepEqual(boundaryViolations, [], 'JS imports must not cross the src/wp-bridge/ boundary');
-
-  const importRe =
-    /(?:^|[^a-zA-Z0-9_])(?:import(?:\s+[^;'"]*from)?\s*|require\s*\(\s*|createRequire\s*\([^)]*\)\s*\(\s*|import\s*\(\s*)['"][^'"]*@wp-playground\//;
-  const violations = [];
-  for (const file of jsFiles) {
-    const codeOnly = stripJsCommentsPreserveStrings(readFileSync(file, 'utf8'));
-    if (importRe.test(codeOnly)) {
-      violations.push(path.relative(REPO_ROOT, file).replace(/\\/g, '/'));
+    if (playgroundImportRe.test(codeOnly)) {
+      playgroundViolations.push(rel);
     }
   }
-  assert.deepEqual(violations, [], 'In-process @wp-playground/ imports are forbidden under src/');
+  assert.deepEqual(boundaryViolations, [], 'JS imports must not cross the src/wp-bridge/ boundary');
+  assert.deepEqual(playgroundViolations, [], 'In-process @wp-playground/ imports are forbidden under src/');
 });
 
 test('GD-50 keeps playground watch usage scoped to IPC inbox and docs fs-seq, IPC at v1, and retired subsystems removed', () => {
@@ -339,9 +312,8 @@ test('GD-50 keeps playground watch usage scoped to IPC inbox and docs fs-seq, IP
     const hasMemberWatch = /\b(?:fs|fsPromises|promises)\s*\.\s*(?:watch|watchFile)\s*\(/.test(codeOnly);
     const hasNamedWatchImport =
       /\bimport\s*\{[^}]*\b(?:watch|watchFile)\b[^}]*\}\s*from\s*['"](?:node:)?fs(?:\/promises)?['"]/.test(codeOnly);
-    const hasDirectWatchCall = hasNamedWatchImport && /(?:^|[^\w$.])(?:watch|watchFile)\s*\(/.test(codeOnly);
     assert.equal(hasMemberWatch, false, `${rel} must not call fs.watch / fs.watchFile / fsPromises.watch`);
-    assert.equal(hasNamedWatchImport || hasDirectWatchCall, false, `${rel} must not import watch / watchFile from node:fs`);
+    assert.equal(hasNamedWatchImport, false, `${rel} must not import watch / watchFile from node:fs`);
   }
 
   const nodeIpc = readRepoFile('src/playground/ipc.js');
@@ -365,7 +337,7 @@ test('GD-50 keeps playground watch usage scoped to IPC inbox and docs fs-seq, IP
   }
 });
 
-test('npm pack --dry-run enforces CC0-1.0 license, entrypoints, GD-50 runtime files, and leak boundaries', () => {
+test('npm pack --dry-run enforces entrypoints, GD-50 runtime files, and leak boundaries', () => {
   const pkg = JSON.parse(readRepoFile('package.json'));
   for (const depField of ['dependencies', 'devDependencies', 'optionalDependencies']) {
     assert.equal(Object.hasOwn(pkg[depField] ?? {}, 'ssh2'), false, `package.json ${depField} must not contain ssh2`);
@@ -382,19 +354,12 @@ test('npm pack --dry-run enforces CC0-1.0 license, entrypoints, GD-50 runtime fi
   const byPath = new Map(packEntry.files.map((entry) => [entry.path, entry]));
   const paths = [...byPath.keys()];
 
-  const bundledSkillFiles = [];
-  const collectSkillFiles = (absDir, relPrefix) => {
-    for (const entry of readdirSync(absDir, { withFileTypes: true })) {
-      const rel = `${relPrefix}/${entry.name}`;
-      if (entry.isDirectory()) collectSkillFiles(path.join(absDir, entry.name), rel);
-      else if (entry.isFile()) bundledSkillFiles.push(rel);
-    }
-  };
-  collectSkillFiles(path.join(REPO_ROOT, 'skills', 'gutendocs'), 'skills/gutendocs');
+  const bundledSkillFiles = listFilesRecursive(path.join(REPO_ROOT, 'skills', 'gutendocs')).map((f) =>
+    path.relative(REPO_ROOT, f).replace(/\\/g, '/'),
+  );
 
   for (const required of [
     'package.json',
-    'LICENSE',
     'README.md',
     'skills/gutendocs/SKILL.md',
     ...bundledSkillFiles,
@@ -410,7 +375,6 @@ test('npm pack --dry-run enforces CC0-1.0 license, entrypoints, GD-50 runtime fi
     assert.ok(byPath.has(required), `tarball must include ${required}`);
     assert.ok(byPath.get(required).size > 0, `tarball entry ${required} must be non-empty`);
   }
-  assert.equal(byPath.has('src/wp-bridge/LICENSE'), false, 'tarball must not include retired src/wp-bridge/LICENSE');
   assert.equal(byPath.has('src/blocks/block.schema.json'), false, 'tarball must not include retired src/blocks/block.schema.json');
   assert.equal(byPath.has('src/blocks/render.js'), false, 'tarball must not include retired src/blocks/render.js');
   assert.equal(byPath.has('tests/installer/static-delivery.js'), false, 'tarball must exclude tests/installer/static-delivery.js');
@@ -420,7 +384,7 @@ test('npm pack --dry-run enforces CC0-1.0 license, entrypoints, GD-50 runtime fi
   );
   assert.deepEqual(unsafePaths, [], 'tarball must not contain absolute, traversal, backslash, or node_modules paths');
 
-  const allowedExact = new Set(['package.json', 'LICENSE', 'README.md']);
+  const allowedExact = new Set(['package.json', 'README.md']);
   const unexpectedPaths = paths.filter(
     (p) => !allowedExact.has(p) && !p.startsWith('src/') && !p.startsWith('skills/'),
   );
@@ -441,8 +405,6 @@ test('npm pack --dry-run enforces CC0-1.0 license, entrypoints, GD-50 runtime fi
   scanForSymlinks(path.join(REPO_ROOT, 'src'));
   scanForSymlinks(path.join(REPO_ROOT, 'skills'));
   assert.deepEqual(symlinksFound, [], 'src/ and skills/ must contain zero symbolic links');
-
-  assert.match(readRepoFile('LICENSE'), /CC0 1\.0 Universal/);
 
   const cliEntry = byPath.get('src/cli/index.js');
   assert.ok((cliEntry.mode & 0o111) !== 0, `src/cli/index.js must be executable in tarball, got mode 0o${cliEntry.mode.toString(8)}`);

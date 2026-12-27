@@ -1,9 +1,6 @@
 <?php
 /**
  * Gutendocs Bridge - Single Metadata Projection, Featured Images, and Deferred REST Write-Through
- *
- * License: CC0-1.0
- * SPDX-License-Identifier: CC0-1.0
  */
 
 defined( 'ABSPATH' ) || exit;

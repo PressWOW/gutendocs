@@ -1,9 +1,6 @@
 <?php
 /**
  * Gutendocs Bridge - Single Disk-Refresh Path and List Reconciliation
- *
- * License: CC0-1.0
- * SPDX-License-Identifier: CC0-1.0
  */
 
 defined( 'ABSPATH' ) || exit;

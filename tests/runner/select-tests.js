@@ -1054,11 +1054,11 @@ function matchManifestRule(file) {
     };
   }
 
-  // 3. Root public/legal
-  if (file === 'README.md' || file === 'LICENSE') {
+  // 3. Root public docs
+  if (file === 'README.md') {
     return {
       kind: 'ruled',
-      reason: `Root public/legal file (${file})`,
+      reason: `Root public file (${file})`,
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addResolved(selected, classified.allSet, ['tests/playground/ids-plugins-ipc.test.js']);

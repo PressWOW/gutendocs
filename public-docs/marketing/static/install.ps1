@@ -1,7 +1,4 @@
 # Gutendocs website installer for Windows PowerShell 5.1 and PowerShell 7+.
-# Copyright (c) 2026 EVERYWOW AG (PressWOW).
-# Dedicated to the public domain under CC0 1.0 Universal (CC0-1.0).
-# See https://github.com/PressWOW/gutendocs/blob/main/LICENSE
 
 & {
   $ErrorActionPreference = 'Stop'

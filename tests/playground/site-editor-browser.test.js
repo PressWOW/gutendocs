@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: CC0-1.0
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {

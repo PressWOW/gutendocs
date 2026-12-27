@@ -2,9 +2,6 @@
 /**
  * Gutendocs Bridge - Native Site Editor Theme File Persistence
  *
- * License: CC0-1.0
- * SPDX-License-Identifier: CC0-1.0
- *
  * Captures committed Site Editor saves (templates, template parts, navigation, and global styles)
  * into project-owned theme files via IPC, and clears stale DB overrides on startup so current
  * project theme files remain authoritative across rebuilds and clean checkouts.

@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -61,14 +62,17 @@ function runSync(args, { cwd = REPO_ROOT, env = offlineEnv() } = {}) {
   });
 }
 
-function listFilesRecursive(dir, rel = '', acc = []) {
-  for (const entry of execFileSync('find', [dir, '-mindepth', '1', '-maxdepth', '6'], { encoding: 'utf8' })
-    .split('\n')
-    .filter(Boolean)) {
-    const r = path.relative(dir, entry).split(path.sep).join('/');
-    if (!rel || r.startsWith(rel)) acc.push(r);
-  }
-  return acc.sort();
+function listFilesRecursive(dir) {
+  const out = [];
+  const walk = (absDir, prefix) => {
+    for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      out.push(rel);
+      if (entry.isDirectory()) walk(path.join(absDir, entry.name), rel);
+    }
+  };
+  walk(dir, '');
+  return out.sort();
 }
 
 function assertCleanPublicTree(rootDir, expectedRevisionContent) {
@@ -76,7 +80,6 @@ function assertCleanPublicTree(rootDir, expectedRevisionContent) {
   assert.equal(readFileSync(path.join(rootDir, 'src', 'cli', 'public-revision.txt'), 'utf8'), expectedRevisionContent);
 
   for (const required of [
-    'LICENSE',
     'README.md',
     'skills/gutendocs/SKILL.md',
     'src/cli/index.js',
@@ -87,8 +90,6 @@ function assertCleanPublicTree(rootDir, expectedRevisionContent) {
     const stat = lstatSync(full);
     assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, `expected non-empty regular file ${required}`);
   }
-  assert.match(readFileSync(path.join(rootDir, 'LICENSE'), 'utf8'), /CC0 1\.0 Universal/);
-  assert.equal(existsSync(path.join(rootDir, 'src', 'wp-bridge', 'LICENSE')), false);
   assert.ok((lstatSync(path.join(rootDir, 'src', 'cli', 'index.js')).mode & 0o111) !== 0);
 
   for (const forbidden of FORBIDDEN_ROOTS) {

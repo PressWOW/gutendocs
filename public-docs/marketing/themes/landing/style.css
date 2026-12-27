@@ -8,8 +8,6 @@ Requires at least: 6.6
 Tested up to: 6.9
 Requires PHP: 7.4
 Version: 0.1.0
-License: CC0-1.0
-License URI: https://github.com/PressWOW/gutendocs/blob/main/LICENSE
 Text Domain: gutendocs-landing
 Tags: full-site-editing, one-column, accessibility-ready
 */
@@ -525,10 +523,11 @@ pre.wp-block-preformatted code {
   font-size: var(--wp--preset--font-size--sm);
 }
 
-.gd-landing-footer-note {
+.wp-block-site-title.gd-landing-footer-title {
   margin: 0;
-  max-width: 44ch;
-  line-height: 1.55;
+  font-size: var(--wp--preset--font-size--sm);
+  font-weight: 600;
+  letter-spacing: normal;
   color: var(--wp--preset--color--muted);
 }
 

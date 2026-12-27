@@ -368,7 +368,6 @@ test('install.sh hygiene, mode 0644, Bash 3.2 portability, policy bans, and no r
   }
   assert.equal(INSTALL_BYTES.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])), false);
   assert.equal(INSTALL_SOURCE.includes('\r'), false);
-  assert.match(INSTALL_SOURCE, /CC0 1\.0 Universal \(CC0-1\.0\)/);
   execFileSync(REAL_BASH, ['-n', INSTALL_SH], { stdio: 'pipe' });
 
   const code = stripCommentsAndSingleQuotes(INSTALL_SOURCE);

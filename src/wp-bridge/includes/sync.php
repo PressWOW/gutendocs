@@ -1,9 +1,6 @@
 <?php
 /**
  * Gutendocs Bridge - Write-Through Sync, Conflict Guard, Recovery, and Direct Uploads
- *
- * License: CC0-1.0
- * SPDX-License-Identifier: CC0-1.0
  */
 
 defined( 'ABSPATH' ) || exit;

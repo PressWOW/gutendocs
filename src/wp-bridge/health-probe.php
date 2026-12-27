@@ -1,9 +1,6 @@
 <?php
 /**
  * Gutendocs WordPress Bridge - Minimal Zero-WordPress Readiness Probe
- *
- * License: CC0-1.0
- * SPDX-License-Identifier: CC0-1.0
  */
 
 header( 'Content-Type: application/json; charset=utf-8' );

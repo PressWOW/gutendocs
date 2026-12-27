@@ -31,7 +31,6 @@ import {
   validateContentGraph,
 } from '../../src/content/graph.js';
 import {
-  DEFAULT_PROTECTED_INSTALLER_FILES,
   EXPECTED_INSTALLER_CACHE_CONTROL,
   EXPECTED_INSTALLER_CONTENT_TYPE,
   EXPECTED_INSTALLER_XCTO,
@@ -391,14 +390,13 @@ function createMinimalCheckRepo(repoDir) {
   symlinkSync('AGENTS.md', path.join(repoDir, 'CLAUDE.md'));
   writeFileSync(path.join(repoDir, 'paseo.json'), '{}\n', 'utf8');
   writeFileSync(path.join(repoDir, '.paseo', 'engineers.json'), '{}\n', 'utf8');
-  writeFileSync(path.join(repoDir, 'LICENSE'), 'Creative Commons Legal Code\nCC0 1.0 Universal\n', 'utf8');
   writeFileSync(path.join(repoDir, 'README.md'), '# Demo\n', 'utf8');
   writeFileSync(path.join(repoDir, 'skills', 'gutendocs', 'SKILL.md'), '# Skill\n', 'utf8');
   writeFileSync(path.join(repoDir, 'src', 'cli', 'index.js'), '#!/usr/bin/env node\n', 'utf8');
   chmodSync(path.join(repoDir, 'src', 'cli', 'index.js'), 0o755);
   writeFileSync(
     path.join(repoDir, 'package.json'),
-    `${JSON.stringify({ name: '@presswow/gutendocs', version: '0.0.0', license: 'CC0-1.0', bin: { gutendocs: 'src/cli/index.js' }, files: ['src/', 'skills/', 'LICENSE', 'README.md'] }, null, 2)}\n`,
+    `${JSON.stringify({ name: '@presswow/gutendocs', version: '0.0.0', bin: { gutendocs: 'src/cli/index.js' }, files: ['src/', 'skills/', 'README.md'] }, null, 2)}\n`,
     'utf8',
   );
   writeFileSync(path.join(repoDir, 'package-lock.json'), '{}\n', 'utf8');
@@ -411,11 +409,6 @@ function readCommitted(relPath) {
     });
   }
   return readFileSync(path.join(REPO_ROOT, ...relPath.split('/')));
-}
-
-function assertCc0License(text, label) {
-  assert.match(text, /Creative Commons Legal Code/, `${label}: missing Creative Commons Legal Code header`);
-  assert.match(text, /CC0 1\.0 Universal/, `${label}: missing CC0 1.0 Universal designation`);
 }
 
 function assertNoForbiddenStaticFiles(tree, label) {
@@ -1013,7 +1006,7 @@ test('content graph, gutendocs check, rendered link checks, and AssetPipeline tr
   });
 });
 
-// Group 2: strict .github/ exclusion, bin/sync-public allowlist, bin/mac, licensing, npm pack
+// Group 2: strict .github/ exclusion, bin/sync-public allowlist, bin/mac, npm pack
 
 test('repository excludes .github/ completely', () => {
   assert.equal(existsSync(path.join(REPO_ROOT, '.github')), false, '.github/ must not exist in repository');
@@ -1027,7 +1020,7 @@ test('public-docs/docs does not configure or store marketing static installers',
 });
 
 test(
-  'bin/sync-public --export-dir and bare-repo sync export static scripts, markers, and licenses while excluding .github/ and bin/mac',
+  'bin/sync-public --export-dir and bare-repo sync export static scripts and markers while excluding .github/ and bin/mac',
   { skip: !HAS_BIN_DIR },
   async () => {
     // Inside an internal checkout with bin/, all expected wrapper scripts must be present.
@@ -1078,8 +1071,6 @@ test(
       assert.equal(existsSync(path.join(exportDir, 'bin')), false);
       assert.equal(existsSync(path.join(exportDir, 'bin/mac')), false);
 
-      assertCc0License(readFileSync(path.join(exportDir, 'LICENSE'), 'utf8'), 'export LICENSE');
-      assert.equal(existsSync(path.join(exportDir, 'src/wp-bridge/LICENSE')), false);
       assert.deepEqual(
         tree.files.filter((p) => PHP_EXT_RE.test(p) && !p.startsWith('src/wp-bridge/')),
         [],
@@ -1273,9 +1264,6 @@ test('npm pack --dry-run excludes static installer sources, prepared workflow, a
   ]) {
     assert.equal(paths.has(excluded), false, `npm pack must exclude ${excluded}`);
   }
-  assert.equal(paths.has('LICENSE'), true);
-  assert.equal(paths.has('src/wp-bridge/LICENSE'), false);
-  assertCc0License(readFileSync(path.join(REPO_ROOT, 'LICENSE'), 'utf8'), 'LICENSE');
 });
 
 // Group 3: tests/installer/static-delivery.js and bin/deploy guards and HTTP smoke rehearsals

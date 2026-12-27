@@ -1041,7 +1041,7 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
   assert.equal(res.qe.staleHash.ipcBaseHash, '2'.repeat(64));
 });
 
-test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and coordinate reorder pause/refresh in vm', async () => {
+test('list-sync.js and page-ordering.js parse cleanly, avoid loopback hosts, and coordinate reorder pause/refresh in vm', async () => {
   for (const [name, src] of [
     ['admin-common.js', ADMIN_COMMON_SOURCE],
     ['list-sync.js', LIST_SYNC_SOURCE],
@@ -1049,7 +1049,6 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback/BSL, and c
   ]) {
     assert.doesNotThrow(() => new vm.Script(src), `${name} must parse cleanly`);
     assert.doesNotMatch(src, /127\.0\.0\.1|localhost|\[::1\]/, `${name} must not hardcode loopback hosts`);
-    assert.doesNotMatch(src, /Business Source License|BSL-1\.1|\bBSL\b/, `${name} must not contain BSL notices`);
   }
   assert.doesNotMatch(PAGE_ORDERING_SOURCE, /gutendocs-po-moved|flashMovedRow|gutendocs-po-flash|notice-dismiss/);
   assert.doesNotMatch(PAGE_ORDERING_CSS_SOURCE, /gutendocs-po-moved|gutendocs-po-flash/);

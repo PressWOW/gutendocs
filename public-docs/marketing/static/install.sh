@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 # Gutendocs website installer for macOS and Linux.
-# Copyright (c) 2026 EVERYWOW AG (PressWOW).
-# Dedicated to the public domain under CC0 1.0 Universal (CC0-1.0).
-# See https://github.com/PressWOW/gutendocs/blob/main/LICENSE
 
 {
 main() {
