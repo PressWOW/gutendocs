@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import * as parse5 from 'parse5';
-import { buildPostContent, discoverBlocks } from '../../src/blocks/index.js';
+import { discoverBlocks } from '../../src/blocks/index.js';
 import { checkProject } from '../../src/content/check.js';
 import { extractTocAndStampHeadings } from '../../src/build/toc.js';
 import { validateConfig } from '../../src/config/index.js';
@@ -440,393 +440,117 @@ test('untracked manual disk move reports broken references without guessing the 
   );
 });
 
-function createLocalBlockFiles(slug, blockJson, gutendocsJson) {
+function createLocalBlockFiles(slug, blockJson, extra = {}) {
   const files = {
     [`blocks/${slug}/block.json`]: JSON.stringify(blockJson, null, 2),
     [`blocks/${slug}/editor.js`]: '// editor stub\n',
   };
-  if (gutendocsJson !== undefined) {
-    files[`blocks/${slug}/gutendocs.json`] = JSON.stringify(gutendocsJson, null, 2);
+  for (const [rel, content] of Object.entries(extra)) {
+    files[`blocks/${slug}/${rel}`] = content;
   }
   return files;
 }
 
-function assertTocParity(parsedDocument, blocks, graphHeadings) {
-  const rendered = buildPostContent(parsedDocument, { blocks });
-  const ast = parse5.parse(`<!doctype html><html><body><main class="gd-prose">${rendered}</main></body></html>`);
-  const tocResult = extractTocAndStampHeadings(ast);
-  assert.deepEqual(graphHeadings, tocResult.entries);
-}
-
-test('local blocks with declarative render.text (h2-h4) resolve section anchors, aliasAttribute, defaults, entities, and rename impact', () => {
-  const sectionBlock = createLocalBlockFiles(
-    'acme-section',
+test('dynamic local blocks extract inner Markdown headings statically and defer unresolved anchors to build', () => {
+  const hintBlock = createLocalBlockFiles(
+    'acme-hint',
     {
       apiVersion: 3,
-      name: 'acme/section',
-      title: 'Acme Section',
+      name: 'acme/hint',
+      title: 'Acme Hint',
       category: 'widgets',
-      editorScript: 'file:./editor.js',
       attributes: {
-        title: { type: 'string', default: 'Default Section' },
-        kind: { type: 'string', default: 'section', enum: ['section', 'appendix'] },
+        title: { type: 'string', default: '' },
       },
+      gutendocs: { directive: 'hint' },
     },
-    {
-      version: 1,
-      directive: 'section',
-      aliases: ['appendix'],
-      aliasAttribute: 'kind',
-      render: {
-        tag: 'section',
-        text: { tag: 'h2', attribute: 'title' },
-      },
-    },
-  );
-  const subBlock = createLocalBlockFiles(
-    'acme-sub',
-    {
-      apiVersion: 3,
-      name: 'acme/sub',
-      title: 'Acme Sub',
-      category: 'widgets',
-      editorScript: 'file:./editor.js',
-      attributes: {
-        heading: { type: 'string' },
-      },
-    },
-    {
-      version: 1,
-      directive: 'sub',
-      render: {
-        tag: 'div',
-        text: { tag: 'h3', attribute: 'heading' },
-      },
-    },
-  );
-  const deepBlock = createLocalBlockFiles(
-    'acme-deep',
-    {
-      apiVersion: 3,
-      name: 'acme/deep',
-      title: 'Acme Deep',
-      category: 'widgets',
-      editorScript: 'file:./editor.js',
-      attributes: {
-        heading: { type: 'string' },
-      },
-    },
-    {
-      version: 1,
-      directive: 'deep',
-      render: {
-        tag: 'div',
-        text: { tag: 'h4', attribute: 'heading' },
-      },
-    },
+    { 'render.php': '<?php echo "<aside><h2>" . esc_html( $attributes["title"] ?? "" ) . "</h2>" . $content . "</aside>";\n' },
   );
 
   withProject(
     {
-      ...sectionBlock,
-      ...subBlock,
-      ...deepBlock,
+      ...hintBlock,
       'docs/pages/index.md': [
         '---',
         'title: Home',
         '---',
-        'URL links: [default](/guide/#default-section), [entities](/guide/#cafe-hooks), [sub](/guide/#sub-heading), [deep](/guide/#deep-heading).',
-        'Markdown links: [rel](./guide.md#default-section) and [ent](./guide.md#cafe-hooks).',
-        'Broken: [missing](/guide/#nonexistent).',
+        '[inner ok](/guide/#inner-section)',
+        '[dynamic target](/guide/#rendered-title)',
+        '[static broken](/plain/#missing)',
         '',
       ].join('\n'),
       'docs/pages/guide.md': [
         '---',
         'title: Guide',
         '---',
-        'Same-page: [jump default](#default-section), [jump cafe](#cafe-hooks), [jump sub](#sub-heading), [jump deep](#deep-heading).',
+        ':::hint[Rendered Title]',
+        '## Inner Section',
         '',
-        '::::section',
-        'Default body.',
-        '',
-        ':::sub {"heading": "Sub Heading"}',
-        'Sub body.',
-        ':::',
-        '::::',
-        '',
-        ':::appendix {"title": "Café & <Hooks>"}',
-        'Alias attribute body.',
-        ':::',
-        '',
-        ':::deep {"heading": "Deep Heading"}',
-        'Deep body.',
+        'Body inside dynamic block.',
         ':::',
         '',
       ].join('\n'),
-    },
-    {},
-    ({ config }) => {
-      const discovered = discoverBlocks({ blocks: config.paths.blocks });
-      const graph = buildContentGraph(config);
-      const validation = validateContentGraph(graph, { config });
-
-      // Only the intentional #nonexistent link fails
-      assert.equal(validation.ok, false);
-      assert.equal(validation.errors.length, 1);
-      assert.equal(validation.errors[0].code, DIAGNOSTIC_CODES.BROKEN_ANCHOR);
-      assert.equal(validation.errors[0].target, '/guide/#nonexistent');
-
-      // Verify exact ToC parity with build
-      const guideDoc = graph.byKey.get('pages/guide');
-      assertTocParity(guideDoc.parsedDocument, discovered.blocks, graph.headings.get('pages/guide'));
-      assert.deepEqual(
-        graph.headings.get('pages/guide').map((h) => ({ level: h.level, id: h.id })),
-        [
-          { level: 2, id: 'default-section' },
-          { level: 3, id: 'sub-heading' },
-          { level: 2, id: 'cafe-hooks' },
-          { level: 4, id: 'deep-heading' },
-        ],
-      );
-    },
-  );
-});
-
-test('local blocks with render.text h5, h6, or strong are excluded from heading anchors', () => {
-  const h5Block = createLocalBlockFiles(
-    'acme-h5',
-    {
-      apiVersion: 3,
-      name: 'acme/h5',
-      title: 'Acme H5',
-      category: 'widgets',
-      editorScript: 'file:./editor.js',
-      attributes: { title: { type: 'string' } },
-    },
-    {
-      version: 1,
-      directive: 'h5box',
-      render: { tag: 'div', text: { tag: 'h5', attribute: 'title' } },
-    },
-  );
-  const h6Block = createLocalBlockFiles(
-    'acme-h6',
-    {
-      apiVersion: 3,
-      name: 'acme/h6',
-      title: 'Acme H6',
-      category: 'widgets',
-      editorScript: 'file:./editor.js',
-      attributes: { title: { type: 'string' } },
-    },
-    {
-      version: 1,
-      directive: 'h6box',
-      render: { tag: 'div', text: { tag: 'h6', attribute: 'title' } },
-    },
-  );
-  const strongBlock = createLocalBlockFiles(
-    'acme-strong',
-    {
-      apiVersion: 3,
-      name: 'acme/strong',
-      title: 'Acme Strong',
-      category: 'widgets',
-      editorScript: 'file:./editor.js',
-      attributes: { title: { type: 'string' } },
-    },
-    {
-      version: 1,
-      directive: 'strongbox',
-      render: { tag: 'aside', text: { tag: 'strong', attribute: 'title' } },
-    },
-  );
-
-  withProject(
-    {
-      ...h5Block,
-      ...h6Block,
-      ...strongBlock,
-      'docs/pages/index.md': [
+      'docs/pages/plain.md': [
         '---',
-        'title: Home',
+        'title: Plain',
         '---',
-        ':::h5box {"title": "H5 Heading"}',
-        'Body',
-        ':::',
-        '',
-        ':::h6box {"title": "H6 Heading"}',
-        'Body',
-        ':::',
-        '',
-        ':::strongbox {"title": "Strong Label"}',
-        'Body',
-        ':::',
-        '',
-        '[bad5](#h5-heading) [bad6](#h6-heading) [badStrong](#strong-label)',
+        '## Present',
         '',
       ].join('\n'),
     },
     {},
     ({ config }) => {
       const graph = buildContentGraph(config);
+      assert.ok(graph.anchors.get('pages/guide').has('inner-section'));
+      assert.deepEqual(graph.dynamicBlocks.get('pages/guide'), ['acme/hint']);
+      assert.deepEqual(graph.dynamicBlocks.get('pages/plain'), []);
+
       const res = validateContentGraph(graph, { config });
-      assert.equal(res.ok, false);
-      assert.equal(res.warnings.length, 0);
-      assert.deepEqual(
-        res.errors.map((e) => ({ code: e.code, target: e.target })),
-        [
-          { code: DIAGNOSTIC_CODES.BROKEN_ANCHOR, target: '#h5-heading' },
-          { code: DIAGNOSTIC_CODES.BROKEN_ANCHOR, target: '#h6-heading' },
-          { code: DIAGNOSTIC_CODES.BROKEN_ANCHOR, target: '#strong-label' },
-        ],
+      // Inner Markdown heading resolves cleanly; dynamic anchor emits warning; static page broken anchor errors
+      assert.ok(
+        res.warnings.some(
+          (w) =>
+            w.code === DIAGNOSTIC_CODES.UNVERIFIED_DYNAMIC_TARGET &&
+            w.target === '/guide/#rendered-title',
+        ),
       );
+      assert.equal(res.errors.length, 1);
+      assert.equal(res.errors[0].code, DIAGNOSTIC_CODES.BROKEN_ANCHOR);
+      assert.equal(res.errors[0].target, '/plain/#missing');
     },
   );
 });
 
-test('duplicate heading interactions between local render.text blocks, Markdown headings, and explicit IDs match build toc exactly', () => {
-  const sectionBlock = createLocalBlockFiles(
-    'acme-section',
-    {
-      apiVersion: 3,
-      name: 'acme/section',
-      title: 'Acme Section',
-      category: 'widgets',
-      editorScript: 'file:./editor.js',
-      attributes: { title: { type: 'string' } },
-    },
-    {
-      version: 1,
-      directive: 'section',
-      render: { tag: 'section', text: { tag: 'h2', attribute: 'title' } },
-    },
-  );
+test('static custom blocks with saved wrapper HTML extract headings statically without dynamic warnings', () => {
+  const staticBlock = createLocalBlockFiles('acme-card', {
+    apiVersion: 3,
+    name: 'acme/card',
+    title: 'Acme Card',
+    category: 'widgets',
+    attributes: { title: { type: 'string' } },
+  });
 
   withProject(
     {
-      ...sectionBlock,
-      // 1. Local block before Markdown heading
-      'docs/pages/block-first.md': [
-        '---',
-        'title: Block First',
-        '---',
-        ':::section {"title": "Overview"}',
-        'Block body',
-        ':::',
-        '',
-        '## Overview',
-        '',
-        '[ok1](#overview) [ok2](#overview-2) [bad3](#overview-3)',
-        '',
-      ].join('\n'),
-      // 2. Markdown heading before local block
-      'docs/pages/md-first.md': [
-        '---',
-        'title: MD First',
-        '---',
-        '## Overview',
-        '',
-        ':::section {"title": "Overview"}',
-        'Block body',
-        ':::',
-        '',
-        '[ok1](#overview) [ok2](#overview-2) [bad3](#overview-3)',
-        '',
-      ].join('\n'),
-      // 3. Two local render.text blocks with the same heading
-      'docs/pages/two-blocks.md': [
-        '---',
-        'title: Two Blocks',
-        '---',
-        ':::section {"title": "Overview"}',
-        'First',
-        ':::',
-        '',
-        ':::section {"title": "Overview"}',
-        'Second',
-        ':::',
-        '',
-        '[ok1](#overview) [ok2](#overview-2) [bad3](#overview-3)',
-        '',
-      ].join('\n'),
-      // 4. Explicit <h2 id="overview">Custom</h2> after local render.text block "Overview"
-      'docs/pages/explicit-id.md': [
-        '---',
-        'title: Explicit ID',
-        '---',
-        ':::section {"title": "Overview"}',
-        'Block body',
-        ':::',
-        '',
-        '<h2 id="overview">Custom</h2>',
-        '',
-        '[explicit](#overview) [local](#overview-2) [bad3](#overview-3)',
-        '',
-      ].join('\n'),
-    },
-    {},
-    ({ config }) => {
-      const discovered = discoverBlocks({ blocks: config.paths.blocks });
-      const graph = buildContentGraph(config);
-      const res = validateContentGraph(graph, { config });
-
-      // Assert exact build-ToC parity for all four documents
-      for (const key of ['pages/block-first', 'pages/md-first', 'pages/two-blocks', 'pages/explicit-id']) {
-        assertTocParity(graph.byKey.get(key).parsedDocument, discovered.blocks, graph.headings.get(key));
-      }
-
-      // Explicit ID keeps 'overview'; local render.text heading gets 'overview-2'
-      assert.deepEqual(graph.headings.get('pages/explicit-id'), [
-        { level: 2, id: 'overview-2', text: 'Overview' },
-        { level: 2, id: 'overview', text: 'Custom' },
-      ]);
-
-      // Only the four intentional #overview-3 links fail
-      assert.equal(res.errors.length, 4);
-      assert.ok(res.errors.every((e) => e.code === DIAGNOSTIC_CODES.BROKEN_ANCHOR && e.target === '#overview-3'));
-    },
-  );
-});
-
-test('saved raw Gutenberg wrapper on mapped local block preserves saved heading verbatim over attribute title', () => {
-  const sectionBlock = createLocalBlockFiles(
-    'acme-section',
-    {
-      apiVersion: 3,
-      name: 'acme/section',
-      title: 'Acme Section',
-      category: 'widgets',
-      editorScript: 'file:./editor.js',
-      attributes: { title: { type: 'string' } },
-    },
-    {
-      version: 1,
-      directive: 'section',
-      render: { tag: 'section', text: { tag: 'h2', attribute: 'title' } },
-    },
-  );
-
-  withProject(
-    {
-      ...sectionBlock,
+      ...staticBlock,
       'docs/pages/index.md': [
         '---',
         'title: Saved Wrapper',
         '---',
-        '<!-- wp:acme/section {"title":"Attr Title"} --><section><h2>Saved Heading</h2></section><!-- /wp:acme/section -->',
+        '<!-- wp:acme/card {"title":"Attr Title"} --><section><h2>Saved Heading</h2></section><!-- /wp:acme/card -->',
         '',
-        '[saved](#saved-heading) [attr](#attr-title)',
+        '[saved](#saved-heading) [missing](#attr-title)',
         '',
       ].join('\n'),
     },
     {},
     ({ config }) => {
-      const discovered = discoverBlocks({ blocks: config.paths.blocks });
       const graph = buildContentGraph(config);
-      const res = validateContentGraph(graph, { config });
+      assert.deepEqual(graph.dynamicBlocks.get('pages/index'), []);
+      assert.ok(graph.anchors.get('pages/index').has('saved-heading'));
 
-      assertTocParity(graph.byKey.get('pages/index').parsedDocument, discovered.blocks, graph.headings.get('pages/index'));
+      const res = validateContentGraph(graph, { config });
+      assert.equal(res.warnings.length, 0);
       assert.equal(res.errors.length, 1);
       assert.equal(res.errors[0].code, DIAGNOSTIC_CODES.BROKEN_ANCHOR);
       assert.equal(res.errors[0].target, '#attr-title');
@@ -891,163 +615,8 @@ test('unrendered dynamic blocks emit unverified-dynamic-target warning for missi
   );
 });
 
-test('buildContentGraph with pre-supplied parseOptions (without blocks) still discovers local blocks and handles block render errors gracefully', () => {
-  const sectionBlock = createLocalBlockFiles(
-    'acme-section',
-    {
-      apiVersion: 3,
-      name: 'acme/section',
-      title: 'Acme Section',
-      category: 'widgets',
-      editorScript: 'file:./editor.js',
-      attributes: { title: { type: 'string' } },
-    },
-    {
-      version: 1,
-      directive: 'section',
-      required: ['title'],
-      render: { tag: 'section', text: { tag: 'h2', attribute: 'title' } },
-    },
-  );
-
-  withProject(
-    {
-      ...sectionBlock,
-      'docs/pages/index.md': [
-        '---',
-        'title: Home',
-        '---',
-        ':::section {"title": "Pre-supplied Options"}',
-        'Works.',
-        ':::',
-        '',
-        '[ok](#pre-supplied-options)',
-        '',
-      ].join('\n'),
-      'docs/pages/invalid-block.md': [
-        '---',
-        'title: Invalid Block',
-        '---',
-        '## Static Section',
-        '',
-        '<!-- wp:acme/section {} /-->',
-        '',
-        '[ok](#static-section) [missing](#unknown-after-error)',
-        '',
-      ].join('\n'),
-    },
-    {},
-    ({ config }) => {
-      const discovered = discoverBlocks({ blocks: config.paths.blocks });
-      // Caller passes parseOptions.directives & fencedCode WITHOUT blocks (like DocumentStore or legacy callers)
-      const graph = buildContentGraph(config, {
-        parseOptions: {
-          directives: discovered.directives,
-          fencedCode: discovered.fencedCode,
-        },
-      });
-      const res = validateContentGraph(graph, { config });
-
-      // Local block heading in index.md resolved properly
-      assert.ok(graph.anchors.get('pages/index').has('pre-supplied-options'));
-      assert.ok(!res.errors.some((e) => e.file === 'pages/index.md'));
-
-      // Missing required attribute on raw block comment is caught gracefully as PARSE_INVALID
-      // and marks acme/section in dynamicBlocks so #unknown-after-error warns instead of crashing or silently passing
-      assert.ok(graph.dynamicBlocks.get('pages/invalid-block').includes('acme/section'));
-      assert.ok(
-        res.errors.some(
-          (e) => e.file === 'pages/invalid-block.md' && e.code === DIAGNOSTIC_CODES.PARSE_INVALID && e.line === 6,
-        ),
-      );
-      assert.ok(
-        res.warnings.some(
-          (w) =>
-            w.file === 'pages/invalid-block.md' &&
-            w.code === DIAGNOSTIC_CODES.UNVERIFIED_DYNAMIC_TARGET &&
-            w.target === '#unknown-after-error',
-        ),
-      );
-      assert.ok(!res.errors.some((e) => e.target === '#static-section'));
-    },
-  );
-
-  // Also verify collectErrors: true recovers from malformed local blocks/ sidecars
-  withProject(
-    {
-      'blocks/broken-block/block.json': JSON.stringify({
-        apiVersion: 3,
-        name: 'acme/broken',
-        title: 'Broken',
-        category: 'widgets',
-        editorScript: 'file:./editor.js',
-      }),
-      'blocks/broken-block/editor.js': '// stub\n',
-      'blocks/broken-block/gutendocs.json': JSON.stringify({
-        version: 1,
-        directive: 'broken',
-        render: { tag: 'script' },
-      }),
-      'docs/pages/index.md': '---\ntitle: Home\n---\n## Hello\n\n[ok](#hello)\n',
-    },
-    {},
-    ({ config }) => {
-      const graph = buildContentGraph(config, { collectErrors: true });
-      assert.ok(graph.byKey.get('pages/index'));
-      assert.ok(graph.anchors.get('pages/index').has('hello'));
-      assert.ok(
-        graph.diagnostics.some(
-          (d) => d.code === DIAGNOSTIC_CODES.PARSE_INVALID && d.file === 'blocks/broken-block/gutendocs.json',
-        ),
-      );
-    },
-  );
-});
-
-test('buildContentGraph handles one-file inline render.text headings and preserves block.json path attribution in directories with spaces', () => {
-  // 1. One-file mapped block (zero gutendocs.json) registers h2 anchor from gutendocs.render.text
-  withProject(
-    {
-      'blocks/inline-section/block.json': JSON.stringify({
-        apiVersion: 3,
-        name: 'acme/inline-section',
-        title: 'Inline Section',
-        category: 'text',
-        attributes: { title: { type: 'string' } },
-        gutendocs: {
-          version: 1,
-          directive: 'inline-section',
-          render: { tag: 'section', text: { tag: 'h2', attribute: 'title' } },
-        },
-      }),
-      'blocks/inline-section/editor.js': '// stub\n',
-      'docs/pages/index.md': [
-        '---',
-        'title: Inline Anchors',
-        '---',
-        ':::inline-section {"title": "Inline Heading"}',
-        'Inside inline block.',
-        ':::',
-        '',
-        '[ok](#inline-heading) [missing](#absent-heading)',
-        '',
-      ].join('\n'),
-    },
-    {},
-    ({ config }) => {
-      const discovered = discoverBlocks({ blocks: config.paths.blocks });
-      const graph = buildContentGraph(config);
-      const res = validateContentGraph(graph, { config });
-      assertTocParity(graph.byKey.get('pages/index').parsedDocument, discovered.blocks, graph.headings.get('pages/index'));
-      assert.ok(graph.anchors.get('pages/index').has('inline-heading'));
-      assert.equal(res.errors.length, 1);
-      assert.equal(res.errors[0].code, DIAGNOSTIC_CODES.BROKEN_ANCHOR);
-      assert.equal(res.errors[0].target, '#absent-heading');
-    },
-  );
-
-  // 2. collectErrors: true keeps full relative blocks/broken-block/block.json path even when projectRoot has spaces
-  for (const [label, extraFiles, manifest] of [
+test('buildContentGraph with collectErrors recovers from invalid block.json or stray gutendocs.json and preserves relative paths in spaced directories', () => {
+  for (const [label, extraFiles, manifest, expectedSuffix] of [
     [
       'invalid inline block.json',
       {},
@@ -1056,22 +625,23 @@ test('buildContentGraph handles one-file inline render.text headings and preserv
         name: 'acme/broken',
         title: 'Broken',
         category: 'widgets',
-        gutendocs: { version: 1, directive: 'broken', render: { tag: 'script' } },
+        gutendocs: { version: 1, directive: 'broken' },
       },
+      'blocks/broken-block/block.json',
     ],
     [
-      'inline and sidecar conflict',
-      { 'blocks/broken-block/gutendocs.json': JSON.stringify({ version: 1, directive: 'broken' }) },
+      'stray block-local gutendocs.json',
+      { 'blocks/broken-block/gutendocs.json': JSON.stringify({ directive: 'broken' }) },
       {
         apiVersion: 3,
         name: 'acme/broken',
         title: 'Broken',
         category: 'widgets',
-        gutendocs: { version: 1, directive: 'broken' },
       },
+      'blocks/broken-block/gutendocs.json',
     ],
   ]) {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'gd35 graph spaces '));
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'gd57 graph spaces '));
     try {
       mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
       mkdirSync(path.join(dir, 'blocks', 'broken-block'), { recursive: true });
@@ -1084,11 +654,12 @@ test('buildContentGraph handles one-file inline render.text headings and preserv
       const config = validateConfig({ version: 1, title: 'Spaces Graph' }, { projectRoot: dir });
       const graph = buildContentGraph(config, { collectErrors: true });
       assert.ok(graph.byKey.get('pages/index'), label);
+      assert.ok(graph.anchors.get('pages/index').has('hello'), label);
       assert.ok(
         graph.diagnostics.some(
-          (d) => d.code === DIAGNOSTIC_CODES.PARSE_INVALID && d.file === 'blocks/broken-block/block.json',
+          (d) => d.code === DIAGNOSTIC_CODES.PARSE_INVALID && d.file === expectedSuffix,
         ),
-        `${label}: expected blocks/broken-block/block.json in ${JSON.stringify(graph.diagnostics)}`,
+        `${label}: expected ${expectedSuffix} in ${JSON.stringify(graph.diagnostics)}`,
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1557,28 +1128,7 @@ test('unavailable WordPress archive/pagination queries are caught in authored an
   );
 });
 
-test('extractHeadingsFromMarkdown caches buildPostContent per block registry and checkProject populates cached content once', async () => {
-  const { blocks } = discoverBlocks();
-  const doc = parseDocument(Buffer.from('---\ntitle: Cache\n---\n\n## Section\n\nBody.\n', 'utf8'), {
-    path: 'docs/pages/cache.md',
-  });
-  const first = extractHeadingsFromMarkdown(doc, { blocks, documentPath: 'pages/cache.md' });
-  assert.equal(first.entries.length, 1);
-  assert.equal(doc._cachedPostContent?.blocks, blocks);
-  assert.equal(typeof doc._cachedPostContent?.content, 'string');
-
-  // Reuses cached content when called with the same block registry
-  doc._cachedPostContent = { blocks, content: '<h2>Cached Heading</h2>' };
-  const cached = extractHeadingsFromMarkdown(doc, { blocks, documentPath: 'pages/cache.md' });
-  assert.deepEqual(cached.entries.map((e) => e.text), ['Cached Heading']);
-
-  // Recomputes when called with a different block registry
-  const otherBlocks = new Map(blocks);
-  const recomputed = extractHeadingsFromMarkdown(doc, { blocks: otherBlocks, documentPath: 'pages/cache.md' });
-  assert.deepEqual(recomputed.entries.map((e) => e.text), ['Section']);
-  assert.equal(doc._cachedPostContent?.blocks, otherBlocks);
-
-  // checkProject runs roundTripVerifier once per document and caches post content
+test('checkProject runs roundTripVerifier once per document', async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-check-rt-'));
   try {
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
@@ -1592,7 +1142,6 @@ test('extractHeadingsFromMarkdown caches buildPostContent per block registry and
     const full = await checkProject(config, { roundTripVerifier });
     assert.equal(full.ok, true);
     assert.equal(calls, 1);
-    assert.equal(typeof full.graph.documents[0]._cachedPostContent, 'string');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

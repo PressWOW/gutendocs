@@ -51,7 +51,6 @@ const POST_SPLIT_TESTS = [
   'tests/blocks/editor-blocks-browser.test.js',
   'tests/blocks/local-e2e.test.js',
   'tests/blocks/registry.test.js',
-  'tests/blocks/schema.test.js',
   'tests/blocks/staging.test.js',
   'tests/blocks/views.test.js',
   'tests/build/blocks-theme.e2e.test.js',
@@ -157,8 +156,8 @@ function makeBufStream() {
 
 test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
-  assert.equal(post.all.length, 70);
-  assert.equal(post.tier1.length, 44);
+  assert.equal(post.all.length, 69);
+  assert.equal(post.tier1.length, 43);
   assert.equal(post.tier2.length, 16);
   assert.equal(post.tier3.length, 10);
   assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
@@ -211,7 +210,7 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   const full = selectTests({ mode: 'full', allTests: POST_SPLIT_TESTS, importGraph: g });
   const sel = selectTests({ mode: 'select', changedFiles: ['AGENTS.md'], allTests: POST_SPLIT_TESTS, importGraph: g });
 
-  assert.equal(fast.tier1.length, 44);
+  assert.equal(fast.tier1.length, 43);
   assert.deepEqual(fast.tier2, []);
   assert.deepEqual(fast.tier3, []);
   assert.deepEqual(tier1.selected, fast.selected);
@@ -222,7 +221,7 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   assert.deepEqual(tier3.tier1, []);
   assert.deepEqual(tier3.tier2, []);
   assert.equal(tier3.tier3.length, 10);
-  assert.equal(full.selected.length, 70);
+  assert.equal(full.selected.length, 69);
   assert.equal(sel.mode, 'select');
   assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
   assert.deepEqual(sel.tier2, []);
@@ -377,7 +376,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   // CLI index / progress
   for (const p of ['src/cli/index.js', 'src/cli/progress.js']) {
     const r = sel([p]);
-    assert.equal(r.tier1.length, 44);
+    assert.equal(r.tier1.length, 43);
     assert.deepEqual(r.tier2, [
       'tests/public-docs/docs-build.e2e.test.js',
       'tests/playground/live-integration.test.js',
@@ -419,11 +418,6 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
   ]);
-
-  const blockSchema = sel(['src/blocks/block.schema.json']);
-  assert.equal(blockSchema.mode, 'select');
-  assert.deepEqual(blockSchema.tier2, []);
-  assert.deepEqual(blockSchema.tier3, []);
 
   // Tightened consumer-verified build & content sub-rules
   const roundtrip = sel(['src/content/roundtrip.js']);
@@ -695,7 +689,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
 
   const contentCore = sel(['src/content/markdown.js']);
   assert.equal(contentCore.mode, 'select');
-  assert.equal(contentCore.tier1.length, 44);
+  assert.equal(contentCore.tier1.length, 43);
   assert.ok(!contentCore.tier2.includes('tests/theme/theme-live.e2e.test.js'));
   assert.equal(contentCore.tier2.length, TIER2_LPT_ORDER.length - 1);
   assert.equal(contentCore.tier3.length, TIER3_LPT_ORDER.length);
@@ -744,14 +738,14 @@ test('selectTests maps split e2e targets cleanly onto pre-split legacy files', (
   });
   assert.ok(!preTheme.tier2.includes('tests/theme/theme.test.js'));
 
-  const preRender = selectTests({
+  const preBlockMeta = selectTests({
     mode: 'select',
-    changedFiles: ['src/blocks/render.js'],
+    changedFiles: ['src/blocks/callout/block.json'],
     allTests: PRE_SPLIT_TESTS,
     importGraph: emptyGraph(),
   });
-  assert.ok(preRender.tier2.includes('tests/build/e2e.test.js'));
-  assert.ok(!preRender.tier2.includes('tests/build/blocks-theme.e2e.test.js'));
+  assert.ok(preBlockMeta.tier2.includes('tests/build/e2e.test.js'));
+  assert.ok(!preBlockMeta.tier2.includes('tests/build/blocks-theme.e2e.test.js'));
 });
 
 test('static ESM import graph ignores comments/strings and catches real indirect reverse deps without barrel explosion', () => {
@@ -1796,7 +1790,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/playground/editor-browser.test.js',
   ]);
 
-  // 8. Block metadata, schema, render.js, index.js, and unknown block paths
+  // 8. Block metadata, index.js, and unknown/retired block paths
   const codeMeta = sel(['src/blocks/code/block.json']);
   assert.equal(codeMeta.mode, 'select');
   assert.deepEqual(codeMeta.tier2, [
@@ -1812,7 +1806,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/blocks/code-copy-browser.test.js',
   ]);
 
-  const calloutMeta = sel(['src/blocks/callout/gutendocs.json']);
+  const calloutMeta = sel(['src/blocks/callout/block.json']);
   assert.deepEqual(calloutMeta.tier3, [
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
@@ -1825,24 +1819,6 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/blocks/custom-block-browser.e2e.test.js',
-  ]);
-
-  const schemaSel = sel(['src/blocks/block.schema.json']);
-  assert.deepEqual(schemaSel.tier2, []);
-  assert.deepEqual(schemaSel.tier3, []);
-
-  const renderSel = sel(['src/blocks/render.js']);
-  assert.deepEqual(renderSel.tier2, [
-    'tests/public-docs/docs-build.e2e.test.js',
-    'tests/blocks/local-e2e.test.js',
-    'tests/build/blocks-theme.e2e.test.js',
-    'tests/skill/skill-build.e2e.test.js',
-    'tests/public-docs/marketing-build.e2e.test.js',
-  ]);
-  assert.deepEqual(renderSel.tier3, [
-    'tests/blocks/editor-blocks-browser.test.js',
-    'tests/blocks/custom-block-browser.e2e.test.js',
-    'tests/blocks/code-copy-browser.test.js',
   ]);
 
   const indexSel = sel(['src/blocks/index.js']);
@@ -1861,6 +1837,9 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
 
   for (const unknownBlockPath of [
     'src/blocks/unknown.js',
+    'src/blocks/render.js',
+    'src/blocks/block.schema.json',
+    'src/blocks/callout/gutendocs.json',
     'src/blocks/code/sub/extra.js',
     'src/blocks/accordion/view.js',
     'src/blocks/accordion/style.css',

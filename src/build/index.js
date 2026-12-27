@@ -49,8 +49,6 @@ import {
 import { validateStaticFileCollisions, writeStaticFiles } from './static-files.js';
 import { extractTocAndStampHeadings, slugifyHeading } from './toc.js';
 
-const BLOCK_RENDER_WARNING_CODES = new Set(['block-default-render', 'block-saved-wrapper']);
-
 function normalizeBuildErrorPath(file, config) {
   if (!file || typeof file !== 'string') return null;
   const posix = file.replace(/\\/g, '/');
@@ -202,12 +200,7 @@ export async function runBuild({
 
   // 1. Single shared check pass (same operation as `gutendocs check`), reusing parsed graph and block registry
   const checkResult = await checkProjectFn({ config });
-  const deferredBlockWarnings = [];
-  const preBuildWarnings = [];
-  for (const w of checkResult.warnings ?? []) {
-    (BLOCK_RENDER_WARNING_CODES.has(w?.code) ? deferredBlockWarnings : preBuildWarnings).push(w);
-  }
-  emitWarnings(preBuildWarnings);
+  emitWarnings(checkResult.warnings);
   if (checkResult.exitCode !== 0 && checkResult.errors?.length > 0) {
     throw createValidationBuildError(checkResult.errors, config, 'validate');
   }
@@ -507,7 +500,6 @@ export async function runBuild({
 
     // Begin shutting down WordPress in the background while staging HTML, discovery, and Pagefind run.
     const wordpressVersion = session.wordpressVersion || config.wordpress;
-    const sessionWarnings = Array.isArray(session.warnings) ? session.warnings : null;
     const activeSession = session;
     session = null;
     stopSessionPromise = Promise.resolve().then(() => activeSession.stop());
@@ -575,12 +567,6 @@ export async function runBuild({
       afterSwapHook,
     });
     progress?.done?.();
-
-    if (sessionWarnings !== null) {
-      for (const warning of sessionWarnings) emitWarningLine(warning);
-    } else if (deferredBlockWarnings.length > 0) {
-      emitWarnings(deferredBlockWarnings);
-    }
 
     const summary = {
       outputDir: config.paths.output,

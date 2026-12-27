@@ -87,7 +87,7 @@ Upgrading from an older `gutendocs.json` with a `"deploy"` block? Remove `"deplo
 - `src/config/` - Project configuration validation and path resolution.
 - `src/content/` - Node.js Markdown-to-Gutenberg converter and byte-preserving diff engine.
 - `src/playground/` - Subprocess runner and message transport for `@wp-playground/cli`.
-- `src/blocks/` - Block-plugin discovery, Markdown mappings, and built-in documentation blocks.
+- `src/blocks/` - Custom block discovery, Markdown mappings, and built-in documentation blocks.
 - `src/build/` - Static rendering, navigation, responsive images, and Pagefind integration.
 - `src/theme/` - Minimal WordPress block theme (zero PHP).
 - `src/wp-bridge/` - Isolated PHP must-use plugin and WordPress hooks.

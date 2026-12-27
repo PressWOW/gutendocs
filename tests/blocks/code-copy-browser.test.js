@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
@@ -14,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import * as parse5 from 'parse5';
-import { buildPostContent, discoverBlocks } from '../../src/blocks/index.js';
+import { discoverBlocks } from '../../src/blocks/index.js';
 import { attachPlainCodeCopyScript, emitCodeViewScript } from '../../src/build/client.js';
 import { parseDocument } from '../../src/content/index.js';
 import {
@@ -31,9 +32,20 @@ import {
 } from '../theme/fixture.js';
 
 const REPO_ROOT = path.resolve(THEME_DIR, '../..');
+const IMPORT_PHP_PATH = path.join(REPO_ROOT, 'src/wp-bridge/includes/import.php');
 const CODE_BLOCK_STYLE_PATH = path.join(REPO_ROOT, 'src/blocks/code/style.css');
 const CODE_BLOCK_VIEW_PATH = path.join(REPO_ROOT, 'src/blocks/code/view.js');
 const SAMPLE_ENHANCED_CODE = ':::note[Before you begin]\nCreate a project folder.\n:::';
+
+function renderEnhancedCodeViaPhp(attrs) {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    require ${JSON.stringify(IMPORT_PHP_PATH)};
+    $attrs = json_decode(${JSON.stringify(JSON.stringify(attrs))}, true);
+    echo gutendocs_render_bundled_block('gutendocs/code', $attrs, '', (object) array('parsed_block' => array('innerHTML' => '')));
+  `;
+  return execFileSync('php', ['-r', phpScript], { encoding: 'utf8' });
+}
 
 const activeTempDirs = new Set();
 
@@ -128,7 +140,7 @@ function buildRenderedPage(stagingDir) {
   ].join('\n');
 
   const doc = parseDocument(Buffer.from(markdown), registry);
-  const contentHtml = buildPostContent(doc).replace(/<!--\s*\/?wp:[\s\S]*?-->/g, '').trim();
+  const contentHtml = doc.postContent.replace(/<!--\s*\/?wp:[\s\S]*?-->/g, '').trim();
   assert.match(contentHtml, /<pre class="wp-block-code"><code>[\s\S]*<\/code><\/pre>/);
   assert.doesNotMatch(contentHtml, /data-gd-code/);
 
@@ -235,9 +247,9 @@ function buildEnhancedCodeFixturePages(stagingDir) {
     '',
   ].join('\n');
   const sampleDoc = parseDocument(Buffer.from(sampleMd), registry);
-  const sampleContentHtml = buildPostContent(sampleDoc, { blocks: registry.blocks })
-    .replace(/<!--\s*\/?wp:[\s\S]*?-->/g, '')
-    .trim();
+  const sampleBlock = sampleDoc.tree.children.find((n) => n.name === 'gutendocs/code');
+  assert.ok(sampleBlock, 'expected gutendocs/code block in sampleMd');
+  const sampleContentHtml = renderEnhancedCodeViaPhp(sampleBlock.attrs).trim();
   assert.match(sampleContentHtml, /<div class="wp-block-gutendocs-code gd-code" data-gd-code/);
   writeFileSync(
     path.join(stagingDir, 'enhanced.html'),
@@ -259,9 +271,9 @@ function buildEnhancedCodeFixturePages(stagingDir) {
     '',
   ].join('\n');
   const overflowDoc = parseDocument(Buffer.from(overflowMd), registry);
-  const overflowContentHtml = buildPostContent(overflowDoc, { blocks: registry.blocks })
-    .replace(/<!--\s*\/?wp:[\s\S]*?-->/g, '')
-    .trim();
+  const overflowBlock = overflowDoc.tree.children.find((n) => n.name === 'gutendocs/code');
+  assert.ok(overflowBlock, 'expected gutendocs/code block in overflowMd');
+  const overflowContentHtml = renderEnhancedCodeViaPhp(overflowBlock.attrs).trim();
   assert.match(overflowContentHtml, /<div class="wp-block-gutendocs-code gd-code" data-gd-code/);
   writeFileSync(
     path.join(stagingDir, 'enhanced-overflow.html'),

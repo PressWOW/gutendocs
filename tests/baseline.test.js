@@ -393,13 +393,14 @@ test('npm pack --dry-run enforces CC0-1.0 license, entrypoints, GD-50 runtime fi
     'src/playground/runner.js',
     'src/wp-bridge/gutendocs-bridge.php',
     'src/wp-bridge/health-probe.php',
-    'src/blocks/block.schema.json',
     'src/theme/theme.json',
   ]) {
     assert.ok(byPath.has(required), `tarball must include ${required}`);
     assert.ok(byPath.get(required).size > 0, `tarball entry ${required} must be non-empty`);
   }
   assert.equal(byPath.has('src/wp-bridge/LICENSE'), false, 'tarball must not include retired src/wp-bridge/LICENSE');
+  assert.equal(byPath.has('src/blocks/block.schema.json'), false, 'tarball must not include retired src/blocks/block.schema.json');
+  assert.equal(byPath.has('src/blocks/render.js'), false, 'tarball must not include retired src/blocks/render.js');
   assert.equal(byPath.has('tests/installer/static-delivery.js'), false, 'tarball must exclude tests/installer/static-delivery.js');
 
   const unsafePaths = paths.filter(

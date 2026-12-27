@@ -1,9 +1,5 @@
 import path from 'node:path';
-import {
-  discoverBlocks,
-  formatBlockRenderWarning,
-  parseBlockRegistryError,
-} from '../blocks/index.js';
+import { discoverBlocks, parseBlockRegistryError } from '../blocks/index.js';
 import * as configApi from '../config/index.js';
 import { DIAGNOSTIC_CODES as BASE_CODES } from './diagnostics.js';
 import * as content from './index.js';
@@ -15,8 +11,6 @@ export const DIAGNOSTIC_CODES = Object.freeze({
   PATHS_INVALID: 'paths-invalid',
   BLOCK_REGISTRY_INVALID: 'block-registry-invalid',
   BLOCK_ATTRS_INVALID: 'block-attrs-invalid',
-  BLOCK_DEFAULT_RENDER: 'block-default-render',
-  BLOCK_SAVED_WRAPPER: 'block-saved-wrapper',
   ROUNDTRIP_MISMATCH: 'roundtrip-mismatch',
   ROUNDTRIP_NOOP_DRIFT: 'roundtrip-noop-drift',
 });
@@ -24,10 +18,8 @@ export const DIAGNOSTIC_CODES = Object.freeze({
 const DEFAULT_FIX_BY_CODE = Object.freeze({
   'config-invalid': 'Fix the invalid field in gutendocs.json.',
   'paths-invalid': 'Fix paths in gutendocs.json so directories stay valid and disjoint inside the project root.',
-  'block-registry-invalid': 'Fix the invalid block manifest or sidecar under your blocks directory.',
+  'block-registry-invalid': 'Fix the invalid block.json under your blocks directory.',
   'block-attrs-invalid': 'Update the block attributes to match the schema in block.json.',
-  'block-default-render': 'Add a "render" object in gutendocs.json to customize static output, or set "render": {} to silence this warning.',
-  'block-saved-wrapper': 'Move the wrapper to "render" in gutendocs.json with save: () => wp.element.createElement(wp.blockEditor.InnerBlocks.Content), or remove gutendocs.json to author it as a markup-only block.',
   'document-read': 'Ensure the file is a readable UTF-8 regular Markdown file inside paths.docs.',
   'metadata-invalid': 'Fix the YAML frontmatter field in this document.',
   'route-conflict': 'Rename or move one of the conflicting files so every document has a unique valid route.',
@@ -51,8 +43,6 @@ const DEFAULT_FIX_BY_CODE = Object.freeze({
   'alias-link': 'Update the link to target the canonical destination directly.',
   'unverified-dynamic-target': 'Run "gutendocs build" to verify links and anchors generated dynamically at render time.',
 });
-
-const LOCAL_BLOCK_ATTR_RENDER_ERROR_RE = /(?:missing required|unknown|invalid) attribute "[^"]+" on block "[^"]+":/;
 
 const cmpUtf8 = (a, b) => content.compareUtf8Bytes(String(a ?? ''), String(b ?? ''));
 
@@ -84,39 +74,13 @@ function offsetToLine(source, offset) {
   return line;
 }
 
-function validateLocalMappedBlocks(parsedDoc, { file, blocks, rootDir, seenBlockWarnings, diagnostics }) {
-  if (!blocks || typeof blocks.get !== 'function' || !parsedDoc?.tree?.children) return;
-
-  function pushWarning(kind, code, plugin, node) {
-    const warnKey = `${node.name}\0${kind}`;
-    if (seenBlockWarnings.has(warnKey)) return;
-    seenBlockWarnings.add(warnKey);
-    const warning = formatBlockRenderWarning(kind, plugin, node.name);
-    diagnostics.push({
-      severity: 'warning',
-      code,
-      file,
-      line: offsetToLine(parsedDoc.source, node.start),
-      column: 1,
-      key: null,
-      target: node.name,
-      message: warning.message,
-      fix: warning.fix,
-    });
-  }
+function validateLocalMappedBlocks(parsedDoc, { file, localMappedBlocks, rootDir, diagnostics }) {
+  if (!parsedDoc?.tree?.children) return;
 
   function walk(nodes) {
     for (const node of nodes ?? []) {
-      const plugin = blocks.get(node.name) ?? null;
-      const isMappedLocal = Boolean(plugin && !plugin.builtin && plugin.mapping && plugin.renderPlan);
-
-      if (node.kind === 'block' && Array.isArray(node.parts) && node.parts.some((p) => p.trim())) {
-        if (isMappedLocal) pushWarning('saved-wrapper', DIAGNOSTIC_CODES.BLOCK_SAVED_WRAPPER, plugin, node);
-        walk(node.children);
-        continue;
-      }
-
-      if (isMappedLocal && typeof plugin.resolveAttributes === 'function') {
+      const plugin = node.name ? localMappedBlocks.get(node.name) : null;
+      if (plugin) {
         const validation = plugin.resolveAttributes(node.attrs);
         if (!validation.ok) {
           const prefix =
@@ -136,8 +100,6 @@ function validateLocalMappedBlocks(parsedDoc, { file, blocks, rootDir, seenBlock
             message: `${prefix} on block "${node.name}": ${validation.reason}`,
             fix: validation.hint ? relativizeRoot(validation.hint, rootDir) : null,
           });
-        } else if (!plugin.renderPlan.explicitRender) {
-          pushWarning('default-render', DIAGNOSTIC_CODES.BLOCK_DEFAULT_RENDER, plugin, node);
         }
       }
 
@@ -364,22 +326,12 @@ export async function checkProject(
   const validation = content.validateContentGraph(graph, { config });
   const contentFolders = new Set(configApi.getContentTypes(config).map((t) => t.folder));
   const blockedFiles = new Set();
-  const deferredRenderErrors = [];
 
   for (const raw of validation?.diagnostics ?? []) {
     if (!raw || typeof raw !== 'object') {
       continue;
     }
     const file = normalizeGraphFilePath(raw.file ?? raw.path, config, contentFolders);
-    const isLocalAttrRenderErr =
-      raw.severity !== 'warning' &&
-      raw.code === DIAGNOSTIC_CODES.PARSE_INVALID &&
-      LOCAL_BLOCK_ATTR_RENDER_ERROR_RE.test(String(raw.message ?? ''));
-    if (isLocalAttrRenderErr) {
-      deferredRenderErrors.push({ file, diag: { ...raw, file } });
-      continue;
-    }
-
     diagnostics.push({ ...raw, file });
     const isBlockingCode =
       raw.code === DIAGNOSTIC_CODES.METADATA_INVALID ||
@@ -390,12 +342,17 @@ export async function checkProject(
     }
   }
 
-  const seenBlockWarnings = new Set();
-  const filesWithAttrInvalid = new Set();
   const docs = Array.isArray(graph?.documents) ? graph.documents : [];
   const orderedDocs = docs
     .map((doc) => ({ doc, docFile: resolveGraphDocFile(doc, config, contentFolders) }))
     .sort((a, b) => cmpUtf8(a.docFile, b.docFile));
+
+  const localMappedBlocks = new Map();
+  for (const [name, plugin] of blockRegistry?.blocks ?? []) {
+    if (!plugin.builtin && plugin.mapping && typeof plugin.resolveAttributes === 'function') {
+      localMappedBlocks.set(name, plugin);
+    }
+  }
 
   for (const { doc, docFile } of orderedDocs) {
     if (!doc?.parsedDocument || blockedFiles.has(docFile)) continue;
@@ -407,25 +364,13 @@ export async function checkProject(
       }),
     );
 
-    const blockDiags = [];
-    validateLocalMappedBlocks(doc.parsedDocument, {
-      file: docFile,
-      blocks: blockRegistry.blocks,
-      rootDir,
-      seenBlockWarnings,
-      diagnostics: blockDiags,
-    });
-    for (const d of blockDiags) {
-      if (d.code === DIAGNOSTIC_CODES.BLOCK_ATTRS_INVALID) {
-        filesWithAttrInvalid.add(docFile);
-      }
-      diagnostics.push(d);
-    }
-  }
-
-  for (const { file, diag } of deferredRenderErrors) {
-    if (!filesWithAttrInvalid.has(file)) {
-      diagnostics.push(diag);
+    if (localMappedBlocks.size > 0) {
+      validateLocalMappedBlocks(doc.parsedDocument, {
+        file: docFile,
+        localMappedBlocks,
+        rootDir,
+        diagnostics,
+      });
     }
   }
 

@@ -373,11 +373,16 @@ test(
     const dir = createTempProject();
     try {
       const config = loadConfig(dir);
+      // Seed a real alias-link warning so runBuild exercises warning routing both with and without progress.
+      writeFileSync(
+        path.join(dir, 'docs', 'pages', 'index.md'),
+        '---\ntitle: Home\naliases:\n  - /old-home/\n---\n\nSee [old](/old-home/).\n',
+        'utf8',
+      );
       const mockStartSession = async () => ({
         mode: 'build',
         playgroundOrigin: 'http://127.0.0.1:43210',
         wordpressVersion: '7.2',
-        warnings: ['Warning: sample build warning'],
         stop: async () => {},
       });
       const mockFetch = async () => ({
@@ -391,7 +396,7 @@ test(
         runBuild({ config, stdout: createCapturingStream(), stderr: errBuf, startSession: mockStartSession, fetchImpl: mockFetch }),
       );
       assert.equal(silentBuild.stderr, '');
-      assert.equal(errBuf.toString(), 'Warning: sample build warning\n');
+      assert.match(errBuf.toString(), /^Warning: docs\/pages\/index\.md:\d+:\d+: warning \[alias-link\] target="\/old-home\/"/);
 
       const progErr = createCapturingStream({ isTTY: false });
       const progress = createProgress({ stream: progErr, env: { LANG: 'en_US.UTF-8' } });
@@ -399,7 +404,7 @@ test(
       assert.match(progErr.toString(), /- Checking project and content\n/);
       assert.match(progErr.toString(), /- Writing output\n/);
       assert.match(progErr.toString(), /✓ Writing output\n/);
-      assert.match(progErr.toString(), /Warning: sample build warning/);
+      assert.match(progErr.toString(), /warning \[alias-link\] target="\/old-home\/"/);
       assert.doesNotMatch(progErr.toString(), /\x1b|\r/);
     } finally {
       rmSync(dir, { recursive: true, force: true });

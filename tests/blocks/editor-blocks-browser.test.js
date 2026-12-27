@@ -44,14 +44,15 @@ const GD36_HINT_BLOCK_JSON = {
     title: { type: 'string', default: '' },
   },
   gutendocs: {
-    version: 1,
     directive: 'hint',
-    render: {
-      tag: 'aside',
-      text: { tag: 'strong', attribute: 'title' },
-    },
   },
 };
+
+const GD36_HINT_RENDER_PHP = `<?php
+$title = isset( $attributes['title'] ) ? (string) $attributes['title'] : '';
+?>
+<aside <?php echo get_block_wrapper_attributes(); ?>><?php if ( '' !== $title ) : ?><strong><?php echo esc_html( $title ); ?></strong><?php endif; ?><?php echo $content; ?></aside>
+`;
 
 const GD36_HINT_EDITOR_JS = `(() => {
   const { createElement: h } = wp.element;
@@ -166,8 +167,9 @@ function createFixtureProject() {
   const projectDir = mkdtempSync(path.join(os.tmpdir(), 'gd46-browser-'));
   initializeProject({ cwd: projectDir });
 
-  // Exact GD-36 demo/hint local lightweight block
+  // Exact demo/hint local dynamic block using render.php
   writeFile(projectDir, 'blocks/hint/block.json', JSON.stringify(GD36_HINT_BLOCK_JSON, null, 2));
+  writeFile(projectDir, 'blocks/hint/render.php', GD36_HINT_RENDER_PHP);
   writeFile(projectDir, 'blocks/hint/editor.js', GD36_HINT_EDITOR_JS);
   writeFile(projectDir, 'blocks/hint/style.css', GD36_HINT_STYLE_CSS);
 

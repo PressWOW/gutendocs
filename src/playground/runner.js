@@ -17,7 +17,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  buildPostContent,
   discoverBlocks as discoverBlockRegistry,
   stageLightweightBlocks,
 } from '../blocks/index.js';
@@ -600,16 +599,6 @@ export async function startPlaygroundSession({
       ? `http://${formatUrlHost(listenerPolicy.networkHost)}:${playgroundPort}`
       : null;
 
-    const warnings = [];
-    const seenWarnings = new Set();
-    const recordWarning = (warning) => {
-      const key = `${warning.blockName}\0${warning.kind}`;
-      if (!seenWarnings.has(key)) {
-        seenWarnings.add(key);
-        warnings.push(warning.message);
-      }
-    };
-
     let bridgeDocuments;
     if (mode === 'edit') {
       store = new DocumentStore({
@@ -630,18 +619,8 @@ export async function startPlaygroundSession({
     } else {
       const docsDir = config.paths?.docs ?? null;
       bridgeDocuments = resolvedDocs.map((doc) => {
-        const rawPostContent =
-          typeof doc._cachedPostContent === 'string'
-            ? doc._cachedPostContent
-            : doc.parsedDocument?.tree
-              ? buildPostContent(doc.parsedDocument, {
-                  blocks: resolvedBlockRegistry.blocks,
-                  documentPath: doc.relPath,
-                  onWarning: recordWarning,
-                })
-              : doc.postContent;
         const docAbsPath = doc.absPath ?? (docsDir && doc.relPath ? path.resolve(docsDir, doc.relPath) : null);
-        return projectDocumentForBridge(doc, { docsDir, rawPostContent, docAbsPath, stripComments: true });
+        return projectDocumentForBridge(doc, { docsDir, rawPostContent: doc.postContent, docAbsPath, stripComments: true });
       });
     }
 
@@ -681,16 +660,7 @@ export async function startPlaygroundSession({
         builtin: ct.builtin,
       })),
       plugins: plugins.map(({ slug, name, pluginFile }) => ({ slug, name, pluginFile })),
-      blocks: blocks.map(({ slug, name }) => {
-        const entry = { slug, name };
-        if (mode === 'edit') {
-          const renderPlan = resolvedBlockRegistry.blocks.get(name)?.renderPlan ?? null;
-          if (renderPlan) {
-            entry.renderPlan = renderPlan;
-          }
-        }
-        return entry;
-      }),
+      blocks: blocks.map(({ slug, name }) => ({ slug, name })),
     };
     writeFileSync(path.join(ipcDir, 'bridge-config.json'), JSON.stringify(bridgeConfig), {
       encoding: 'utf8',
@@ -941,7 +911,6 @@ export async function startPlaygroundSession({
       plugins: bootstrapStatus.activatedPlugins ?? [],
       importedCount: bootstrapStatus.importedCount,
       keyToPostId: bootstrapStatus.keyToPostId ?? {},
-      warnings,
       ipcDir,
       sessionDir,
       store,

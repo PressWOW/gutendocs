@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { parseDocument, serializeDocument } from '../../src/content/index.js';
-import { buildPostContent, discoverBlocks } from '../../src/blocks/index.js';
+import { discoverBlocks } from '../../src/blocks/index.js';
 
 const fixture = readFileSync(
   new URL('../fixtures/nested-docs/docs/pages/guide/install.md', import.meta.url),
@@ -63,28 +63,6 @@ test('nested fixture preserves untouched Markdown and edits in all six component
   }
 });
 
-test('build import retains core blocks, semantic HTML, link destinations and accessible controls', () => {
-  const doc = parse(source);
-  const html = buildPostContent(doc);
-  assert.match(html, /wp:group/);
-  assert.match(html, /<ol class="wp-block-list">/);
-  assert.match(html, /<a href="\.\.\/index.md">Home<\/a>/);
-  assert.match(html, /<em>back<\/em>/);
-  assert.match(html, /<span>v1\.2\+<\/span>/);
-  assert.match(html, /<div class="wp-block-gutendocs-callout" role="note" data-tone="note"><strong>Setup\] guide<\/strong>/);
-  assert.doesNotMatch(html, /<aside\b[^>]*wp-block-gutendocs-callout/);
-  assert.match(html, /<span class="gd-code__title">src\/main\.ts<\/span>/);
-  assert.match(html, /<div class="gd-code__actions" data-pagefind-ignore="">/);
-  assert.match(html, /<button type="button" class="gd-code__copy" data-gd-copy aria-label="Copy code from src\/main\.ts" data-pagefind-ignore="">Copy<\/button>/);
-  assert.match(html, /<span class="gd-code__status gd-sr-only" role="status" aria-live="polite" aria-atomic="true" data-pagefind-ignore=""><\/span>/);
-  assert.match(html, /role="tablist"/);
-  assert.match(html, /aria-controls="gd-panel-0-0".*data-gd-tab-key="sh"/);
-  assert.match(html, /role="tabpanel" id="gd-panel-0-1".* hidden>/);
-  assert.match(html, /aria-live="polite"/);
-  assert.match(html, /<code [^>]*>if \(a &lt; b &amp;&amp; c\) alert\("Hello"\);<\/code>/);
-  assert.doesNotMatch(doc.postContent, /role="tablist"/);
-});
-
 test('all callout aliases serialize compactly with escaped titles', () => {
   const doc = parse(':::note[A\\]B]\nbody\n:::\n');
   for (const tone of ['tip', 'warning', 'danger']) {
@@ -107,13 +85,11 @@ test('only a titled language fence opts into enhanced code and edited delimiters
   );
 });
 
-test('inline badge markup survives edits and unsafe links cannot become scripts', () => {
+test('inline badge markup survives edits', () => {
   const doc = parse(
     '<!-- wp:paragraph -->\n<p>New <!-- wp:gutendocs/since {"version":"Beta"} /--></p>\n<!-- /wp:paragraph -->',
   );
   assert.match(edit(doc, 'Beta', 'Deprecated'), /wp:gutendocs\/since {"version":"Deprecated"} \/-->/);
-  const html = buildPostContent(parse(':::card {"title":"<unsafe>","href":"java\\tscript:alert(1)"}\n:::'));
-  assert.match(html, /<strong>&lt;unsafe&gt;<\/strong>/);
 });
 
 test('new editor blocks serialize as directives and titled code without a prior source span', () => {
@@ -124,13 +100,6 @@ test('new editor blocks serialize as directives and titled code without a prior 
   const saved = serializeDocument(doc, { postContent }).toString();
   assert.match(saved, /```ts title="index.ts"\nlet n = 1;\n```/);
   assert.match(saved, /:::since {"version":"Deprecated"}/);
-});
-
-test('opaque Gutenberg wrappers survive build imports', () => {
-  const doc = parse(
-    '<!-- wp:gutendocs/since {"version":"Beta"} -->\n<div class="badge">Beta</div>\n<!-- /wp:gutendocs/since -->',
-  );
-  assert.equal(buildPostContent(doc), doc.postContent);
 });
 
 test('shared builtin-blocks fixture parses all 8 built-in blocks and preserves untouched Markdown byte-for-byte', () => {
@@ -174,18 +143,6 @@ test('shared builtin-blocks fixture parses all 8 built-in blocks and preserves u
   assert.match(edited, /:::note\[Revised note\]/);
   assert.ok(edited.includes('| Table | GFM | Kept byte-for-byte |'));
   assert.ok(edited.includes('```json\n{\n  "preserved": true\n}\n```'));
-
-  // Build HTML output contains semantic wrappers for all built-in blocks
-  const buildHtml = buildPostContent(doc);
-  assert.match(buildHtml, /<div class="wp-block-gutendocs-callout" role="note"/);
-  assert.doesNotMatch(buildHtml, /<aside\b[^>]*wp-block-gutendocs-callout/);
-  assert.match(buildHtml, /wp-block-gutendocs-tabs/);
-  assert.match(buildHtml, /wp-block-gutendocs-tab/);
-  assert.match(buildHtml, /wp-block-gutendocs-code/);
-  assert.match(buildHtml, /wp-block-gutendocs-steps/);
-  assert.match(buildHtml, /wp-block-gutendocs-cards/);
-  assert.match(buildHtml, /wp-block-gutendocs-card/);
-  assert.match(buildHtml, /wp-block-gutendocs-since/);
 });
 
 test('callout editor.js renders div role="note", BlockControls dropdown, inline RichText title, and preserves InnerBlocks.Content save()', () => {
@@ -425,15 +382,29 @@ test('tabs editor.js keeps useSelect referentially stable, selects tabs without 
   assert.deepEqual(cancelled, [42], 'unmount must cancel pending requestAnimationFrame');
 });
 
-test('wp-bridge Live View PHP renderers match static build HTML for bundled blocks, nested tabs, and local renderPlan edge cases', () => {
+test('wp-bridge PHP renderers produce semantic HTML, nested tab IDs, escaping, safe/unsafe href filtering, and saved-wrapper pass-through for bundled blocks', () => {
   const importPhpPath = new URL('../../src/wp-bridge/includes/import.php', import.meta.url).pathname;
+  const unsafeHrefs = ['javascript:alert(1)', 'java\tscript:alert(1)', 'DATA:text/html,<script>', 'vbscript:x'];
+  const safeHrefs = ['https://example.com', 'http://example.com', 'mailto:hi@example.com', 'tel:+15551234', '../guide/', '/docs/', '#sec'];
+  const allHrefs = [...unsafeHrefs, ...safeHrefs];
+
   const phpScript = `
     define('ABSPATH', '/tmp/');
     require ${JSON.stringify(importPhpPath)};
 
-    $callout = gutendocs_render_bundled_block('gutendocs/callout', ['tone' => 'warning', 'title' => 'Watch & <out>'], '<p>Body</p>', null);
-    $cardSafe = gutendocs_render_bundled_block('gutendocs/card', ['title' => 'Home', 'href' => '../index.md'], '<p>Go</p>', null);
-    $cardUnsafe = gutendocs_render_bundled_block('gutendocs/card', ['title' => '<unsafe>', 'href' => "java\\tscript:alert(1)"], '', null);
+    $empty = (object) ['parsed_block' => ['innerHTML' => '']];
+    $callout = gutendocs_render_bundled_block('gutendocs/callout', ['tone' => 'warning', 'title' => 'Watch & <out>'], '<p>Body</p>', $empty);
+    $code = gutendocs_render_bundled_block('gutendocs/code', ['language' => 'ts', 'title' => 'a & <b.ts>', 'content' => 'if (x < y && z) {}'], '', $empty);
+    $savedPass = gutendocs_render_bundled_block(
+      'gutendocs/since',
+      ['version' => 'Ignored'],
+      '<div class="badge">Beta</div>',
+      (object)['parsed_block' => ['innerHTML' => '<div class="badge">Beta</div>']]
+    );
+    $cards = [];
+    foreach (json_decode(${JSON.stringify(JSON.stringify(allHrefs))}, true) as $href) {
+      $cards[] = gutendocs_render_bundled_block('gutendocs/card', ['title' => 'T & <x>', 'href' => $href], '', $empty);
+    }
 
     // Nested tabs: outer tabs -> tab 0 -> core/group -> inner tabs -> inner tab 0 & 1
     $outer = [
@@ -442,7 +413,7 @@ test('wp-bridge Live View PHP renderers match static build HTML for bundled bloc
       'innerBlocks' => [
         [
           'blockName' => 'gutendocs/tab',
-          'attrs' => ['label' => 'Outer A', 'key' => 'a'],
+          'attrs' => ['label' => 'Outer & <A>', 'key' => 'k&<1>'],
           'innerHTML' => '',
           'innerBlocks' => [
             [
@@ -478,54 +449,14 @@ test('wp-bridge Live View PHP renderers match static build HTML for bundled bloc
     $outerPanel1 = gutendocs_render_bundled_block('gutendocs/tab', [], '<p>OB</p>', (object)['parsed_block' => $filteredOuter['innerBlocks'][1]]);
     $outerTabsHtml = gutendocs_render_bundled_block('gutendocs/tabs', [], $outerPanel0 . $outerPanel1, (object)['parsed_block' => $filteredOuter]);
 
-    // Local renderPlan block edge cases (empty object vs array, false/0/null/default-null, demo/hint text tag)
-    $plan = [
-      'tag' => 'aside',
-      'classAttr' => 'wp-block-demo-hint',
-      'text' => ['tag' => 'strong', 'attribute' => 'label'],
-      'data' => [
-        ['attr' => 'meta', 'suffix' => 'meta'],
-        ['attr' => 'items', 'suffix' => 'items'],
-        ['attr' => 'flag', 'suffix' => 'flag'],
-        ['attr' => 'count', 'suffix' => 'count'],
-        ['attr' => 'nullable', 'suffix' => 'nullable'],
-        ['attr' => 'nested', 'suffix' => 'nested'],
-      ],
-    ];
-    $wpBlock = (object)[
-      'parsed_block' => ['innerHTML' => ''],
-      'block_type' => (object)[
-        'attributes' => [
-          'label' => ['type' => 'string'],
-          'meta' => ['type' => 'object'],
-          'items' => ['type' => 'array'],
-          'flag' => ['type' => 'boolean'],
-          'count' => ['type' => 'integer'],
-          'nullable' => ['type' => 'null', 'default' => null],
-          'nested' => ['type' => 'object'],
-        ],
-      ],
-    ];
-    $localHtml = gutendocs_render_local_plan_block(
-      $plan,
-      [
-        'label' => 'Tip & <hint>',
-        'meta' => [],
-        'items' => [],
-        'flag' => false,
-        'count' => 0,
-        'nested' => ['b' => 2, 'a' => 'x/y'],
-      ],
-      '<p>Inside</p>',
-      $wpBlock
-    );
-
     echo json_encode([
       'callout' => $callout,
-      'cardSafe' => $cardSafe,
-      'cardUnsafe' => $cardUnsafe,
+      'code' => $code,
+      'savedPass' => $savedPass,
+      'cards' => $cards,
       'outerTabsHtml' => $outerTabsHtml,
-      'localHtml' => $localHtml,
+      'sinceInline' => gutendocs_render_bundled_block('gutendocs/since', ['version' => 'v2.0'], '', $empty),
+      'sinceBlock' => gutendocs_render_bundled_block('gutendocs/since', ['version' => 'v2.1'], '<p>Standalone body.</p>', $empty),
     ]);
   `;
   const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
@@ -533,22 +464,22 @@ test('wp-bridge Live View PHP renderers match static build HTML for bundled bloc
     out.callout,
     '<div class="wp-block-gutendocs-callout" role="note" data-tone="warning"><strong>Watch &amp; &lt;out&gt;</strong><p>Body</p></div>',
   );
-  assert.equal(
-    out.cardSafe,
-    '<article class="wp-block-gutendocs-card"><strong><a href="../index.md">Home</a></strong><p>Go</p></article>',
-  );
-  assert.equal(
-    out.cardUnsafe,
-    '<article class="wp-block-gutendocs-card"><strong>&lt;unsafe&gt;</strong></article>',
-  );
-  assert.match(out.outerTabsHtml, /id="gd-tab-0-0"[^>]*aria-controls="gd-panel-0-0"/);
+  assert.match(out.code, /<span class="gd-code__title">a &amp; &lt;b\.ts&gt;<\/span>/);
+  assert.match(out.code, /<code class="gd-code__body language-ts">if \(x &lt; y &amp;&amp; z\) \{\}<\/code>/);
+  assert.equal(out.savedPass, '<div class="badge">Beta</div>');
+  assert.equal(out.sinceInline, '<span class="wp-block-gutendocs-since"><span>v2.0</span></span>');
+  assert.equal(out.sinceBlock, '<span class="wp-block-gutendocs-since"><span>v2.1</span></span><p>Standalone body.</p>');
+  assert.match(out.outerTabsHtml, /id="gd-tab-0-0"[^>]*aria-controls="gd-panel-0-0"[^>]*data-gd-tab-key="k&amp;&lt;1&gt;"[^>]*>Outer &amp; &lt;A&gt;<\/button>/);
   assert.match(out.outerTabsHtml, /id="gd-panel-0-0"[^>]*aria-labelledby="gd-tab-0-0"/);
   assert.match(out.outerTabsHtml, /id="gd-tab-1-0"[^>]*aria-controls="gd-panel-1-0"/);
   assert.match(out.outerTabsHtml, /id="gd-panel-1-1"[^>]*aria-labelledby="gd-tab-1-1"[^>]* hidden>/);
-  assert.equal(
-    out.localHtml,
-    '<aside class="wp-block-demo-hint" data-meta="{}" data-items="[]" data-flag="false" data-count="0" data-nullable="null" data-nested="{&quot;a&quot;:&quot;x/y&quot;,&quot;b&quot;:2}"><strong>Tip &amp; &lt;hint&gt;</strong><p>Inside</p></aside>',
-  );
+  allHrefs.forEach((href, idx) => {
+    if (unsafeHrefs.includes(href)) {
+      assert.equal(out.cards[idx], '<article class="wp-block-gutendocs-card"><strong>T &amp; &lt;x&gt;</strong></article>');
+    } else {
+      assert.match(out.cards[idx], /^<article class="wp-block-gutendocs-card"><strong><a href="[^"]+">T &amp; &lt;x&gt;<\/a><\/strong><\/article>$/);
+    }
+  });
 });
 
 test('all 8 bundled editor.js scripts mount with zero setAttributes calls, keep save contracts, escape card titles, and drop parent lock on card', () => {
@@ -698,10 +629,7 @@ test('all 8 bundled editor.js scripts mount with zero setAttributes calls, keep 
   }
 });
 
-test('GD-46 Markdown preservation, inline/block since, core/columns cards, CRLF code backticks, escaped titles, and unsafe href parity', () => {
-  const importPhpPath = new URL('../../src/wp-bridge/includes/import.php', import.meta.url).pathname;
-  const stripComments = (html) => html.replace(/\n?<!--\s*\/?wp:[\s\S]*?-->\n?/g, '').trim();
-
+test('GD-46 Markdown preservation, inline/block since, core/columns cards, and CRLF code backticks', () => {
   // 1. Existing ::::cards preserved byte-for-byte on unrelated edit
   const cardsDocSource = [
     '---',
@@ -774,11 +702,8 @@ test('GD-46 Markdown preservation, inline/block since, core/columns cards, CRLF 
   }).toString('utf8');
   const colsSlice = columnsSource.slice(columnsSource.indexOf('<!-- wp:columns -->'));
   assert.ok(columnsEdited.includes(colsSlice), 'core/columns + gutendocs/card must stay byte-for-byte identical on unrelated edit');
-  const columnsHtml = buildPostContent(columnsDoc);
-  assert.match(columnsHtml, /<div class="wp-block-columns">[\s\S]*<div class="wp-block-column">[\s\S]*<article class="wp-block-gutendocs-card"><strong><a href="\/left\/">Left &amp; &lt;1&gt;<\/a><\/strong>/);
-  assert.match(columnsHtml, /<article class="wp-block-gutendocs-card"><strong>Right<\/strong>/);
 
-  // 3. Inline vs block since preservation and build/PHP parity
+  // 3. Inline vs block since preservation
   const sinceSource = [
     '---',
     'title: Since Variants',
@@ -806,14 +731,9 @@ test('GD-46 Markdown preservation, inline/block since, core/columns cards, CRLF 
   assert.ok(sinceEdited.includes('<p>Feature <!-- wp:gutendocs/since {"version":"v2.0"} /--> inline text.</p>'));
   assert.ok(sinceEdited.includes(':::since {"version":"v2.1"}\nStandalone body.\n:::'));
   assert.ok(sinceEdited.includes(':::since {"version":"v2.2"}\n:::'));
-  const sinceBuild = buildPostContent(sinceDoc);
   assert.match(
-    sinceBuild,
+    sinceDoc.postContent,
     /<p>Feature <span class="gd-since-inline">v2\.0<\/span> inline text\.<\/p>/,
-  );
-  assert.match(
-    sinceBuild,
-    /<span class="wp-block-gutendocs-since"><span>v2\.1<\/span><\/span><!-- wp:paragraph -->\n<p>Standalone body\.<\/p>/,
   );
 
   // 4. CRLF + code backticks preserved and delimiter expands cleanly on edit
@@ -829,64 +749,4 @@ test('GD-46 Markdown preservation, inline/block since, core/columns cards, CRLF 
     postContent: crlfDoc.postContent.replace('`ok`', '```nested```'),
   }).toString('utf8');
   assert.ok(crlfExpanded.includes('````ts title="a & <b.ts>"\r\nconst tick = "```nested```";\r\n````\r\n'));
-
-  // 5. Escaped & / < / > titles and unsafe vs safe href parity across buildPostContent and PHP Live View
-  const calloutEscDoc = parseDocument(Buffer.from(':::warning[Watch & <check>]\nBody.\n:::\n'), registry);
-  const calloutBuild = stripComments(buildPostContent(calloutEscDoc));
-  const codeEscDoc = parseDocument(Buffer.from('```ts title="a & <b.ts>"\nif (x < y && z) {}\n```\n'), registry);
-  const codeBuild = stripComments(buildPostContent(codeEscDoc));
-  const tabEscDoc = parseDocument(Buffer.from('::::tabs\n:::tab {"key":"k&<1>","label":"A & <B>"}\nHi.\n:::\n::::\n'), registry);
-  const tabBuild = stripComments(buildPostContent(tabEscDoc));
-
-  const unsafeHrefs = ['javascript:alert(1)', 'java\tscript:alert(1)', 'DATA:text/html,<script>', 'vbscript:x'];
-  const safeHrefs = ['https://example.com', 'http://example.com', 'mailto:hi@example.com', 'tel:+15551234', '../guide/', '/docs/', '#sec'];
-  const cardCases = [...unsafeHrefs, ...safeHrefs].map((href) => {
-    const doc = parseDocument(
-      Buffer.from(`:::card ${JSON.stringify({ title: 'T & <x>', href })}\n:::\n`),
-      registry,
-    );
-    return { href, buildHtml: stripComments(buildPostContent(doc)) };
-  });
-
-  const phpScript = `
-    define('ABSPATH', '/tmp/');
-    require ${JSON.stringify(importPhpPath)};
-    $empty = (object) array('parsed_block' => array('innerHTML' => ''));
-    $tabs_data = gutendocs_filter_tabs_block_data(array(
-      'blockName' => 'gutendocs/tabs',
-      'innerHTML' => '',
-      'innerBlocks' => array(
-        array('blockName' => 'gutendocs/tab', 'attrs' => array('key' => 'k&<1>', 'label' => 'A & <B>'), 'innerHTML' => '', 'innerBlocks' => array()),
-      ),
-    ));
-    $tab_html = gutendocs_render_bundled_block('gutendocs/tab', array(), '<p>Hi.</p>', (object) array('parsed_block' => $tabs_data['innerBlocks'][0]));
-    $tabs_html = gutendocs_render_bundled_block('gutendocs/tabs', array(), $tab_html, (object) array('parsed_block' => $tabs_data));
-    $cards = array();
-    foreach (json_decode(${JSON.stringify(JSON.stringify([...unsafeHrefs, ...safeHrefs]))}, true) as $href) {
-      $cards[] = gutendocs_render_bundled_block('gutendocs/card', array('title' => 'T & <x>', 'href' => $href), '', $empty);
-    }
-    echo json_encode(array(
-      'callout' => gutendocs_render_bundled_block('gutendocs/callout', array('tone' => 'warning', 'title' => 'Watch & <check>'), '<p>Body.</p>', $empty),
-      'code' => gutendocs_render_bundled_block('gutendocs/code', array('language' => 'ts', 'title' => 'a & <b.ts>', 'content' => 'if (x < y && z) {}'), '', $empty),
-      'tabs' => $tabs_html,
-      'sinceInline' => gutendocs_render_bundled_block('gutendocs/since', array('version' => 'v2.0'), '', $empty),
-      'sinceBlock' => gutendocs_render_bundled_block('gutendocs/since', array('version' => 'v2.1'), '<p>Standalone body.</p>', $empty),
-      'cards' => $cards,
-    ));
-  `;
-  const phpOut = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
-  assert.equal(phpOut.callout, calloutBuild);
-  assert.equal(phpOut.code, codeBuild);
-  assert.equal(phpOut.tabs, tabBuild);
-  assert.equal(phpOut.sinceInline, '<span class="wp-block-gutendocs-since"><span>v2.0</span></span>');
-  assert.equal(phpOut.sinceBlock, '<span class="wp-block-gutendocs-since"><span>v2.1</span></span><p>Standalone body.</p>');
-
-  cardCases.forEach(({ href, buildHtml }, idx) => {
-    assert.equal(phpOut.cards[idx], buildHtml, `card parity mismatch for href=${JSON.stringify(href)}`);
-    if (unsafeHrefs.includes(href)) {
-      assert.equal(buildHtml, '<article class="wp-block-gutendocs-card"><strong>T &amp; &lt;x&gt;</strong></article>');
-    } else {
-      assert.match(buildHtml, /^<article class="wp-block-gutendocs-card"><strong><a href="[^"]+">T &amp; &lt;x&gt;<\/a><\/strong><\/article>$/);
-    }
-  });
 });

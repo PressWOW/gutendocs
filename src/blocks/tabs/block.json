@@ -17,5 +17,8 @@
   },
   "editorScript": "file:./editor.js",
   "style": "file:./style.css",
-  "viewScript": "file:./view.js"
+  "viewScript": "file:./view.js",
+  "gutendocs": {
+    "directive": "tabs"
+  }
 }

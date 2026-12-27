@@ -23,5 +23,14 @@
     "customClassName": false
   },
   "editorScript": "file:./editor.js",
-  "style": "file:./style.css"
+  "style": "file:./style.css",
+  "gutendocs": {
+    "directive": "note",
+    "aliases": [
+      "tip",
+      "warning",
+      "danger"
+    ],
+    "aliasAttribute": "tone"
+  }
 }

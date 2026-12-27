@@ -153,12 +153,17 @@ test(
       // Install the worked demo/hint custom block directly from SKILL.md under blocks/hint/.
       const customBlockFences = extractFences(extractSection(skill, '### Custom blocks: blocks/<slug>/'));
       const hintBlockJson = customBlockFences.find((fence) => fence.info === 'json');
+      const hintRenderPhp = customBlockFences.find((fence) => fence.info === 'php');
       const hintEditorJs = customBlockFences.find((fence) => fence.info === 'js');
       const hintStyleCss = customBlockFences.find((fence) => fence.info === 'css');
-      assert.ok(hintBlockJson && hintEditorJs && hintStyleCss, 'SKILL.md Custom blocks section must include block.json, editor.js, and style.css');
+      assert.ok(
+        hintBlockJson && hintRenderPhp && hintEditorJs && hintStyleCss,
+        'SKILL.md Custom blocks section must include block.json, render.php, editor.js, and style.css',
+      );
       const hintBlockDir = path.join(dir, 'blocks', 'hint');
       mkdirSync(hintBlockDir, { recursive: true });
       writeFileSync(path.join(hintBlockDir, 'block.json'), hintBlockJson.body, 'utf8');
+      writeFileSync(path.join(hintBlockDir, 'render.php'), hintRenderPhp.body, 'utf8');
       writeFileSync(path.join(hintBlockDir, 'editor.js'), hintEditorJs.body, 'utf8');
       writeFileSync(path.join(hintBlockDir, 'style.css'), hintStyleCss.body, 'utf8');
 
@@ -207,6 +212,15 @@ test(
         expectedRoutes.push(htmlRel);
         fragmentHtmlPaths.push({ index, htmlRel, body: fragment.body });
       }
+
+      // Verify offline gutendocs check passes cleanly on the assembled skill example project before building.
+      const checkRes = await runCliProcess(['check'], dir, { signal: t.signal });
+      assert.equal(
+        checkRes.code,
+        0,
+        `gutendocs check exited ${checkRes.code}:\nstdout:\n${checkRes.stdout}\nstderr:\n${checkRes.stderr}`,
+      );
+      assert.match(checkRes.stdout, /0 errors/, `gutendocs check must report 0 errors:\n${checkRes.stdout}\n${checkRes.stderr}`);
 
       const result = await runCliProcess(['build'], dir, { signal: t.signal });
       assert.equal(result.code, 0, `gutendocs build exited ${result.code}:\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
@@ -273,6 +287,8 @@ test(
 
       const hintFragment = renderedFragments.find((entry) => entry.body.includes(':::hint['));
       assert.ok(hintFragment, 'skill must include the :::hint[...] directive example');
+      const expectedHintTitle = /^:::hint\[([^\]]+)\]/m.exec(hintFragment.body)?.[1]?.trim();
+      assert.ok(expectedHintTitle, ':::hint[...] snippet must contain a non-empty title');
       const hintAst = parse5.parse(hintFragment.html);
       const hintAsides = findElements(
         hintAst,
@@ -281,18 +297,12 @@ test(
       assert.equal(hintAsides.length, 1, ':::hint[...] page must render one <aside class="wp-block-demo-hint">');
       const hintStrongs = findElements(hintAsides[0], (node) => node.tagName === 'strong');
       assert.equal(hintStrongs.length, 1, 'demo/hint must render a single <strong> title element');
-      assert.equal(textOf(hintStrongs[0]).trim(), 'Keep media nearby');
+      assert.equal(textOf(hintStrongs[0]).trim(), expectedHintTitle);
       const hintParagraphs = findElements(hintAsides[0], (node) => node.tagName === 'p');
-      assert.equal(hintParagraphs.length, 1, 'demo/hint must render inner child paragraph content');
-      assert.match(textOf(hintParagraphs[0]), /Store images next to the page/);
+      assert.ok(hintParagraphs.length >= 1 && textOf(hintParagraphs[0]).trim().length > 0, 'demo/hint must render inner child paragraph content');
 
       const hintPageCss = collectPageCss(distDir, hintFragment.htmlRel, hintAst);
       assert.match(hintPageCss, /\.wp-block-demo-hint\s*\{/, 'demo/hint CSS rule must be emitted and active on rendered page');
-      assert.match(
-        hintPageCss,
-        /\.wp-block-demo-hint\s*>\s*strong\s*\{/,
-        'demo/hint title CSS rule must be emitted and active on rendered page',
-      );
 
       for (const expectedClass of [
         'wp-block-gutendocs-callout',

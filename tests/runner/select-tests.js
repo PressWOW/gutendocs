@@ -165,7 +165,7 @@ const BUILTIN_BLOCK_SLUGS = new Set([
 ]);
 
 const BUILTIN_BLOCK_ASSET_RE =
-  /^src\/blocks\/([a-z0-9]+(?:-[a-z0-9]+)*)\/(view\.js|style\.css|editor\.js|block\.json|gutendocs\.json)$/;
+  /^src\/blocks\/([a-z0-9]+(?:-[a-z0-9]+)*)\/(view\.js|style\.css|editor\.js|block\.json)$/;
 
 const THEME_TEMPLATE_OR_PART_RE = /^src\/theme\/(?:templates|parts)\/[a-z0-9-]+\.html$/;
 
@@ -1277,7 +1277,7 @@ function matchManifestRule(file) {
     };
   }
 
-  // 9. Blocks (separate reader scripts, block styles, editor scripts, metadata, schema, render, and registration)
+  // 9. Blocks (separate reader scripts, block styles, editor scripts, metadata, and registration)
   if (file.startsWith('src/blocks/')) {
     if (file === 'src/blocks/index.js') {
       return {
@@ -1305,47 +1305,6 @@ function matchManifestRule(file) {
             'tests/blocks/code-copy-browser.test.js',
             'tests/blocks/custom-block-browser.e2e.test.js',
           ]);
-        },
-      };
-    }
-
-    if (file === 'src/blocks/render.js') {
-      return {
-        kind: 'ruled',
-        reason: `Build-only block HTML renderer (${file})`,
-        isolatedFromRevs: true,
-        apply(selected, classified) {
-          for (const f of getTier1ByPrefix(classified, 'tests/blocks/')) selected.add(f);
-          for (const f of classified.all) {
-            if (f.startsWith('tests/content/') && f.endsWith('.test.js')) selected.add(f);
-          }
-          addFastTarget(selected, classified, 'tests/skill/skill.test.js');
-          addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-          addResolved(selected, classified.allSet, [
-            'tests/cli/check.test.js',
-            'tests/build/unit.test.js',
-            'tests/blocks/local-e2e.test.js',
-            'tests/build/blocks-theme.e2e.test.js',
-            'tests/public-docs/docs-build.e2e.test.js',
-            'tests/public-docs/marketing-build.e2e.test.js',
-            'tests/skill/skill-build.e2e.test.js',
-            'tests/blocks/editor-blocks-browser.test.js',
-            'tests/blocks/code-copy-browser.test.js',
-            'tests/blocks/custom-block-browser.e2e.test.js',
-          ]);
-        },
-      };
-    }
-
-    if (file === 'src/blocks/block.schema.json') {
-      return {
-        kind: 'ruled',
-        reason: `Authoring block JSON Schema (${file})`,
-        isolatedFromRevs: true,
-        apply(selected, classified) {
-          for (const f of getTier1ByPrefix(classified, 'tests/blocks/')) selected.add(f);
-          addFastTarget(selected, classified, 'tests/skill/skill.test.js');
-          addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         },
       };
     }
@@ -1401,7 +1360,7 @@ function matchManifestRule(file) {
           },
         };
       }
-      // block.json / gutendocs.json: shared block metadata and directive mapping
+      // block.json: shared block metadata and directive mapping
       return {
         kind: 'ruled',
         reason: `Block metadata and directive mapping (${file})`,

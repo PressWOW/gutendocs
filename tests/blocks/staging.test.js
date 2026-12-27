@@ -53,7 +53,7 @@ function writeBlock(root, slug, manifest, files = {}) {
   return dir;
 }
 
-test('stageLightweightBlocks strips only gutendocs and $schema, preserves valid WP fields and extras, materializes assets, excludes gutendocs.json, and leaves source bytes unchanged', (t) => {
+test('stageLightweightBlocks strips gutendocs and $schema, preserves WP resource fields, materializes auto-discovered assets including render.php/.asset.php, and leaves source bytes unchanged', (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'gd-stage-unit-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const srcRoot = path.join(root, 'blocks');
@@ -63,7 +63,7 @@ test('stageLightweightBlocks strips only gutendocs and $schema, preserves valid 
     srcRoot,
     'full',
     {
-      $schema: '../../node_modules/@presswow/gutendocs/src/blocks/block.schema.json',
+      $schema: 'https://schemas.wp.org/trunk/block.json',
       apiVersion: 3,
       name: 'demo/full',
       title: 'Full',
@@ -85,17 +85,20 @@ test('stageLightweightBlocks strips only gutendocs and $schema, preserves valid 
       blockHooks: { 'core/post-content': 'after' },
       variations: [{ name: 'alt', title: 'Alt' }],
       attributes: { blockId: { type: 'string', default: '' } },
-      customLegacyExtra: { keepInStage: true },
-      gutendocs: {
-        version: 1,
-        directive: 'full',
-        render: { tag: 'aside', className: 'demo-full' },
-      },
+      editorStyle: 'file:./editor.css',
+      viewStyle: 'file:./view.css',
+      script: 'file:./shared.js',
+      gutendocs: { directive: 'full' },
     },
     {
+      'render.php': '<?php echo "<aside>Full</aside>";\n',
       'editor.js': '// editor\n',
+      'editor.asset.php': "<?php return array('dependencies' => array('wp-blocks'), 'version' => '1');\n",
+      'editor.css': '.editor-full { outline: 1px dashed; }\n',
       'style.css': '@import "./css/sub.css";\n.demo-full { padding: 4px; }\n',
       'css/sub.css': '.demo-full-sub { color: inherit; }\n',
+      'view.css': '.view-full { color: inherit; }\n',
+      'shared.js': '// shared\n',
       'view.js': '// view\n',
     },
   );
@@ -108,50 +111,33 @@ test('stageLightweightBlocks strips only gutendocs and $schema, preserves valid 
       name: 'demo/override',
       title: 'Override',
       category: 'design',
-      editorScript: ['file:./js/helpers.js', 'file:./js/edit.js'],
+      editorScript: [],
       style: [],
       viewScript: [],
+      render: 'file:./php/render-custom.php',
+      gutendocs: { directive: 'override' },
     },
     {
-      'js/helpers.js': '// helpers\n',
-      'js/edit.js': '// edit\n',
-      'style.css': '/* ignored */\n',
-      'view.js': '// ignored\n',
-    },
-  );
-
-  const legacyDir = writeBlock(
-    srcRoot,
-    'legacy',
-    {
-      $schema: 'https://schemas.wp.org/trunk/block.json',
-      apiVersion: 3,
-      name: 'demo/legacy',
-      title: 'Legacy',
-      category: 'text',
-      editorScript: 'file:./editor.js',
-    },
-    {
-      'editor.js': '// legacy\n',
-      'gutendocs.json': JSON.stringify({ version: 1, directive: 'legacy', render: {} }),
+      'editor.js': '// opted out\n',
+      'style.css': '/* opted out */\n',
+      'view.js': '// opted out\n',
+      'php/render-custom.php': '<?php echo "<div>Override</div>";\n',
     },
   );
 
   const fullManifestHash = sha256File(path.join(fullDir, 'block.json'));
   const overrideManifestHash = sha256File(path.join(overrideDir, 'block.json'));
-  const legacyManifestHash = sha256File(path.join(legacyDir, 'block.json'));
 
   const registry = discoverBlocks({ blocks: srcRoot });
   const localOnly = new Map(
     [...registry.blocks.entries()].filter(([, plugin]) => !plugin.builtin),
   );
   const staged = stageLightweightBlocks(toStageEntries(localOnly), stageRoot);
-  assert.equal(staged.length, 3);
+  assert.equal(staged.length, 2);
 
   // Source block.json files stay byte-identical.
   assert.equal(sha256File(path.join(fullDir, 'block.json')), fullManifestHash);
   assert.equal(sha256File(path.join(overrideDir, 'block.json')), overrideManifestHash);
-  assert.equal(sha256File(path.join(legacyDir, 'block.json')), legacyManifestHash);
 
   const stagedFull = JSON.parse(readFileSync(path.join(stageRoot, 'full', 'block.json'), 'utf8'));
   assert.equal(Object.hasOwn(stagedFull, 'gutendocs'), false);
@@ -172,66 +158,32 @@ test('stageLightweightBlocks strips only gutendocs and $schema, preserves valid 
   assert.deepEqual(stagedFull.example, { attributes: { blockId: 'ex' } });
   assert.deepEqual(stagedFull.blockHooks, { 'core/post-content': 'after' });
   assert.deepEqual(stagedFull.variations, [{ name: 'alt', title: 'Alt' }]);
-  assert.deepEqual(stagedFull.customLegacyExtra, { keepInStage: true });
+  assert.equal(stagedFull.render, 'file:./render.php');
   assert.equal(stagedFull.editorScript, 'file:./editor.js');
   assert.equal(stagedFull.style, 'file:./style.css');
   assert.equal(stagedFull.viewScript, 'file:./view.js');
+  assert.equal(stagedFull.editorStyle, 'file:./editor.css');
+  assert.equal(stagedFull.viewStyle, 'file:./view.css');
+  assert.equal(stagedFull.script, 'file:./shared.js');
+  assert.equal(existsSync(path.join(stageRoot, 'full', 'render.php')), true);
+  assert.equal(existsSync(path.join(stageRoot, 'full', 'editor.asset.php')), true);
   assert.equal(existsSync(path.join(stageRoot, 'full', 'css', 'sub.css')), true);
 
   const stagedOverride = JSON.parse(readFileSync(path.join(stageRoot, 'override', 'block.json'), 'utf8'));
-  assert.deepEqual(stagedOverride.editorScript, ['file:./js/helpers.js', 'file:./js/edit.js']);
+  assert.equal(Object.hasOwn(stagedOverride, 'gutendocs'), false);
+  assert.deepEqual(stagedOverride.editorScript, []);
   assert.deepEqual(stagedOverride.style, []);
   assert.deepEqual(stagedOverride.viewScript, []);
-  assert.equal(existsSync(path.join(stageRoot, 'override', 'js', 'helpers.js')), true);
-  assert.equal(existsSync(path.join(stageRoot, 'override', 'js', 'edit.js')), true);
-
-  const stagedLegacy = JSON.parse(readFileSync(path.join(stageRoot, 'legacy', 'block.json'), 'utf8'));
-  assert.equal(Object.hasOwn(stagedLegacy, '$schema'), false);
-  assert.equal(stagedLegacy.editorScript, 'file:./editor.js');
-  assert.equal(existsSync(path.join(stageRoot, 'legacy', 'gutendocs.json')), false);
+  assert.equal(stagedOverride.render, 'file:./php/render-custom.php');
+  assert.equal(existsSync(path.join(stageRoot, 'override', 'php', 'render-custom.php')), true);
 });
 
-test('stageLightweightBlocks preserves registration metadata for bundled blocks and install-option', (t) => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'gd-stage-compat-'));
+test('stageLightweightBlocks stages bundled blocks with stripped gutendocs and $schema', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'gd-stage-bundled-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const localRoot = path.join(root, 'blocks');
   const stageRoot = path.join(root, 'staged');
 
-  writeBlock(
-    localRoot,
-    'install-option',
-    {
-      $schema: 'https://schemas.wp.org/trunk/block.json',
-      apiVersion: 3,
-      name: 'gutendocs/install-option',
-      version: '1.0.0',
-      title: 'Install Option',
-      category: 'design',
-      icon: 'download',
-      description: 'Display an operating-system install option with progressive OS suggestion and copyable command.',
-      attributes: {
-        slug: { type: 'string', enum: ['macos', 'linux', 'windows'] },
-        title: { type: 'string' },
-      },
-      supports: { html: false, customClassName: false },
-      editorScript: 'file:./editor.js',
-      style: 'file:./style.css',
-      viewScript: 'file:./view.js',
-    },
-    {
-      'editor.js': '// ed\n',
-      'style.css': '.gd-install-option {}\n',
-      'view.js': '// view\n',
-      'gutendocs.json': JSON.stringify({
-        version: 1,
-        directive: 'install-option',
-        required: ['slug', 'title'],
-        render: { tag: 'section', className: 'gd-install-option', text: { tag: 'h3', attribute: 'title' }, data: { os: 'slug' } },
-      }),
-    },
-  );
-
-  const registry = discoverBlocks({ blocks: localRoot });
+  const registry = discoverBlocks();
   stageLightweightBlocks(toStageEntries(registry.blocks), stageRoot);
 
   const bundledDirs = readdirSync(BUNDLED_BLOCKS_DIR, { withFileTypes: true })
@@ -239,21 +191,16 @@ test('stageLightweightBlocks preserves registration metadata for bundled blocks 
     .map((entry) => entry.name)
     .sort();
   assert.ok(bundledDirs.length > 0, 'expected bundled blocks under src/blocks/');
-  assert.equal(registry.blocks.size, bundledDirs.length + 1);
 
   for (const slug of bundledDirs) {
     const srcJson = JSON.parse(readFileSync(path.join(BUNDLED_BLOCKS_DIR, slug, 'block.json'), 'utf8'));
     delete srcJson.$schema;
+    delete srcJson.gutendocs;
     const stagedJson = JSON.parse(readFileSync(path.join(stageRoot, slug, 'block.json'), 'utf8'));
     assert.deepEqual(stagedJson, srcJson, `bundled block ${slug} staged metadata drifted`);
-    assert.equal(existsSync(path.join(stageRoot, slug, 'gutendocs.json')), false);
+    assert.equal(Object.hasOwn(stagedJson, 'gutendocs'), false);
+    assert.equal(Object.hasOwn(stagedJson, '$schema'), false);
   }
-
-  const installSrc = JSON.parse(readFileSync(path.join(localRoot, 'install-option', 'block.json'), 'utf8'));
-  delete installSrc.$schema;
-  const installStaged = JSON.parse(readFileSync(path.join(stageRoot, 'install-option', 'block.json'), 'utf8'));
-  assert.deepEqual(installStaged, installSrc);
-  assert.equal(existsSync(path.join(stageRoot, 'install-option', 'gutendocs.json')), false);
 });
 
 test('stageLightweightBlocks refuses symlinks and detects staged-slug collisions', (t) => {

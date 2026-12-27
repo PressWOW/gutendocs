@@ -68,4 +68,4 @@ These six blocks ship with Gutendocs and use short Markdown directives (or a tit
 - [Enhanced code](enhanced-code.md) - Code blocks with a filename header and copy button.
 - [Version badge](since.md) - `since` version markers, standalone or inline.
 
-Need a block that is not listed here? Build your own lightweight block plugin in `blocks/<slug>/` with no PHP or build step. See [Extending Gutendocs](../extending/index.md#lightweight-block-plugins).
+Need a block that is not listed here? Build a custom WordPress block in `blocks/<slug>/` with `block.json` and native WordPress rendering (`render.php` or `save()`). See [Extending Gutendocs](../extending/index.md#custom-blocks).

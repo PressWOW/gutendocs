@@ -280,15 +280,15 @@ test('absent gutendocs.json checks with in-memory defaults, while malformed or s
   });
 });
 
-test('invalid block manifest or PHP file inside blocks/ emits block-registry-invalid', async () => {
+test('invalid block manifest or stray sidecar inside blocks/ emits block-registry-invalid', async () => {
   const cases = [
     {
-      name: 'bad apiVersion in block.json',
+      name: 'reserved core/ block name in block.json',
       files: {
         'gutendocs.json': JSON.stringify({ version: 1, title: 'Bad Block' }),
         'blocks/bad-block/block.json': JSON.stringify({
-          apiVersion: 2,
-          name: 'bad/block',
+          apiVersion: 3,
+          name: 'core/custom',
           title: 'Bad Block',
           category: 'text',
         }),
@@ -296,12 +296,18 @@ test('invalid block manifest or PHP file inside blocks/ emits block-registry-inv
       filePattern: /^blocks\/bad-block\/block\.json:1:1: error \[block-registry-invalid\]/,
     },
     {
-      name: 'PHP file in blocks/',
+      name: 'stray gutendocs.json sidecar in blocks/',
       files: {
-        'gutendocs.json': JSON.stringify({ version: 1, title: 'PHP Block' }),
-        'blocks/php-block/evil.php': '<?php echo 1;\n',
+        'gutendocs.json': JSON.stringify({ version: 1, title: 'Sidecar Block' }),
+        'blocks/legacy-block/block.json': JSON.stringify({
+          apiVersion: 3,
+          name: 'demo/legacy',
+          title: 'Legacy',
+          category: 'text',
+        }),
+        'blocks/legacy-block/gutendocs.json': JSON.stringify({ directive: 'legacy' }),
       },
-      filePattern: /^blocks\/php-block\/evil\.php:1:1: error \[block-registry-invalid\]/,
+      filePattern: /^blocks\/legacy-block\/(?:gutendocs|block)\.json:1:1: error \[block-registry-invalid\]/,
     },
   ];
 
@@ -491,7 +497,7 @@ test('gutendocs check CLI rejects unexpected flags/args and passes offline on bo
   assert.match(fixtureOut.toString(), /^Checked \d+ documents?\. 0 errors, 0 warnings\.\n$/);
 });
 
-function createClueBlockFiles(sidecar) {
+function createClueBlockFiles(manifestOverrides = {}, extraFiles = {}) {
   return {
     'blocks/clue/block.json': JSON.stringify(
       {
@@ -499,86 +505,44 @@ function createClueBlockFiles(sidecar) {
         name: 'my-docs/clue',
         title: 'Clue',
         category: 'text',
-        editorScript: 'file:./editor.js',
         attributes: {
           title: { type: 'string' },
           tone: { type: 'string', enum: ['info', 'warn'], default: 'info' },
         },
+        gutendocs: { directive: 'clue', required: ['title'] },
+        ...manifestOverrides,
       },
       null,
       2,
     ),
+    'blocks/clue/render.php': '<?php echo "<aside>" . esc_html( $attributes["title"] ?? "" ) . $content . "</aside>";\n',
     'blocks/clue/editor.js': '// editor.js must never execute in Node during gutendocs check\nthrow new Error("editor.js executed");\n',
-    'blocks/clue/gutendocs.json': JSON.stringify(sidecar, null, 2),
+    ...extraFiles,
   };
 }
 
-test('GD-21 sidecarError diagnostics report exact clickable file path and blockName target', async () => {
-  const badSidecars = [
-    {
-      name: 'bad render.tag',
-      sidecar: { version: 1, directive: 'clue', render: { tag: 'script' } },
-      detailRe: /render\.tag/,
-    },
-    {
-      name: 'reserved data-* prefix',
-      sidecar: { version: 1, directive: 'clue', render: { data: { 'gd-tone': 'tone' } } },
-      detailRe: /reserved data-\* suffix prefix/,
-    },
-    {
-      name: 'unknown sidecar key',
-      sidecar: { version: 1, directive: 'clue', bogus: true },
-      detailRe: /unknown gutendocs\.json key "bogus"/,
-    },
-  ];
-
-  for (const tc of badSidecars) {
-    await withTempDir(async (dir) => {
-      writeProjectFiles(dir, {
-        'gutendocs.json': JSON.stringify({ version: 1, title: 'Clue Sidecar Test' }),
-        ...createClueBlockFiles(tc.sidecar),
-        'docs/pages/index.md': '---\ntitle: Home\n---\n\nHello.\n',
-      });
-      const out = createBufferStream();
-      const err = createBufferStream();
-      const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
-      assert.equal(code, 1, tc.name);
-      assert.equal(out.toString(), 'Checked 0 documents. 1 error, 0 warnings.\n', tc.name);
-      assert.match(
-        err.toString(),
-        /^blocks\/clue\/gutendocs\.json:1:1: error \[block-registry-invalid\] target="my-docs\/clue" my-docs\/clue:/,
-        `${tc.name}: ${err.toString()}`,
-      );
-      assert.doesNotMatch(err.toString(), /gutendocs\.json \(my-docs\/clue\):/, tc.name);
-      assert.match(err.toString(), tc.detailRe, tc.name);
-    });
-  }
-});
-
-test('GD-21 mapped local block directive and Gutenberg block comment parity across fallback and GD-15 graph paths', async () => {
-  const explicitRenderSidecar = {
-    version: 1,
-    directive: 'clue',
-    required: ['title'],
-    render: {
-      tag: 'aside',
-      className: 'clue-box',
-      text: { tag: 'strong', attribute: 'title' },
-      data: { level: 'tone' },
-    },
-  };
-
-  // 1. Valid directive authoring with explicit render -> exit 0, 0 warnings, editor.js never executed
+test('GD-57 offline gutendocs check validates custom blocks, attributes, static vs dynamic anchors, and wrapperless blocks', async () => {
+  // 1. Valid dynamic block with inline gutendocs passes offline with exit 0, never executes editor.js,
+  //    checks inner Markdown headings statically, and defers unresolved dynamic block anchors to build (1 warning)
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
       'gutendocs.json': JSON.stringify({ version: 1, title: 'Clue Valid' }),
-      ...createClueBlockFiles(explicitRenderSidecar),
+      ...createClueBlockFiles(),
+      'blocks/static-badge/block.json': JSON.stringify({
+        apiVersion: 3,
+        name: 'my-docs/static-badge',
+        title: 'Static Badge',
+        category: 'text',
+      }),
+      'blocks/static-badge/editor.js': 'throw new Error("static editor.js executed");\n',
       'docs/pages/index.md': [
         '---',
         'title: Home',
         '---',
         '',
         ':::clue[Secret Hint]',
+        '## Inside Hint',
+        '',
         'Compact title syntax.',
         ':::',
         '',
@@ -586,21 +550,68 @@ test('GD-21 mapped local block directive and Gutenberg block comment parity acro
         'JSON attribute syntax.',
         ':::',
         '',
+        '[inner heading](#inside-hint)',
+        '[dynamic target](#rendered-by-php)',
+        '[static heading](/static-page/#saved-heading)',
+        '',
+      ].join('\n'),
+      'docs/pages/static-page.md': [
+        '---',
+        'title: Static Page',
+        '---',
+        '',
+        '<!-- wp:my-docs/static-badge -->',
+        '<div class="wp-block-my-docs-static-badge"><h2>Saved Heading</h2></div>',
+        '<!-- /wp:my-docs/static-badge -->',
+        '',
       ].join('\n'),
     });
     const out = createBufferStream();
     const err = createBufferStream();
     const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
     assert.equal(code, 0, err.toString());
-    assert.equal(err.toString(), '');
-    assert.equal(out.toString(), 'Checked 1 document. 0 errors, 0 warnings.\n');
+    assert.equal(out.toString(), 'Checked 2 documents. 0 errors, 1 warning.\n');
+    assert.match(err.toString(), /warning \[unverified-dynamic-target\] target="#rendered-by-php"/);
+    assert.doesNotMatch(err.toString(), /inside-hint|saved-heading/);
+  });
+
+  // 1b. Static save() block page keeps strict broken-anchor errors (0 dynamic warnings)
+  await withTempDir(async (dir) => {
+    writeProjectFiles(dir, {
+      'gutendocs.json': JSON.stringify({ version: 1, title: 'Static Strict Anchors' }),
+      'blocks/static-badge/block.json': JSON.stringify({
+        apiVersion: 3,
+        name: 'my-docs/static-badge',
+        title: 'Static Badge',
+        category: 'text',
+      }),
+      'blocks/static-badge/editor.js': '// stub\n',
+      'docs/pages/index.md': [
+        '---',
+        'title: Static Strict',
+        '---',
+        '',
+        '<!-- wp:my-docs/static-badge -->',
+        '<div class="wp-block-my-docs-static-badge"><h2>Saved Heading</h2></div>',
+        '<!-- /wp:my-docs/static-badge -->',
+        '',
+        '[broken](#missing-heading)',
+        '',
+      ].join('\n'),
+    });
+    const out = createBufferStream();
+    const err = createBufferStream();
+    const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
+    assert.equal(code, 1);
+    assert.equal(out.toString(), 'Checked 1 document. 1 error, 0 warnings.\n');
+    assert.match(err.toString(), /error \[broken-anchor\] target="#missing-heading"/);
   });
 
   // 2. Invalid directive attributes -> parse-invalid at exact line (exit 1)
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
       'gutendocs.json': JSON.stringify({ version: 1, title: 'Clue Bad Directive' }),
-      ...createClueBlockFiles(explicitRenderSidecar),
+      ...createClueBlockFiles(),
       'docs/pages/index.md': [
         '---',
         'title: Home',
@@ -621,46 +632,12 @@ test('GD-21 mapped local block directive and Gutenberg block comment parity acro
     assert.match(err.toString(), /^docs\/pages\/index\.md:7:1: error \[parse-invalid\]/);
   });
 
-  // 3. Omitted render -> single deduplicated block-default-render warning across multiple occurrences/files (exit 0);
-  //    explicit "render": {} stays quiet (0 warnings)
-  for (const [label, sidecar, expectWarning] of [
-    ['omitted render', { version: 1, directive: 'clue', required: ['title'] }, true],
-    ['explicit empty render', { version: 1, directive: 'clue', required: ['title'], render: {} }, false],
-  ]) {
-    await withTempDir(async (dir) => {
-      writeProjectFiles(dir, {
-        'gutendocs.json': JSON.stringify({ version: 1, title: label }),
-        ...createClueBlockFiles(sidecar),
-        'docs/pages/a.md': '---\ntitle: A\n---\n\n:::clue[First]\nOne.\n:::\n\n:::clue[Second]\nTwo.\n:::\n',
-        'docs/pages/b.md': '---\ntitle: B\n---\n\n:::clue[Third]\nThree.\n:::\n',
-      });
-      const out = createBufferStream();
-      const err = createBufferStream();
-      const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
-      assert.equal(code, 0, `${label}: ${err.toString()}`);
-      if (expectWarning) {
-        assert.equal(out.toString(), 'Checked 2 documents. 0 errors, 1 warning.\n', label);
-        const lines = err.toString().trimEnd().split('\n');
-        assert.equal(lines.length, 1, label);
-        assert.match(
-          lines[0],
-          /^docs\/pages\/a\.md:5:1: warning \[block-default-render\] target="my-docs\/clue" .*wp-block-my-docs-clue/,
-          label,
-        );
-      } else {
-        assert.equal(err.toString(), '', label);
-        assert.equal(out.toString(), 'Checked 2 documents. 0 errors, 0 warnings.\n', label);
-      }
-    });
-  }
-
-  // 4. Wrapperless Gutenberg block comments: unknown attr, bad enum/type, missing required (including nested) ->
-  //    block-attrs-invalid at exact source lines collecting all independent errors;
-  //    raw saved wrapper HTML -> single deduplicated block-saved-wrapper warning (exit 0, no default-render)
+  // 3. Wrapperless Gutenberg block comments: unknown attr, bad enum/type, missing required (including nested) ->
+  //    block-attrs-invalid at exact source lines collecting all independent errors
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
       'gutendocs.json': JSON.stringify({ version: 1, title: 'Clue Comment Errors' }),
-      ...createClueBlockFiles(explicitRenderSidecar),
+      ...createClueBlockFiles(),
       'docs/pages/index.md': [
         '---',
         'title: Home',
@@ -694,64 +671,23 @@ test('GD-21 mapped local block directive and Gutenberg block comment parity acro
     assert.match(lines[2], /^docs\/pages\/index\.md:14:1: error \[block-attrs-invalid\] target="my-docs\/clue" missing required attribute "title"/);
   });
 
-  // 5. Raw saved wrapper HTML (even when render is omitted) -> single deduplicated block-saved-wrapper warning,
-  //    exit 0, NO block-default-render warning on that occurrence, and still recurses into nested children
-  await withTempDir(async (dir) => {
-    writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'Clue Saved Wrapper' }),
-      ...createClueBlockFiles({ version: 1, directive: 'clue', required: ['title'] }),
-      'docs/pages/a.md': [
-        '---',
-        'title: A',
-        '---',
-        '',
-        '<!-- wp:my-docs/clue {"unknownOnWrapper":1} -->',
-        '<aside class="custom-clue">',
-        'Saved wrapper one.',
-        '</aside>',
-        '<!-- /wp:my-docs/clue -->',
-        '',
-        '<!-- wp:my-docs/clue -->',
-        '<aside class="custom-clue">Saved wrapper two.</aside>',
-        '<!-- /wp:my-docs/clue -->',
-        '',
-      ].join('\n'),
-    });
-    const out = createBufferStream();
-    const err = createBufferStream();
-    const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
-    assert.equal(code, 0, err.toString());
-    assert.equal(out.toString(), 'Checked 1 document. 0 errors, 1 warning.\n');
-    const lines = err.toString().trimEnd().split('\n');
-    assert.equal(lines.length, 1);
-    assert.match(
-      lines[0],
-      /^docs\/pages\/a\.md:5:1: warning \[block-saved-wrapper\] target="my-docs\/clue" .*preserving the saved wrapper verbatim/,
-    );
-    assert.doesNotMatch(err.toString(), /block-default-render/);
-    assert.doesNotMatch(err.toString(), /block-attrs-invalid/);
-  });
-
-  // 6. Real checkProject returns graph, blockRegistry, and local mapped block diagnostics together
+  // 4. Real checkProject returns graph, blockRegistry, and block-attrs-invalid with zero render-warning codes
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
       'gutendocs.json': JSON.stringify({ version: 1, title: 'Clue Graph Path' }),
-      ...createClueBlockFiles({ version: 1, directive: 'clue', required: ['title'] }),
-      'docs/pages/a.md': '---\ntitle: A\n---\n\n:::clue[Valid]\nUses default render.\n:::\n',
+      ...createClueBlockFiles(),
+      'docs/pages/a.md': '---\ntitle: A\n---\n\n:::clue[Valid]\nBody.\n:::\n',
       'docs/pages/b.md': '---\ntitle: B\n---\n\n<!-- wp:my-docs/clue {} /-->\n',
     });
     const res = await checkProject(loadConfig(dir));
     assert.ok(res.graph && res.blockRegistry);
     assert.equal(res.exitCode, 1);
     assert.equal(res.errorCount, 1);
-    assert.equal(res.warningCount, 1);
-    assert.equal(res.diagnostics[0].file, 'docs/pages/a.md');
-    assert.equal(res.diagnostics[0].code, 'block-default-render');
-    assert.equal(res.diagnostics[0].severity, 'warning');
-    assert.equal(res.diagnostics[1].file, 'docs/pages/b.md');
-    assert.equal(res.diagnostics[1].code, 'block-attrs-invalid');
-    assert.equal(res.diagnostics[1].severity, 'error');
-    assert.equal(res.diagnostics[1].line, 5);
+    assert.equal(res.warningCount, 0);
+    assert.equal(res.diagnostics[0].file, 'docs/pages/b.md');
+    assert.equal(res.diagnostics[0].code, 'block-attrs-invalid');
+    assert.equal(res.diagnostics[0].severity, 'error');
+    assert.equal(res.diagnostics[0].line, 5);
   });
 });
 
@@ -977,7 +913,7 @@ test('real merged GD-14 metadata, asset, and siteUrl integration in gutendocs ch
   }
 });
 
-test('real merged GD-15 content graph integration catches links, drafts, anchors, GD-21 block headings, media, aliases, and dynamic warnings with zero writes or network', async () => {
+test('real merged GD-15 content graph integration catches links, drafts, anchors, inner block headings, media, aliases, and dynamic warnings with zero writes or network', async () => {
   const headingBlockFiles = {
     'blocks/section-box/block.json': JSON.stringify(
       {
@@ -985,31 +921,22 @@ test('real merged GD-15 content graph integration catches links, drafts, anchors
         name: 'my-docs/section-box',
         title: 'Section Box',
         category: 'text',
-        editorScript: 'file:./editor.js',
         attributes: {
           title: { type: 'string' },
         },
-      },
-      null,
-      2,
-    ),
-    'blocks/section-box/editor.js': 'throw new Error("editor.js must never execute");\n',
-    'blocks/section-box/gutendocs.json': JSON.stringify(
-      {
-        version: 1,
-        directive: 'section-box',
-        required: ['title'],
-        render: {
-          tag: 'section',
-          text: { tag: 'h2', attribute: 'title' },
+        gutendocs: {
+          directive: 'section-box',
+          required: ['title'],
         },
       },
       null,
       2,
     ),
+    'blocks/section-box/render.php': '<?php echo "<section>" . $content . "</section>";\n',
+    'blocks/section-box/editor.js': 'throw new Error("editor.js must never execute");\n',
   };
 
-  // 1. Full real GD-15 error matrix (no mocked graphApi!) + valid GD-21 custom block h2 anchor passing cleanly
+  // 1. Full real GD-15 error matrix (no mocked graphApi!) + valid inner custom block heading passing cleanly
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
       'gutendocs.json': JSON.stringify({ version: 1, title: 'GD15 Full Graph' }, null, 2),
@@ -1022,8 +949,8 @@ test('real merged GD-15 content graph integration catches links, drafts, anchors
         'Broken md link: [Missing MD](./missing-doc.md).',
         'Broken route link: [Missing Route](/no-such-route/).',
         'Draft link: [Secret Draft](/secret-draft/).',
-        'Broken anchor: [Bad Fragment](/guide/#does-not-exist).',
-        'Valid GD-21 block heading anchor: [Custom Heading](/guide/#custom-block-heading).',
+        'Broken anchor: [Bad Fragment](/plain/#does-not-exist).',
+        'Valid inner block heading anchor: [Custom Heading](/guide/#custom-block-heading).',
         'Missing media: ![Broken Image](./missing-pic.png).',
         'External skipped: [External](https://example.invalid/no-network).',
         '',
@@ -1033,11 +960,14 @@ test('real merged GD-15 content graph integration catches links, drafts, anchors
         'title: Guide',
         '---',
         '',
-        ':::section-box[Custom Block Heading]',
-        'Content inside GD-21 custom block.',
+        ':::section-box[Wrapper]',
+        '## Custom Block Heading',
+        '',
+        'Content inside custom block.',
         ':::',
         '',
       ].join('\n'),
+      'docs/pages/plain.md': '---\ntitle: Plain\n---\n\n## Present\n',
       'docs/pages/secret-draft.md': '---\ntitle: Secret Draft\nstatus: draft\n---\n\nUnpublished.\n',
       'docs/pages/cycle-a.md': '---\ntitle: Cycle A\naliases:\n  - /cycle-b/\n---\n\nA.\n',
       'docs/pages/cycle-b.md': '---\ntitle: Cycle B\naliases:\n  - /cycle-a/\n---\n\nB.\n',
@@ -1067,8 +997,8 @@ test('real merged GD-15 content graph integration catches links, drafts, anchors
       assert.match(errText, /docs\/pages\/index\.md:5:\d+: error \[broken-link\] target="\.\/missing-doc\.md"/);
       assert.match(errText, /docs\/pages\/index\.md:6:\d+: error \[broken-link\] target="\/no-such-route\/"/);
       assert.match(errText, /docs\/pages\/index\.md:7:\d+: error \[draft-link\] target="\/secret-draft\/"/);
-      assert.match(errText, /docs\/pages\/index\.md:8:\d+: error \[broken-anchor\] target="\/guide\/#does-not-exist"/);
-      assert.doesNotMatch(errText, /custom-block-heading/, 'GD-21 custom block render.text h2 anchor must resolve cleanly');
+      assert.match(errText, /docs\/pages\/index\.md:8:\d+: error \[broken-anchor\] target="\/plain\/#does-not-exist"/);
+      assert.doesNotMatch(errText, /custom-block-heading/, 'inner Markdown heading inside custom block must resolve cleanly');
       assert.match(errText, /docs\/pages\/index\.md:10:\d+: error \[missing-asset\] target="\.\/missing-pic\.png"/);
       assert.match(errText, /error \[alias-cycle\]/);
       assert.match(errText, /error \[alias-chain\]/);
@@ -1127,7 +1057,7 @@ test('real merged GD-15 content graph integration catches links, drafts, anchors
   });
 });
 
-test('GD-35 inline block.json diagnostics, conflicts, warning parity, and project paths with spaces', async () => {
+test('GD-57 block-registry-invalid diagnostics for stray gutendocs.json, misplaced root keys, unknown gutendocs keys, and spaced project paths', async () => {
   const inlineBlockFiles = (blockJson, extra = {}) => ({
     'blocks/clue/block.json': typeof blockJson === 'string' ? blockJson : JSON.stringify(blockJson, null, 2),
     'blocks/clue/editor.js': '// never executed\nthrow new Error("editor.js executed");\n',
@@ -1144,34 +1074,19 @@ test('GD-35 inline block.json diagnostics, conflicts, warning parity, and projec
     },
   };
 
-  // 1. Inline mapping errors report blocks/clue/block.json and gutendocs.* field names
+  // 1. Unknown gutendocs keys (version, render, bogus) and misplaced root mapping keys fail fast
   const badInlineCases = [
-    [
-      'bad gutendocs.render.tag',
-      { ...baseBlock, gutendocs: { version: 1, directive: 'clue', render: { tag: 'script' } } },
-      /gutendocs\.render\.tag/,
-    ],
-    [
-      'reserved gutendocs.render.data prefix',
-      { ...baseBlock, gutendocs: { version: 1, directive: 'clue', render: { data: { 'gd-tone': 'tone' } } } },
-      /gutendocs\.render\.data\.gd-tone/,
-    ],
-    [
-      'unknown inline gutendocs key',
-      { ...baseBlock, gutendocs: { version: 1, directive: 'clue', bogus: true } },
-      /gutendocs\.bogus/,
-    ],
-    [
-      'flattened root directive',
-      { ...baseBlock, directive: 'clue' },
-      /directive.*gutendocs/i,
-    ],
+    ['removed gutendocs.version', { ...baseBlock, gutendocs: { version: 1, directive: 'clue' } }, /version/],
+    ['removed gutendocs.render', { ...baseBlock, gutendocs: { directive: 'clue', render: { tag: 'aside' } } }, /render/],
+    ['unknown gutendocs key', { ...baseBlock, gutendocs: { directive: 'clue', bogus: true } }, /bogus/],
+    ['misplaced root directive', { ...baseBlock, directive: 'clue' }, /directive.*gutendocs/i],
+    ['misplaced root required', { ...baseBlock, required: ['title'] }, /required.*gutendocs/i],
   ];
 
   for (const [label, manifest, detailRe] of badInlineCases) {
     await withTempDir(async (dir) => {
       writeProjectFiles(dir, {
-        'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Inline Err' }),
+        'gutendocs.json': JSON.stringify({ version: 1, title: 'GD57 Inline Err' }),
         ...inlineBlockFiles(manifest),
         'docs/pages/index.md': '---\ntitle: Home\n---\n\nHello.\n',
       });
@@ -1181,7 +1096,7 @@ test('GD-35 inline block.json diagnostics, conflicts, warning parity, and projec
       assert.equal(code, 1, label);
       assert.match(
         err.toString(),
-        /^blocks\/clue\/block\.json:1:1: error \[block-registry-invalid\] target="my-docs\/clue"/,
+        /^blocks\/clue\/block\.json:1:1: error \[block-registry-invalid\]/,
         `${label}: ${err.toString()}`,
       );
       assert.doesNotMatch(err.toString(), new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), label);
@@ -1189,14 +1104,11 @@ test('GD-35 inline block.json diagnostics, conflicts, warning parity, and projec
     });
   }
 
-  // 2. Inline + sidecar conflict reports both files with zero leaked absolute temp roots
+  // 2. Stray block-local gutendocs.json fails with exact clickable relative path and zero leaked temp roots
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Conflict' }),
-      ...inlineBlockFiles(
-        { ...baseBlock, gutendocs: { version: 1, directive: 'clue' } },
-        { 'blocks/clue/gutendocs.json': '{ invalid sidecar json' },
-      ),
+      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD57 Stray Sidecar' }),
+      ...inlineBlockFiles(baseBlock, { 'blocks/clue/gutendocs.json': '{"directive":"clue"}' }),
       'docs/pages/index.md': '---\ntitle: Home\n---\n\nHello.\n',
     });
     const out = createBufferStream();
@@ -1204,76 +1116,19 @@ test('GD-35 inline block.json diagnostics, conflicts, warning parity, and projec
     const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
     assert.equal(code, 1);
     const errText = err.toString();
-    assert.match(errText, /^blocks\/clue\/block\.json:1:1: error \[block-registry-invalid\] target="my-docs\/clue"/);
+    assert.match(errText, /^blocks\/clue\/(?:gutendocs|block)\.json:1:1: error \[block-registry-invalid\]/);
     assert.match(errText, /blocks\/clue\/gutendocs\.json/);
-    assert.match(errText, /gutendocs/);
     assert.doesNotMatch(errText, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   });
 
-  // 3. Inline default-render, saved-wrapper warnings, and block-attrs-invalid cite block.json and gutendocs.render
-  await withTempDir(async (dir) => {
-    writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Warnings' }),
-      ...inlineBlockFiles({
-        ...baseBlock,
-        gutendocs: { version: 1, directive: 'clue', required: ['title'] },
-      }),
-      'docs/pages/a.md': '---\ntitle: A\n---\n\n:::clue[First]\nBody.\n:::\n',
-      'docs/pages/b.md':
-        '---\ntitle: B\n---\n\n<!-- wp:my-docs/clue {"title":"Saved"} -->\n<aside class="raw">Saved</aside>\n<!-- /wp:my-docs/clue -->\n',
-    });
-    const out = createBufferStream();
-    const err = createBufferStream();
-    const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
-    assert.equal(code, 0, err.toString());
-    const errText = err.toString();
-    assert.match(errText, /warning \[block-default-render\].*block\.json.*gutendocs\.render/);
-    assert.match(errText, /warning \[block-saved-wrapper\].*block\.json.*gutendocs\.render/);
-    assert.doesNotMatch(errText, /gutendocs\.json/);
-  });
-
-  await withTempDir(async (dir) => {
-    writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD35 Attrs' }),
-      ...inlineBlockFiles({
-        ...baseBlock,
-        gutendocs: { version: 1, directive: 'clue', required: ['title'], render: {} },
-      }),
-      'docs/pages/c.md':
-        '---\ntitle: C\n---\n\n<!-- wp:my-docs/clue {"title":"Ok","bogus":1} -->\nBody.\n<!-- /wp:my-docs/clue -->\n',
-      'docs/pages/d.md':
-        '---\ntitle: D\n---\n\n<!-- wp:my-docs/clue -->\nBody.\n<!-- /wp:my-docs/clue -->\n',
-    });
-    const out = createBufferStream();
-    const err = createBufferStream();
-    const code = await runCli(['check'], { cwd: dir, stdout: out, stderr: err });
-    assert.equal(code, 1, err.toString());
-    const projectResult = await checkProject(loadConfig(dir));
-    const attrErrors = projectResult.errors.filter((d) => d.code === 'block-attrs-invalid');
-    assert.equal(attrErrors.length, 2, JSON.stringify(projectResult.errors));
-    const cErr = attrErrors.find((d) => d.file === 'docs/pages/c.md');
-    const dErr = attrErrors.find((d) => d.file === 'docs/pages/d.md');
-    assert.equal(cErr?.key, 'bogus');
-    assert.equal(cErr?.target, 'my-docs/clue');
-    assert.match(cErr?.fix ?? '', /blocks\/clue\/block\.json/);
-    assert.equal(dErr?.key, 'title');
-    assert.equal(dErr?.target, 'my-docs/clue');
-    assert.match(dErr?.fix ?? '', /blocks\/clue\/block\.json/);
-    const errText = err.toString();
-    assert.match(errText, /^docs\/pages\/c\.md:\d+:1: error \[block-attrs-invalid\] target="my-docs\/clue".*bogus.*blocks\/clue\/block\.json/m);
-    assert.match(errText, /^docs\/pages\/d\.md:\d+:1: error \[block-attrs-invalid\] target="my-docs\/clue".*title.*blocks\/clue\/block\.json/m);
-    assert.doesNotMatch(errText, /gutendocs\.json/);
-    assert.doesNotMatch(errText, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  });
-
-  // 4. Project directory containing spaces keeps exact clickable relative block path
-  const spacedParent = mkdtempSync(path.join(os.tmpdir(), 'gd35 spaces project '));
+  // 3. Project directory containing spaces keeps exact clickable relative block path
+  const spacedParent = mkdtempSync(path.join(os.tmpdir(), 'gd57 spaces project '));
   try {
     writeProjectFiles(spacedParent, {
       'gutendocs.json': JSON.stringify({ version: 1, title: 'Spaced Project' }),
       ...inlineBlockFiles({
         ...baseBlock,
-        gutendocs: { version: 1, directive: 'clue', render: { tag: 'script' } },
+        gutendocs: { version: 1, directive: 'clue' },
       }),
       'docs/pages/index.md': '---\ntitle: Home\n---\n\nHello.\n',
     });

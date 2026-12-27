@@ -40,7 +40,7 @@ These changes are available from the [source repository](https://github.com/Pres
 - Build pages with classic PHP, hybrid, and child themes as well as block themes. WordPress 7.2 import map and module preload assets bundle into the static output, the build strips the pingback link, and the XFN profile link is kept.
 - The extension and configuration guides now describe which themes and plugins work in the static build, what resets between sessions, and which static alternatives replace search, forms, comments, and login pages.
 - The build now rejects local links, forms, and assets that point to WordPress backend endpoints, including `wp-comments-post.php`, `admin-ajax.php`, `?rest_route=`, and `formaction` targets, instead of publishing pages that fail on a static host.
-- Create a custom block with one metadata file: put the Markdown mapping in `block.json` under `gutendocs`, with only `block.json` and `editor.js` required. Gutendocs finds `editor.js`, `style.css`, and `view.js` in the block folder automatically when they are present and undeclared. See [Extending Gutendocs](../extending/index.md).
+- Create a custom block in `blocks/<slug>/` with standard WordPress `block.json` as the only metadata file. Render it with native WordPress `render.php` or a static `save()` in `editor.js`, and add a `gutendocs` object in `block.json` when the block needs a Markdown directive. See [Extending Gutendocs](../extending/index.md#custom-blocks).
 - The bundled coding-agent skill now includes a working custom block example with an editable title, child blocks, styling, and Gutenberg/build verification, and explicitly permits editing extension files when requested.
 
 ### Changed
@@ -54,13 +54,14 @@ These changes are available from the [source repository](https://github.com/Pres
 - WordPress core files now install once per version in your user cache (`~/.cache/gutendocs/wordpress/`) and are shared read-only across projects by default, while each project keeps only its small SQLite databases in `.gutendocs/`. `"wordpress": "latest"` caches the resolved release for 24 hours and falls back to the cached version when offline.
 - `gutendocs edit` and `gutendocs build` now disable WordPress post revisions, import changed Markdown documents inside a single SQLite transaction, and skip unchanged documents on restart, significantly reducing startup time.
 - All Gutendocs-owned code, WordPress bridge files, bundled theme and blocks, agent skill, documentation, and assets are now dedicated to the public domain under CC0 1.0 Universal (`CC0-1.0`), replacing Business Source License 1.1 and the separate GPL-2.0-or-later designation on the WordPress bridge. WordPress, WordPress Playground, and other third-party packages remain under their respective licenses (including `GPL-2.0-or-later`).
-- Undeclared `style.css` and `view.js` files inside `blocks/<slug>/` now load automatically. Add `"style": []` or `"viewScript": []` to that block’s `block.json` to keep a present file disabled.
+- Undeclared `editor.js`, `style.css`, `view.js`, and `render.php` files inside `blocks/<slug>/` now load automatically. Add `"editorScript": []`, `"style": []`, or `"viewScript": []` to that block's `block.json` to keep a present `editor.js`, `style.css`, or `view.js` file disabled.
 - Static builds now render up to 4 pages in parallel by default (`buildWorkers`), pipeline HTML/asset processing with rendering, index pages in Pagefind directly from memory, decode each responsive image once, skip redundant Markdown re-parses, and ship a ~42% smaller client script by omitting edit-only code.
 - `gutendocs edit` now watches Markdown files directly for near-zero idle CPU and faster live refresh, updates single saved documents incrementally instead of rescanning the entire project, and splits bootstrap documents out of `bridge-config.json`.
 - Static builds run faster by encoding responsive image sizes in parallel, lowering lossless PNG compression to level 6, and rendering pages concurrently on sites with 12 or more pages.
 
 ### Removed
 
+- Removed block-local `gutendocs.json` sidecar files, the `gutendocs.render` setting, and the `block.schema.json` authoring schema. A block folder with a `gutendocs.json` file is now rejected. Put the directive mapping in `block.json` under `gutendocs` (`directive`, plus optional `aliases`, `aliasAttribute`, and `required`) and render with WordPress `render.php` or `save()`. The project `gutendocs.json` in the project root is unchanged.
 - Removed `gutendocs deploy` and the `"deploy"` configuration block in `gutendocs.json`. To upgrade, remove `"deploy"` from `gutendocs.json`, optionally set `paths.output` or pass `--output <folder>` to `gutendocs build`, and transfer the built folder with `rsync` or your host uploader.
 
 ### Fixed

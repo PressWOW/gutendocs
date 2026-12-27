@@ -896,7 +896,7 @@ export function buildContentGraph(
           column: 1,
           target: parsedErr.target,
           message: `Failed to load local blocks: ${parsedErr.message}`,
-          fix: parsedErr.fix ?? 'Fix the invalid block.json or gutendocs.json under your blocks directory.',
+          fix: parsedErr.fix ?? 'Fix the invalid block.json under your blocks directory.',
         }),
       );
       discovered = discoverBlocks({});
@@ -930,34 +930,10 @@ export function buildContentGraph(
     byRouteExact.set(doc.route, doc);
     const extracted = extractHeadingsFromMarkdown(doc.parsedDocument, {
       blocks: effectiveBlocks,
-      documentPath: doc.relPath,
     });
-    const cachedPost = doc.parsedDocument?._cachedPostContent;
-    if (!extracted.renderError && cachedPost && !cachedPost.hasWarning && cachedPost.blocks === effectiveBlocks) {
-      doc._cachedPostContent = cachedPost.content;
-    }
     anchors.set(doc.key, extracted.anchors);
     headings.set(doc.key, extracted.entries);
     dynamicBlocks.set(doc.key, extracted.dynamicBlocks);
-
-    if (extracted.renderError) {
-      const errMsg = extracted.renderError?.message ?? String(extracted.renderError);
-      const lineMatch = doc.relPath && errMsg.startsWith(`${doc.relPath}:`)
-        ? /^(\d+):/.exec(errMsg.slice(doc.relPath.length + 1))
-        : null;
-      extraDiagnostics.push(
-        createDiagnostic({
-          severity: 'error',
-          code: DIAGNOSTIC_CODES.PARSE_INVALID,
-          file: doc.relPath,
-          line: lineMatch ? Number(lineMatch[1]) : 1,
-          column: 1,
-          target: extracted.dynamicBlocks[0] ?? null,
-          message: errMsg,
-          fix: extracted.renderError?.hint ?? 'Fix the block attributes to match its block.json schema.',
-        }),
-      );
-    }
   }
 
   const reservedPaths = getReservedOutputPaths(config);

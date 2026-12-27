@@ -66,7 +66,7 @@ docs/pages/guide/diagram.png   Keep media next to the page that uses it
 static/                        Optional flat files listed in gutendocs.json staticFiles
 plugins/                       WordPress plugin folders (may contain PHP)
 themes/                        Project WordPress themes (block, classic PHP, hybrid, or child)
-blocks/                        Lightweight Gutendocs blocks, one folder per slug (no PHP)
+blocks/                        Custom WordPress blocks, one folder per slug (block.json, optional render.php)
 dist/                          Build output - gitignore it, never edit it
 .gutendocs/                    Local WordPress core, state, and recovery - gitignore it, never publish it
 .agents/skills/gutendocs/      Bundled skill, auto-refreshed when unmodified
@@ -370,15 +370,15 @@ Balance every opening and closing comment (or use `/-->`). Unknown blocks stay o
 
 - `<head>`: emits `<title>`, optional `description`, `robots` (`index,follow` or `noindex,follow`), OpenGraph (`og:title`, `og:description`, `og:type` `article` for `posts` and `website` elsewhere), and Twitter card tags. Social image fallback: entry `seo.image` -> entry `featuredImage` -> `defaults.seo.image` (absolute `og:image`/`twitter:image` and `summary_large_image` when `siteUrl` is set).
 - Discovery: with `siteUrl`, emits `rel="canonical"`, `og:url`, `sitemap.xml` (unless `sitemap: false`), appends `Sitemap:` to `robots.txt`, and writes RSS 2.0 feeds (`feed.xml`, `<folder>/feed.xml`) plus discovery links for non-empty `feed: true` sets. Without `siteUrl`, skips URL-dependent outputs cleanly (never leaking `localhost`). Only published, indexable (`seo.noindex: false`) entries across `pages`, `posts`, and configured `postTypes` enter `sitemap.xml` and feeds.
-- Redirects and anchors: published `aliases` emit portable HTML redirect stubs after Pagefind indexing (excluded from Pagefind, `sitemap.xml`, and feeds). `gutendocs check` verifies `#heading-id` anchors for Markdown, static HTML, built-in blocks, and local blocks with `render.text` (`h2`-`h4`); dynamic PHP anchors warn in `check` and verify in `build`.
+- Redirects and anchors: published `aliases` emit portable HTML redirect stubs after Pagefind indexing (excluded from Pagefind, `sitemap.xml`, and feeds). `gutendocs check` verifies `#heading-id` anchors for Markdown, static HTML, and inner Markdown headings inside custom blocks; unresolved anchors targeting dynamic blocks (`render.php` or wrapperless custom blocks) defer to `gutendocs build`, which verifies them against rendered HTML.
 
 ## Extending Gutendocs
 
 ### Custom blocks: blocks/<slug>/
 
-Lightweight blocks use thin native WordPress registration (`block.json` + conventional assets + optional Markdown mapping): one lowercase slug folder per block, no PHP, no symlinks, no build step.
+Place each custom block in its own lowercase slug folder under `blocks/<slug>/` using standard WordPress `block.json` metadata and native WordPress rendering. Project blocks may use `render.php` and `.asset.php` during `gutendocs edit` and `gutendocs build` (exported `dist/` has no PHP runtime). No symlinks, no paths escaping the block folder, and no build step required.
 
-Working titled block with editable children and styling (`blocks/hint/block.json`, `blocks/hint/editor.js`, `blocks/hint/style.css`; no `$schema` or explicit asset fields needed):
+Working dynamic block (`blocks/hint/block.json`, `blocks/hint/render.php`, `blocks/hint/editor.js`, `blocks/hint/style.css`; no `$schema` or explicit asset fields needed):
 
 ```json
 {
@@ -390,29 +390,36 @@ Working titled block with editable children and styling (`blocks/hint/block.json
     "title": { "type": "string", "default": "" }
   },
   "gutendocs": {
-    "version": 1,
-    "directive": "hint",
-    "render": {
-      "tag": "aside",
-      "text": { "tag": "strong", "attribute": "title" }
-    }
+    "directive": "hint"
   }
 }
+```
+
+```php
+<?php
+$title = isset( $attributes['title'] ) ? (string) $attributes['title'] : '';
+?>
+<aside <?php echo get_block_wrapper_attributes(); ?>>
+<?php if ( $title !== '' ) : ?>
+  <strong><?php echo esc_html( $title ); ?></strong>
+<?php endif; ?>
+<?php echo $content; ?>
+</aside>
 ```
 
 ```js
 (() => {
   const { createElement: h } = wp.element;
-  const { InnerBlocks, RichText, useBlockProps } = wp.blockEditor;
+  const { InnerBlocks, useBlockProps } = wp.blockEditor;
   wp.blocks.registerBlockType('demo/hint', {
     edit: ({ attributes, setAttributes }) =>
       h('aside', useBlockProps(),
-        h(RichText, {
-          tagName: 'strong',
-          allowedFormats: [],
+        h('input', {
+          type: 'text',
+          'aria-label': 'Hint title',
           placeholder: 'Hint title',
           value: attributes.title || '',
-          onChange: (title) => setAttributes({ title }),
+          onChange: (event) => setAttributes({ title: event.target.value }),
         }),
         h(InnerBlocks),
       ),
@@ -434,7 +441,7 @@ Working titled block with editable children and styling (`blocks/hint/block.json
 }
 ```
 
-Markdown usage (`[Title]` shorthand maps directly to `attributes.title`; `aliasAttribute` maps `aliases` slugs to an attribute):
+Markdown usage (`[Title]` maps to `attributes.title`; multi-attribute directives use JSON such as `:::hint {"title": "..."}`):
 
 ```markdown
 :::hint[Keep media nearby]
@@ -442,33 +449,17 @@ Store images next to the page and link them with relative paths.
 :::
 ```
 
-- `save()` and static rendering: mapped blocks MUST return `h(InnerBlocks.Content)` in `save()` with no wrapper HTML or `useBlockProps.save()`. `gutendocs.render` builds the static wrapper (`<tag class="wp-block-<namespace>-<name> [className]"><text.tag>...</text.tag>...</tag>`, where `render.text` is `{ "tag": "...", "attribute": "..." }` and emits an unclassed `<tag>` before inner content, and `render.className` appends extra classes alongside `wp-block-<namespace>-<name>`). Raw wrapper HTML in `save()` triggers a build warning and causes Gutenberg block recovery after Markdown edits.
-- Editor globals and conventional assets: without `.asset.php`, Gutendocs auto-enqueues `wp.blocks`, `wp.element`, `wp.blockEditor`, `wp.components`, and `wp.i18n`. Omitting `editorScript` requires `editor.js`; omitting `style` or `viewScript` auto-loads `style.css` or `view.js` whenever present. Explicit `file:./...` overrides replace auto-discovery; `"style": []` or `"viewScript": []` opts out (`"editorScript": []` is rejected):
+This builds cleanly on a first `gutendocs build` before ever opening Gutenberg, then opens, edits, and saves in Gutenberg without block recovery.
 
-```json
-{
-  "apiVersion": 3,
-  "name": "demo/hint",
-  "title": "Hint",
-  "category": "text",
-  "editorScript": "file:./js/edit.js",
-  "style": ["file:./css/base.css", "file:./css/hint.css"],
-  "viewScript": [],
-  "gutendocs": {
-    "version": 1,
-    "directive": "hint",
-    "render": { "tag": "aside" }
-  }
-}
-```
-
-- Rules: `apiVersion: 3`, unique `namespace/name` (not `core/*` or `core-embed/*`, unique `<ns>-<name>` handle), nonblank `title` and `category`, no `"source"` attributes on mapped blocks. Put mapping keys inside `"gutendocs"` (or legacy sibling `gutendocs.json`, never both): `version: 1`, unique lowercase slug `directive` (hyphens allowed), optional `aliases`, `aliasAttribute`, `required`, and `render` (`tag` in `div`/`aside`/`section`/`article`/`blockquote`, `className`, `text` as `{ "tag": "<strong|span|em|small|p|h2-h6>", "attribute": "<attr>" }`, `data` without `gd`/`gutendocs`/`wp`/`pagefind` prefixes; `"render": {}` silences the default warning). Root `render`, `script`, `editorStyle`, `viewStyle`, `viewScriptModule`, and non-array `variations` are rejected. Put PHP in `plugins/`, never `blocks/`.
-- Markup-only blocks: omit `"gutendocs"` and any sibling `gutendocs.json` when you do not need a Markdown directive. Return wrapper markup via `useBlockProps.save()` in `save()` and author the block in Markdown using Gutenberg block comments.
-- Verify a custom block: (1) run `gutendocs check`; (2) run `gutendocs build` and confirm zero warnings plus one rendered block instance and block CSS (inlined `<style>` or `dist/assets/`) in `dist/`; (3) in Gutenberg, insert the block, save, edit the Markdown on disk, and reopen without block recovery.
+- Dynamic blocks (`render.php`): return `h(InnerBlocks.Content)` in `save()` for blocks with inner blocks, or `save: () => null` when there are no inner blocks (no wrapper HTML or `useBlockProps.save()`). For plain-text attributes escaped with `esc_html()` in `render.php`, use a plain-text control in `editor.js` (`<input type="text">` or `wp.components.TextControl`, not `RichText`) to avoid HTML entity drift so `<`, `>`, `&`, and quotes match identically across Gutenberg, local preview, and exported static HTML.
+- Static `save()` blocks: omit `"gutendocs"` and `render.php`, return static wrapper markup via `useBlockProps.save()` in `save()`, and author the block in Markdown using Gutenberg block markup.
+- Metadata and Markdown mapping: `block.json` is the only block metadata file (no `$schema` needed; stray `gutendocs.json` files or root-level mapping keys in a block folder fail validation). Use a unique custom `namespace/name` (not `core/*` or `core-embed/*`). Optional `"gutendocs"` allows only four keys: `directive` (required unique lowercase slug), `aliases` (array of unique lowercase slugs), `aliasAttribute` (declared attribute accepting every slug), and `required` (array of declared attribute names), with no `null` values, no unknown keys, and no `"source"` attributes on mapped blocks. Gutendocs strips `"gutendocs"` and `"$schema"` when staging `block.json` for WordPress without modifying source files.
+- Asset auto-discovery and explicit paths: when omitted in `block.json`, Gutendocs auto-discovers `editor.js` (`editorScript`), `style.css` (`style`), `view.js` (`viewScript`), and `render.php` (`render`) if present in the block folder; opt out of `editorScript`, `style`, or `viewScript` with `[]` (`render` has no `[]` opt-out). Explicit `file:./...` in-folder paths work across standard WordPress resource fields (`render`, `editorScript`, `script`, `viewScript`, `style`, `editorStyle`, `viewStyle`, `viewScriptModule`, plus sibling `.asset.php`). Without `.asset.php`, default Gutenberg editor globals (`wp.blocks`, `wp.element`, `wp.blockEditor`, `wp.components`, `wp.i18n`) are pre-registered.
+- Verify a custom block: (1) run `gutendocs check` (checks block metadata, directive attributes, links, and inner Markdown headings offline); (2) run `gutendocs build` and confirm rendered block HTML, bundled styles, and any dynamic heading anchors in `dist/`; (3) open, edit, and save the page in Gutenberg (`gutendocs edit`), edit the Markdown on disk, and reopen without block recovery.
 
 ### Themes: themes/<slug>/
 
-User themes (`themes/<slug>/` or stock WordPress core themes) may contain PHP; only the bundled `gutendocs` theme and `blocks/` are PHP-free. Block, stock, classic PHP, hybrid, and child themes (`Template:` pointing to a sibling or stock parent) are supported. By default (`"theme": "gutendocs"`), WordPress exposes only `gutendocs` and valid project themes in `paths.themes`; stock themes remain in the shared core cache and mount only when selected via `"theme"` in `gutendocs.json` or referenced by a child theme's `Template:` header. Pin `"wordpress"` or commit the theme under `themes/<slug>/` for reproducibility.
+User themes (`themes/<slug>/` or stock WordPress core themes) may contain PHP; only the bundled `gutendocs` theme is PHP-free. Block, stock, classic PHP, hybrid, and child themes (`Template:` pointing to a sibling or stock parent) are supported. By default (`"theme": "gutendocs"`), WordPress exposes only `gutendocs` and valid project themes in `paths.themes`; stock themes remain in the shared core cache and mount only when selected via `"theme"` in `gutendocs.json` or referenced by a child theme's `Template:` header. Pin `"wordpress"` or commit the theme under `themes/<slug>/` for reproducibility.
 
 - Site Editor persistence: block themes use native templates, template parts, and navigation. Committed Site Editor saves in `gutendocs edit` persist automatically into project theme files under `themes/<slug>/` (copying `gutendocs` or an explicitly selected stock block theme into the project on first customization) with portable navigation markup and normalized local URLs.
 - Export slots and containers: optional `data-gutendocs` slots are `toc` and `search`. Heading IDs and ToC inspect `.gd-prose`, `.wp-block-post-content`, `.entry-content`, `<article>`, or `<main>`. Pagefind scopes indexing to `data-pagefind-body`, `article.gd-article`, a non-nested `<article>`, or `<main>`, ignoring outer `<header>`, `<nav>`, `<aside>`, and `<footer>`. Unmodified stock `single.html` templates may emit author/category/comment links that fail static validation; override `single.html` in a child theme or project copy.
