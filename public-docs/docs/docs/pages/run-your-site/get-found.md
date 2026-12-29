@@ -4,7 +4,6 @@
 # docs-proficiency: Intermediate
 title: Get found
 order: 40
-parent: run-your-site/index
 seo:
   description: Set siteUrl, configure site-wide and per-page SEO metadata and social images, and verify sitemap.xml, robots.txt, and RSS feeds.
 ---
@@ -18,7 +17,7 @@ Add `siteUrl` (and optional `defaults`) to `gutendocs.json` so builds generate a
 ```json title="gutendocs.json"
 {
   "version": 1,
-  "title": "My Docs",
+  "siteTitle": "My Docs",
   "siteUrl": "https://docs.example.org/",
   "defaults": {
     "seo": {
@@ -40,7 +39,7 @@ Override `seo.title`, `seo.description`, `seo.noindex`, `seo.image`, `featuredIm
 2. Entry `featuredImage`
 3. `defaults.seo.image` in `gutendocs.json`
 
-Gutendocs saves only explicit overrides and never copies inherited `gutendocs.json` defaults into Markdown files. See [Page settings](../look-it-up/page-settings.md) and [Configuration](../configuration/index.md#site-url-seo-defaults-sitemap-and-feeds).
+Gutendocs saves only explicit overrides and never copies inherited `gutendocs.json` defaults into Markdown files. See [Page settings](../look-it-up/page-settings.md) and [Configuration](../look-it-up/configuration/index.md#site-url-seo-defaults-sitemap-and-feeds).
 
 ## 3. Check generated discovery files
 

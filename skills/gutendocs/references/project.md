@@ -4,8 +4,9 @@
 
 1. [Create a Gutendocs project without the CLI](#create-a-gutendocs-project-without-the-cli)
 2. [Configuration (`gutendocs.json`)](#configuration-gutendocsjson)
-3. [Frontmatter reference](#frontmatter-reference)
-4. [Themes and plugins](#themes-and-plugins)
+3. [Post types, `permalink`, and `titlePattern`](#post-types-permalink-and-titlepattern)
+4. [Folder hierarchy and frontmatter](#folder-hierarchy-and-frontmatter)
+5. [Themes and plugins](#themes-and-plugins)
 
 ## Create a Gutendocs project without the CLI
 
@@ -40,14 +41,14 @@ Run `gutendocs edit` to open WordPress admin Pages, `gutendocs preview` to view 
 
 ## Configuration (`gutendocs.json`)
 
-Create `gutendocs.json` at the project root only when overriding defaults. `version` (`1`) and nonblank `title` are required whenever the file exists. Unknown keys and duplicate keys fail validation.
+Create `gutendocs.json` at the project root only when overriding defaults. `version` (`1`) and nonblank `siteTitle` are required whenever the file exists. Unknown keys (including legacy `title` and `tagline`) and duplicate keys fail validation.
 
 Minimal example (selecting a theme):
 
 ```json
 {
   "version": 1,
-  "title": "My Docs",
+  "siteTitle": "My Docs",
   "theme": "my-theme"
 }
 ```
@@ -57,7 +58,8 @@ Full example showing optional keys:
 ```json
 {
   "version": 1,
-  "title": "Docs",
+  "siteTitle": "Docs",
+  "siteTagline": "Product documentation",
   "siteUrl": "https://docs.example.org/",
   "wordpress": "latest",
   "theme": "gutendocs",
@@ -69,7 +71,18 @@ Full example showing optional keys:
     "output": "dist"
   },
   "postTypes": {
-    "guides": { "type": "guide", "label": "Guides", "hierarchical": true }
+    "pages": {
+      "titlePattern": "%title% (| %parent%) | %site-title%"
+    },
+    "posts": {
+      "label": "Blog",
+      "permalink": "/blog/%year%/%monthnum%/%postname%/"
+    },
+    "guides": {
+      "type": "guide",
+      "label": "Guides",
+      "hierarchical": true
+    }
   },
   "defaults": {
     "seo": {
@@ -85,25 +98,57 @@ Full example showing optional keys:
 }
 ```
 
-- `tagline`, `logo`: optional site tagline and relative local image path inside `paths.docs`.
+- `siteTitle`, `siteTagline`, `logo`: `siteTitle` is required and syncs with WordPress Site Title; `siteTagline` (optional) syncs with WordPress Tagline; `logo` (optional) is a relative local image path inside `paths.docs`. There are no migrations or fallbacks for old `title` or `tagline` keys.
 - `siteUrl`: public `http://` or `https://` URL (no credentials, query, fragment, or loopback host); enables canonical URLs, `sitemap.xml`, and RSS feeds.
 - `wordpress`: `"latest"` (default) or an exact stable release such as `"6.8.1"`.
 - `theme`: lowercase slug for a theme in `paths.themes/` or a stock WordPress theme (default `"gutendocs"`).
 - `paths`: input dirs (`docs`, `plugins`, `themes`, `blocks`) must be relative non-overlapping dirs inside the project root; `output` also accepts external dedicated folders (such as `../site` or an absolute path) while protecting project/home/filesystem roots, `.git/`, `.gutendocs/`, and symlinks.
 - `staticFiles`: array of flat portable filenames in project-root `static/` copied to the site root on build (no dotfiles, paths, `.md`, `.php`, or secrets).
-- `postTypes`: maps folder slugs to `{ "type", "label", "hierarchical" }` (`type` 1-20 lowercase letters/digits/`_`/`-`, not a reserved core type).
 - `defaults`: site-wide overrides for `seo` (`title`, `description`, `noindex`, `image` relative to `paths.docs`) and `feed` (boolean). Entry-only keys are rejected here.
 - `sitemap` (default `true`) and `robots` (`false` or `{ "rules": [...] }` with no manual `Sitemap:` lines).
 
-## Frontmatter reference
+## Post types, `permalink`, and `titlePattern`
 
-Write explicit overrides only; omit defaults (`status: publish`, `order: 0`, directory-inferred `parent`, filename-matching `title` on create). Never add duplicate keys, YAML tags, YAML anchors/aliases, database IDs, or `null` except `parent: null`.
+`postTypes` maps folder slugs under `paths.docs` to WordPress post types. Folder keys must be lowercase slugs; `"page"` and `"post"` are reserved.
+
+- Built-in `"pages"` and `"posts"`: you can configure `"pages"` (`type: "page"`, `hierarchical: true`) and `"posts"` (`type: "post"`, `hierarchical: false`) alongside custom post types. Set any combination of `label`, `permalink`, and `titlePattern`. Keep `type` and `hierarchical` omitted (changing them fails validation).
+- Custom post types: require `type` (1-20 lowercase letters, digits, `_`, or `-`, not a reserved core WordPress type) and nonblank `label`; optional `hierarchical` (boolean, default `false`), `permalink`, and `titlePattern`.
+
+### `permalink`
+
+Optional per post type. When omitted, entries keep default folder URLs (`pages/` omitted, other folders kept, terminal `index.md` owns its folder route). When set, `permalink` replaces the default URL structure completely, including the folder segment, in both local preview and static build.
+
+- Must start with `/` and use lowercase slug literal segments; Gutendocs normalizes with a trailing `/`.
+- Placeholders: `%path%` (folder-relative path without terminal `index`), `%postname%` and `%slug%` (leaf slug without `index`), `%folder%` (content folder slug), `%type%` (WordPress post type), and date parts `%year%`, `%month%`, `%monthnum%`, `%day%`, `%hour%`, `%minute%`, `%second%` (`%month%` and `%monthnum%` are both two-digit month numbers).
+- Using any date placeholder requires a valid ISO-8601 `date` frontmatter field on every document in that post type (missing `date` fails validation, including for missing parent index pages in hierarchical types).
+
+### `titlePattern`
+
+Optional per post type. Single-line plain text (no HTML) that formats `<title>`, `og:title`, and `twitter:title` unless explicit `seo.title` is set on the document.
+
+- Precedence: explicit `seo.title` > `titlePattern` > `defaults.seo.title` > entry `title` > `siteTitle`.
+- Placeholders: `%title%`, `%parent%`, `%site-title%`, `%site-tagline%`, `%date%` (`YYYY-MM-DD`), `%year%`, `%month%`, `%monthnum%`, `%day%`, `%hour%`, `%minute%`, `%second%`.
+- Repeating parent groups: wrap `%parent%` in parentheses, such as `"%title% (| %parent%) | %site-title%"`. The group repeats once per ancestor from nearest parent upward and excludes root `index.md`. When an entry has no parents, the group is omitted. Use `\(` and `\)` for literal parentheses inside a group; parenthesized text without `%parent%` stays literal.
+
+## Folder hierarchy and frontmatter
+
+### Folder-based parent hierarchy
+
+The `parent:` frontmatter key is removed and rejected if present. For hierarchical content types (`pages`, or custom `postTypes` with `"hierarchical": true`), parent hierarchy is defined strictly by folder structure:
+
+- Top-level files directly inside `docs/pages/` (such as `docs/pages/about.md`) and top-level folder indexes (`docs/pages/sub1/index.md`) have no parent.
+- A nested file `sub1/page2.md` (or `sub1/sub2/index.md`) uses `sub1/index.md` as its parent.
+- If `sub1/index.md` does not exist, Gutendocs falls back to `sub1.md`.
+- If neither `sub1/index.md` nor `sub1.md` exists, Gutendocs synthesizes an empty placeholder `sub1/index.md` (with folder-derived title) in both preview/edit and static build. This applies recursively up nested folders.
+
+### Frontmatter reference
+
+Write explicit overrides only; omit defaults (`status: publish`, `order: 0`, filename-matching `title` on create). Never add `parent:`, duplicate keys, YAML tags, YAML anchors/aliases, database IDs, or `null` values.
 
 - `title`: nonblank string. When omitted, inferred from the first `# H1` then filename. When set, start body headings at `##`.
-- `parent`: same-type stem without `.md` (include `/index` for folder index pages). Pages infer the nearest ancestor `<folder>/index` (or root `index` for siblings of `docs/pages/index.md`); use `parent: null` only to override a non-null inferred parent. Affects navigation only, never URLs.
 - `order`: signed integer (default `0`); siblings sort by `order`, then stem.
 - `status`: `publish` (default), `draft`, `private`, `pending`, or `future`.
-- `date`: ISO-8601 date or timestamp synced with WordPress `post_date`.
+- `date`: ISO-8601 date or timestamp synced with WordPress `post_date` (required when the post type's `permalink` uses date placeholders).
 - `seo`: overrides for `seo.title`, `seo.description` (single-line plain text, no HTML), `seo.noindex` (boolean), and `seo.image` (relative local image in `docs/`).
 - `featuredImage`: relative path from the document to a local image inside `docs/`.
 - `feed`: boolean override for RSS feed inclusion (default `true` for `posts`, `false` elsewhere).
@@ -112,5 +157,7 @@ Write explicit overrides only; omit defaults (`status: publish`, `order: 0`, dir
 
 ## Themes and plugins
 
-- **Themes**: Almost any WordPress theme works (block/FSE, classic PHP, hybrid, child with `Template:`, or stock WordPress). Multiple themes coexist under `<paths.themes>/`, and a project theme overrides a bundled or stock theme with the same slug. Use `gutendocs scaffold theme <slug> --type=block` or `--type=classic` when the CLI is available, then activate via `"theme": "<slug>"` in `gutendocs.json`. Optional template slots: `data-gutendocs="toc"` and `data-gutendocs="search"`. Committed Site Editor saves persist back into `<paths.themes>/<slug>/`.
-- **Plugins**: Place each plugin in `<paths.plugins>/<slug>/` with one top-level PHP file declaring `Plugin Name:` (and optional `Requires Plugins:` for activation order). Static output has no PHP runtime: links or forms targeting `/wp-admin/`, `admin-ajax.php`, `/wp-json/`, `?rest_route=`, `wp-login.php`, `xmlrpc.php`, `wp-comments-post.php`, or external `<form action>` fail `gutendocs build`.
+- Themes: Almost any WordPress theme works (block/FSE, classic PHP, hybrid, child with `Template:`, or stock WordPress). Multiple themes coexist under `<paths.themes>/`, and a project theme overrides a bundled or stock theme with the same slug. Use `gutendocs scaffold theme <slug> --type=block` or `--type=classic` when the CLI is available, then activate via `"theme": "<slug>"` in `gutendocs.json`. Committed Site Editor saves persist back into `<paths.themes>/<slug>/`.
+- Bundled `gutendocs` default theme: ships a neutral light/dark palette following OS preference with a header switcher (`localStorage['gutendocs.theme']`, applied pre-paint via `data-gd-theme` on `<html>`), collapsible nested sidebar sections (active branch expanded), and a mobile navigation drawer. Child themes (`Template: gutendocs`) can override palette colors, `settings.custom.dark` tokens, and fonts in `theme.json`.
+- Optional template slots for custom themes: `data-gutendocs="toc"`, `data-gutendocs="search"`, and `data-gd-theme-switcher` with a child `<select data-gd-theme-select>` to opt into the built-in theme switcher script.
+- Plugins: Place each plugin in `<paths.plugins>/<slug>/` with one top-level PHP file declaring `Plugin Name:` (and optional `Requires Plugins:` for activation order). Static output has no PHP runtime: links or forms targeting `/wp-admin/`, `admin-ajax.php`, `/wp-json/`, `?rest_route=`, `wp-login.php`, `xmlrpc.php`, `wp-comments-post.php`, or external `<form action>` fail `gutendocs build`.

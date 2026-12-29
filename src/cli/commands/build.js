@@ -64,7 +64,7 @@ export async function runBuildCommand({
   const { output, includeDrafts } = parseBuildArgs(args);
   const loadedConfig = loadConfig(cwd);
   const config = output !== undefined ? resolveBuildOutputConfig(loadedConfig, output) : loadedConfig;
-  progress?.heading?.({ command: 'build', title: config.title, includeDrafts });
+  progress?.heading?.({ command: 'build', title: config.siteTitle, includeDrafts });
   if (signal?.aborted) throw createAbortError(signal.reason);
 
   const handler = buildHandler ?? (await import('../../build/index.js')).runBuild;

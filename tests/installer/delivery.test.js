@@ -430,13 +430,13 @@ function seedGuardFixtures(tmp) {
 
   const baseMarketingCfg = {
     version: 1,
-    title: 'Marketing',
+    siteTitle: 'Marketing',
     siteUrl: 'https://gutendocs.com/',
     staticFiles: ['install.sh', 'install.ps1'],
   };
   const baseDocsCfg = {
     version: 1,
-    title: 'Docs',
+    siteTitle: 'Docs',
     siteUrl: 'https://docs.gutendocs.com/',
   };
 
@@ -456,13 +456,13 @@ function seedGuardFixtures(tmp) {
 test('staticFiles defaults to empty array and accepts valid flat basenames', async () => {
   await withTempDir('gd-static-cfg-', async (tmp) => {
     const defaultProj = path.join(tmp, 'default');
-    writeProjectConfig(defaultProj, { version: 1, title: 'Default' });
+    writeProjectConfig(defaultProj, { version: 1, siteTitle: 'Default' });
     assert.deepEqual(loadConfig(defaultProj).staticFiles, []);
 
     const validProj = path.join(tmp, 'valid');
     writeProjectConfig(validProj, {
       version: 1,
-      title: 'Valid',
+      siteTitle: 'Valid',
       staticFiles: ['install.sh', 'install.ps1'],
     });
     assert.deepEqual(loadConfig(validProj).staticFiles, ['install.sh', 'install.ps1']);
@@ -554,7 +554,7 @@ test('validateStaticFilesList and loadConfig reject invalid, reserved, forbidden
         const proj = path.join(tmp, label);
         writeProjectConfig(proj, {
           version: 1,
-          title: label,
+          siteTitle: label,
           paths: { output: outputPath },
           staticFiles: ['install.sh'],
         });
@@ -566,7 +566,7 @@ test('validateStaticFilesList and loadConfig reject invalid, reserved, forbidden
       symlinkSync(path.join(symProj, 'static'), path.join(symProj, 'out'));
       writeProjectConfig(symProj, {
         version: 1,
-        title: 'Sym Out',
+        siteTitle: 'Sym Out',
         paths: { output: 'out' },
         staticFiles: ['install.sh'],
       });
@@ -583,7 +583,7 @@ test('resolveStaticFiles resolves explicit regular files without walking and rej
       mkdirSync(staticDir, { recursive: true });
       writeProjectConfig(proj, {
         version: 1,
-        title: 'Proj',
+        siteTitle: 'Proj',
         staticFiles: ['install.sh', 'install.ps1'],
       });
       writeFileSync(path.join(staticDir, 'install.sh'), SAMPLE_SH);
@@ -602,7 +602,7 @@ test('resolveStaticFiles resolves explicit regular files without walking and rej
       mkdirSync(path.join(missingFileProj, 'static'), { recursive: true });
       writeProjectConfig(missingFileProj, {
         version: 1,
-        title: 'Missing',
+        siteTitle: 'Missing',
         staticFiles: ['install.sh'],
       });
       assert.throws(
@@ -613,7 +613,7 @@ test('resolveStaticFiles resolves explicit regular files without walking and rej
       const missingDirProj = path.join(tmp, 'missing-dir');
       writeProjectConfig(missingDirProj, {
         version: 1,
-        title: 'Missing Dir',
+        siteTitle: 'Missing Dir',
         staticFiles: ['install.sh'],
       });
       assert.throws(
@@ -630,7 +630,7 @@ test('resolveStaticFiles resolves explicit regular files without walking and rej
       const symDirProj = path.join(tmp, 'sym-dir');
       writeProjectConfig(symDirProj, {
         version: 1,
-        title: 'Sym Dir',
+        siteTitle: 'Sym Dir',
         staticFiles: ['install.sh'],
       });
       symlinkSync(externalStatic, path.join(symDirProj, 'static'));
@@ -643,7 +643,7 @@ test('resolveStaticFiles resolves explicit regular files without walking and rej
       mkdirSync(path.join(symFileProj, 'static'), { recursive: true });
       writeProjectConfig(symFileProj, {
         version: 1,
-        title: 'Sym File',
+        siteTitle: 'Sym File',
         staticFiles: ['install.sh'],
       });
       symlinkSync(path.join(externalStatic, 'install.sh'), path.join(symFileProj, 'static', 'install.sh'));
@@ -656,7 +656,7 @@ test('resolveStaticFiles resolves explicit regular files without walking and rej
       mkdirSync(path.join(dirFileProj, 'static', 'install.sh'), { recursive: true });
       writeProjectConfig(dirFileProj, {
         version: 1,
-        title: 'Dir File',
+        siteTitle: 'Dir File',
         staticFiles: ['install.sh'],
       });
       assert.throws(
@@ -671,7 +671,7 @@ test('resolveStaticFiles resolves explicit regular files without walking and rej
       writeFileSync(path.join(realParent, 'proj', 'static', 'install.sh'), SAMPLE_SH);
       writeProjectConfig(path.join(realParent, 'proj'), {
         version: 1,
-        title: 'Parent Link',
+        siteTitle: 'Parent Link',
         staticFiles: ['install.sh'],
       });
       symlinkSync(realParent, linkParent);
@@ -712,7 +712,7 @@ test('writeStaticFiles copies exact bytes with 0644 mode, rejects collisions and
     mkdirSync(staticDir, { recursive: true });
     writeProjectConfig(proj, {
       version: 1,
-      title: 'Static Write',
+      siteTitle: 'Static Write',
       siteUrl: 'https://example.invalid/',
       staticFiles: ['install.sh', 'install.ps1'],
     });
@@ -834,7 +834,7 @@ test('content graph, gutendocs check, rendered link checks, and AssetPipeline tr
       }
       writeProjectConfig(root, {
         version: 1,
-        title: 'Marketing',
+        siteTitle: 'Marketing',
         siteUrl: 'https://gutendocs.com/',
         ...(staticFiles.length > 0 ? { staticFiles } : {}),
       });
@@ -1593,7 +1593,7 @@ test('probeStaticEndpoints and probeSiteStaticInstallers verify GET, headers, by
     mkdirSync(path.join(marketingRoot, 'static'), { recursive: true });
     writeProjectConfig(marketingRoot, {
       version: 1,
-      title: 'Marketing',
+      siteTitle: 'Marketing',
       siteUrl: 'https://gutendocs.com/',
       staticFiles: ['install.sh', 'install.ps1'],
     });
@@ -1620,13 +1620,13 @@ test(
       mkdirSync(path.join(marketingDir, 'static'), { recursive: true });
       writeProjectConfig(marketingDir, {
         version: 1,
-        title: 'Gutendocs',
+        siteTitle: 'Gutendocs',
         siteUrl: 'https://gutendocs.com/',
         ...(marketingStatic.length > 0 ? { staticFiles: marketingStatic } : {}),
       });
       writeProjectConfig(docsDir, {
         version: 1,
-        title: 'Gutendocs Docs',
+        siteTitle: 'Gutendocs Docs',
         siteUrl: 'https://docs.gutendocs.com/',
       });
       writeFileSync(path.join(marketingDir, 'static', 'install.sh'), SAMPLE_SH);
@@ -2013,7 +2013,7 @@ test('probeSiteStaticInstallers rejects empty staticFiles with explicit sourceDi
     const emptyRoot = path.join(tmp, 'marketing-empty');
     writeProjectConfig(emptyRoot, {
       version: 1,
-      title: 'Marketing',
+      siteTitle: 'Marketing',
       siteUrl: 'https://gutendocs.com/',
     });
     await assert.rejects(

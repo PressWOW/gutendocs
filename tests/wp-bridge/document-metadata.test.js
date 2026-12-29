@@ -321,7 +321,7 @@ test('DocumentStore saves overrides + featuredImage, clears without deleting ass
     const cfg = validateConfig(
       {
         version: 1,
-        title: 'Store Test',
+        siteTitle: 'Store Test',
         postTypes: { guides: { type: 'guide', label: 'Guides', hierarchical: true } },
         defaults: { seo: { description: 'Global desc', image: 'assets/default.png' }, feed: true },
       },

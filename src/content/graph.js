@@ -964,26 +964,6 @@ export function buildContentGraph(
   const assetCache = new Map();
 
   for (const doc of [...documents].sort((a, b) => compareUtf8Bytes(a.relPath, b.relPath))) {
-    const hasExplicitParent = Object.prototype.hasOwnProperty.call(doc.metadata, 'parent');
-    if (doc.parentKey && hasExplicitParent && doc.metadata.parent !== null) {
-      const loc = metadataLocation(doc, 'parent');
-      const parentRef = {
-        sourceKey: doc.key,
-        file: doc.relPath,
-        line: loc.line,
-        column: loc.column,
-        rawTarget: String(doc.metadata.parent),
-        kind: 'parent',
-        resolvedTarget: doc.parentKey,
-        fragment: null,
-        viaAlias: null,
-      };
-      internalReferences.push(parentRef);
-      const pubRef = toPublicReference(parentRef);
-      references.push(pubRef);
-      pushReverse(doc.parentKey, pubRef);
-    }
-
     for (const raw of collectRawDocumentReferences(doc)) {
       const classified = classifyAndResolveReference({
         doc,

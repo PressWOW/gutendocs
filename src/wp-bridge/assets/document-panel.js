@@ -34,6 +34,7 @@
   const PROVENANCE_LABELS = {
     builtin: __('Built-in default', 'gutendocs'),
     defaults: __('Site defaults', 'gutendocs'),
+    postType: __('Post type pattern', 'gutendocs'),
     entry: __('Overridden', 'gutendocs'),
   };
 

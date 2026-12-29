@@ -9,7 +9,6 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -23,6 +22,7 @@ import {
   createBrowserContext,
   dismissWelcomeGuide,
   findChromiumBinary,
+  startStaticServer,
 } from '../helpers/cdp-browser.js';
 
 async function openBrowserPage(cdp) {
@@ -103,47 +103,6 @@ async function openBrowserPage(cdp) {
   };
 }
 
-function startStaticServer(rootDir) {
-  const mimeByExt = {
-    '.html': 'text/html; charset=utf-8',
-    '.css': 'text/css; charset=utf-8',
-    '.js': 'application/javascript; charset=utf-8',
-    '.svg': 'image/svg+xml',
-    '.png': 'image/png',
-    '.json': 'application/json; charset=utf-8',
-  };
-  return new Promise((resolve, reject) => {
-    const server = http.createServer((req, res) => {
-      const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
-      let target = path.join(rootDir, urlPath.replace(/^\/+/, ''));
-      if (urlPath.endsWith('/') || !path.extname(target)) {
-        target = path.join(target, 'index.html');
-      }
-      if (urlPath === '/favicon.ico' && !existsSync(target)) {
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-      if (!target.startsWith(rootDir) || !existsSync(target)) {
-        res.writeHead(404);
-        res.end('Not found');
-        return;
-      }
-      const ext = path.extname(target).toLowerCase();
-      res.writeHead(200, { 'Content-Type': mimeByExt[ext] || 'application/octet-stream' });
-      res.end(readFileSync(target));
-    });
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      resolve({
-        origin: `http://127.0.0.1:${addr.port}`,
-        close: () => new Promise((done) => server.close(() => done())),
-      });
-    });
-  });
-}
-
 function textOf(node) {
   if (node.nodeName === '#text') return node.value;
   return (node.childNodes ?? []).map(textOf).join('');
@@ -213,7 +172,7 @@ const EDITED_HINT_TITLE = 'Updated & <safe> "title"';
 
 function createProjectFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-gd57-browser-'));
-  writeFile(dir, 'gutendocs.json', JSON.stringify({ version: 1, title: 'GD-57 Custom Blocks' }, null, 2));
+  writeFile(dir, 'gutendocs.json', JSON.stringify({ version: 1, siteTitle: 'GD-57 Custom Blocks' }, null, 2));
 
   // 1. Dynamic Markdown-first custom block (block.json + render.php + editor.js + style.css + view.js)
   writeFile(

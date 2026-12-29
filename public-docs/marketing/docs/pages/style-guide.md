@@ -1,7 +1,6 @@
 ---
 title: Gutendocs style guide
 status: draft
-parent: null
 seo:
   noindex: true
   description: Concept 3 v7 design system reference showcasing core WordPress elements, Gutendocs blocks, Group styles, theme gradients, Core Grid rows, and custom blocks.

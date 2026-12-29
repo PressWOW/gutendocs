@@ -105,6 +105,7 @@ const POST_SPLIT_TESTS = [
   'tests/runner/select-tests.test.js',
   'tests/skill/skill-build.e2e.test.js',
   'tests/skill/skill.test.js',
+  'tests/theme/theme-browser.test.js',
   'tests/theme/theme-compat-block.e2e.test.js',
   'tests/theme/theme-compat-classic.e2e.test.js',
   'tests/theme/theme-live.e2e.test.js',
@@ -119,6 +120,7 @@ const PRE_SPLIT_TESTS = POST_SPLIT_TESTS.filter(
   (t) =>
     t !== 'tests/hygiene.test.js' &&
     t !== 'tests/blocks/code-copy-browser.test.js' &&
+    t !== 'tests/theme/theme-browser.test.js' &&
     t !== 'tests/blocks/editor-blocks-browser.test.js' &&
     t !== 'tests/playground/core-blocks-browser.test.js' &&
     t !== 'tests/playground/site-editor-browser.test.js' &&
@@ -156,10 +158,10 @@ function makeBufStream() {
 
 test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
-  assert.equal(post.all.length, 69);
+  assert.equal(post.all.length, 70);
   assert.equal(post.tier1.length, 43);
   assert.equal(post.tier2.length, 15);
-  assert.equal(post.tier3.length, 11);
+  assert.equal(post.tier3.length, 12);
   assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
   assert.deepEqual(post.tier2, [...TIER2_LPT_ORDER]);
   assert.deepEqual(post.tier3, [...TIER3_LPT_ORDER]);
@@ -219,8 +221,8 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   assert.deepEqual(tier2.tier3, []);
   assert.deepEqual(tier3.tier1, []);
   assert.deepEqual(tier3.tier2, []);
-  assert.equal(tier3.tier3.length, 11);
-  assert.equal(full.selected.length, 69);
+  assert.equal(tier3.tier3.length, 12);
+  assert.equal(full.selected.length, 70);
   assert.equal(sel.mode, 'select');
   assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
   assert.deepEqual(sel.tier2, []);
@@ -449,7 +451,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.ok(buildStaging.tier1.includes('tests/installer/delivery.test.js'));
   assert.ok(buildStaging.tier2.includes('tests/build/e2e.test.js'));
 
-  // Theme (code-copy-browser moved to Tier 3)
+  // Theme (code-copy-browser and theme-browser run in Tier 3)
   const theme = sel(['src/theme/theme.json']);
   assert.ok(theme.tier1.includes('tests/theme/theme.test.js'));
   assert.deepEqual(theme.tier2, [
@@ -460,6 +462,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/blocks/code-copy-browser.test.js',
+    'tests/theme/theme-browser.test.js',
   ]);
 
   // Blocks (editor-browser moved to Tier 3)
@@ -729,6 +732,12 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.equal(contentCore.tier2.length, TIER2_LPT_ORDER.length - 1);
   assert.equal(contentCore.tier3.length, TIER3_LPT_ORDER.length);
 
+  const contentPatterns = sel(['src/content/patterns.js']);
+  assert.equal(contentPatterns.mode, 'select');
+  assert.equal(contentPatterns.tier1.length, 43);
+  assert.equal(contentPatterns.tier2.length, TIER2_LPT_ORDER.length - 1);
+  assert.equal(contentPatterns.tier3.length, TIER3_LPT_ORDER.length);
+
   // Real repo graph check: src/config/index.js keeps ALL Tier 1 + ALL Tier 2 (including theme-live.e2e) + ALL Tier 3
   const realTests = discoverTests(REPO_ROOT);
   const realClassified = classifyTests(realTests);
@@ -887,6 +896,7 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   });
   assert.ok(themeFixtureSel.tier1.includes('tests/theme/theme.test.js'));
   assert.ok(themeFixtureSel.tier3.includes('tests/blocks/code-copy-browser.test.js'));
+  assert.ok(themeFixtureSel.tier3.includes('tests/theme/theme-browser.test.js'));
   assert.ok(themeFixtureSel.tier1.includes('tests/build/unit.test.js'));
   assert.ok(themeFixtureSel.tier1.includes('tests/build/redirects.test.js'));
 
@@ -1687,6 +1697,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/blocks/code-copy-browser.test.js',
+    'tests/theme/theme-browser.test.js',
   ]);
 
   // 2. GD-39 replay on simulated 1-sided merge path
@@ -1726,6 +1737,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
       'tests/blocks/editor-blocks-browser.test.js',
       'tests/playground/editor-browser.test.js',
       'tests/blocks/code-copy-browser.test.js',
+      'tests/theme/theme-browser.test.js',
     ]);
   });
 
@@ -1792,6 +1804,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
       'tests/blocks/editor-blocks-browser.test.js',
       'tests/playground/editor-browser.test.js',
       'tests/blocks/code-copy-browser.test.js',
+      'tests/theme/theme-browser.test.js',
     ], themePath);
   }
   for (const unknownThemePath of ['src/theme/extra.php', 'src/theme/assets/logo.svg']) {
@@ -1901,6 +1914,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/playground/core-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/blocks/code-copy-browser.test.js',
+    'tests/theme/theme-browser.test.js',
   ]);
 
   // 9b. GD-45 local-frontend.php & html-utils.js stay narrow and select local View writer tests
@@ -1935,6 +1949,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
     'tests/blocks/code-copy-browser.test.js',
+    'tests/theme/theme-browser.test.js',
   ]);
   const badRenameParsed = parseGitNameStatusZ(
     ['R100', 'src/blocks/code/view.js', 'src/blocks/code/unexpected.js', ''].join('\0'),

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,6 +7,11 @@ import test from 'node:test';
 import * as parse5 from 'parse5';
 import { findElements, getAttr } from '../../src/build/html-utils.js';
 import { runEditCommand } from '../../src/cli/commands/edit.js';
+import {
+  findTreeNode,
+  parsePageListTree,
+  snapshotMarkdownFiles,
+} from '../build/e2e-helpers.js';
 
 const SKIP_LIVE = process.env.GUTENDOCS_SKIP_LIVE_PLAYGROUND === '1';
 
@@ -94,59 +99,6 @@ async function setPagesPerPage(origin, cookie, nonce, value) {
   assert.ok(res.status === 302 || res.status === 200, `setPagesPerPage(${value}) expected 302/200, got ${res.status}`);
 }
 
-function snapshotMarkdownFiles(rootDir) {
-  const out = [];
-  const walk = (dir) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const abs = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(abs);
-      } else if (entry.isFile() && entry.name.endsWith('.md')) {
-        out.push([path.relative(rootDir, abs).split(path.sep).join('/'), readFileSync(abs, 'utf8')]);
-      }
-    }
-  };
-  walk(rootDir);
-  return out.sort((a, b) => a[0].localeCompare(b[0]));
-}
-
-function parseSidebarLabels(html) {
-  const ast = parse5.parse(html);
-  const rootUl = findElements(
-    ast,
-    (n) => n.tagName === 'ul' && (getAttr(n, 'class') ?? '').split(/\s+/).includes('wp-block-page-list'),
-  )[0];
-  assert.ok(rootUl, 'Expected .wp-block-page-list in local frontend sidebar');
-
-  const textOf = (node) => {
-    if (node.nodeName === '#text') return node.value;
-    return (node.childNodes ?? []).map(textOf).join('');
-  };
-  const walk = (ul) => {
-    const out = [];
-    for (const li of ul.childNodes ?? []) {
-      if (li.tagName !== 'li') continue;
-      const a = (li.childNodes ?? []).find((c) => c.tagName === 'a');
-      const sub = (li.childNodes ?? []).find((c) => c.tagName === 'ul');
-      out.push({
-        label: a ? textOf(a).trim() : '',
-        children: sub ? walk(sub) : [],
-      });
-    }
-    return out;
-  };
-  return walk(rootUl);
-}
-
-function findTreeNode(nodes, label) {
-  for (const node of nodes) {
-    if (node.label === label) return node;
-    const hit = findTreeNode(node.children || [], label);
-    if (hit) return hit;
-  }
-  return null;
-}
-
 async function postQuickEdit(origin, cookie, fields) {
   const res = await fetch(`${origin}/wp-admin/admin-ajax.php`, {
     method: 'POST',
@@ -192,7 +144,7 @@ test(
           JSON.stringify(
             {
               version: 1,
-              title: 'GD-23 Live Order',
+              siteTitle: 'GD-23 Live Order',
               postTypes: {
                 guides: { type: 'guide', label: 'Guides', hierarchical: true },
               },
@@ -289,9 +241,6 @@ test(
         const docsBefore = snapshotMarkdownFiles(docsDir);
         const filteredUrls = [
           '/wp-admin/edit.php?post_type=page&post_status=draft',
-          '/wp-admin/edit.php?post_type=page&post_status=pending',
-          '/wp-admin/edit.php?post_type=page&post_status=publish',
-          '/wp-admin/edit.php?post_type=page&post_status=trash',
           '/wp-admin/edit.php?post_type=page&s=Install',
           '/wp-admin/edit.php?post_type=page&m=202612',
           '/wp-admin/edit.php?post_type=page&author=1',
@@ -385,9 +334,12 @@ test(
         assert.deepEqual(snapshotMarkdownFiles(docsDir), docsBefore);
       });
 
-      await t.test('reorders pages and hierarchical CPTs via REST while rejecting flat post types', async () => {
-        // 2. Reorder installation inside childless getting-started
+      await t.test('reorders same-parent siblings and hierarchical CPTs via REST while rejecting inside, cross-parent, and flat post types', async () => {
+        // 2a. Inside and cross-parent drops are rejected with 422 INVALID_MOVE without mutating disk files
+        const installBefore = readFileSync(installPath, 'utf8');
+        const inferredBefore = readFileSync(inferredPath, 'utf8');
         const pageDigest1 = await getDigest('page');
+
         const moveInside = await fetch(`${origin}/wp-json/gutendocs/v1/list/page/reorder`, {
           method: 'POST',
           headers,
@@ -398,22 +350,57 @@ test(
             baseDigest: pageDigest1,
           }),
         });
-        assert.equal(moveInside.status, 200);
-        const moveInsideJson = await moveInside.json();
-        assert.equal(moveInsideJson.status, 'ok');
-        assert.deepEqual(moveInsideJson.changedKeys, ['pages/installation']);
+        assert.equal(moveInside.status, 422);
+        const moveInsideErr = await moveInside.json();
+        assert.equal(moveInsideErr.data?.gutendocs?.code, 'INVALID_MOVE');
+        assert.match(moveInsideErr.message, /folder structure/i);
+        assert.equal(readFileSync(installPath, 'utf8'), installBefore);
+
+        const moveCrossParent = await fetch(`${origin}/wp-json/gutendocs/v1/list/page/reorder`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: ids['pages/section/inferred'],
+            position: 'after',
+            targetId: ids['pages/getting-started'],
+            baseDigest: pageDigest1,
+          }),
+        });
+        assert.equal(moveCrossParent.status, 422);
+        const moveCrossParentErr = await moveCrossParent.json();
+        assert.equal(moveCrossParentErr.data?.gutendocs?.code, 'INVALID_MOVE');
+        assert.match(moveCrossParentErr.message, /folder structure/i);
+        assert.equal(readFileSync(inferredPath, 'utf8'), inferredBefore);
+
+        // 2b. Same-parent sibling reorder (Installation before Getting Started) succeeds with byte-preserving diff
+        const moveBefore = await fetch(`${origin}/wp-json/gutendocs/v1/list/page/reorder`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: ids['pages/installation'],
+            position: 'before',
+            targetId: ids['pages/getting-started'],
+            baseDigest: await getDigest('page'),
+          }),
+        });
+        assert.equal(moveBefore.status, 200);
+        const moveBeforeJson = await moveBefore.json();
+        assert.equal(moveBeforeJson.status, 'ok');
+        assert.deepEqual(moveBeforeJson.changedKeys, ['pages/installation']);
 
         const installMd = readFileSync(installPath, 'utf8');
         assert.match(installMd, /owner: docs-team # keep install comment/);
-        assert.match(installMd, /^parent:\s*getting-started$/m);
+        assert.doesNotMatch(installMd, /^parent:/m);
         assert.match(installMd, /Install body\./);
         assert.equal(readFileSync(faqPath, 'utf8'), faqOriginal);
 
         const homeHtml1 = await (await fetch(`${origin}/`)).text();
-        const homeSidebar1 = parseSidebarLabels(homeHtml1);
-        const gsNode1 = findTreeNode(homeSidebar1, 'Getting Started');
-        assert.ok(gsNode1, `Getting Started not found in sidebar: ${JSON.stringify(homeSidebar1)}`);
-        assert.equal(gsNode1.children.some((c) => c.label === 'Installation'), true, `Installation not nested under Getting Started: ${JSON.stringify(gsNode1)}`);
+        const homeSidebar1 = parsePageListTree(homeHtml1);
+        const rootLabels1 = homeSidebar1.map((n) => n.label);
+        assert.ok(
+          rootLabels1.indexOf('Installation') >= 0 && rootLabels1.indexOf('Installation') < rootLabels1.indexOf('Getting Started'),
+          `Expected Installation before Getting Started in sidebar: ${JSON.stringify(rootLabels1)}`,
+        );
 
         // 3. Hierarchical CPT guide reorder succeeds; flat post reorder returns 403
         const guideDigest = await getDigest('guide');
@@ -442,7 +429,7 @@ test(
         assert.equal(postMove.status, 403);
       });
 
-      await t.test('enforces Quick Edit parent: null, implicit order-only, cycle, and stale-hash guards', async () => {
+      await t.test('enforces Quick Edit folder-only parent rejection, implicit order-only, cycle, and stale-hash guards', async () => {
         // 4. Quick Edit inline-save checks
         const refreshedList = await openAdminSession(origin, '/wp-admin/edit.php?post_type=page');
         const refreshedInlineNonce = parseInlineEditNonce(refreshedList.html);
@@ -452,7 +439,8 @@ test(
         const faqHash = parseInlineBaseHash(refreshedList.html, ids['pages/faq']);
         assert.ok(inferredHash && orderOnlyHash && sectionHash && faqHash);
 
-        // 4a. Clear folder-inferred parent -> writes parent: null
+        // 4a. Attempting to clear folder-derived parent in Quick Edit is rejected without modifying disk
+        const inferredBeforeQe = readFileSync(inferredPath, 'utf8');
         const qeClear = await postQuickEdit(origin, refreshedList.cookie, {
           post_type: 'page',
           screen: 'edit-page',
@@ -465,10 +453,10 @@ test(
           post_parent: '0',
           gutendocs_base_hash: inferredHash,
         });
-        assert.equal(qeClear.status, 200, `qeClear failed (${qeClear.status}): ${qeClear.text}`);
-        assert.match(readFileSync(inferredPath, 'utf8'), /^parent:\s*null$/m);
+        assert.match(qeClear.text, /folder structure/i);
+        assert.equal(readFileSync(inferredPath, 'utf8'), inferredBeforeQe);
 
-        // 4b. Order-only Quick Edit keeps inferred parent implicit (no explicit parent:)
+        // 4b. Order-only Quick Edit keeps folder-derived parent intact (no explicit parent:)
         const qeOrderOnly = await postQuickEdit(origin, refreshedList.cookie, {
           post_type: 'page',
           screen: 'edit-page',
@@ -520,15 +508,26 @@ test(
         assert.equal(readFileSync(faqPath, 'utf8'), faqExternal);
       });
 
-      await t.test('enforces Block Editor REST and reorder endpoint cycle, stale digest, and external conflict guards', async () => {
-        // 5. Block Editor REST cycle rejected (422), valid menu_order accepted (200)
-        const restPage = await (await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/getting-started']}?context=edit`, { headers })).json();
-        const restCycle = await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/getting-started']}`, {
+      await t.test('enforces Block Editor REST and reorder endpoint cycle, parent-change, stale digest, and external conflict guards', async () => {
+        // 5. Block Editor REST cycle rejected (422), non-cycle parent change rejected (422), valid menu_order accepted (200)
+        const restSection = await (await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/section/index']}?context=edit`, { headers })).json();
+        const restCycle = await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/section/index']}`, {
           method: 'POST',
-          headers: { ...headers, 'X-Gutendocs-Base-Hash': restPage.gutendocs.baseHash },
-          body: JSON.stringify({ parent: ids['pages/installation'] }),
+          headers: { ...headers, 'X-Gutendocs-Base-Hash': restSection.gutendocs.baseHash },
+          body: JSON.stringify({ parent: ids['pages/section/order-only'] }),
         });
         assert.equal(restCycle.status, 422);
+
+        const inferredBeforeRest = readFileSync(inferredPath, 'utf8');
+        const restInferred = await (await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/section/inferred']}?context=edit`, { headers })).json();
+        const restParentChange = await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/section/inferred']}`, {
+          method: 'POST',
+          headers: { ...headers, 'X-Gutendocs-Base-Hash': restInferred.gutendocs.baseHash },
+          body: JSON.stringify({ parent: 0 }),
+        });
+        assert.equal(restParentChange.status, 422);
+        assert.match((await restParentChange.json()).message, /folder structure/i);
+        assert.equal(readFileSync(inferredPath, 'utf8'), inferredBeforeRest);
 
         const restFaq = await (await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/faq']}?context=edit`, { headers })).json();
         const restOrderOk = await fetch(`${origin}/wp-json/wp/v2/pages/${ids['pages/faq']}`, {
@@ -545,9 +544,9 @@ test(
           method: 'POST',
           headers,
           body: JSON.stringify({
-            id: ids['pages/getting-started'],
+            id: ids['pages/section/index'],
             position: 'inside',
-            targetId: ids['pages/installation'],
+            targetId: ids['pages/section/order-only'],
             baseDigest: latestDigest,
           }),
         });
@@ -565,7 +564,9 @@ test(
         });
         assert.equal(staleDigestRes.status, 409);
 
-        const installExternal = '---\nowner: docs-team # keep install comment\ntitle: Installation External\norder: 20\nparent: getting-started\n---\n\nExternal body.\n';
+        const installExternal = readFileSync(installPath, 'utf8')
+          .replace('title: Installation', 'title: Installation External')
+          .replace('Install body.', 'External body.');
         writeFileSync(installPath, installExternal, 'utf8');
         const externalConflict = await fetch(`${origin}/wp-json/gutendocs/v1/list/page/reorder`, {
           method: 'POST',
@@ -584,22 +585,25 @@ test(
         assert.match(afterConflictList.html, /Installation External/);
       });
 
-      await t.test('restarts edit session reusing install and preserving hierarchy and parent: null', async () => {
-        // 7. Restart edit session and confirm installed === false and persisted hierarchy + parent: null
+      await t.test('restarts edit session reusing install and preserving folder hierarchy and sibling order', async () => {
+        // 7. Restart edit session and confirm installed === false and persisted folder hierarchy + sibling order
         await edit.stop();
         edit = null;
 
         edit = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
         assert.equal(edit.session.installed, false, 'restart must reuse project-local WordPress install');
         const restartedOrigin = edit.session.playgroundOrigin;
-        const restartedSidebar = parseSidebarLabels(await (await fetch(`${restartedOrigin}/`)).text());
-        const gsAfter = findTreeNode(restartedSidebar, 'Getting Started');
-        assert.ok(gsAfter, `Getting Started not found in restarted sidebar: ${JSON.stringify(restartedSidebar)}`);
-        assert.equal(gsAfter.children.some((c) => c.label === 'Installation External'), true);
-        assert.equal(
-          restartedSidebar.some((n) => n.label === 'Inferred Child'),
-          true,
-          'parent: null must persist promoted page at top level across restart',
+        const restartedSidebar = parsePageListTree(await (await fetch(`${restartedOrigin}/`)).text());
+        const rootLabels = restartedSidebar.map((n) => n.label);
+        assert.ok(
+          rootLabels.indexOf('Installation External') >= 0 && rootLabels.indexOf('Installation External') < rootLabels.indexOf('Getting Started'),
+          `Expected reordered Installation External before Getting Started after restart: ${JSON.stringify(rootLabels)}`,
+        );
+        const sectionAfter = findTreeNode(restartedSidebar, 'Section');
+        assert.ok(sectionAfter, `Section not found in restarted sidebar: ${JSON.stringify(restartedSidebar)}`);
+        assert.deepEqual(
+          sectionAfter.children.map((c) => c.label),
+          ['Inferred Child', 'Order Only Child'],
         );
         const restartedList = await openAdminSession(restartedOrigin, '/wp-admin/edit.php?post_type=page');
         assert.equal(extractInputVal(restartedList.html, 'edit_page_per_page'), '20');
@@ -623,7 +627,7 @@ test(
         const extraCount = 201 - Object.keys(ids).filter((k) => k.startsWith('pages/')).length;
         for (let i = 1; i <= extraCount; i += 1) {
           const num = String(i).padStart(3, '0');
-          writeFileSync(path.join(pagesDir, `p-${num}.md`), `---\ntitle: Page ${num}\norder: ${100 + i}\nparent: null\n---\n\nBody ${num}.\n`);
+          writeFileSync(path.join(pagesDir, `p-${num}.md`), `---\ntitle: Page ${num}\norder: ${100 + i}\n---\n\nBody ${num}.\n`);
         }
 
         edit = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });

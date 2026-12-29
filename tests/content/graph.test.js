@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -33,7 +33,7 @@ function withProject(files, rawConfig = {}, fn) {
     const config = validateConfig(
       {
         version: 1,
-        title: 'Test Docs',
+        siteTitle: 'Test Docs',
         ...rawConfig,
       },
       { projectRoot: dir },
@@ -354,7 +354,14 @@ test('collectErrors: true recovers valid documents while collecting independent 
 
       const codes = new Set(graph.diagnostics.map((d) => d.code));
       assert.ok(codes.has(DIAGNOSTIC_CODES.METADATA_INVALID));
-      assert.ok(codes.has(DIAGNOSTIC_CODES.PARENT_INVALID));
+      assert.ok(
+        graph.diagnostics.some(
+          (d) =>
+            d.file === 'pages/broken-parent.md' &&
+            d.code === DIAGNOSTIC_CODES.METADATA_INVALID &&
+            d.target === 'parent',
+        ),
+      );
       assert.ok(codes.has(DIAGNOSTIC_CODES.ROUTE_CONFLICT));
     },
   );
@@ -651,7 +658,7 @@ test('buildContentGraph with collectErrors recovers from invalid block.json or s
         writeFileSync(path.join(dir, rel), content);
       }
       writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n## Hello\n');
-      const config = validateConfig({ version: 1, title: 'Spaces Graph' }, { projectRoot: dir });
+      const config = validateConfig({ version: 1, siteTitle: 'Spaces Graph' }, { projectRoot: dir });
       const graph = buildContentGraph(config, { collectErrors: true });
       assert.ok(graph.byKey.get('pages/index'), label);
       assert.ok(graph.anchors.get('pages/index').has('hello'), label);
@@ -1133,7 +1140,7 @@ test('checkProject runs roundTripVerifier once per document', async () => {
   try {
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
     writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHello.\n');
-    const config = validateConfig({ version: 1, title: 'Docs' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Docs' }, { projectRoot: dir });
     let calls = 0;
     const roundTripVerifier = () => {
       calls += 1;
@@ -1145,4 +1152,221 @@ test('checkProject runs roundTripVerifier once per document', async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('GD-66: folder-based parent hierarchy resolves index.md, <dir>.md fallback, recursive synthetic placeholders with zero disk writes, and draft pruning', async () => {
+  const { pruneUnneededSyntheticDocs, scanProjectDocuments } = await import('../../src/content/discovery.js');
+  const content = await import('../../src/content/index.js');
+
+  withProject(
+    {
+      'docs/pages/index.md': '---\ntitle: Home\n---\nHome.\n',
+      'docs/pages/about.md': '---\ntitle: About\n---\nAbout.\n',
+      'docs/pages/sub1/index.md': '---\ntitle: Sub One\n---\nSub1.\n',
+      'docs/pages/sub1/child.md': '---\ntitle: Child One\n---\nChild.\n',
+      'docs/pages/sub2.md': '---\ntitle: Sub Two\n---\nSub2.\n',
+      'docs/pages/sub2/child.md': '---\ntitle: Child Two\n---\nChild.\n',
+      'docs/pages/a/b.md': '---\ntitle: B\n---\nB.\n',
+      'docs/pages/a/b/c.md': '---\ntitle: C\n---\nC.\n',
+      'docs/pages/deep/nested/leaf.md': '---\ntitle: Deep Leaf\n---\nLeaf.\n',
+      'docs/pages/draft-branch/inner/wip.md': '---\ntitle: WIP\nstatus: draft\n---\nDraft.\n',
+      'docs/posts/2026/update.md': '---\ntitle: Update\n---\nPost.\n',
+      'docs/guides/intro.md': '---\ntitle: Intro\n---\nIntro.\n',
+      'docs/guides/intro/step.md': '---\ntitle: Step\n---\nStep.\n',
+      'docs/guides/virtual/leaf.md': '---\ntitle: Virtual Leaf\n---\nLeaf.\n',
+    },
+    { postTypes: { guides: { type: 'guide', label: 'Guides', hierarchical: true } } },
+    ({ dir, config }) => {
+      const fullScan = scanProjectDocuments(config, content, { includeDrafts: true });
+      const byKey = fullScan.byKey;
+
+      assert.equal(byKey.get('pages/index').parentKey, null);
+      assert.equal(byKey.get('pages/about').parentKey, null);
+      assert.equal(byKey.get('pages/sub1/index').parentKey, null);
+      assert.equal(byKey.get('pages/sub1/child').parentKey, 'pages/sub1/index');
+      assert.equal(byKey.get('pages/sub2').parentKey, null);
+      assert.equal(byKey.get('pages/sub2/child').parentKey, 'pages/sub2');
+      // Depth-2 <dir>.md fallback with synthesized ancestor
+      assert.equal(byKey.get('pages/a/b/c').parentKey, 'pages/a/b');
+      assert.equal(byKey.get('pages/a/b').parentKey, 'pages/a/index');
+      assert.equal(byKey.get('pages/a/index')?.synthetic, true);
+      assert.equal(byKey.get('pages/a/index')?.parentKey, null);
+      // Custom hierarchical postType: <dir>.md fallback and synthesized placeholder
+      assert.equal(byKey.get('guides/intro').parentKey, null);
+      assert.equal(byKey.get('guides/intro/step').parentKey, 'guides/intro');
+      assert.equal(byKey.get('guides/virtual/index')?.synthetic, true);
+      assert.equal(byKey.get('guides/virtual/leaf').parentKey, 'guides/virtual/index');
+      assert.equal(byKey.get('posts/2026/update').parentKey, null);
+      assert.equal(byKey.has('posts/2026/index'), false);
+
+      // Recursive synthetic placeholders for deep/nested/leaf.md
+      const deepIndex = byKey.get('pages/deep/index');
+      const nestedIndex = byKey.get('pages/deep/nested/index');
+      assert.ok(deepIndex && deepIndex.synthetic === true);
+      assert.ok(nestedIndex && nestedIndex.synthetic === true);
+      assert.equal(deepIndex.metadata.title, 'Deep');
+      assert.equal(nestedIndex.metadata.title, 'Nested');
+      assert.equal(deepIndex.parentKey, null);
+      assert.equal(nestedIndex.parentKey, 'pages/deep/index');
+      assert.equal(byKey.get('pages/deep/nested/leaf').parentKey, 'pages/deep/nested/index');
+      assert.equal(Number.isInteger(deepIndex.postId), true);
+      assert.equal(Number.isInteger(nestedIndex.postId), true);
+
+      // Deterministic postId and parent-before-child ordering
+      const keys = fullScan.documents.map((d) => d.key);
+      assert.ok(keys.indexOf('pages/deep/index') < keys.indexOf('pages/deep/nested/index'));
+      assert.ok(keys.indexOf('pages/deep/nested/index') < keys.indexOf('pages/deep/nested/leaf'));
+      const rescan = scanProjectDocuments(config, content, { includeDrafts: true });
+      assert.equal(rescan.byKey.get('pages/deep/index').postId, deepIndex.postId);
+
+      // Zero disk writes for synthesized folders
+      assert.equal(existsSync(path.join(dir, 'docs/pages/a/index.md')), false);
+      assert.equal(existsSync(path.join(dir, 'docs/pages/deep/index.md')), false);
+      assert.equal(existsSync(path.join(dir, 'docs/pages/deep/nested/index.md')), false);
+      assert.equal(existsSync(path.join(dir, 'docs/pages/draft-branch/index.md')), false);
+      assert.equal(existsSync(path.join(dir, 'docs/guides/virtual/index.md')), false);
+
+      // Published scan prunes draft-only synthetic parents while keeping published branch synthetic parents
+      const pubScan = scanProjectDocuments(config, content, { includeDrafts: false });
+      assert.equal(pubScan.byKey.has('pages/deep/index'), true);
+      assert.equal(pubScan.byKey.has('pages/deep/nested/index'), true);
+      assert.equal(pubScan.byKey.has('pages/draft-branch/index'), false);
+      assert.equal(pubScan.byKey.has('pages/draft-branch/inner/index'), false);
+
+      // Direct pruneUnneededSyntheticDocs prunes synthetic nodes without non-synthetic descendants
+      const pruned = pruneUnneededSyntheticDocs([
+        { key: 'pages/orphan/index', parentKey: null, synthetic: true },
+        { key: 'pages/kept/index', parentKey: null, synthetic: true },
+        { key: 'pages/kept/leaf', parentKey: 'pages/kept/index', synthetic: false },
+      ]);
+      assert.deepEqual(pruned.map((d) => d.key), ['pages/kept/index', 'pages/kept/leaf']);
+    },
+  );
+});
+
+test('GD-66: custom permalinks and titlePatterns apply across pages, posts, and custom post types and catch date/route errors', async () => {
+  const { scanProjectDocuments } = await import('../../src/content/discovery.js');
+  const content = await import('../../src/content/index.js');
+
+  withProject(
+    {
+      'docs/pages/index.md': '---\ntitle: Home\n---\nSee [Release](../posts/release.md).\n',
+      'docs/pages/guides/index.md': '---\ntitle: Guides\n---\nGuides.\n',
+      'docs/pages/guides/install/linux.md': '---\ntitle: Linux\n---\nLinux.\n',
+      'docs/pages/custom-seo.md': '---\ntitle: Custom\nseo:\n  title: Explicit SEO\n---\nBody.\n',
+      'docs/pages/blank-seo.md': '---\ntitle: Plain Title\nseo:\n  title: ""\n---\nBody.\n',
+      'docs/posts/release.md': '---\ntitle: Release\ndate: 2026-05-09\n---\nNotes.\n',
+      'docs/manuals/start.md': '---\ntitle: Start\n---\nManual.\n',
+    },
+    {
+      siteTitle: 'Acme Docs',
+      siteTagline: 'Ship fast',
+      postTypes: {
+        pages: {
+          permalink: '/docs/%path%/',
+          titlePattern: '%title% (| %parent%) | %site-title%',
+        },
+        posts: {
+          permalink: '/blog/%year%/%month%/%postname%/',
+          titlePattern: '%title% (%year%-%month%) - %site-tagline%',
+        },
+        manuals: {
+          type: 'manual',
+          label: 'Manuals',
+          permalink: '/%type%/%slug%/',
+          titlePattern: '%title% | %site-title%',
+        },
+      },
+    },
+    ({ config }) => {
+      const scan = scanProjectDocuments(config, content);
+      assert.equal(scan.byKey.get('pages/index').route, '/docs/');
+      assert.equal(scan.byKey.get('pages/guides/index').route, '/docs/guides/');
+      assert.equal(scan.byKey.get('pages/guides/install/linux').route, '/docs/guides/install/linux/');
+      assert.equal(scan.byKey.get('posts/release').route, '/blog/2026/05/release/');
+      assert.equal(scan.byKey.get('manuals/start').route, '/manual/start/');
+
+      // Internal Markdown link targeting a custom-permalink doc resolves cleanly with zero errors
+      const graph = buildContentGraph(config);
+      const validation = validateContentGraph(graph, { config });
+      assert.equal(validation.ok, true, JSON.stringify(validation.diagnostics, null, 2));
+      assert.equal(validation.errors.length, 0);
+      assert.ok(
+        graph.references.some(
+          (r) =>
+            r.sourceKey === 'pages/index' &&
+            r.rawTarget === '../posts/release.md' &&
+            r.resolvedTarget === 'posts/release',
+        ),
+      );
+
+      // titlePattern excludes root index.md, repeats nearest-first including synthetic parent, respects explicit seo.title (including "")
+      assert.equal(scan.byKey.get('pages/index').documentTitle, 'Home | Acme Docs');
+      assert.equal(scan.byKey.get('pages/guides/index').documentTitle, 'Guides | Acme Docs');
+      assert.equal(scan.byKey.get('pages/guides/install/linux').documentTitle, 'Linux | Install | Guides | Acme Docs');
+      assert.equal(scan.byKey.get('pages/guides/install/linux').provenance['seo.title'], 'postType');
+      assert.equal(scan.byKey.get('pages/custom-seo').documentTitle, 'Explicit SEO');
+      assert.equal(scan.byKey.get('pages/custom-seo').provenance['seo.title'], 'entry');
+      assert.equal(scan.byKey.get('pages/blank-seo').effective.seo.title, '');
+      assert.equal(scan.byKey.get('pages/blank-seo').provenance['seo.title'], 'entry');
+      assert.equal(scan.byKey.get('pages/blank-seo').documentTitle, 'Plain Title');
+      assert.equal(scan.byKey.get('posts/release').documentTitle, 'Release (2026-05) - Ship fast');
+      assert.equal(scan.byKey.get('manuals/start').documentTitle, 'Start | Acme Docs');
+    },
+  );
+
+  // titlePattern edge cases: undated doc with %year%/%date% and empty siteTagline with %site-tagline%
+  withProject(
+    {
+      'docs/pages/no-tagline.md': '---\ntitle: No Tagline\n---\nBody.\n',
+      'docs/posts/undated-title.md': '---\ntitle: Undated Title\n---\nBody.\n',
+    },
+    {
+      siteTitle: 'Edge Docs',
+      postTypes: {
+        pages: { titlePattern: '%title% %site-tagline% | %site-title%' },
+        posts: { titlePattern: '%title% %year% %date% | %site-title%' },
+      },
+    },
+    ({ config }) => {
+      const scan = scanProjectDocuments(config, content);
+      assert.equal(scan.byKey.get('pages/no-tagline').documentTitle, 'No Tagline | Edge Docs');
+      assert.equal(scan.byKey.get('posts/undated-title').documentTitle, 'Undated Title | Edge Docs');
+      assert.doesNotMatch(scan.byKey.get('pages/no-tagline').documentTitle, /%site-tagline%/);
+      assert.doesNotMatch(scan.byKey.get('posts/undated-title').documentTitle, /%(?:year|date)%/);
+    },
+  );
+
+  // Missing date for date-based permalink reports metadata-invalid on date
+  withProject(
+    { 'docs/posts/undated.md': '---\ntitle: Undated\n---\nBody.\n' },
+    { postTypes: { posts: { permalink: '/blog/%year%/%postname%/' } } },
+    ({ config }) => {
+      const scan = scanProjectDocuments(config, content, { collectErrors: true });
+      assert.equal(scan.diagnostics.length, 1);
+      assert.equal(scan.diagnostics[0].code, DIAGNOSTIC_CODES.METADATA_INVALID);
+      assert.equal(scan.diagnostics[0].target, 'date');
+      assert.equal(scan.diagnostics[0].file, 'posts/undated.md');
+    },
+  );
+
+  // Duplicate route collision and reserved route collision caused by custom permalinks
+  withProject(
+    {
+      'docs/pages/hello.md': '---\ntitle: Page Hello\n---\nBody.\n',
+      'docs/posts/hello.md': '---\ntitle: Post Hello\n---\nBody.\n',
+      'docs/guides/logo.md': '---\ntitle: Reserved\n---\nBody.\n',
+    },
+    {
+      postTypes: {
+        posts: { permalink: '/%postname%/' },
+        guides: { type: 'guide', label: 'Guides', permalink: '/assets/%slug%/' },
+      },
+    },
+    ({ config }) => {
+      const scan = scanProjectDocuments(config, content, { collectErrors: true });
+      assert.ok(scan.diagnostics.some((d) => d.code === DIAGNOSTIC_CODES.ROUTE_CONFLICT && d.target === '/hello/'));
+      assert.ok(scan.diagnostics.some((d) => d.code === DIAGNOSTIC_CODES.ROUTE_CONFLICT && d.target === '/assets/logo/'));
+    },
+  );
 });

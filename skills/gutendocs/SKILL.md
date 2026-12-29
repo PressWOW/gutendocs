@@ -1,6 +1,6 @@
 ---
 name: gutendocs
-description: Operate the Gutendocs CLI, edit Gutendocs Markdown safely, manage projects, and create custom blocks or themes (with or without the CLI). Use when running gutendocs commands, editing docs pages or posts, frontmatter, directives, raw HTML or Gutenberg block markup, gutendocs.json, custom blocks, themes, or plugins. Not for generic WordPress sites or other static site generators.
+description: Use when running gutendocs commands, editing docs pages or posts, frontmatter, directives, raw HTML or Gutenberg block markup, gutendocs.json, permalinks, title patterns, custom blocks, themes, or plugins. Operates the Gutendocs CLI, edits Gutendocs Markdown safely, configures projects, and creates custom blocks or themes (with or without the CLI). Not for generic WordPress sites or other static site generators.
 ---
 
 # Gutendocs
@@ -12,7 +12,7 @@ description: Operate the Gutendocs CLI, edit Gutendocs Markdown safely, manage p
 
 ## Operate the CLI
 
-- **Workflow**: `init` creates a starter project; `edit` (WordPress admin **Pages** list, `/wp-admin/edit.php?post_type=page`) and `preview` (local site frontend `/`) share one local WordPress session with no build needed; `check` validates offline; `build` runs `check` once and exports static HTML (`--output <folder>` > `paths.output` > `dist/`); `scaffold` creates starter blocks and themes; `skill install --global` installs this skill for the user.
+- Workflow: `init` creates a starter project; `edit` (WordPress admin **Pages** list, `/wp-admin/edit.php?post_type=page`) and `preview` (local site frontend `/`) share one local WordPress session with no build needed; `check` validates offline; `build` runs `check` once and exports static HTML (`--output <folder>` > `paths.output` > `dist/`); `scaffold` creates starter blocks and themes; `skill install --global` installs this skill for the user.
 - Pass `--no-open` in headless shells and open or report the printed `Local:` address.
 - `gutendocs build` is safe to run while `gutendocs edit` is open: it reads saved files from disk without touching unsaved editor edits. Saving in Gutenberg updates only the `.md` file on disk, never `dist/`.
 - Normal `gutendocs build` exports published entries only. Never publish output built with `--include-drafts`.
@@ -20,22 +20,22 @@ description: Operate the Gutendocs CLI, edit Gutendocs Markdown safely, manage p
 
 ## Edit content safely
 
-- **Routes and links**: `docs/pages/index.md` owns `/`; files under `docs/pages/` omit `pages/` from URLs; `docs/posts/` and custom `postTypes` keep their folder; terminal `index.md` owns its folder route. Link internal docs with relative `.md` paths (`./`, `../`) and store media locally under `docs/` next to the page. Never link published pages to `draft`, `pending`, `private`, or `future` entries.
-- **Frontmatter**: Optional YAML. Write explicit overrides only and omit defaults (`status: publish`, `order: 0`, filename-matching `title`, inferred `parent`). Siblings of `index.md` infer it as `parent` (including pages beside `docs/pages/index.md`), so set `parent: null` for another top-level page (`parent` affects navigation only, never URLs). When frontmatter sets `title`, start body headings at `##`. When moving a page, update co-located media paths, inbound `.md` links, `parent` refs, and add the old route to `aliases`.
-- **Gutenberg coexistence**: Edits are turn-based. Confirm the writer saved in Gutenberg before editing the same file, write complete valid files atomically, and do not restart `gutendocs edit` (clean editors auto-refresh). Preserve untouched Markdown, raw HTML, Gutenberg `<!-- wp:... -->` blocks, and unknown YAML keys. Never write `core/block` or `core/navigation` with a `ref`.
-- **Verify**: Run `gutendocs check` after edits, and `gutendocs build` when rendering, blocks, themes, assets, or dynamic anchors change. Fix only errors your edits introduced and report pre-existing errors in unrelated files without editing them.
+- Routes and hierarchy: `docs/pages/index.md` owns `/`; files under `docs/pages/` omit `pages/` from URLs; `docs/posts/` and custom `postTypes` keep their folder; terminal `index.md` owns its folder route. Setting `permalink` on a post type replaces this default URL structure, including the folder segment. For hierarchical types (such as `pages`), parent hierarchy comes strictly from folders: `sub1/page2.md` uses `sub1/index.md`, falls back to `sub1.md`, or synthesizes an empty `sub1/index.md` placeholder in preview/edit and build (recursively). Link internal docs with relative `.md` paths (`./`, `../`) and store media locally under `docs/` next to the page. Never link published pages to `draft`, `pending`, `private`, or `future` entries.
+- Frontmatter: Optional YAML. Write explicit overrides only and omit defaults (`status: publish`, `order: 0`, filename-matching `title`). Never write `parent:` (removed and rejected on validation) or `null` values. When frontmatter sets `title`, start body headings at `##`. When moving a page, update co-located media paths and inbound `.md` links, and add the old route to `aliases` if a redirect is wanted.
+- Gutenberg coexistence: Edits are turn-based. Confirm the writer saved in Gutenberg before editing the same file, write complete valid files atomically, and do not restart `gutendocs edit` (clean editors auto-refresh). Preserve untouched Markdown, raw HTML, Gutenberg `<!-- wp:... -->` blocks, and unknown YAML keys. Never write `core/block` or `core/navigation` with a `ref`.
+- Verify: Run `gutendocs check` after edits, and `gutendocs build` when rendering, blocks, themes, assets, or dynamic anchors change. Fix only errors your edits introduced and report pre-existing errors in unrelated files without editing them.
 
 ## Manage projects, themes, blocks, and plugins
 
-- `gutendocs.json` is optional; create it only to override defaults (`version: 1` and nonblank `title` are required; unknown keys fail). Never edit or commit `dist/` (or `paths.output`) or `.gutendocs/`.
-- **Themes**: Almost any WordPress theme works (block, classic PHP, hybrid, child, or stock WordPress). Multiple themes coexist under `<paths.themes>/`. Run `gutendocs scaffold theme <slug> --type=block` or `--type=classic` for a starter, then activate it explicitly by setting `"theme": "<slug>"` in `gutendocs.json`.
-- **Custom blocks**: Run `gutendocs scaffold block <slug>` when the CLI is available.
-- **Plugins**: Place standard WordPress plugins under `<paths.plugins>/<slug>/`. Static output has no PHP or WordPress backend at runtime.
+- `gutendocs.json` is optional; create it only to override defaults (`version: 1` and nonblank `siteTitle` are required; legacy `title`/`tagline` and unknown keys fail). `postTypes` can configure built-in `pages` and `posts` (for `label`, `permalink`, and `titlePattern`) as well as custom post types. Never edit or commit `dist/` (or `paths.output`) or `.gutendocs/`.
+- Themes: Almost any WordPress theme works (block, classic PHP, hybrid, child, or stock WordPress). The bundled `gutendocs` theme includes light/dark mode (following OS preference with a header switcher) and collapsible nested sidebar navigation. Multiple themes coexist under `<paths.themes>/`. Run `gutendocs scaffold theme <slug> --type=block` or `--type=classic` for a starter, then activate it by setting `"theme": "<slug>"` in `gutendocs.json`.
+- Custom blocks: Run `gutendocs scaffold block <slug>` when the CLI is available.
+- Plugins: Place standard WordPress plugins under `<paths.plugins>/<slug>/`. Static output has no PHP or WordPress backend at runtime.
 
 ## References
 
 Load a reference file only when your task needs it:
 
 - Read `references/blocks.md` before writing or editing Gutendocs directives, inline `:tooltip` or `:comment`, core layout directives (`:::group`, `::::columns`/`:::column`, `::button`, `:::buttons`), raw HTML, or original Gutenberg block markup.
-- Read `references/project.md` when configuring `gutendocs.json`, setting frontmatter fields (`seo`, `aliases`, `date`, `featuredImage`, custom post meta), creating a Gutendocs project manually without the CLI, or wiring theme slots and plugins.
+- Read `references/project.md` when configuring `gutendocs.json` (`siteTitle`, `siteTagline`, `postTypes`, `permalink`, `titlePattern`, `defaults`), organizing folder hierarchy, setting frontmatter fields (`seo`, `aliases`, `date`, `featuredImage`, custom post meta), creating a Gutendocs project manually without the CLI, or wiring theme slots and plugins.
 - Read `references/custom-blocks.md` when creating or editing custom blocks (with `gutendocs scaffold block` or manually without the CLI, including dynamic `render.php` and static `save()` blocks).

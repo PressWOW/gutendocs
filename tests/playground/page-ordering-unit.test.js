@@ -12,7 +12,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { validateConfig } from '../../src/config/index.js';
-import * as content from '../../src/content/index.js';
 import {
   commitReorder,
   DocumentStore,
@@ -27,7 +26,7 @@ import {
 
 function withTempProject(fn, configOverrides = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-page-order-'));
-  const cfg = validateConfig({ version: 1, title: 'Ordering Test', ...configOverrides }, { projectRoot: dir });
+  const cfg = validateConfig({ version: 1, siteTitle: 'Ordering Test', ...configOverrides }, { projectRoot: dir });
   mkdirSync(path.join(cfg.paths.docs, 'pages'), { recursive: true });
   return Promise.resolve()
     .then(() => fn(dir, cfg))
@@ -58,14 +57,10 @@ function applyPlannedChanges(docs, changes) {
     const patch = updates.get(doc.key);
     if (!patch) return doc;
     const nextMeta = { ...doc.metadata };
-    let nextParentKey = doc.parentKey;
     if (Object.prototype.hasOwnProperty.call(patch, 'order')) {
       nextMeta.order = patch.order;
     }
-    if (Object.prototype.hasOwnProperty.call(patch, 'parent')) {
-      nextParentKey = patch.parent === null ? null : `pages/${patch.parent}`;
-    }
-    return { ...doc, parentKey: nextParentKey, metadata: nextMeta };
+    return { ...doc, metadata: nextMeta };
   });
 }
 
@@ -229,39 +224,33 @@ test('planReorder reuses equal orders when titles fit, shifts the shorter contig
     .map((d) => d.key);
   assert.deepEqual(swappedBefore, ['pages/intro-a', 'pages/intro-b']);
 
-  // Drop inside childless parent sets parent without altering order; drop before/after root removes parent when inferred is null, or writes parent: null when overriding inferred parent
+  // Inside drops and cross-parent before/after drops are rejected cleanly under folder-only hierarchy
   const treeDocs = [
     makeDoc('pages/parent', { title: 'Parent', order: 10 }),
     makeDoc('pages/child', { title: 'Child', order: 20 }),
-    makeDoc('pages/grandchild', { title: 'Grandchild', order: 30, parentKey: 'pages/child' }),
+    makeDoc('pages/child/grandchild', { title: 'Grandchild', order: 30, parentKey: 'pages/child' }),
   ];
-  const reparentPlan = planReorder(treeDocs, { key: 'pages/child', position: 'inside', targetKey: 'pages/parent' });
-  assert.deepEqual(
-    reparentPlan.changes.map((c) => ({ key: c.doc.key, metadata: c.metadata })),
-    [{ key: 'pages/child', metadata: { parent: 'parent' } }],
-  );
-  const movedOutPlan = planReorder(treeDocs, { key: 'pages/grandchild', position: 'after', targetKey: 'pages/parent' });
-  const movedOutEntry = movedOutPlan.changes.find((c) => c.doc.key === 'pages/grandchild');
-  assert.equal(Object.hasOwn(movedOutEntry?.metadata ?? {}, 'parent'), true);
-  assert.equal(movedOutEntry?.metadata.parent, undefined, 'moving back to null directory-inferred parent removes parent key');
+  const insideReject = planReorder(treeDocs, { key: 'pages/child', position: 'inside', targetKey: 'pages/parent' });
+  assert.equal(insideReject.code, 'INVALID_MOVE');
+  assert.match(insideReject.message, /folder structure/i);
 
-  const withHomeDocs = [
-    makeDoc('pages/index', { title: 'Home', order: 0 }),
-    ...treeDocs,
-  ];
-  const movedOutWithHome = planReorder(withHomeDocs, { key: 'pages/grandchild', position: 'after', targetKey: 'pages/parent' });
-  const movedOutWithHomeEntry = movedOutWithHome.changes.find((c) => c.doc.key === 'pages/grandchild');
-  assert.equal(movedOutWithHomeEntry?.metadata.parent, null, 'moving to root when pages/index exists writes explicit parent: null');
+  const crossParentAfter = planReorder(treeDocs, { key: 'pages/child/grandchild', position: 'after', targetKey: 'pages/parent' });
+  assert.equal(crossParentAfter.code, 'INVALID_MOVE');
+  assert.match(crossParentAfter.message, /folder structure/i);
+
+  const crossParentBefore = planReorder(treeDocs, { key: 'pages/parent', position: 'before', targetKey: 'pages/child/grandchild' });
+  assert.equal(crossParentBefore.code, 'INVALID_MOVE');
+  assert.match(crossParentBefore.message, /folder structure/i);
 
   // Invalid moves and cycles
   assert.equal(planReorder(treeDocs, { key: 'pages/missing', position: 'top', targetKey: null }).code, 'INVALID_MOVE');
   assert.equal(planReorder(treeDocs, { key: 'pages/child', position: 'before', targetKey: 'pages/missing' }).code, 'INVALID_MOVE');
   assert.equal(planReorder(treeDocs, { key: 'pages/child', position: 'sideways', targetKey: null }).code, 'INVALID_MOVE');
   assert.equal(planReorder(treeDocs, { key: 'pages/child', position: 'inside', targetKey: 'pages/child' }).code, 'CYCLE');
-  assert.equal(planReorder(treeDocs, { key: 'pages/child', position: 'inside', targetKey: 'pages/grandchild' }).code, 'CYCLE');
+  assert.equal(planReorder(treeDocs, { key: 'pages/child', position: 'inside', targetKey: 'pages/child/grandchild' }).code, 'CYCLE');
 });
 
-test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under childless parent, preserves untouched siblings, and persists parent: null across restart', async () => {
+test('DocumentStore.reorder() writes minimal byte-preserving sibling diffs, rejects inside/cross-parent moves, preserves untouched siblings, and persists across restart', async () => {
   await withTempProject(async (_dir, cfg) => {
     const pagesDir = path.join(cfg.paths.docs, 'pages');
     const guidesDir = path.join(pagesDir, 'guides');
@@ -274,7 +263,6 @@ test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under 
       'owner: docs-team # keep comment',
       'title: Installation',
       'order: 20',
-      'parent: null',
       '---',
       'Body text.',
       '',
@@ -284,12 +272,11 @@ test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under 
       '# untouched comment',
       'title: FAQ',
       'order: 30',
-      'parent: null',
       '---',
       'Untouched body.',
       '',
     ].join('\n');
-    const gettingStartedOriginal = '---\ntitle: Getting Started\norder: 10\nparent: null\n---\nStart here.\n';
+    const gettingStartedOriginal = '---\ntitle: Getting Started\norder: 10\n---\nStart here.\n';
 
     const installationPath = path.join(pagesDir, 'installation.md');
     const faqPath = path.join(pagesDir, 'faq.md');
@@ -301,7 +288,7 @@ test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under 
     writeFileSync(gettingStartedPath, gettingStartedOriginal, 'utf8');
     writeFileSync(installationPath, installationOriginal, 'utf8');
     writeFileSync(faqPath, faqOriginal, 'utf8');
-    writeFileSync(path.join(guidesDir, 'index.md'), '---\ntitle: Guides\norder: 40\nparent: null\n---\nGuides.\n', 'utf8');
+    writeFileSync(path.join(guidesDir, 'index.md'), '---\ntitle: Guides\norder: 40\n---\nGuides.\n', 'utf8');
     writeFileSync(setupPath, '---\ntitle: Setup\norder: 0\n---\nSetup body.\n', 'utf8');
     writeFileSync(advancedPath, '---\ntitle: Advanced\norder: 10\n---\nAdvanced body.\n', 'utf8');
     writeFileSync(path.join(postsDir, 'news.md'), '---\ntitle: News\n---\nNews body.\n', 'utf8');
@@ -310,12 +297,12 @@ test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under 
     const store = new DocumentStore({ config: cfg });
     store.initialize();
 
-    // Move 1: drag Installation under childless Getting Started
+    // Move 1: same-parent sibling reorder (Installation before Getting Started) preserves BOM, CRLF, comments, and untouched siblings
     const move1 = await store.reorder({
       key: 'pages/installation',
       baseHash: store.byKey.get('pages/installation').baseHash,
       type: 'page',
-      position: 'inside',
+      position: 'before',
       targetKey: 'pages/getting-started',
       known: snapshotKnown(store, 'page'),
     });
@@ -326,8 +313,12 @@ test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under 
     const installAfter = readFileSync(installationPath, 'utf8');
     assert.ok(installAfter.startsWith('\uFEFF---\r\n'));
     assert.ok(installAfter.includes('owner: docs-team # keep comment\r\n'));
-    assert.ok(installAfter.includes('parent: getting-started\r\n'));
+    assert.doesNotMatch(installAfter, /^parent:/m);
     assert.ok(installAfter.endsWith('---\r\nBody text.\r\n'));
+    assert.ok(
+      compareSiblings(store.byKey.get('pages/installation'), store.byKey.get('pages/getting-started')) < 0,
+      'Installation must sort before Getting Started after sibling move',
+    );
     assert.equal(store.byKey.get('pages/installation').route, '/installation/');
     assert.equal(store.byKey.get('pages/installation').relPath, 'pages/installation.md');
 
@@ -338,7 +329,7 @@ test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under 
     assert.equal(faqStatAfter.ino, faqStatBefore.ino);
     assert.equal(faqStatAfter.mtimeMs, faqStatBefore.mtimeMs);
 
-    // Move 2: keyboard move order-only on folder-inferred child changes order 10 -> 0, removing default order: and omitting parent:
+    // Move 2: keyboard move order-only on folder-derived child changes order 10 -> 0, removing default order: and omitting parent:
     const move2 = await store.reorder({
       key: 'pages/guides/advanced',
       baseHash: store.byKey.get('pages/guides/advanced').baseHash,
@@ -359,69 +350,35 @@ test('DocumentStore.reorder() writes minimal byte-preserving diffs, moves under 
       'Advanced must sort before Setup after keyboard top move',
     );
 
-    // Move 3: drag folder-inferred Setup to top level -> writes explicit parent: null; dragging back under guides/index removes parent:
-    const move3 = await store.reorder({
-      key: 'pages/guides/setup',
-      baseHash: store.byKey.get('pages/guides/setup').baseHash,
-      type: 'page',
-      position: 'after',
-      targetKey: 'pages/getting-started',
-      known: snapshotKnown(store, 'page'),
-    });
-    assert.equal(move3.status, 'ok');
-    const setupAfter = readFileSync(setupPath, 'utf8');
-    assert.match(setupAfter, /^parent:\s*null$/m);
-    assert.ok(setupAfter.endsWith('Setup body.\n'));
-    assert.equal(store.byKey.get('pages/guides/setup').route, '/guides/setup/');
-
-    // Verify dragging back under its directory-inferred parent removes parent:, then restore promoted state for restart check
-    const moveBack = await store.reorder({
-      key: 'pages/guides/setup',
-      baseHash: store.byKey.get('pages/guides/setup').baseHash,
-      type: 'page',
-      position: 'inside',
-      targetKey: 'pages/guides/index',
-      known: snapshotKnown(store, 'page'),
-    });
-    assert.equal(moveBack.status, 'ok');
-    assert.doesNotMatch(readFileSync(setupPath, 'utf8'), /^parent:/m, 'reparenting back to directory-inferred parent must omit parent key');
-
-    const moveBackOut = await store.reorder({
-      key: 'pages/guides/setup',
-      baseHash: store.byKey.get('pages/guides/setup').baseHash,
-      type: 'page',
-      position: 'after',
-      targetKey: 'pages/getting-started',
-      known: snapshotKnown(store, 'page'),
-    });
-    assert.equal(moveBackOut.status, 'ok');
-    assert.match(readFileSync(setupPath, 'utf8'), /^parent:\s*null$/m);
-
-    // Restart check: fresh DocumentStore and fresh scanProjectDocuments preserve parent: null and reparented child
+    // Restart check: fresh DocumentStore preserves sibling order and folder-derived parents
     const restarted = new DocumentStore({ config: cfg });
     restarted.initialize();
-    assert.equal(restarted.byKey.get('pages/guides/setup').parentKey, null);
-    assert.equal(restarted.byKey.get('pages/installation').parentKey, 'pages/getting-started');
+    assert.equal(restarted.byKey.get('pages/installation').parentKey, null);
+    assert.equal(restarted.byKey.get('pages/guides/setup').parentKey, 'pages/guides/index');
     assert.equal(restarted.byKey.get('pages/guides/advanced').parentKey, 'pages/guides/index');
-
-    const rescanned = content.scanProjectDocuments(cfg, content, { includeDrafts: true });
-    assert.equal(rescanned.byKey.get('pages/guides/setup').parentKey, null);
-    assert.equal(rescanned.byKey.get('pages/installation').parentKey, 'pages/getting-started');
+    assert.ok(
+      compareSiblings(restarted.byKey.get('pages/installation'), restarted.byKey.get('pages/getting-started')) < 0,
+    );
+    assert.ok(
+      compareSiblings(restarted.byKey.get('pages/guides/advanced'), restarted.byKey.get('pages/guides/setup')) < 0,
+    );
   });
 });
 
-test('DocumentStore.reorder() rejects invalid types, cycles, stale key sets/hashes, missing pages, and diagnostics in the target type without writing', async () => {
+test('DocumentStore.reorder() rejects invalid types, cycles, cross-parent moves, stale key sets/hashes, missing pages, and diagnostics in the target type without writing', async () => {
   await withTempProject(async (_dir, cfg) => {
     const pagesDir = path.join(cfg.paths.docs, 'pages');
+    const parentDir = path.join(pagesDir, 'parent');
     const postsDir = path.join(cfg.paths.docs, 'posts');
+    mkdirSync(parentDir, { recursive: true });
     mkdirSync(postsDir, { recursive: true });
 
-    const parentPath = path.join(pagesDir, 'parent.md');
-    const childPath = path.join(pagesDir, 'child.md');
+    const parentPath = path.join(parentDir, 'index.md');
+    const childPath = path.join(parentDir, 'child.md');
     const otherPath = path.join(pagesDir, 'other.md');
-    const parentOrig = '---\ntitle: Parent\norder: 10\nparent: null\n---\nParent.\n';
-    const childOrig = '---\ntitle: Child\norder: 20\nparent: parent\n---\nChild.\n';
-    const otherOrig = '---\ntitle: Other\norder: 30\nparent: null\n---\nOther.\n';
+    const parentOrig = '---\ntitle: Parent\norder: 10\n---\nParent.\n';
+    const childOrig = '---\ntitle: Child\norder: 20\n---\nChild.\n';
+    const otherOrig = '---\ntitle: Other\norder: 30\n---\nOther.\n';
     writeFileSync(parentPath, parentOrig, 'utf8');
     writeFileSync(childPath, childOrig, 'utf8');
     writeFileSync(otherPath, otherOrig, 'utf8');
@@ -468,15 +425,34 @@ test('DocumentStore.reorder() rejects invalid types, cycles, stale key sets/hash
     // Circular moves (inside and before descendant)
     for (const position of ['inside', 'before']) {
       const cycleRes = await store.reorder({
-        key: 'pages/parent',
-        baseHash: store.byKey.get('pages/parent').baseHash,
+        key: 'pages/parent/index',
+        baseHash: store.byKey.get('pages/parent/index').baseHash,
         type: 'page',
         position,
-        targetKey: 'pages/child',
+        targetKey: 'pages/parent/child',
         known: snapshotKnown(store, 'page'),
       });
       assert.equal(cycleRes.status, 'invalid');
       assert.equal(cycleRes.code, 'CYCLE');
+    }
+
+    // Cross-parent and non-cycle inside moves rejected without writing
+    for (const [key, position, targetKey, filePath, orig] of [
+      ['pages/other', 'inside', 'pages/parent/index', otherPath, otherOrig],
+      ['pages/parent/child', 'after', 'pages/other', childPath, childOrig],
+    ]) {
+      const rejectRes = await store.reorder({
+        key,
+        baseHash: store.byKey.get(key).baseHash,
+        type: 'page',
+        position,
+        targetKey,
+        known: snapshotKnown(store, 'page'),
+      });
+      assert.equal(rejectRes.status, 'invalid', `${position} on ${key}`);
+      assert.equal(rejectRes.code, 'INVALID_MOVE', `${position} on ${key}`);
+      assert.match(rejectRes.message, /folder structure/i);
+      assert.equal(readFileSync(filePath, 'utf8'), orig);
     }
 
     // Stale known hash (external edit on another page)
@@ -484,8 +460,8 @@ test('DocumentStore.reorder() rejects invalid types, cycles, stale key sets/hash
     const otherEdited = otherOrig.replace('Other.', 'Agent edit.');
     writeFileSync(otherPath, otherEdited, 'utf8');
     const staleHashRes = await store.reorder({
-      key: 'pages/parent',
-      baseHash: store.byKey.get('pages/parent').baseHash,
+      key: 'pages/parent/index',
+      baseHash: store.byKey.get('pages/parent/index').baseHash,
       type: 'page',
       position: 'bottom',
       targetKey: null,
@@ -503,8 +479,8 @@ test('DocumentStore.reorder() rejects invalid types, cycles, stale key sets/hash
     const extraPath = path.join(pagesDir, 'extra.md');
     writeFileSync(extraPath, '---\ntitle: Extra\n---\nExtra.\n', 'utf8');
     const staleAddRes = await store.reorder({
-      key: 'pages/parent',
-      baseHash: store.byKey.get('pages/parent').baseHash,
+      key: 'pages/parent/index',
+      baseHash: store.byKey.get('pages/parent/index').baseHash,
       type: 'page',
       position: 'bottom',
       targetKey: null,
@@ -529,8 +505,8 @@ test('DocumentStore.reorder() rejects invalid types, cycles, stale key sets/hash
     assert.equal(missingMoverStale.code, 'DOCUMENT_MISSING');
 
     const missingTargetStale = await store.reorder({
-      key: 'pages/parent',
-      baseHash: knownBeforeDelete['pages/parent'],
+      key: 'pages/parent/index',
+      baseHash: knownBeforeDelete['pages/parent/index'],
       type: 'page',
       position: 'after',
       targetKey: 'pages/extra',
@@ -540,8 +516,8 @@ test('DocumentStore.reorder() rejects invalid types, cycles, stale key sets/hash
     assert.equal(missingTargetStale.code, 'DOCUMENT_MISSING');
 
     const staleDelRes = await store.reorder({
-      key: 'pages/parent',
-      baseHash: store.byKey.get('pages/parent').baseHash,
+      key: 'pages/parent/index',
+      baseHash: store.byKey.get('pages/parent/index').baseHash,
       type: 'page',
       position: 'bottom',
       targetKey: null,
@@ -553,7 +529,7 @@ test('DocumentStore.reorder() rejects invalid types, cycles, stale key sets/hash
     // Stale baseHash with up-to-date known
     store.rescan();
     const staleBaseRes = await store.reorder({
-      key: 'pages/parent',
+      key: 'pages/parent/index',
       baseHash: '0'.repeat(64),
       type: 'page',
       position: 'bottom',
@@ -576,8 +552,8 @@ test('DocumentStore.reorder() rejects invalid types, cycles, stale key sets/hash
     assert.equal(missingKeyRes.code, 'DOCUMENT_MISSING');
 
     const missingTargetRes = await store.reorder({
-      key: 'pages/parent',
-      baseHash: store.byKey.get('pages/parent').baseHash,
+      key: 'pages/parent/index',
+      baseHash: store.byKey.get('pages/parent/index').baseHash,
       type: 'page',
       position: 'after',
       targetKey: 'pages/gone',
@@ -627,8 +603,8 @@ test('DocumentStore.reorder() rejects invalid types, cycles, stale key sets/hash
     const otherAfterOk = readFileSync(otherPath, 'utf8');
     writeFileSync(path.join(pagesDir, 'broken.md'), '---\ntitle: Broken\norder: not-an-int\n---\nBad.\n', 'utf8');
     const blockedRes = await store.reorder({
-      key: 'pages/parent',
-      baseHash: store.byKey.get('pages/parent').baseHash,
+      key: 'pages/parent/index',
+      baseHash: store.byKey.get('pages/parent/index').baseHash,
       type: 'page',
       position: 'bottom',
       targetKey: null,
@@ -711,102 +687,39 @@ test('commitReorder() rolls back earlier writes on failure while skipping files 
   });
 });
 
-test('DocumentStore.save() rejects parent cycles including folder-inferred descendants on update, create, and move', async () => {
+test('DocumentStore exposes synthetic folder parents and updates folder-derived parentKey on save() move without parent frontmatter', async () => {
   await withTempProject(async (_dir, cfg) => {
     const pagesDir = path.join(cfg.paths.docs, 'pages');
     const guidesDir = path.join(pagesDir, 'guides');
-    const subDir = path.join(pagesDir, 'sub');
+    const sectionDir = path.join(pagesDir, 'section');
+    const synthDir = path.join(pagesDir, 'sub');
     mkdirSync(guidesDir, { recursive: true });
-    mkdirSync(subDir, { recursive: true });
+    mkdirSync(sectionDir, { recursive: true });
+    mkdirSync(synthDir, { recursive: true });
 
-    const guidesIndexPath = path.join(guidesDir, 'index.md');
-    const otherPath = path.join(pagesDir, 'other.md');
-    const subIndexPath = path.join(subDir, 'index.md');
-    const guidesIndexOrig = '---\ntitle: Guides\n---\nGuides.\n';
-    const otherOrig = '---\ntitle: Other\n---\nOther.\n';
-
-    writeFileSync(guidesIndexPath, guidesIndexOrig, 'utf8');
+    writeFileSync(path.join(guidesDir, 'index.md'), '---\ntitle: Guides\n---\nGuides.\n', 'utf8');
     writeFileSync(path.join(guidesDir, 'setup.md'), '---\ntitle: Setup\n---\nSetup.\n', 'utf8');
-    writeFileSync(otherPath, otherOrig, 'utf8');
-    writeFileSync(path.join(subDir, 'leaf.md'), '---\ntitle: Leaf\n---\nLeaf.\n', 'utf8');
+    writeFileSync(path.join(pagesDir, 'section.md'), '---\ntitle: Section\n---\nSection.\n', 'utf8');
+    writeFileSync(path.join(synthDir, 'leaf.md'), '---\ntitle: Leaf\n---\nLeaf.\n', 'utf8');
 
     const store = new DocumentStore({ config: cfg });
     store.initialize();
 
-    // Update cycle via folder-inferred descendant
-    const updateCycle = await store.save({
-      key: 'pages/guides/index',
-      baseHash: store.byKey.get('pages/guides/index').baseHash,
-      metadata: { title: 'Guides', status: 'publish', order: 0, parent: 'guides/setup' },
-      postContent: '<!-- wp:paragraph --><p>Guides.</p><!-- /wp:paragraph -->',
-    });
-    assert.equal(updateCycle.status, 'invalid');
-    assert.equal(updateCycle.code, 'CYCLE');
-    assert.equal(readFileSync(guidesIndexPath, 'utf8'), guidesIndexOrig);
+    assert.equal(store.byKey.get('pages/sub/index')?.synthetic, true);
+    assert.equal(store.byKey.get('pages/sub/index')?.parentKey, null);
+    assert.equal(store.byKey.get('pages/sub/leaf').parentKey, 'pages/sub/index');
 
-    // Update self-parent cycle
-    const selfCycle = await store.save({
-      key: 'pages/other',
-      baseHash: store.byKey.get('pages/other').baseHash,
-      metadata: { title: 'Other', status: 'publish', order: 0, parent: 'other' },
-      postContent: '<!-- wp:paragraph --><p>Other.</p><!-- /wp:paragraph -->',
+    // DocumentStore.save() never emits parent: frontmatter and updates folder-derived parentKey on move
+    const moved = await store.save({
+      key: 'pages/guides/setup',
+      newKey: 'pages/section/setup',
+      baseHash: store.byKey.get('pages/guides/setup').baseHash,
+      metadata: { title: 'Setup', status: 'publish', order: 0 },
+      postContent: '<!-- wp:paragraph --><p>Setup.</p><!-- /wp:paragraph -->',
     });
-    assert.equal(selfCycle.status, 'invalid');
-    assert.equal(selfCycle.code, 'CYCLE');
-    assert.equal(readFileSync(otherPath, 'utf8'), otherOrig);
-
-    // Create sub/index with parent pointing to existing sub/leaf (which would infer sub/index)
-    const createCycle = await store.save({
-      key: 'pages/sub/index',
-      baseHash: null,
-      metadata: { title: 'Sub', status: 'publish', order: 0, parent: 'sub/leaf' },
-      postContent: '<!-- wp:paragraph --><p>Sub.</p><!-- /wp:paragraph -->',
-    });
-    assert.equal(createCycle.status, 'invalid');
-    assert.equal(createCycle.code, 'CYCLE');
-    assert.equal(existsSync(subIndexPath), false);
-
-    // Move other -> sub/index with parent pointing to sub/leaf
-    const moveCycle = await store.save({
-      key: 'pages/other',
-      newKey: 'pages/sub/index',
-      baseHash: store.byKey.get('pages/other').baseHash,
-      metadata: { title: 'Sub', status: 'publish', order: 0, parent: 'sub/leaf' },
-      postContent: '<!-- wp:paragraph --><p>Sub.</p><!-- /wp:paragraph -->',
-    });
-    assert.equal(moveCycle.status, 'invalid');
-    assert.equal(moveCycle.code, 'CYCLE');
-    assert.equal(readFileSync(otherPath, 'utf8'), otherOrig);
-    assert.equal(existsSync(subIndexPath), false);
-
-    // Rename retaining explicit parent: sub/leaf while omitting parent in save() must reject as CYCLE; explicit parent: null succeeds
-    const moverPath = path.join(pagesDir, 'mover.md');
-    const moverOrig = '---\ntitle: Mover\nparent: sub/leaf\n---\nMover.\n';
-    writeFileSync(moverPath, moverOrig, 'utf8');
-    store.rescan();
-
-    const retainedCycle = await store.save({
-      key: 'pages/mover',
-      newKey: 'pages/sub/index',
-      baseHash: store.byKey.get('pages/mover').baseHash,
-      metadata: { title: 'Sub', status: 'publish', order: 0 },
-      postContent: '<!-- wp:paragraph --><p>Sub.</p><!-- /wp:paragraph -->',
-    });
-    assert.equal(retainedCycle.status, 'invalid');
-    assert.equal(retainedCycle.code, 'CYCLE');
-    assert.equal(readFileSync(moverPath, 'utf8'), moverOrig);
-    assert.equal(existsSync(subIndexPath), false);
-
-    const clearedRename = await store.save({
-      key: 'pages/mover',
-      newKey: 'pages/sub/index',
-      baseHash: store.byKey.get('pages/mover').baseHash,
-      metadata: { title: 'Sub', status: 'publish', order: 0, parent: null },
-      postContent: '<!-- wp:paragraph --><p>Sub.</p><!-- /wp:paragraph -->',
-    });
-    assert.equal(clearedRename.status, 'ok');
-    assert.equal(existsSync(moverPath), false);
-    assert.doesNotMatch(readFileSync(subIndexPath, 'utf8'), /^parent:/m, 'clearing parent to match null inferred parent omits parent key');
-    assert.equal(store.byKey.get('pages/sub/index').parentKey, null);
+    assert.equal(moved.status, 'ok');
+    assert.equal(existsSync(path.join(guidesDir, 'setup.md')), false);
+    assert.doesNotMatch(readFileSync(path.join(sectionDir, 'setup.md'), 'utf8'), /^parent:/m);
+    assert.equal(store.byKey.get('pages/section/setup').parentKey, 'pages/section');
   });
 });

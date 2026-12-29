@@ -127,7 +127,7 @@ test('config siteUrl helpers and reserved output paths validation', () => {
     const cfg = validateConfig(
       {
         version: 1,
-        title: 'Docs',
+        siteTitle: 'Docs',
         siteUrl: 'https://example.org/manual',
         postTypes: {
           guides: { type: 'guide', label: 'Guides', hierarchical: true },

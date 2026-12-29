@@ -4,8 +4,8 @@ import {
   getContentTypes,
   getReservedOutputPaths,
   joinSiteUrl,
-  resolveEntryMetadata,
 } from '../config/index.js';
+import { resolveDocumentMetadata } from '../content/index.js';
 import { BuildError } from './errors.js';
 import { normalizeRoute, routeToOutputRelPath } from './html-utils.js';
 
@@ -60,19 +60,22 @@ function pathsCollide(reserved, docRoutePath, outputRelPath) {
 
 /**
  * Return the resolved metadata snapshot for a scanned document, falling back to
- * `resolveEntryMetadata` when `doc.resolved` was not attached by the scanner/mock.
+ * `resolveDocumentMetadata` when `doc.resolved` was not attached by the scanner/mock.
  *
  * @param {object} config
  * @param {object} doc
+ * @param {Map<string, object> | Array<object> | null} [documents]
  */
-export function getResolvedMetadata(config, doc) {
+export function getResolvedMetadata(config, doc, documents = null) {
   if (doc?.resolved?.effective) {
     return doc.resolved;
   }
-  const authored = doc?.parsedDocument?.authored ?? doc?.metadata ?? {};
-  return resolveEntryMetadata(config, doc.folder, authored, {
-    entryPath: doc.relPath,
-  });
+  const byKey = documents instanceof Map
+    ? documents
+    : Array.isArray(documents)
+      ? new Map(documents.map((d) => [d.key, d]))
+      : null;
+  return resolveDocumentMetadata(config, doc, { byKey });
 }
 
 /**
@@ -196,13 +199,19 @@ export function planDiscovery(config, documents) {
   const files = new Map();
   const feeds = new Map();
 
+  // Lazily build key map only if any document lacks pre-resolved metadata
+  let byKey = null;
+  const getByKey = () => (byKey ??= new Map((documents ?? []).map((d) => [d.key, d])));
+
   // Strictly canonical, published, indexable entries (even during --include-drafts previews)
   const qualifying = [];
   for (const doc of documents ?? []) {
     if (!doc || doc.isRedirect || doc.redirectStub || doc.redirect) {
       continue;
     }
-    const resolved = getResolvedMetadata(config, doc);
+    const resolved = doc.resolved?.effective
+      ? doc.resolved
+      : getResolvedMetadata(config, doc, getByKey());
     const rawStatus = doc.metadata?.status ?? resolved.effective?.status ?? 'publish';
     const effectiveStatus = resolved.effective?.status ?? rawStatus;
     if (rawStatus !== 'publish' || effectiveStatus !== 'publish') {
@@ -238,9 +247,9 @@ export function planDiscovery(config, documents) {
     const feedQualifying = qualifying.filter(({ resolved }) => resolved.effective?.feed === true);
 
     if (feedQualifying.length > 0) {
-      const globalTitle = config.title;
+      const globalTitle = config.siteTitle;
       const globalLink = joinSiteUrl(siteUrl, '/');
-      const globalDescription = config.defaults?.seo?.description || config.title;
+      const globalDescription = config.defaults?.seo?.description || config.siteTitle;
       const globalHref = joinSiteUrl(siteUrl, 'feed.xml');
 
       files.set(
@@ -265,7 +274,7 @@ export function planDiscovery(config, documents) {
           continue;
         }
         const folderFeedPath = `${ct.folder}/feed.xml`;
-        const folderTitle = `${config.title} - ${ct.label}`;
+        const folderTitle = `${config.siteTitle} - ${ct.label}`;
         const folderLink = joinSiteUrl(
           siteUrl,
           ct.folder === 'pages' ? '/' : `/${ct.folder}/`,

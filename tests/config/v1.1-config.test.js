@@ -50,12 +50,12 @@ test('siteUrl normalizes valid deployment URLs and rejects unsafe, loopback, or 
     assert.equal(normalizeSiteUrl('https://example.org/manual/'), 'https://example.org/manual/');
 
     const cfg = validateConfig(
-      { version: 1, title: 'Docs', siteUrl: 'https://EXAMPLE.ORG/manual' },
+      { version: 1, siteTitle: 'Docs', siteUrl: 'https://EXAMPLE.ORG/manual' },
       { projectRoot: dir },
     );
     assert.equal(cfg.siteUrl, 'https://example.org/manual/');
 
-    const absentCfg = validateConfig({ version: 1, title: 'Docs' }, { projectRoot: dir });
+    const absentCfg = validateConfig({ version: 1, siteTitle: 'Docs' }, { projectRoot: dir });
     assert.equal(absentCfg.siteUrl, null);
 
     const rejected = [
@@ -104,7 +104,7 @@ test('siteUrl normalizes valid deployment URLs and rejects unsafe, loopback, or 
         `Expected normalizeSiteUrl(${JSON.stringify(bad)}) to fail`,
       );
       assert.throws(
-        () => validateConfig({ version: 1, title: 'Docs', siteUrl: bad }, { projectRoot: dir }),
+        () => validateConfig({ version: 1, siteTitle: 'Docs', siteUrl: bad }, { projectRoot: dir }),
         (err) => err instanceof ConfigError && err.code === 'config-invalid' && err.key === 'siteUrl',
         `Expected validateConfig siteUrl=${JSON.stringify(bad)} to fail`,
       );
@@ -173,7 +173,7 @@ test('getReservedOutputPaths reserves all discovery outputs even when disabled a
     const configText = [
       '{',
       '  "version": 1,',
-      '  "title": "Handbook",',
+      '  "siteTitle": "Handbook",',
       '  "sitemap": false,',
       '  "postTypes": {',
       '    "guides": { "type": "guide", "label": "Guides", "hierarchical": true }',
@@ -217,7 +217,7 @@ test('getReservedOutputPaths reserves all discovery outputs even when disabled a
 
 test('resolveMetadataAsset accepts regular images inside docs and distinguishes missing-asset from unsafe-asset', async () => {
   await withTempDir((dir) => {
-    const cfg = validateConfig({ version: 1, title: 'Assets' }, { projectRoot: dir });
+    const cfg = validateConfig({ version: 1, siteTitle: 'Assets' }, { projectRoot: dir });
     const docsDir = cfg.paths.docs;
     const assetsDir = path.join(docsDir, 'assets');
     const guidesAssetsDir = path.join(docsDir, 'guides', 'assets');
@@ -322,7 +322,7 @@ test('config hierarchy validates defaults, sitemap, and robots while rejecting u
     const valid = validateConfig(
       {
         version: 1,
-        title: 'Handbook',
+        siteTitle: 'Handbook',
         siteUrl: 'https://example.org/manual/',
         postTypes: {
           guides: { type: 'guide', label: 'Guides', hierarchical: true },
@@ -345,51 +345,51 @@ test('config hierarchy validates defaults, sitemap, and robots while rejecting u
     assert.deepEqual(getContentTypes(valid).map((t) => t.folder), ['pages', 'posts', 'guides']);
     assert.equal(Object.hasOwn(valid, 'deploy'), false);
 
-    assert.equal(validateConfig({ version: 1, title: 'Docs', sitemap: false }, { projectRoot: dir }).sitemap, false);
-    assert.equal(validateConfig({ version: 1, title: 'Docs', robots: false }, { projectRoot: dir }).robots, false);
+    assert.equal(validateConfig({ version: 1, siteTitle: 'Docs', sitemap: false }, { projectRoot: dir }).sitemap, false);
+    assert.equal(validateConfig({ version: 1, siteTitle: 'Docs', robots: false }, { projectRoot: dir }).robots, false);
 
     // Reject unknown/removed keys, explicit nulls, out-of-scope entry fields, invalid robots, invalid seo text
     const badConfigs = [
-      [{ version: 1, title: 'D', unknownTop: 1 }, 'config-invalid'],
-      [{ version: 1, title: 'D', defaults: { extra: 1 } }, 'config-invalid'],
-      [{ version: 1, title: 'D', defaults: { seo: { extra: 1 } } }, 'config-invalid'],
-      [{ version: 1, title: 'D', contentTypes: { unknownFolder: { feed: true } } }, 'config-invalid'],
-      [{ version: 1, title: 'D', postTypes: { guides: { type: 'guide', label: 'Guides', feed: true } } }, 'config-invalid'],
-      [{ version: 1, title: 'D', postTypes: { guides: { type: 'guide', label: 'Guides', seo: {} } } }, 'config-invalid'],
-      [{ version: 1, title: 'D', robots: { rules: ['User-agent: *'], extra: true } }, 'config-invalid'],
-      [{ version: 1, title: 'D', deploy: { live: { plugin: 'folder', options: { path: '../x' } } } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', unknownTop: 1 }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: { extra: 1 } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: { seo: { extra: 1 } } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', contentTypes: { unknownFolder: { feed: true } } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', postTypes: { guides: { type: 'guide', label: 'Guides', feed: true } } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', postTypes: { guides: { type: 'guide', label: 'Guides', seo: {} } } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', robots: { rules: ['User-agent: *'], extra: true } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', deploy: { live: { plugin: 'folder', options: { path: '../x' } } } }, 'config-invalid'],
       // Explicit nulls
-      [{ version: 1, title: 'D', siteUrl: null }, 'config-invalid'],
-      [{ version: 1, title: 'D', defaults: null }, 'config-invalid'],
-      [{ version: 1, title: 'D', defaults: { seo: null } }, 'config-invalid'],
-      [{ version: 1, title: 'D', defaults: { seo: { title: null } } }, 'config-invalid'],
-      [{ version: 1, title: 'D', defaults: { seo: { description: null } } }, 'config-invalid'],
-      [{ version: 1, title: 'D', defaults: { seo: { noindex: null } } }, 'config-invalid'],
-      [{ version: 1, title: 'D', defaults: { seo: { image: null } } }, 'config-invalid'],
-      [{ version: 1, title: 'D', defaults: { feed: null } }, 'config-invalid'],
-      [{ version: 1, title: 'D', contentTypes: null }, 'config-invalid'],
-      [{ version: 1, title: 'D', sitemap: null }, 'config-invalid'],
-      [{ version: 1, title: 'D', robots: null }, 'config-invalid'],
-      [{ version: 1, title: 'D', robots: { rules: null } }, 'config-invalid'],
-      [{ version: 1, title: 'D', deploy: null }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', siteUrl: null }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: null }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: { seo: null } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: { seo: { title: null } } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: { seo: { description: null } } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: { seo: { noindex: null } } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: { seo: { image: null } } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: { feed: null } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', contentTypes: null }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', sitemap: null }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', robots: null }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', robots: { rules: null } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', deploy: null }, 'config-invalid'],
       // Entry-only fields out of scope in defaults
       ...['featuredImage', 'aliases', 'title', 'order', 'status', 'parent'].map((field) => [
-        { version: 1, title: 'D', defaults: { [field]: 'x' } },
+        { version: 1, siteTitle: 'D', defaults: { [field]: 'x' } },
         'config-invalid',
       ]),
       // Invalid robots rules
-      [{ version: 1, title: 'D', robots: { rules: [] } }, 'config-invalid'],
-      [{ version: 1, title: 'D', robots: { rules: 'User-agent: *' } }, 'config-invalid'],
-      [{ version: 1, title: 'D', robots: { rules: ['   '] } }, 'config-invalid'],
-      [{ version: 1, title: 'D', robots: { rules: ['User-agent: *\nAllow: /'] } }, 'config-invalid'],
-      [{ version: 1, title: 'D', robots: { rules: ['User-agent: *\rAllow: /'] } }, 'config-invalid'],
-      [{ version: 1, title: 'D', robots: { rules: ['Sitemap: https://example.org/sitemap.xml'] } }, 'config-invalid'],
-      [{ version: 1, title: 'D', robots: { rules: ['  sitemap: https://example.org/sitemap.xml'] } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', robots: { rules: [] } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', robots: { rules: 'User-agent: *' } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', robots: { rules: ['   '] } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', robots: { rules: ['User-agent: *\nAllow: /'] } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', robots: { rules: ['User-agent: *\rAllow: /'] } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', robots: { rules: ['Sitemap: https://example.org/sitemap.xml'] } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', robots: { rules: ['  sitemap: https://example.org/sitemap.xml'] } }, 'config-invalid'],
       // Invalid SEO text
-      [{ version: 1, title: 'D', defaults: { seo: { description: 'Has <b>HTML</b>' } } }, 'config-invalid'],
-      [{ version: 1, title: 'D', defaults: { seo: { title: 'Line 1\nLine 2' } } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: { seo: { description: 'Has <b>HTML</b>' } } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: { seo: { title: 'Line 1\nLine 2' } } }, 'config-invalid'],
       // Invalid paths produces paths-invalid
-      [{ version: 1, title: 'D', paths: { docs: '../escape' } }, 'paths-invalid'],
+      [{ version: 1, siteTitle: 'D', paths: { docs: '../escape' } }, 'paths-invalid'],
     ];
 
     for (const [raw, expectedCode] of badConfigs) {
@@ -432,7 +432,7 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
     const cfg = validateConfig(
       {
         version: 1,
-        title: 'Handbook',
+        siteTitle: 'Handbook',
         postTypes: {
           guides: { type: 'guide', label: 'Guides', hierarchical: true },
         },
@@ -453,7 +453,7 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
     const bareCfg = validateConfig(
       {
         version: 1,
-        title: 'Bare',
+        siteTitle: 'Bare',
         postTypes: { guides: { type: 'guide', label: 'Guides' } },
       },
       { projectRoot: dir },
@@ -533,46 +533,134 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
 
     // defaults.feed = false overrides built-in true for posts
     const postOptOutCfg = validateConfig(
-      { version: 1, title: 'D', defaults: { feed: false } },
+      { version: 1, siteTitle: 'D', defaults: { feed: false } },
       { projectRoot: dir },
     );
     const postOptOut = resolveEntryMetadata(postOptOutCfg, 'posts', { title: 'Post' }, { entryPath: 'posts/a.md' });
     assert.equal(postOptOut.effective.feed, false);
     assert.equal(postOptOut.provenance.feed, 'defaults');
+
+    // postType titlePattern formattedTitle takes precedence over defaults.seo.title, while explicit entry seo.title still wins
+    const patterned = resolveEntryMetadata(
+      cfg,
+      'guides',
+      { title: 'Install' },
+      { entryPath: 'guides/install.md', formattedTitle: 'Install | Guides | Handbook' },
+    );
+    assert.equal(patterned.effective.seo.title, 'Install | Guides | Handbook');
+    assert.equal(patterned.provenance['seo.title'], 'postType');
+    assert.equal(patterned.inherited.seo.title, 'Install | Guides | Handbook');
+
+    const entryWins = resolveEntryMetadata(
+      cfg,
+      'guides',
+      { title: 'Install', seo: { title: 'Custom SEO' } },
+      { entryPath: 'guides/install.md', formattedTitle: 'Install | Guides | Handbook' },
+    );
+    assert.equal(entryWins.effective.seo.title, 'Custom SEO');
+    assert.equal(entryWins.provenance['seo.title'], 'entry');
   });
 });
 
-test('GD-33: tagline and logo validate, persist minimally on first save, clear cleanly, support custom docs root, and surface in extractConfigAssets', async () => {
+test('GD-66: postTypes permalink and titlePattern syntax, placeholders, and parent group validation', async () => {
+  await withTempDir((dir) => {
+    const valid = validateConfig(
+      {
+        version: 1,
+        siteTitle: 'Docs',
+        postTypes: {
+          pages: {
+            permalink: '/%folder%/%path%',
+            titlePattern: '%title% \\(docs\\) (| %parent%) | %site-title%',
+          },
+          posts: {
+            permalink: '/%type%/%year%/%month%/%monthnum%/%day%/%hour%/%minute%/%second%/%postname%/%slug%',
+            titlePattern: '%title% (%date% %year%-%month%-%monthnum%-%day% %hour%:%minute%:%second%) | %site-tagline%',
+          },
+        },
+      },
+      { projectRoot: dir },
+    );
+    assert.equal(valid.postTypes.pages.permalink, '/%folder%/%path%/');
+    assert.equal(
+      valid.postTypes.posts.permalink,
+      '/%type%/%year%/%month%/%monthnum%/%day%/%hour%/%minute%/%second%/%postname%/%slug%/',
+    );
+    assert.equal(
+      validateConfig({ version: 1, siteTitle: 'Docs', postTypes: { pages: { permalink: '/' } } }, { projectRoot: dir })
+        .postTypes.pages.permalink,
+      '/',
+    );
+
+    const invalidFields = [
+      [
+        'posts',
+        'permalink',
+        [
+          '', '   ', 42, 'blog/%postname%/', '/blog/%postname% /', '/blog/%postname%\n/',
+          '/blog/%postname%?a=1', '/blog/%postname%#top', '/blog/%postname%*',
+          '/blog\\%postname%/', '/blog//%postname%/', '/blog/%2f/%postname%/',
+          '/blog/%5c/%postname%/', '/blog/%author%/', '/blog/%%/', '/blog/%postname/',
+          '/Blog/%postname%/', '/bad_seg/%postname%/', '/../%postname%/', '/.hidden/%postname%/',
+        ],
+      ],
+      [
+        'pages',
+        'titlePattern',
+        [
+          '', '   ', 123, '<b>%title%</b>', '%title%\n%site-title%', '%title% | %unknown%',
+          '%title% | %%', '%title% (| %parent%', '%title% ((| %parent%)) | %site-title%',
+        ],
+      ],
+    ];
+    for (const [folder, field, values] of invalidFields) {
+      for (const value of values) {
+        assert.throws(
+          () => validateConfig({ version: 1, siteTitle: 'Docs', postTypes: { [folder]: { [field]: value } } }, { projectRoot: dir }),
+          (err) => {
+            assert.ok(err instanceof ConfigError);
+            assert.equal(err.key, `postTypes.${folder}.${field}`);
+            assertDiagnosticShape(err.diagnostics[0], 'config-invalid');
+            return true;
+          },
+          `Expected invalid ${field} ${JSON.stringify(value)} to fail`,
+        );
+      }
+    }
+  });
+});
+
+test('GD-33/GD-66: siteTagline and logo validate, persist minimally on first save, clear cleanly, support custom docs root, and surface in extractConfigAssets', async () => {
   await withTempDir((dir) => {
     const docsAssets = path.join(dir, 'docs', 'pages', 'assets');
     mkdirSync(docsAssets, { recursive: true });
     writeFileSync(path.join(docsAssets, 'logo.png'), Buffer.from('png-bytes'));
 
     // Clearing null on a project with no gutendocs.json is a no-op (does not create gutendocs.json)
-    const noopCfg = saveConfigOverrides(dir, { tagline: null, logo: null });
-    assert.equal(noopCfg.tagline, '');
+    const noopCfg = saveConfigOverrides(dir, { siteTagline: null, logo: null });
+    assert.equal(noopCfg.siteTagline, '');
     assert.equal(noopCfg.logo, null);
     assert.equal(existsSync(path.join(dir, 'gutendocs.json')), false);
 
-    // First save with tagline + ./logo writes minimal gutendocs.json with normalized docs-relative logo
+    // First save with siteTagline + ./logo writes minimal gutendocs.json with normalized docs-relative logo
     const saved1 = saveConfigOverrides(dir, {
-      tagline: 'Docs & guides — fast',
+      siteTagline: 'Docs & guides — fast',
       logo: './pages/assets/logo.png',
     });
-    assert.equal(saved1.tagline, 'Docs & guides — fast');
+    assert.equal(saved1.siteTagline, 'Docs & guides — fast');
     assert.equal(saved1.logo, 'pages/assets/logo.png');
     const raw1 = readFileSync(path.join(dir, 'gutendocs.json'), 'utf8');
     const parsed1 = JSON.parse(raw1);
-    assert.equal(parsed1.tagline, 'Docs & guides — fast');
+    assert.equal(parsed1.siteTagline, 'Docs & guides — fast');
     assert.equal(parsed1.logo, 'pages/assets/logo.png');
-    assert.deepEqual(Object.keys(parsed1).sort(), ['logo', 'tagline', 'title', 'version']);
+    assert.deepEqual(Object.keys(parsed1).sort(), ['logo', 'siteTagline', 'siteTitle', 'version']);
 
-    // Unchanged save preserves exact file bytes; unrelated edit preserves tagline & logo
-    saveConfigOverrides(dir, { tagline: 'Docs & guides — fast', logo: 'pages/assets/logo.png' });
+    // Unchanged save preserves exact file bytes; unrelated edit preserves siteTagline & logo
+    saveConfigOverrides(dir, { siteTagline: 'Docs & guides — fast', logo: 'pages/assets/logo.png' });
     assert.equal(readFileSync(path.join(dir, 'gutendocs.json'), 'utf8'), raw1);
 
     const withSitemap = saveConfigOverrides(dir, { sitemap: false });
-    assert.equal(withSitemap.tagline, 'Docs & guides — fast');
+    assert.equal(withSitemap.siteTagline, 'Docs & guides — fast');
     assert.equal(withSitemap.logo, 'pages/assets/logo.png');
     assert.equal(withSitemap.sitemap, false);
 
@@ -583,12 +671,12 @@ test('GD-33: tagline and logo validate, persist minimally on first save, clear c
       [{ field: 'logo', rawPath: 'pages/assets/logo.png' }],
     );
 
-    // Clearing via null or "" omits tagline/logo from gutendocs.json
-    const cleared = saveConfigOverrides(dir, { tagline: '', logo: null });
-    assert.equal(cleared.tagline, '');
+    // Clearing via null or "" omits siteTagline/logo from gutendocs.json
+    const cleared = saveConfigOverrides(dir, { siteTagline: '', logo: null });
+    assert.equal(cleared.siteTagline, '');
     assert.equal(cleared.logo, null);
     const parsedCleared = JSON.parse(readFileSync(path.join(dir, 'gutendocs.json'), 'utf8'));
-    assert.equal(Object.hasOwn(parsedCleared, 'tagline'), false);
+    assert.equal(Object.hasOwn(parsedCleared, 'siteTagline'), false);
     assert.equal(Object.hasOwn(parsedCleared, 'logo'), false);
 
     // Invalid types, traversal, missing file, symlink rejected
@@ -597,9 +685,9 @@ test('GD-33: tagline and logo validate, persist minimally on first save, clear c
     symlinkSync(outsideImg, path.join(docsAssets, 'sym-logo.png'));
 
     for (const badPatch of [
-      { tagline: 123 },
-      { tagline: '   ' },
-      { tagline: 'Line 1\nLine 2' },
+      { siteTagline: 123 },
+      { siteTagline: '   ' },
+      { siteTagline: 'Line 1\nLine 2' },
       { logo: 42 },
       { logo: 'https://example.org/logo.png' },
       { logo: '/assets/logo.png' },

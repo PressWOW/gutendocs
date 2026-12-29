@@ -710,7 +710,7 @@ test('PHP page-ordering helpers: cycle check, filter/pagination gating, Order al
   assert.deepEqual(res.enqPage.scripts[0].deps, ['gutendocs-list-sync', 'wp-api-fetch']);
   assert.equal(res.enqPage.state.postType, 'page');
   assert.equal(res.enqPage.state.reorderPath, '/gutendocs/v1/list/page/reorder');
-  assert.equal(res.enqPage.state.strings.dropInside, 'Move under %s');
+  assert.equal(Object.hasOwn(res.enqPage.state.strings, 'dropInside'), false);
   assert.equal(Object.hasOwn(res.enqPage.state.strings, 'dragHandle'), false);
   assert.equal(Object.hasOwn(res.enqPage.state.strings, 'dropBefore'), false);
   assert.equal(Object.hasOwn(res.enqPage.state.strings, 'dropAfter'), false);
@@ -742,6 +742,7 @@ test('PHP REST reorder endpoint enforces permissions, validation, cycle/stale gu
           'kind' => 'error',
           'status' => $r->get_error_data()['status'] ?? 0,
           'wpCode' => $r->get_error_code(),
+          'msg' => $r->get_error_message(),
           'gdCode' => $r->get_error_data()['gutendocs']['code'] ?? null,
           'ipcCount' => count($GLOBALS['__ipc_calls']),
           'reconcileCalls' => $GLOBALS['__reconcile_calls'],
@@ -767,12 +768,12 @@ test('PHP REST reorder endpoint enforces permissions, validation, cycle/stale gu
 
     reset_state();
     $GLOBALS['__caps'][1] = false;
-    $errTarget = gutendocs_rest_reorder_list(new GD_REST_Request(array('type' => 'page', 'id' => 3, 'position' => 'inside', 'targetId' => 1, 'baseDigest' => $digest)));
+    $errTarget = gutendocs_rest_reorder_list(new GD_REST_Request(array('type' => 'page', 'id' => 3, 'position' => 'before', 'targetId' => 1, 'baseDigest' => $digest)));
     $out['noCapTarget'] = $errTarget->get_error_data()['status'];
 
     reset_state();
-    $GLOBALS['__caps'][2] = false;
-    $errDestSib = gutendocs_rest_reorder_list(new GD_REST_Request(array('type' => 'page', 'id' => 3, 'position' => 'inside', 'targetId' => 1, 'baseDigest' => $digest)));
+    $GLOBALS['__caps'][1] = false;
+    $errDestSib = gutendocs_rest_reorder_list(new GD_REST_Request(array('type' => 'page', 'id' => 3, 'position' => 'top', 'targetId' => null, 'baseDigest' => $digest)));
     $out['noCapDestSib'] = $errDestSib->get_error_data()['status'];
 
     // Validation errors (422 INVALID_MOVE)
@@ -783,14 +784,19 @@ test('PHP REST reorder endpoint enforces permissions, validation, cycle/stale gu
     $out['missingDigest'] = call_reorder(array('type' => 'page', 'id' => 3, 'position' => 'top', 'targetId' => null, 'baseDigest' => ''));
     $out['sameIdTarget'] = call_reorder(array('type' => 'page', 'id' => 1, 'position' => 'before', 'targetId' => 1, 'baseDigest' => $digest));
     $out['crossTypeMover'] = call_reorder(array('type' => 'page', 'id' => 9, 'position' => 'top', 'targetId' => null, 'baseDigest' => $digest));
-    $out['crossTypeTarget'] = call_reorder(array('type' => 'page', 'id' => 3, 'position' => 'inside', 'targetId' => 9, 'baseDigest' => $digest));
+    $out['crossTypeTarget'] = call_reorder(array('type' => 'page', 'id' => 3, 'position' => 'before', 'targetId' => 9, 'baseDigest' => $digest));
+
+    // Folder-only hierarchy rejections (inside and cross-parent before/after -> 422 INVALID_MOVE, zero IPC)
+    $out['insideMove'] = call_reorder(array('type' => 'page', 'id' => 3, 'position' => 'inside', 'targetId' => 1, 'baseDigest' => $digest));
+    $out['crossParentBefore'] = call_reorder(array('type' => 'page', 'id' => 2, 'position' => 'before', 'targetId' => 3, 'baseDigest' => $digest));
+    $out['crossParentAfter'] = call_reorder(array('type' => 'page', 'id' => 3, 'position' => 'after', 'targetId' => 2, 'baseDigest' => $digest));
 
     // Guard errors with zero IPC
     $out['cycle'] = call_reorder(array('type' => 'page', 'id' => 1, 'position' => 'inside', 'targetId' => 2, 'baseDigest' => $digest));
     $out['staleDigest'] = call_reorder(array('type' => 'page', 'id' => 3, 'position' => 'top', 'targetId' => null, 'baseDigest' => str_repeat('b', 64)));
     $out['missingDoc'] = call_reorder(array('type' => 'page', 'id' => 999, 'position' => 'top', 'targetId' => null, 'baseDigest' => $digest));
 
-    // Happy path with changedDocuments updates moved rows directly with ZERO full reconcile calls
+    // Happy path with changedDocuments updates moved sibling rows directly with ZERO full reconcile calls
     reset_state();
     $GLOBALS['__ipc_handler'] = function () {
       $GLOBALS['__digest'] = str_repeat('c', 64);
@@ -800,7 +806,7 @@ test('PHP REST reorder endpoint enforces permissions, validation, cycle/stale gu
         'changedDocuments' => array(array('key' => 'pages/sibling', 'wpType' => 'page', 'baseHash' => str_repeat('4', 64))),
       );
     };
-    $okResp = gutendocs_rest_reorder_list(new GD_REST_Request(array('type' => 'page', 'id' => 3, 'position' => 'inside', 'targetId' => 1, 'baseDigest' => $digest)));
+    $okResp = gutendocs_rest_reorder_list(new GD_REST_Request(array('type' => 'page', 'id' => 3, 'position' => 'before', 'targetId' => 1, 'baseDigest' => $digest)));
     $out['happy'] = array(
       'status' => $okResp->get_status(),
       'data' => $okResp->get_data(),
@@ -837,10 +843,13 @@ test('PHP REST reorder endpoint enforces permissions, validation, cycle/stale gu
   assert.equal(res.noCapTarget, 403);
   assert.equal(res.noCapDestSib, 403);
 
-  for (const k of ['badId', 'badPos', 'missingTarget', 'unexpectedTarget', 'missingDigest', 'sameIdTarget', 'crossTypeMover', 'crossTypeTarget']) {
+  for (const k of ['badId', 'badPos', 'missingTarget', 'unexpectedTarget', 'missingDigest', 'sameIdTarget', 'crossTypeMover', 'crossTypeTarget', 'insideMove', 'crossParentBefore', 'crossParentAfter']) {
     assert.equal(res[k].status, 422, k);
     assert.equal(res[k].gdCode, 'INVALID_MOVE', k);
     assert.equal(res[k].ipcCount, 0, k);
+  }
+  for (const k of ['insideMove', 'crossParentBefore', 'crossParentAfter']) {
+    assert.match(res[k].msg, /folder structure/i, k);
   }
 
   assert.equal(res.cycle.status, 422);
@@ -867,7 +876,7 @@ test('PHP REST reorder endpoint enforces permissions, validation, cycle/stale gu
   assert.equal(res.happy.ipc[0].baseHash, '3'.repeat(64));
   assert.deepEqual(res.happy.ipc[0].payload, {
     type: 'page',
-    position: 'inside',
+    position: 'before',
     targetKey: 'pages/parent',
     known: {
       'pages/parent': '1'.repeat(64),
@@ -894,7 +903,7 @@ test('PHP REST reorder endpoint enforces permissions, validation, cycle/stale gu
   assert.equal(res.ipcErrors.timeout.reconcileCalls.length, 1);
 });
 
-test('PHP Quick Edit & REST guards render inline base hash, preserve parent intent, and reject cycles/malformed/stale hashes', () => {
+test('PHP Quick Edit & REST guards render inline base hash, allow order-only saves, reject existing-page parent changes, and reject cycles/malformed/stale hashes', () => {
   const res = runPhp(`
     $h1 = str_repeat('1', 64);
     $h2 = str_repeat('2', 64);
@@ -918,16 +927,24 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
     gutendocs_render_inline_base_hash($GLOBALS['__posts'][9]);
     $unmanagedInlineHtml = ob_get_clean();
 
-    // 1. Clearing folder-inferred parent sends parent: null
+    // 1. Clearing folder-derived parent on an existing page is rejected with 422 INVALID_PARENT_CHANGE and zero IPC
     reset_state();
     $before = clone $GLOBALS['__posts'][2];
     $afterClear = clone $GLOBALS['__posts'][2];
     $afterClear->post_parent = 0;
     gutendocs_capture_prev_parent_on_post_updated(2, $afterClear, $before);
     gutendocs_on_save_post(2, $afterClear, true);
-    $clearSave = $GLOBALS['__ipc_calls'][0];
+    $clearErr = $GLOBALS['gutendocs_last_sync_error'] ?? null;
+    $clearReject = array(
+      'ipcCount' => count($GLOBALS['__ipc_calls']),
+      'refresh' => $GLOBALS['__refresh_calls'],
+      'wpCode' => $clearErr instanceof WP_Error ? $clearErr->get_error_code() : null,
+      'msg' => $clearErr instanceof WP_Error ? $clearErr->get_error_message() : null,
+      'status' => $clearErr instanceof WP_Error ? ($clearErr->get_error_data()['status'] ?? 0) : 0,
+      'gdCode' => $clearErr instanceof WP_Error ? ($clearErr->get_error_data()['gutendocs']['code'] ?? null) : null,
+    );
 
-    // 2. Order-only update keeps inferred parent omitted
+    // 2. Order-only update keeps same parent and omits parent metadata
     reset_state();
     $afterOrder = clone $GLOBALS['__posts'][2];
     $afterOrder->menu_order = 5;
@@ -935,13 +952,29 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
     gutendocs_on_save_post(2, $afterOrder, true);
     $orderSave = $GLOBALS['__ipc_calls'][0];
 
-    // 3. Reparenting under Home sends parent stem ('index')
+    // 3. Reparenting an existing page under another parent is rejected with 422 INVALID_PARENT_CHANGE and zero IPC
     reset_state();
     $afterReparent = clone $GLOBALS['__posts'][2];
     $afterReparent->post_parent = 3;
     gutendocs_capture_prev_parent_on_post_updated(2, $afterReparent, $before);
     gutendocs_on_save_post(2, $afterReparent, true);
-    $reparentSave = $GLOBALS['__ipc_calls'][0];
+    $reparentErr = $GLOBALS['gutendocs_last_sync_error'] ?? null;
+    $reparentReject = array(
+      'ipcCount' => count($GLOBALS['__ipc_calls']),
+      'refresh' => $GLOBALS['__refresh_calls'],
+      'wpCode' => $reparentErr instanceof WP_Error ? $reparentErr->get_error_code() : null,
+      'msg' => $reparentErr instanceof WP_Error ? $reparentErr->get_error_message() : null,
+      'status' => $reparentErr instanceof WP_Error ? ($reparentErr->get_error_data()['status'] ?? 0) : 0,
+      'gdCode' => $reparentErr instanceof WP_Error ? ($reparentErr->get_error_data()['gutendocs']['code'] ?? null) : null,
+    );
+
+    // 3b. Creating a new page under an existing parent places its key inside the parent folder
+    reset_state();
+    $newChild = new WP_Post(array('ID' => 4, 'post_type' => 'page', 'post_parent' => 1, 'post_name' => 'fresh', 'post_title' => 'Fresh'));
+    $GLOBALS['__posts'][4] = $newChild;
+    gutendocs_on_save_post(4, $newChild, false);
+    $createUnderParent = $GLOBALS['__ipc_calls'][0] ?? null;
+    unset($GLOBALS['__posts'][4]);
 
     // 4. REST pre-insert guard rejects cycle with 422 CYCLE and zero IPC
     reset_state();
@@ -956,7 +989,7 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
       'ipcCount' => count($GLOBALS['__ipc_calls']),
     );
 
-    // 5. Quick Edit inline-save guard: circular parent, malformed hash, stale hash
+    // 5. Quick Edit inline-save guard: tombstoned, circular parent, parent change, malformed hash, stale hash
     $GLOBALS['__ajax'] = true;
     $qe = array();
 
@@ -971,6 +1004,13 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
     $_POST = array('action' => 'inline-save', 'post_ID' => '1', 'post_parent' => '2', '_inline_edit' => 'n');
     try { gutendocs_guard_quick_edit_inline_save(); $qe['cycle'] = 'no-die'; }
     catch (WpDieException $e) { $qe['cycle'] = array('msg' => $e->getMessage(), 'ipc' => count($GLOBALS['__ipc_calls'])); }
+
+    reset_state();
+    $_POST = array('action' => 'inline-save', 'post_ID' => '2', 'post_parent' => '0', 'gutendocs_base_hash' => $h2, '_inline_edit' => 'n');
+    gutendocs_guard_quick_edit_inline_save();
+    gutendocs_capture_prev_parent_on_post_updated(2, $afterClear, $before);
+    try { gutendocs_on_save_post(2, $afterClear, true); $qe['parentChange'] = 'no-die'; }
+    catch (WpDieException $e) { $qe['parentChange'] = array('msg' => $e->getMessage(), 'ipc' => count($GLOBALS['__ipc_calls']), 'refresh' => $GLOBALS['__refresh_calls']); }
 
     reset_state();
     $_POST = array('action' => 'inline-save', 'post_ID' => '2', 'post_parent' => '1', 'gutendocs_base_hash' => 'not-a-hash', '_inline_edit' => 'n');
@@ -1003,22 +1043,33 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
       );
     }
 
-    echo json_encode(compact('managedInlineHtml', 'unmanagedInlineHtml', 'clearSave', 'orderSave', 'reparentSave', 'restCycleOut', 'qe'));
+    echo json_encode(compact('managedInlineHtml', 'unmanagedInlineHtml', 'clearReject', 'orderSave', 'reparentReject', 'createUnderParent', 'restCycleOut', 'qe'));
   `);
 
   assert.equal(res.managedInlineHtml, `<div class="gutendocs_base_hash">${'2'.repeat(64)}</div>`);
   assert.equal(res.unmanagedInlineHtml, '');
 
-  assert.equal(res.clearSave.op, 'save');
-  assert.equal(Object.hasOwn(res.clearSave.payload.metadata, 'parent'), true);
-  assert.equal(res.clearSave.payload.metadata.parent, null);
+  assert.equal(res.clearReject.ipcCount, 0);
+  assert.deepEqual(res.clearReject.refresh, [{ id: 2, force: true }]);
+  assert.equal(res.clearReject.wpCode, 'gutendocs_parent_folder_managed');
+  assert.equal(res.clearReject.status, 422);
+  assert.equal(res.clearReject.gdCode, 'INVALID_PARENT_CHANGE');
+  assert.match(res.clearReject.msg, /folder structure/i);
 
   assert.equal(res.orderSave.op, 'save');
   assert.equal(Object.hasOwn(res.orderSave.payload.metadata, 'parent'), false);
   assert.equal(res.orderSave.payload.metadata.order, 5);
 
-  assert.equal(res.reparentSave.op, 'save');
-  assert.equal(res.reparentSave.payload.metadata.parent, 'index');
+  assert.equal(res.reparentReject.ipcCount, 0);
+  assert.deepEqual(res.reparentReject.refresh, [{ id: 2, force: true }]);
+  assert.equal(res.reparentReject.wpCode, 'gutendocs_parent_folder_managed');
+  assert.equal(res.reparentReject.status, 422);
+  assert.equal(res.reparentReject.gdCode, 'INVALID_PARENT_CHANGE');
+  assert.match(res.reparentReject.msg, /folder structure/i);
+
+  assert.equal(res.createUnderParent.op, 'save');
+  assert.equal(res.createUnderParent.key, 'pages/guides/fresh');
+  assert.equal(Object.hasOwn(res.createUnderParent.payload.metadata, 'parent'), false);
 
   assert.deepEqual(res.restCycleOut, { status: 422, gdCode: 'CYCLE', ipcCount: 0 });
 
@@ -1027,6 +1078,10 @@ test('PHP Quick Edit & REST guards render inline base hash, preserve parent inte
 
   assert.match(res.qe.cycle.msg, /cannot be its own parent|descendants/i);
   assert.equal(res.qe.cycle.ipc, 0);
+
+  assert.match(res.qe.parentChange.msg, /folder structure/i);
+  assert.equal(res.qe.parentChange.ipc, 0);
+  assert.deepEqual(res.qe.parentChange.refresh, [{ id: 2, force: true }]);
 
   assert.match(res.qe.badHash.msg, /hash/i);
   assert.equal(res.qe.badHash.ipc, 0);
@@ -1051,9 +1106,8 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback hosts, and
     assert.doesNotMatch(src, /127\.0\.0\.1|localhost|\[::1\]/, `${name} must not hardcode loopback hosts`);
   }
   assert.doesNotMatch(PAGE_ORDERING_SOURCE, /gutendocs-po-moved|flashMovedRow|gutendocs-po-flash|notice-dismiss/);
-  assert.doesNotMatch(PAGE_ORDERING_CSS_SOURCE, /gutendocs-po-moved|gutendocs-po-flash/);
-  assert.match(PAGE_ORDERING_CSS_SOURCE, />\s*\.gutendocs-po-title-cell\b/);
-  assert.match(PAGE_ORDERING_CSS_SOURCE, />\s*\.gutendocs-po-title-cell\[data-gutendocs-drop-label\]::after/);
+  assert.doesNotMatch(PAGE_ORDERING_CSS_SOURCE, /gutendocs-po-moved|gutendocs-po-flash|gutendocs-po-drop-inside|data-gutendocs-drop-label/);
+  assert.match(PAGE_ORDERING_CSS_SOURCE, /\.gutendocs-po-title-cell\b/);
   assert.doesNotMatch(PAGE_ORDERING_CSS_SOURCE, /td\.gutendocs-po-title-cell/);
 
   const events = [];
@@ -1498,7 +1552,7 @@ test('list-sync.js and page-ordering.js parse cleanly, avoid loopback hosts, and
   assert.equal(timers.size, 0);
 });
 
-test('page-ordering.js renders contextual buttons only, ignores interactive clicks, shows on-row inside label, delegates notices, and cancels drag on window blur', async () => {
+test('page-ordering.js renders contextual buttons only, ignores interactive clicks, uses before/after zones only, marks cross-parent/circular drops invalid, and cancels drag on window blur', async () => {
   function makeClassList(initial = []) {
     const set = new Set(initial);
     return {
@@ -1783,20 +1837,24 @@ test('page-ordering.js renders contextual buttons only, ignores interactive clic
   assert.equal(beginCalls, 0);
   assert.equal(tbody.classList.contains('gutendocs-po-dragging'), false);
 
-  // Native row drag from non-interactive .column-date cell activates, shows on-row inside label, and cancels on blur
+  // Native row drag from non-interactive .column-date cell activates, uses before/after (never inside), and cancels on blur
   const r3 = rowRefs.get(3);
   tbody.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 400, clientY: 30, target: r1.dateCell });
-  win.dispatch('pointermove', { pointerId: 1, clientX: 410, clientY: 330 });
+  win.dispatch('pointermove', { pointerId: 1, clientX: 410, clientY: 310 });
 
   assert.equal(beginCalls, 1);
   assert.equal(tbody.classList.contains('gutendocs-po-dragging'), true);
   assert.equal(body.querySelector('.gutendocs-po-drag-badge'), null);
-  assert.equal(r3.row.getAttribute('data-gutendocs-drop-position'), 'inside');
-  assert.equal(r3.row.getAttribute('data-gutendocs-drop-label'), 'Move under Third');
+  assert.equal(r3.row.getAttribute('data-gutendocs-drop-position'), 'before');
+  assert.equal(r3.row.getAttribute('data-gutendocs-drop-label'), null);
   assert.equal(r3.cell.tagName, 'TH');
   assert.equal(r3.cell.getAttribute('scope'), 'row');
   assert.equal(r3.cell.classList.contains('gutendocs-po-title-cell'), true);
-  assert.equal(r3.cell.getAttribute('data-gutendocs-drop-label'), 'Move under Third');
+  assert.equal(r3.cell.getAttribute('data-gutendocs-drop-label'), null);
+
+  win.dispatch('pointermove', { pointerId: 1, clientX: 410, clientY: 330 });
+  assert.equal(r3.row.getAttribute('data-gutendocs-drop-position'), 'after');
+  assert.equal(r3.row.getAttribute('data-gutendocs-drop-label'), null);
 
   win.dispatch('blur');
 
@@ -1812,18 +1870,23 @@ test('page-ordering.js renders contextual buttons only, ignores interactive clic
   assert.deepEqual(endCalls, [null]);
   assert.equal(apiCalls, 0);
 
-  // Invalid circular drop delegates alert directly to listSync.showNotice with zero fallback notice DOM
-  const r5 = rowRefs.get(5);
-  tbody.dispatch('pointerdown', { button: 0, pointerId: 2, clientX: 400, clientY: 30, target: r1.dateCell });
-  win.dispatch('pointermove', { pointerId: 2, clientX: 410, clientY: 90 });
-  assert.equal(r5.row.getAttribute('data-gutendocs-drop-position'), 'invalid');
-  win.dispatch('pointerup', { pointerId: 2, clientX: 410, clientY: 90 });
-  assert.equal(showNoticeCalls.length, 1);
+  // Invalid cross-parent (r1 onto r6) and circular (r1 onto descendant r5) drops mark target invalid and delegate alert without API call
+  for (const [pointerId, targetId, clientY] of [
+    [2, 6, 210],
+    [3, 5, 90],
+  ]) {
+    const targetRef = rowRefs.get(targetId);
+    tbody.dispatch('pointerdown', { button: 0, pointerId, clientX: 400, clientY: 30, target: r1.dateCell });
+    win.dispatch('pointermove', { pointerId, clientX: 410, clientY });
+    assert.equal(targetRef.row.getAttribute('data-gutendocs-drop-position'), 'invalid');
+    win.dispatch('pointerup', { pointerId, clientX: 410, clientY });
+  }
+  assert.equal(showNoticeCalls.length, 2);
   assert.equal(showNoticeCalls[0].opts.className, 'gutendocs-po-notice');
   assert.equal(showNoticeCalls[0].opts.dataAttr, 'data-gutendocs-po-notice');
   assert.equal(body.querySelector('.gutendocs-po-notice'), null);
   assert.equal(apiCalls, 0);
-  assert.deepEqual(endCalls, [null, null]);
+  assert.deepEqual(endCalls, [null, null, null]);
 
   // Valid move clears notice via listSync.clearNotice and never adds .gutendocs-po-moved
   tbody.dispatch('click', { target: r1DownBtn });

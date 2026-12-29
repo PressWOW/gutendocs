@@ -43,7 +43,7 @@ function createTempProject(extraConfig = {}) {
     JSON.stringify(
       {
         version: 1,
-        title: 'My Docs',
+        siteTitle: 'My Docs',
         wordpress: '7.2',
         ...extraConfig,
       },

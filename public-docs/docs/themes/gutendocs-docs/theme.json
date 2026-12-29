@@ -1,0 +1,121 @@
+{
+  "$schema": "https://schemas.wp.org/wp/6.6/theme.json",
+  "version": 3,
+  "settings": {
+    "color": {
+      "palette": [
+        {
+          "slug": "paper",
+          "name": "Paper",
+          "color": "#ffffff"
+        },
+        {
+          "slug": "surface",
+          "name": "Surface",
+          "color": "#f4f8fb"
+        },
+        {
+          "slug": "surface-subtle",
+          "name": "Surface Subtle",
+          "color": "#eaf2f7"
+        },
+        {
+          "slug": "border",
+          "name": "Border",
+          "color": "#d7e2ea"
+        },
+        {
+          "slug": "border-strong",
+          "name": "Border Strong",
+          "color": "#607588"
+        },
+        {
+          "slug": "ink",
+          "name": "Ink",
+          "color": "#081b29"
+        },
+        {
+          "slug": "muted",
+          "name": "Muted",
+          "color": "#465c70"
+        },
+        {
+          "slug": "accent",
+          "name": "Accent",
+          "color": "#005d86"
+        },
+        {
+          "slug": "accent-strong",
+          "name": "Accent Strong",
+          "color": "#004568"
+        },
+        {
+          "slug": "accent-soft",
+          "name": "Accent Soft",
+          "color": "#dff2fc"
+        },
+        {
+          "slug": "success",
+          "name": "Success",
+          "color": "#14654f"
+        },
+        {
+          "slug": "warning",
+          "name": "Warning",
+          "color": "#8e420f"
+        },
+        {
+          "slug": "error",
+          "name": "Error",
+          "color": "#ab2538"
+        }
+      ]
+    },
+    "typography": {
+      "fontFamilies": [
+        {
+          "slug": "sans",
+          "name": "Instrument Sans",
+          "fontFamily": "\"Instrument Sans\", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif",
+          "fontFace": [
+            {
+              "fontFamily": "Instrument Sans",
+              "fontWeight": "400 700",
+              "fontStyle": "normal",
+              "fontDisplay": "swap",
+              "src": [
+                "file:./assets/fonts/instrument-sans.woff2"
+              ]
+            }
+          ]
+        },
+        {
+          "slug": "mono",
+          "name": "System Mono",
+          "fontFamily": "ui-monospace, \"SFMono-Regular\", \"Cascadia Code\", \"JetBrains Mono\", Menlo, Monaco, Consolas, monospace"
+        }
+      ]
+    },
+    "custom": {
+      "codeBg": "#f4f8fb",
+      "focusColor": "#8e420f",
+      "dark": {
+        "paper": "#070c12",
+        "surface": "#0d151e",
+        "surfaceSubtle": "#172431",
+        "accentSoft": "#123247",
+        "codeBg": "#090f16",
+        "ink": "#eff6fc",
+        "muted": "#adbbc9",
+        "accent": "#9adfff",
+        "accentStrong": "#d7f0ff",
+        "success": "#acdfcc",
+        "warning": "#ffc493",
+        "error": "#ffa5a5",
+        "focusColor": "#ffce91",
+        "borderStrong": "#8196a9",
+        "border": "#293441"
+      }
+    }
+  }
+}

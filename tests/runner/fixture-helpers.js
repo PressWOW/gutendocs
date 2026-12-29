@@ -377,12 +377,12 @@ test('tier2', () => {
       writeFile(
         repoDir,
         'public-docs/marketing/gutendocs.json',
-        JSON.stringify({ version: 1, title: 'Mkt', staticFiles: [] }),
+        JSON.stringify({ version: 1, siteTitle: 'Mkt', staticFiles: [] }),
       );
       writeFile(
         repoDir,
         'public-docs/docs/gutendocs.json',
-        JSON.stringify({ version: 1, title: 'Docs' }),
+        JSON.stringify({ version: 1, siteTitle: 'Docs' }),
       );
       writeFile(
         repoDir,

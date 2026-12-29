@@ -60,7 +60,8 @@ test(
         let viewTab = null;
         let targetViewPage = page;
         const draftGuidePath = path.join(env.projectDir, 'docs', 'pages', 'draft-guide.md');
-        const expectedPageTitles = ['Home', 'Draft Guide', 'Pending Guide', 'Private Guide', 'Future Guide'];
+        const expectedPageTitles = ['Home', 'Draft Guide', 'Nested Guide', 'Pending Guide', 'Private Guide', 'Future Guide'];
+        const topLevelPageTitles = ['Home', 'Draft Guide', 'Pending Guide', 'Private Guide', 'Future Guide'];
         const inspectSidebarTree = async (scopeSel, expectedTitles, currentTitle) =>
           targetViewPage.evaluate(
             ({ scopeSelector, titles, activeTitle }) => {
@@ -72,8 +73,9 @@ test(
               const sbRect = sidebar?.getBoundingClientRect();
               const submenu = scope?.querySelector('ul.wp-block-navigation__submenu-container');
               const submenuStyle = submenu ? getComputedStyle(submenu) : null;
+              const disclosureBtn = scope?.querySelector('button.gd-nav-toggle');
               const hiddenControls = Array.from(
-                scope?.querySelectorAll('.wp-block-navigation-submenu__toggle, .wp-block-navigation__submenu-icon') || [],
+                scope?.querySelectorAll('.wp-block-navigation__submenu-icon:not(.gd-nav-toggle), .wp-block-navigation-submenu__toggle:not(.gd-nav-toggle)') || [],
               ).map((el) => getComputedStyle(el).display);
               const links = Array.from(scope?.querySelectorAll('a[href]') || []).map((a) => {
                 const r = a.getBoundingClientRect();
@@ -103,9 +105,11 @@ test(
               });
               return {
                 hasSubmenu: Boolean(submenu),
+                submenuHidden: Boolean(submenu?.hasAttribute('hidden')),
                 submenuPosition: submenuStyle?.position ?? null,
                 submenuVisibility: submenuStyle?.visibility ?? null,
                 submenuOpacity: submenuStyle?.opacity ?? null,
+                disclosureExpanded: disclosureBtn?.getAttribute('aria-expanded') ?? null,
                 hiddenControls,
                 horizontalOverflow: Boolean(sidebar && sidebar.scrollWidth > sidebar.clientWidth + 1),
                 missing: titles.filter((title) => !links.some((l) => l.text === title)),
@@ -286,6 +290,12 @@ test(
             ].join('\n'),
             'utf8',
           );
+          mkdirSync(path.join(env.projectDir, 'docs', 'pages', 'draft-guide'), { recursive: true });
+          writeFileSync(
+            path.join(env.projectDir, 'docs', 'pages', 'draft-guide', 'nested-guide.md'),
+            '---\ntitle: Nested Guide\nstatus: draft\norder: 1\n---\n\nNested draft child body.\n',
+            'utf8',
+          );
           writeFileSync(
             path.join(env.projectDir, 'docs', 'pages', 'pending-guide.md'),
             '---\ntitle: Pending Guide\nstatus: pending\norder: 3\n---\n\nPending body.\n',
@@ -327,26 +337,26 @@ test(
             20_000,
           );
 
-          // Desktop home: unpublished pages in sidebar (immediately expanded tree), ToC, heading anchors, highlight scoping, and 0px admin-bar overlap on scroll
+          // Desktop home: unpublished top-level pages visible, inactive nested branch collapsed by default (GD-69), ToC, heading anchors, highlight scoping, and 0px admin-bar overlap on scroll
           await targetViewPage.navigate(`${env.origin}/`);
           await targetViewPage.waitFor(
             'local View sidebar and ToC populated',
             `document.querySelectorAll('#gd-sidebar a[href]').length >= 5
+              && document.querySelector('#gd-sidebar .gd-sidebar-nav')?.getAttribute('data-gd-disclosure') === 'ready'
               && document.querySelectorAll('[data-gutendocs="toc"] a[href]').length >= 3
               && document.querySelectorAll('.gd-heading-anchor').length >= 3`,
             20_000,
           );
           const desktopHomeTree = await inspectSidebarTree('#gd-sidebar', expectedPageTitles, 'Home');
           assert.equal(desktopHomeTree.hasSubmenu, true, 'expected nested core/page-list submenu on desktop /');
-          assert.equal(desktopHomeTree.submenuPosition, 'static', 'desktop sidebar submenu must stay in static flow');
-          assert.equal(desktopHomeTree.submenuVisibility, 'visible');
-          assert.equal(desktopHomeTree.submenuOpacity, '1');
-          assert.ok(desktopHomeTree.hiddenControls.every((d) => d === 'none'), `redundant submenu toggles/chevrons must be hidden: ${JSON.stringify(desktopHomeTree.hiddenControls)}`);
+          assert.equal(desktopHomeTree.submenuHidden, true, 'inactive nested submenu must start collapsed on desktop /');
+          assert.equal(desktopHomeTree.disclosureExpanded, 'false', 'inactive nested disclosure button must start collapsed');
+          assert.ok(desktopHomeTree.hiddenControls.every((d) => d === 'none'), `redundant WP submenu icons must be removed/hidden: ${JSON.stringify(desktopHomeTree.hiddenControls)}`);
           assert.equal(desktopHomeTree.horizontalOverflow, false, 'desktop sidebar must not overflow horizontally');
           assert.deepEqual(desktopHomeTree.missing, [], `desktop sidebar missing pages: ${JSON.stringify(desktopHomeTree.missing)}`);
-          for (const title of expectedPageTitles) {
+          for (const title of topLevelPageTitles) {
             const link = desktopHomeTree.links.find((l) => l.text === title);
-            assert.ok(link && link.width > 0 && link.height > 0 && link.visibility === 'visible' && link.opacity === '1', `desktop sidebar link ${title} must be immediately visible`);
+            assert.ok(link && link.width > 0 && link.height > 0 && link.visibility === 'visible' && link.opacity === '1', `desktop sidebar top-level link ${title} must be immediately visible`);
             assert.equal(link.inClip, true, `desktop sidebar link ${title} must not be clipped`);
             assert.equal(link.hitsSelf, true, `desktop sidebar link ${title} must be hit-testable`);
           }
@@ -355,7 +365,7 @@ test(
           assert.notEqual(
             desktopHomeTree.activeLink?.bg,
             desktopHomeDraft?.bg,
-            'active Home highlight must not bleed onto child Draft Guide link',
+            'active Home highlight must not bleed onto Draft Guide link',
           );
 
           const desktopHome = await targetViewPage.evaluate(() => {
@@ -389,12 +399,23 @@ test(
           );
           const desktopDraftTree = await inspectSidebarTree('#gd-sidebar', expectedPageTitles, 'Draft Guide');
           assert.deepEqual(desktopDraftTree.missing, []);
+          assert.equal(desktopDraftTree.submenuHidden, false, 'active Draft Guide branch must auto-expand its submenu');
+          assert.equal(desktopDraftTree.submenuPosition, 'static', 'desktop sidebar submenu must stay in static flow');
+          assert.equal(desktopDraftTree.submenuVisibility, 'visible');
+          assert.equal(desktopDraftTree.submenuOpacity, '1');
+          assert.equal(desktopDraftTree.disclosureExpanded, 'true');
           assert.equal(desktopDraftTree.activeLink?.ariaCurrent, 'page');
           const desktopDraftHome = desktopDraftTree.links.find((l) => l.text === 'Home');
+          const desktopDraftNested = desktopDraftTree.links.find((l) => l.text === 'Nested Guide');
           assert.notEqual(
             desktopDraftTree.activeLink?.bg,
             desktopDraftHome?.bg,
             'Draft Guide must have distinct active highlight from Home',
+          );
+          assert.notEqual(
+            desktopDraftTree.activeLink?.bg,
+            desktopDraftNested?.bg,
+            'active Draft Guide highlight must not bleed onto child Nested Guide link',
           );
           for (const title of expectedPageTitles) {
             const link = desktopDraftTree.links.find((l) => l.text === title);
@@ -735,16 +756,29 @@ test(
           );
           const drawerTree = await inspectSidebarTree('#gd-sidebar-dialog', expectedPageTitles, 'Home');
           assert.equal(drawerTree.hasSubmenu, true, 'expected nested core/page-list submenu in phone drawer');
-          assert.equal(drawerTree.submenuPosition, 'static', 'phone drawer submenu must stay in static flow');
-          assert.ok(drawerTree.hiddenControls.every((d) => d === 'none'), `phone drawer toggles/chevrons must be hidden: ${JSON.stringify(drawerTree.hiddenControls)}`);
+          assert.equal(drawerTree.submenuHidden, true, 'inactive nested submenu must start collapsed in phone drawer');
+          assert.equal(drawerTree.disclosureExpanded, 'false');
+          assert.ok(drawerTree.hiddenControls.every((d) => d === 'none'), `redundant WP submenu icons must be removed/hidden: ${JSON.stringify(drawerTree.hiddenControls)}`);
           assert.equal(drawerTree.horizontalOverflow, false, 'phone drawer sidebar must not overflow horizontally');
           assert.deepEqual(drawerTree.missing, [], `phone drawer missing pages: ${JSON.stringify(drawerTree.missing)}`);
-          for (const title of expectedPageTitles) {
+          for (const title of topLevelPageTitles) {
             const link = drawerTree.links.find((l) => l.text === title);
-            assert.ok(link && link.width > 0 && link.height > 0 && link.visibility === 'visible' && link.opacity === '1', `phone drawer link ${title} must be immediately visible`);
+            assert.ok(link && link.width > 0 && link.height > 0 && link.visibility === 'visible' && link.opacity === '1', `phone drawer top-level link ${title} must be immediately visible`);
             assert.equal(link.inClip, true, `phone drawer link ${title} must not be clipped`);
             assert.equal(link.hitsSelf, true, `phone drawer link ${title} must be hit-testable`);
           }
+          // Expanding the nested branch inside the phone drawer reveals Nested Guide in static flow
+          await clickVisibleElement(targetViewPage, '#gd-sidebar-dialog button.gd-nav-toggle', {
+            label: 'phone drawer nested branch toggle',
+          });
+          const drawerExpanded = await inspectSidebarTree('#gd-sidebar-dialog', expectedPageTitles, 'Home');
+          assert.equal(drawerExpanded.submenuHidden, false, 'clicking phone drawer toggle must expand nested submenu');
+          assert.equal(drawerExpanded.submenuPosition, 'static', 'phone drawer submenu must stay in static flow');
+          assert.equal(drawerExpanded.disclosureExpanded, 'true');
+          const drawerNested = drawerExpanded.links.find((l) => l.text === 'Nested Guide');
+          assert.ok(drawerNested && drawerNested.width > 0 && drawerNested.height > 0 && drawerNested.visibility === 'visible' && drawerNested.opacity === '1', 'expanded phone drawer Nested Guide link must be visible');
+          assert.equal(drawerNested.inClip, true, 'expanded phone drawer Nested Guide link must not be clipped');
+          assert.equal(drawerNested.hitsSelf, true, 'expanded phone drawer Nested Guide link must be hit-testable');
           await clickVisibleElement(targetViewPage, '#gd-sidebar-dialog .gd-sidebar-close', {
             label: 'phone sidebar drawer close button',
           });
@@ -1231,7 +1265,7 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
 
       await t.test('Bundled static dist/ hover, keyboard, touch, clamping, feed, comment stripping, and Pagefind', async () => {
         await stopEditOnce();
-        writeFileSync(path.join(env.projectDir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Tooltip Demo', siteUrl: 'https://docs.example.com/' }, null, 2));
+        writeFileSync(path.join(env.projectDir, 'gutendocs.json'), JSON.stringify({ version: 1, siteTitle: 'Tooltip Demo', siteUrl: 'https://docs.example.com/' }, null, 2));
         await runBuild({ config: loadConfig(env.projectDir), stdout: { write() {} } });
         const srv = await serveStaticDirectory(distDir);
         try {
@@ -1363,7 +1397,7 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
       await t.test('Custom bare theme dist/ without search/sidebar', async () => {
         await stopEditOnce();
         writeStandardBlockTheme(env.projectDir, 'custom-bare', { withSlots: false, withFunctions: false });
-        writeFileSync(path.join(env.projectDir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Bare Docs', theme: 'custom-bare' }, null, 2));
+        writeFileSync(path.join(env.projectDir, 'gutendocs.json'), JSON.stringify({ version: 1, siteTitle: 'Bare Docs', theme: 'custom-bare' }, null, 2));
         await runBuild({ config: loadConfig(env.projectDir), stdout: { write() {} } });
         assert.doesNotMatch(readFileSync(path.join(distDir, 'index.html'), 'utf8'), /client(?:-[a-f0-9]+)?\.js/i);
         const srv = await serveStaticDirectory(distDir);

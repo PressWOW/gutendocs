@@ -116,7 +116,6 @@ test('selectOverrides extracts only sparse override leaves and normalizeAliasRou
     title: 'Doc',
     order: 2,
     status: 'draft',
-    parent: 'index',
     featuredImage: './assets/hero.png',
     unknownKey: 'ignore-me',
     seo: {
@@ -177,7 +176,7 @@ test('validateMetadataDiagnostics collects all independent errors in determinist
     const cfg = validateConfig(
       {
         version: 1,
-        title: 'Docs',
+        siteTitle: 'Docs',
         postTypes: { guides: { type: 'guide', label: 'Guides' } },
       },
       { projectRoot: dir },

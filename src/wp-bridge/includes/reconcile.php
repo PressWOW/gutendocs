@@ -80,23 +80,30 @@ function gutendocs_quarantine_post( int $post_id ): void {
 function gutendocs_active_key_to_id_map( ?string $post_type = null ): array {
 	$posts = get_posts(
 		array(
-			'post_type'        => null !== $post_type ? array( $post_type ) : gutendocs_managed_post_types(),
-			'post_status'      => gutendocs_valid_document_statuses(),
-			'posts_per_page'   => -1,
-			'meta_key'         => '_gutendocs_key',
-			'orderby'          => 'ID',
-			'order'            => 'ASC',
-			'suppress_filters' => true,
+			'post_type'              => null !== $post_type ? array( $post_type ) : gutendocs_managed_post_types(),
+			'post_status'            => gutendocs_valid_document_statuses(),
+			'posts_per_page'         => -1,
+			'fields'                 => 'ids',
+			'meta_key'               => '_gutendocs_key',
+			'orderby'                => 'ID',
+			'order'                  => 'ASC',
+			'update_post_term_cache' => false,
+			'suppress_filters'       => true,
 		)
 	);
-	$map   = array();
-	foreach ( $posts as $post ) {
-		if ( ! $post instanceof WP_Post ) {
-			continue;
-		}
-		$key = (string) get_post_meta( $post->ID, '_gutendocs_key', true );
+	$ids = array_values(
+		array_filter(
+			array_map( static fn( $item ): int => $item instanceof WP_Post ? (int) $item->ID : (int) $item, $posts )
+		)
+	);
+	if ( ! empty( $ids ) && function_exists( 'update_meta_cache' ) ) {
+		update_meta_cache( 'post', $ids );
+	}
+	$map = array();
+	foreach ( $ids as $id ) {
+		$key = (string) get_post_meta( $id, '_gutendocs_key', true );
 		if ( '' !== $key ) {
-			$map[ $key ] = (int) $post->ID;
+			$map[ $key ] = $id;
 		}
 	}
 	return $map;
@@ -131,35 +138,32 @@ function gutendocs_upsert_projected_document( array $doc, array &$key_to_id_map,
 		$post_id = (int) $key_to_id_map[ $key ];
 	}
 
-	$projected_footnotes = ( array_key_exists( 'footnotes', $metadata ) && is_string( $metadata['footnotes'] ) )
-		? $metadata['footnotes']
-		: '';
-	$doc_date_gmt        = function_exists( 'gutendocs_normalize_mysql_datetime' )
+	$doc_date_gmt = function_exists( 'gutendocs_normalize_mysql_datetime' )
 		? gutendocs_normalize_mysql_datetime( $doc['dateGmt'] ?? null )
 		: null;
-	$doc_mod_gmt         = function_exists( 'gutendocs_normalize_mysql_datetime' )
+	$doc_mod_gmt  = function_exists( 'gutendocs_normalize_mysql_datetime' )
 		? gutendocs_normalize_mysql_datetime( $doc['modifiedGmt'] ?? null )
 		: null;
-	$existing            = $post_id > 0 ? get_post( $post_id ) : null;
-	if ( $post_id > 0 && empty( $options['force'] ) ) {
-		$date_matches = null === $doc_date_gmt || ( isset( $existing->post_date_gmt ) && (string) $existing->post_date_gmt === $doc_date_gmt );
-		$mod_matches  = null === $doc_mod_gmt || ( isset( $existing->post_modified_gmt ) && (string) $existing->post_modified_gmt === $doc_mod_gmt );
-		if (
-			$existing instanceof WP_Post &&
-			(string) get_post_meta( $post_id, '_gutendocs_base_hash', true ) === $base_hash &&
-			(string) get_post_meta( $post_id, 'footnotes', true ) === $projected_footnotes &&
-			$date_matches &&
-			$mod_matches &&
-			$existing->post_title === $post_title &&
-			$existing->post_content === $post_content &&
-			(int) $existing->post_parent === $post_parent &&
-			$existing->post_name === $slug &&
-			$existing->post_status === $post_status &&
-			(int) $existing->menu_order === $menu_order
-		) {
-			$key_to_id_map[ $key ] = $post_id;
-			return array( 'ok' => true, 'post_id' => $post_id, 'created' => false, 'skipped' => true, 'projection' => null );
-		}
+	$existing     = $post_id > 0 ? get_post( $post_id ) : null;
+	if (
+		$existing instanceof WP_Post &&
+		empty( $options['force'] ) &&
+		function_exists( 'gutendocs_projected_post_matches' ) &&
+		gutendocs_projected_post_matches(
+			$existing,
+			$doc,
+			$post_parent,
+			array(
+				'post_title'   => $post_title,
+				'post_status'  => $post_status,
+				'slug'         => $slug,
+				'menu_order'   => $menu_order,
+				'post_content' => $post_content,
+			)
+		)
+	) {
+		$key_to_id_map[ $key ] = $post_id;
+		return array( 'ok' => true, 'post_id' => $post_id, 'created' => false, 'skipped' => true, 'projection' => null );
 	}
 
 	$prev                           = ! empty( $GLOBALS['gutendocs_importing'] );
@@ -192,7 +196,8 @@ function gutendocs_upsert_projected_document( array $doc, array &$key_to_id_map,
 			gutendocs_apply_post_modified_gmt( $post_id, $doc_mod_gmt );
 		}
 		$projection = gutendocs_apply_document_metadata_projection( $post_id, $doc );
-		if ( 'pages/index' === $key ) {
+		$doc_route  = ! empty( $doc['route'] ) ? gutendocs_normalize_route( (string) $doc['route'] ) : '';
+		if ( '/' === $doc_route && 'page' === $wp_type ) {
 			update_option( 'show_on_front', 'page' );
 			update_option( 'page_on_front', $post_id );
 		}
@@ -250,7 +255,7 @@ function gutendocs_refresh_single_post_from_disk( int $post_id, bool $force = fa
 	$base = array( 'retired' => false, 'exists' => true, 'key' => $key, 'diagnostics' => array() );
 	$pin = static fn( array $extra ): array => gutendocs_pin_state( 'posts', $post_id, array_merge( $base, $extra ) );
 
-	if ( gutendocs_is_post_tombstoned( $post_id ) ) {
+	if ( 'gutendocs_retired' === $post->post_status ) {
 		return $pin( array( 'status' => 'missing', 'retired' => true, 'exists' => false, 'message' => 'File deleted or moved.' ) );
 	}
 	if ( '' === $key || 'auto-draft' === $post->post_status ) {
@@ -375,17 +380,20 @@ function gutendocs_reconcile_post_type_from_disk( string $post_type, bool $force
 	);
 }
 
-function gutendocs_compute_admin_list_digest( string $post_type ): string {
-	$posts = get_posts(
-		array(
-			'post_type'        => $post_type,
-			'post_status'      => gutendocs_valid_document_statuses(),
-			'posts_per_page'   => -1,
-			'orderby'          => 'ID',
-			'order'            => 'ASC',
-			'suppress_filters' => true,
-		)
-	);
+function gutendocs_compute_admin_list_digest( string $post_type, ?array $posts = null ): string {
+	if ( null === $posts ) {
+		$posts = get_posts(
+			array(
+				'post_type'              => $post_type,
+				'post_status'            => gutendocs_valid_document_statuses(),
+				'posts_per_page'         => -1,
+				'orderby'                => 'ID',
+				'order'                  => 'ASC',
+				'update_post_term_cache' => false,
+				'suppress_filters'       => true,
+			)
+		);
+	}
 	$rows  = array();
 	foreach ( $posts as $post ) {
 		if ( ! $post instanceof WP_Post ) {

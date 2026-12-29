@@ -23,11 +23,39 @@ test(
   async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'gd50-live-rest-'));
     try {
-      mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+      mkdirSync(path.join(dir, 'docs', 'pages', 'virtual-section'), { recursive: true });
+      mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
+      writeFileSync(
+        path.join(dir, 'gutendocs.json'),
+        JSON.stringify(
+          {
+            version: 1,
+            siteTitle: 'Live Preview Docs',
+            siteTagline: 'Instant Handbook',
+            postTypes: {
+              pages: { titlePattern: '%title% (| %parent%) | %site-title% - %site-tagline%' },
+              posts: { permalink: '/blog/%year%/%postname%/' },
+            },
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
       const indexPath = path.join(dir, 'docs', 'pages', 'index.md');
       writeFileSync(
         indexPath,
         '---\ncustom_owner: steffi # keep comment\ntitle: Live Home\n---\n\nInitial paragraph.\n',
+        'utf8',
+      );
+      writeFileSync(
+        path.join(dir, 'docs', 'pages', 'virtual-section', 'leaf.md'),
+        '---\ntitle: Leaf Page\n---\n\nLeaf body.\n',
+        'utf8',
+      );
+      writeFileSync(
+        path.join(dir, 'docs', 'posts', 'news.md'),
+        '---\ntitle: Live Release\ndate: 2026-05-14\n---\n\nRelease announcement.\n',
         'utf8',
       );
 
@@ -128,6 +156,29 @@ test(
         const deletedRes = await fetch(`${origin}/agent-frontend/`, { redirect: 'manual' });
         assert.equal(deletedRes.status, 404, 'deleted page must return 404 directly on frontend without admin visit');
 
+        // 6b. GD-66 live preview: custom post permalink, titlePattern (with ancestor, excluding root index.md), and synthesized folder placeholder without disk writes
+        const newsRes = await fetch(`${origin}/blog/2026/news/`, { redirect: 'manual' });
+        assert.equal(newsRes.status, 200, 'post must be reachable at its custom permalink in live preview');
+        assert.match(await newsRes.text(), /Live Release/);
+
+        const leafRes = await fetch(`${origin}/virtual-section/leaf/`, { redirect: 'manual' });
+        assert.equal(leafRes.status, 200);
+        const leafHtml = await leafRes.text();
+        assert.match(
+          leafHtml,
+          /<title>Leaf Page \| Virtual Section \| Live Preview Docs - Instant Handbook<\/title>/,
+          'nested page must render titlePattern including ancestor and excluding root index.md',
+        );
+
+        assert.ok(edit.session.keyToPostId['pages/virtual-section/index'] > 0, 'synthesized folder placeholder must be imported');
+        const synthRes = await fetch(`${origin}/virtual-section/`, { redirect: 'manual' });
+        assert.equal(synthRes.status, 200, 'synthesized folder placeholder must render 200 in live preview');
+        assert.equal(
+          existsSync(path.join(dir, 'docs', 'pages', 'virtual-section', 'index.md')),
+          false,
+          'synthesized folder placeholder must never create index.md on disk',
+        );
+
         // 7. Arch #10: Site Editor template-part save copies bundled theme into project themes/gutendocs/ and writes parts/header.html
         const partSave = await fetch(`${origin}/wp-json/wp/v2/template-parts`, {
           method: 'POST',
@@ -184,7 +235,7 @@ test(
         JSON.stringify(
           {
             version: 1,
-            title: 'Mixed Status Edit',
+            siteTitle: 'Mixed Status Edit',
             postTypes: {
               guides: { type: 'guide', label: 'Guides', hierarchical: true },
             },

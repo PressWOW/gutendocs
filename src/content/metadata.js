@@ -6,8 +6,9 @@ import {
   buildRegistryTrie, createDiagnostic, createMetadataRegistry, dedupeDiagnostics,
   DEFAULT_METADATA_REGISTRY, deleteNestedLeaf, exportBootstrapMetadataSchema, fail,
   getNestedLeaf, hasOwn, isPlainObject, normalizeAliasRoute, normalizeSlug,
-  normalizeStem, parseFrontmatterDateToMysqlGmt, selectOverrides, setNestedLeaf, sortDiagnostics,
-  UNSAFE_PROPERTY_NAMES, validateFrontmatterDate, validateLocalImagePathSyntax, validateSeoText,
+  normalizeStem, parseFrontmatterDateToMysqlGmt, REMOVED_FRONTMATTER_KEYS, selectOverrides,
+  setNestedLeaf, sortDiagnostics, UNSAFE_PROPERTY_NAMES, validateFrontmatterDate,
+  validateLocalImagePathSyntax, validateSeoText,
 } from './registry.js';
 
 export {
@@ -17,7 +18,7 @@ export {
 };
 
 export const RESERVED_FRONTMATTER_KEYS = Object.freeze(
-  new Set([...DEFAULT_METADATA_REGISTRY.keys()].map((p) => p.split('.')[0])),
+  new Set([...[...DEFAULT_METADATA_REGISTRY.keys()].map((p) => p.split('.')[0]), ...REMOVED_FRONTMATTER_KEYS]),
 );
 
 const cloneLeaf = (v) => (Array.isArray(v) ? [...v] : v);
@@ -109,6 +110,19 @@ export function metadataLocation(doc, field) {
   return { line: 1, column: 1 };
 }
 
+function removedFrontmatterDiagnostic(key, filePath, loc) {
+  return createDiagnostic({
+    code: 'metadata-invalid',
+    file: filePath,
+    line: loc.line,
+    column: loc.column,
+    key,
+    target: key,
+    message: `The "${key}" frontmatter field has been removed; organize files into folders to define page hierarchy.`,
+    fix: `Remove "${key}" from frontmatter and place the file inside its parent folder.`,
+  });
+}
+
 function validateRegisteredFields(input, filePath, locations, registry) {
   const diagnostics = [];
   const validAuthored = {};
@@ -143,6 +157,12 @@ function validateRegisteredFields(input, filePath, locations, registry) {
     }
   }
   checkContainers(trie, input, '');
+
+  for (const removedKey of REMOVED_FRONTMATTER_KEYS) {
+    if (hasOwn(input, removedKey)) {
+      diagnostics.push(removedFrontmatterDiagnostic(removedKey, filePath, lookupLocation(locations, removedKey)));
+    }
+  }
 
   for (const field of registry.values()) {
     const fieldPath = field.path;
@@ -190,32 +210,6 @@ function validateRegisteredFields(input, filePath, locations, registry) {
       } else {
         result.status = value;
         validAuthored.status = value;
-      }
-      continue;
-    }
-
-    if (fieldPath === 'parent') {
-      if (value === null) {
-        result.parent = null;
-        validAuthored.parent = null;
-      } else {
-        try {
-          const stem = normalizeStem(value, filePath, loc.line, loc.column);
-          result.parent = stem;
-          validAuthored.parent = stem;
-        } catch (err) {
-          const fallbackDiag = createDiagnostic({
-            code: 'metadata-invalid',
-            file: filePath,
-            line: loc.line,
-            column: loc.column,
-            key: 'parent',
-            target: typeof value === 'string' ? value : String(value),
-            message: err.message,
-          });
-          const list = err.diagnostics ?? [fallbackDiag];
-          diagnostics.push(...list.map((d) => ({ ...d, key: 'parent' })));
-        }
       }
       continue;
     }
@@ -604,6 +598,13 @@ export function frontmatter(source, filePath, { registry = DEFAULT_METADATA_REGI
       const fullPath = prefix ? `${prefix}.${seg}` : seg;
       const child = trieNode.children.get(seg);
       if (!child) {
+        if (prefix === '' && REMOVED_FRONTMATTER_KEYS.has(seg)) {
+          const keyLoc = locOf(key.range[0]);
+          lines[fullPath] = keyLoc.line;
+          locations[fullPath] = keyLoc;
+          structuralDiagnostics.push(removedFrontmatterDiagnostic(seg, filePath, keyLoc));
+          continue;
+        }
         opaqueCount += 1;
         if (prefix === '' && !RESERVED_FRONTMATTER_KEYS.has(seg) && !UNSAFE_PROPERTY_NAMES.has(seg)) {
           const valRange = value?.range ?? [key.range[1], key.range[1], key.range[1]];

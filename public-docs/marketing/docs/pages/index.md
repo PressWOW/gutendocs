@@ -91,7 +91,7 @@ Use our pre-built blocks alongside all WordPress core blocks. Add your own with 
 
 ### Ready for your agent.
 
-Give your agent clean Markdown and install the [agent skill](https://docs.gutendocs.com/agent-skill/) with `gutendocs skill install --global`. Add private review notes that never publish.
+Give your agent clean Markdown and install the [agent skill](https://docs.gutendocs.com/write-pages/agent-skill/) with `gutendocs skill install --global`. Add private review notes that never publish.
 
 </section>
 <!-- /wp:group -->

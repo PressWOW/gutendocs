@@ -90,10 +90,10 @@ $tone  = isset( $attributes['tone'] ) ? (string) $attributes['tone'] : 'info';
   return blockDir;
 }
 
-function writeProjectConfig(projectDir, title = 'Custom Block Docs', extra = {}) {
+function writeProjectConfig(projectDir, siteTitle = 'Custom Block Docs', extra = {}) {
   writeFileSync(
     path.join(projectDir, 'gutendocs.json'),
-    JSON.stringify({ version: 1, title, ...extra }, null, 2),
+    JSON.stringify({ version: 1, siteTitle, ...extra }, null, 2),
   );
 }
 

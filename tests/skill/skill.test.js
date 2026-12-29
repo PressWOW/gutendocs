@@ -142,9 +142,9 @@ test('every config, custom block, and Markdown example across SKILL.md and refer
         } else if (parsed.version === 1) {
           const config = validateConfig(parsed, { projectRoot: dir });
           assert.equal(config.version, 1);
-          assert.equal(config.title, parsed.title);
+          assert.equal(config.siteTitle, parsed.siteTitle);
           writeFileSync(path.join(dir, 'gutendocs.json'), block.body, 'utf8');
-          assert.equal(loadConfig(dir).title, parsed.title);
+          assert.equal(loadConfig(dir).siteTitle, parsed.siteTitle);
         }
       }
 

@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,6 +42,130 @@ export function wpToKebabCase(input) {
     .replace(/([a-zA-Z])([0-9])/g, '$1-$2')
     .replace(/[_\s]+/g, '-')
     .toLowerCase();
+}
+
+export function compactStyleCss(cssText) {
+  return cssText.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim();
+}
+
+function collectThemeJsonCssVarEntries(themeJson) {
+  const entries = [];
+  for (const entry of themeJson.settings?.color?.palette ?? []) {
+    entries.push([`--wp--preset--color--${wpToKebabCase(entry.slug)}`, entry.color]);
+  }
+  for (const entry of themeJson.settings?.typography?.fontFamilies ?? []) {
+    entries.push([`--wp--preset--font-family--${wpToKebabCase(entry.slug)}`, entry.fontFamily]);
+  }
+  for (const entry of themeJson.settings?.typography?.fontSizes ?? []) {
+    const size = typeof entry.fluid === 'object' && entry.fluid?.max ? entry.fluid.max : entry.size;
+    entries.push([`--wp--preset--font-size--${wpToKebabCase(entry.slug)}`, size]);
+  }
+  for (const entry of themeJson.settings?.spacing?.spacingSizes ?? []) {
+    entries.push([`--wp--preset--spacing--${wpToKebabCase(entry.slug)}`, entry.size]);
+  }
+  function walkCustom(obj, prefix) {
+    for (const [key, value] of Object.entries(obj ?? {})) {
+      const next = [...prefix, wpToKebabCase(key)];
+      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+        walkCustom(value, next);
+      } else {
+        entries.push([`--wp--custom--${next.join('--')}`, value]);
+      }
+    }
+  }
+  walkCustom(themeJson.settings?.custom, []);
+  return entries;
+}
+
+export function collectDefinedWpCssVars(themeJson) {
+  return new Set(collectThemeJsonCssVarEntries(themeJson).map(([name]) => name));
+}
+
+function buildFlexLayoutRulesFromHeaderPart(headerHtml) {
+  const rules = ['.is-layout-flex { display: flex; flex-wrap: wrap; align-items: center; }'];
+  const groupRe = /<!--\s*wp:group\s+(\{[\s\S]*?\})\s*-->/g;
+  for (const match of headerHtml.matchAll(groupRe)) {
+    const attrs = JSON.parse(match[1]);
+    if (attrs.layout?.type !== 'flex' || !attrs.className) continue;
+    const selector = attrs.className
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((cls) => `.${cls}`)
+      .join('');
+    const decls = [];
+    if (attrs.layout.flexWrap) decls.push(`flex-wrap: ${attrs.layout.flexWrap};`);
+    if (attrs.layout.justifyContent) decls.push(`justify-content: ${attrs.layout.justifyContent};`);
+    if (attrs.layout.verticalAlignment === 'center') decls.push('align-items: center;');
+    if (decls.length > 0) rules.push(`${selector}.is-layout-flex { ${decls.join(' ')} }`);
+  }
+  return rules;
+}
+
+export function buildThemeJsonGlobalStylesCss(
+  themeJson,
+  { headerHtml = null, includeCoreCode = false } = {},
+) {
+  const decls = collectThemeJsonCssVarEntries(themeJson).map(([name, val]) => `${name}: ${val};`);
+  const bodyTypo = themeJson.styles?.typography ?? {};
+  const bodyColor = themeJson.styles?.color ?? {};
+  const rules = [
+    `:root { ${decls.join(' ')} }`,
+    'body {' +
+      (bodyColor.background ? ` background-color: ${bodyColor.background};` : '') +
+      (bodyColor.text ? ` color: ${bodyColor.text};` : '') +
+      (bodyTypo.fontFamily ? ` font-family: ${bodyTypo.fontFamily};` : '') +
+      (bodyTypo.fontSize ? ` font-size: ${bodyTypo.fontSize};` : '') +
+      (bodyTypo.lineHeight ? ` line-height: ${bodyTypo.lineHeight};` : '') +
+      ' }',
+  ];
+
+  if (headerHtml !== null) {
+    const linkColor = themeJson.styles?.elements?.link?.color?.text;
+    if (linkColor) rules.push(`a:where(:not(.wp-element-button)) { color: ${linkColor}; }`);
+    rules.push(
+      '.screen-reader-text { border: 0; clip-path: inset(50%); height: 1px; margin: -1px; overflow: hidden; padding: 0; position: absolute; width: 1px; word-wrap: normal !important; }',
+      ...buildFlexLayoutRulesFromHeaderPart(headerHtml),
+    );
+  }
+
+  if (includeCoreCode) {
+    const codeBlock = themeJson.styles?.blocks?.['core/code'] ?? {};
+    rules.push(
+      '.wp-block-code code { display: block; font-family: inherit; overflow-wrap: break-word; white-space: pre-wrap; }',
+      '.wp-block-code {' +
+        (codeBlock.color?.background ? ` background-color: ${codeBlock.color.background};` : '') +
+        (codeBlock.color?.text ? ` color: ${codeBlock.color.text};` : '') +
+        (codeBlock.border?.color
+          ? ` border: ${codeBlock.border.width ?? '1px'} ${codeBlock.border.style ?? 'solid'} ${codeBlock.border.color};`
+          : '') +
+        (codeBlock.border?.radius ? ` border-radius: ${codeBlock.border.radius};` : '') +
+        (codeBlock.typography?.fontFamily ? ` font-family: ${codeBlock.typography.fontFamily};` : '') +
+        (codeBlock.typography?.fontSize ? ` font-size: ${codeBlock.typography.fontSize};` : '') +
+        (codeBlock.typography?.lineHeight ? ` line-height: ${codeBlock.typography.lineHeight};` : '') +
+        ' }',
+    );
+  }
+
+  return rules.join('\n');
+}
+
+function srgbRelativeLuminance(r, g, b) {
+  const [rl, gl, bl] = [r, g, b].map((channel) => {
+    const s = channel / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;
+}
+
+export function relativeLuminance(hex) {
+  const n = Number.parseInt(hex.slice(1), 16);
+  return srgbRelativeLuminance((n >> 16) & 255, (n >> 8) & 255, n & 255);
+}
+
+export function rgbToRelativeLuminance(cssColor) {
+  const match = String(cssColor || '').match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+  assert.ok(match, `expected rgb()/rgba() color string, got "${cssColor}"`);
+  return srgbRelativeLuminance(Number(match[1]), Number(match[2]), Number(match[3]));
 }
 
 function escapeHtml(text) {
@@ -355,20 +480,6 @@ export function findElements(document, predicate) {
     }
   });
   return matches;
-}
-
-function isDescendantOf(node, ancestor) {
-  if (!ancestor) return false;
-  let cursor = node?.parentNode;
-  while (cursor) {
-    if (cursor === ancestor) return true;
-    cursor = cursor.parentNode;
-  }
-  return false;
-}
-
-function hasClass(node, className) {
-  return (getAttr(node, 'class') ?? '').split(/\s+/).includes(className);
 }
 
 /**

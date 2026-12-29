@@ -7,7 +7,6 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -22,6 +21,8 @@ import {
   createBrowserContext,
   dismissWelcomeGuide,
   findChromiumBinary,
+  pressKey as dispatchKey,
+  startStaticServer,
 } from '../helpers/cdp-browser.js';
 
 const SCREENSHOT_DIR = process.env.GUTENDOCS_GD46_SCREENSHOT_DIR?.trim() || '';
@@ -111,56 +112,6 @@ function writeFile(root, rel, body) {
   const abs = path.join(root, ...rel.split('/'));
   mkdirSync(path.dirname(abs), { recursive: true });
   writeFileSync(abs, body, 'utf8');
-}
-
-function startStaticServer(rootDir) {
-  const mimeByExt = {
-    '.html': 'text/html; charset=utf-8',
-    '.css': 'text/css; charset=utf-8',
-    '.js': 'application/javascript; charset=utf-8',
-    '.svg': 'image/svg+xml',
-    '.png': 'image/png',
-    '.json': 'application/json; charset=utf-8',
-  };
-  return new Promise((resolve, reject) => {
-    const server = http.createServer((req, res) => {
-      const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
-      let target = path.join(rootDir, urlPath.replace(/^\/+/, ''));
-      if (urlPath.endsWith('/') || !path.extname(target)) {
-        target = path.join(target, 'index.html');
-      }
-      if (urlPath === '/favicon.ico' && !existsSync(target)) {
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-      if (!target.startsWith(rootDir + path.sep) && target !== rootDir) {
-        res.writeHead(403);
-        res.end('Forbidden');
-        return;
-      }
-      if (!existsSync(target)) {
-        res.writeHead(404);
-        res.end('Not found');
-        return;
-      }
-      const ext = path.extname(target).toLowerCase();
-      res.writeHead(200, { 'Content-Type': mimeByExt[ext] || 'application/octet-stream' });
-      res.end(readFileSync(target));
-    });
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      resolve({
-        origin: `http://127.0.0.1:${addr.port}`,
-        close: () =>
-          new Promise((done) => {
-            server.closeAllConnections?.();
-            server.close(() => done());
-          }),
-      });
-    });
-  });
 }
 
 function createFixtureProject() {
@@ -673,24 +624,8 @@ function wrapBrowserPage(page, initialViewport) {
     }
   }
 
-  async function pressKey(key, code = key, virtualKeyCode = 0, modifiers = 0) {
-    await page.send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key,
-      code,
-      windowsVirtualKeyCode: virtualKeyCode,
-      nativeVirtualKeyCode: virtualKeyCode,
-      modifiers,
-    });
-    await page.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key,
-      code,
-      windowsVirtualKeyCode: virtualKeyCode,
-      nativeVirtualKeyCode: virtualKeyCode,
-      modifiers,
-    });
-  }
+  const pressKey = (key, code = key, virtualKeyCode = 0, modifiers = 0) =>
+    dispatchKey(page, key, code, virtualKeyCode, modifiers);
 
   async function clickCanvasElement(selector, { index = 0, label = selector } = {}) {
     const coords = await page.evaluate(

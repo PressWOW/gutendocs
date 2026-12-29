@@ -4,9 +4,10 @@ import path from 'node:path';
 import { getContentTypes, getReservedOutputPaths, resolveContainedRegularFile, resolveEntryMetadata } from '../config/index.js';
 import { rewrite } from './blocks.js';
 import { createDiagnostic, DIAGNOSTIC_CODES, sortDiagnostics } from './diagnostics.js';
-import { allocateDeterministicPostIds, compareUtf8Bytes, computeCanonicalRoute, stemToSlug, validateStem } from './ids.js';
+import { allocateDeterministicPostIds, compareUtf8Bytes, parentDirOfStem, stemToSlug, validateStem } from './ids.js';
 import { DEFAULT_METADATA_REGISTRY, metadataLocation, selectOverrides } from './metadata.js';
-import { computeDocsRelativeAssetPath, isPlainObject } from './registry.js';
+import { computePermalinkRoute, formatTitlePattern } from './patterns.js';
+import { computeDocsRelativeAssetPath, normalizeReservedPaths } from './registry.js';
 
 export class DocumentStoreError extends Error {
   constructor(message, { stage = 'documents', path: filePath = null, hint = null, code = null, diagnostics = [] } = {}) {
@@ -24,6 +25,52 @@ export function sha256Hex(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
 }
 
+const EMPTY_DOC_BUFFER = Buffer.from('', 'utf8');
+export const EMPTY_DOC_HASH = sha256Hex(EMPTY_DOC_BUFFER);
+
+export function collectParentTitles(doc, byKey) {
+  if (!doc?.parentKey || !byKey) return [];
+  const titles = [];
+  const seen = new Set([doc.key]);
+  let cursorKey = doc.parentKey;
+  while (cursorKey && !seen.has(cursorKey)) {
+    seen.add(cursorKey);
+    const ancestor = byKey.get(cursorKey);
+    if (!ancestor) break;
+    if (ancestor.stem !== 'index') {
+      const title = typeof ancestor.metadata?.title === 'string' ? ancestor.metadata.title.trim() : '';
+      if (title) titles.push(title);
+    }
+    cursorKey = ancestor.parentKey;
+  }
+  return titles;
+}
+
+/**
+ * Remove synthesized folder placeholder documents that have no non-synthetic descendant in `docs`.
+ */
+export function pruneUnneededSyntheticDocs(docs) {
+  if (!docs.some((d) => d.synthetic)) return docs;
+  const byKey = new Map(docs.map((d) => [d.key, d]));
+  const neededSynthetic = new Set();
+  for (const doc of docs) {
+    if (doc.synthetic || !doc.parentKey) continue;
+    let cursor = doc.parentKey;
+    const seen = new Set([doc.key]);
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      const ancestor = byKey.get(cursor);
+      if (!ancestor) break;
+      if (ancestor.synthetic) {
+        if (neededSynthetic.has(ancestor.key)) break;
+        neededSynthetic.add(ancestor.key);
+      }
+      cursor = ancestor.parentKey;
+    }
+  }
+  return docs.filter((doc) => !doc.synthetic || neededSynthetic.has(doc.key));
+}
+
 function collectMarkdownFiles(rootDir, currentDir = rootDir, acc = []) {
   if (!existsSync(currentDir)) return acc;
   const entries = readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => compareUtf8Bytes(a.name, b.name));
@@ -39,11 +86,10 @@ function collectMarkdownFiles(rootDir, currentDir = rootDir, acc = []) {
   return acc;
 }
 
-function findReservedRouteCollision(route, reservedPaths) {
+function findReservedRouteCollision(route, normalizedReservedPaths) {
   const stripped = String(route ?? '').replace(/^\/+|\/+$/g, '').toLowerCase();
   if (!stripped) return null;
-  for (const item of reservedPaths) {
-    const norm = String(item).replace(/^\/+|\/+$/g, '').toLowerCase();
+  for (const norm of normalizedReservedPaths) {
     if (stripped === norm || stripped.startsWith(`${norm}/`)) return `/${norm}`;
   }
   return null;
@@ -129,6 +175,101 @@ function populateDocumentAssets(doc, docsDir, assetCache) {
   return assets;
 }
 
+export function resolveDocumentMetadata(
+  config,
+  doc,
+  { ct = null, byKey = null, registry = DEFAULT_METADATA_REGISTRY } = {},
+) {
+  const authored = doc?.parsedDocument?.authored ?? doc?.parsedDocument?.header?.authored ?? doc?.metadata ?? {};
+  const contentType = ct ?? getContentTypes(config).find((entry) => entry.folder === doc.folder) ?? null;
+  const formattedTitle = contentType?.titlePattern
+    ? formatTitlePattern(contentType.titlePattern, {
+        title: doc?.metadata?.title ?? '',
+        parents: byKey && contentType.titlePattern.includes('%parent%') ? collectParentTitles(doc, byKey) : [],
+        siteTitle: config?.siteTitle ?? '',
+        siteTagline: config?.siteTagline ?? '',
+        date: doc?.metadata?.date ?? null,
+      })
+    : null;
+  return resolveEntryMetadata(config, doc.folder, authored, {
+    entryPath: doc.relPath,
+    title: doc?.metadata?.title,
+    formattedTitle,
+    registry,
+  });
+}
+
+export function attachResolvedMetadata(
+  doc,
+  config,
+  { ct = null, byKey = null, assetCache = null, collectAssets = true } = {},
+) {
+  const resolved = resolveDocumentMetadata(config, doc, { ct, byKey, registry: DEFAULT_METADATA_REGISTRY });
+  const overrides = selectOverrides(resolved.authored, DEFAULT_METADATA_REGISTRY);
+  let featuredImage = null;
+  if (typeof resolved.authored?.featuredImage === 'string' && resolved.authored.featuredImage.length > 0) {
+    const computed = computeDocsRelativeAssetPath(resolved.authored.featuredImage, doc.relPath, 'featuredImage');
+    if (computed.ok) featuredImage = computed.docsRelativePath;
+  }
+
+  doc.authored = resolved.authored;
+  doc.resolved = resolved;
+  doc.overrides = overrides;
+  doc.inherited = resolved.inherited;
+  doc.effective = resolved.effective;
+  doc.provenance = resolved.provenance;
+  doc.documentTitle =
+    (typeof resolved.effective?.seo?.title === 'string' && resolved.effective.seo.title.trim().length > 0
+      ? resolved.effective.seo.title
+      : null) ??
+    doc.metadata?.title ??
+    config?.siteTitle ??
+    '';
+  doc.featuredImage = featuredImage;
+  if (collectAssets) {
+    doc.assets = doc.synthetic ? new Map() : populateDocumentAssets(doc, config?.paths?.docs, assetCache ?? new Map());
+  }
+  return doc;
+}
+
+function createDocumentRecord({ ct, stem, route, relPath, absPath, buffer, baseHash, parsed, synthetic = false }) {
+  return {
+    key: `${ct.folder}/${stem}`,
+    folder: ct.folder,
+    wpType: ct.type,
+    hierarchical: ct.hierarchical,
+    synthetic,
+    stem,
+    slug: stemToSlug(stem),
+    route,
+    relPath,
+    absPath,
+    parentStem: null,
+    parentKey: null,
+    postId: null,
+    baseHash,
+    ...(synthetic ? { modifiedGmt: null, customMeta: {} } : null),
+    buffer,
+    parsedDocument: parsed,
+    postContent: synthetic ? '' : parsed.postContent,
+    metadata: parsed.metadata,
+    authored: {},
+    titleOrigin: parsed.titleOrigin ?? (synthetic ? 'filename' : 'frontmatter'),
+    titleRange: synthetic ? null : (parsed.titleRange ?? null),
+    resolved: null,
+    overrides: {},
+    inherited: {},
+    effective: {},
+    provenance: {},
+    documentTitle: parsed.metadata?.title ?? '',
+    featuredImage: null,
+    assets: synthetic ? new Map() : null,
+    source: parsed.source,
+    lines: synthetic ? {} : (parsed.lines ?? {}),
+    locations: synthetic ? {} : (parsed.locations ?? parsed.header?.locations ?? {}),
+  };
+}
+
 export function scanProjectDocuments(
   config,
   contentAdapter,
@@ -136,18 +277,91 @@ export function scanProjectDocuments(
 ) {
   const contentTypes = getContentTypes(config);
   const typeByFolder = new Map(contentTypes.map((ct) => [ct.folder, ct]));
-  const reservedPaths = getReservedOutputPaths(config);
+  const reservedList = normalizeReservedPaths(getReservedOutputPaths(config));
   const allDocs = [];
   const routeOwners = new Map();
   const stemOwnersByFolder = new Map();
   const diagnostics = [];
   const assetCache = new Map();
 
-  const report = (message, { absPath, relPath, code, target = relPath, line = 1, column = 1, hint = null, extraDiags = [] }) => {
+  const report = (message, { absPath, relPath, code, key = null, target = relPath, line = 1, column = 1, hint = null, extraDiags = [] }) => {
     if (!collectErrors) {
       throw new DocumentStoreError(message, { path: absPath, hint, code, diagnostics: extraDiags });
     }
-    diagnostics.push(createDiagnostic({ severity: 'error', code, file: relPath, line, column, target, message, fix: hint }));
+    diagnostics.push(createDiagnostic({ severity: 'error', code, file: relPath, line, column, key, target, message, fix: hint }));
+  };
+
+  const resolveUniqueRoute = (ct, stem, date, { synthetic = false, absPath, relPath, synthRelPath = null, parsed = null }) => {
+    const routeRes = computePermalinkRoute({
+      folder: ct.folder,
+      wpType: ct.type,
+      stem,
+      permalink: ct.permalink ?? null,
+      date,
+    });
+    if (!routeRes.ok) {
+      const loc = synthetic ? { line: 1, column: 1 } : metadataLocation(parsed, 'date');
+      report(
+        synthetic
+          ? `Missing parent page "${synthRelPath}" required for "${relPath}": ${routeRes.message}`
+          : `Document "${relPath}": ${routeRes.message}`,
+        {
+          absPath,
+          relPath,
+          code: DIAGNOSTIC_CODES.METADATA_INVALID,
+          key: 'date',
+          target: synthetic ? synthRelPath : 'date',
+          line: loc.line,
+          column: loc.column,
+          hint: synthetic
+            ? `Create "${synthRelPath}" with a valid "date" frontmatter field.`
+            : 'Add a valid ISO-8601 "date" field in frontmatter (for example "2026-05-01").',
+        },
+      );
+      return null;
+    }
+
+    const route = routeRes.route;
+    const reservedHit = findReservedRouteCollision(route, reservedList);
+    if (reservedHit) {
+      report(
+        synthetic
+          ? `Synthesized folder page "${synthRelPath}" produces route "${route}" which collides with reserved output path "${reservedHit}".`
+          : `Document "${relPath}" produces route "${route}" which collides with reserved output path "${reservedHit}".`,
+        {
+          absPath,
+          relPath,
+          code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
+          target: route,
+          hint: synthetic
+            ? `Rename the parent folder of "${relPath}" so its route does not collide with "${reservedHit}".`
+            : `Rename "${relPath}" so its route does not collide with "${reservedHit}".`,
+        },
+      );
+      return null;
+    }
+
+    const routeKey = route.toLowerCase();
+    if (routeOwners.has(routeKey)) {
+      const existing = routeOwners.get(routeKey);
+      report(
+        synthetic
+          ? `Synthesized folder page "${synthRelPath}" produces duplicate route "${route}" already owned by "${existing.relPath}".`
+          : `Duplicate route "${route}" produced by "${relPath}" and "${existing.relPath}".`,
+        {
+          absPath,
+          relPath,
+          code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
+          target: route,
+          hint: synthetic
+            ? `Create "${synthRelPath}" or adjust the post type permalink so routes stay unique.`
+            : 'Remove or rename one of the conflicting Markdown files (e.g. "foo.md" vs "foo/index.md").',
+        },
+      );
+      return null;
+    }
+
+    return { route, routeKey };
   };
 
   for (const ct of contentTypes) {
@@ -164,26 +378,6 @@ export function scanProjectDocuments(
         report(`Invalid document path "${relPath}": ${check.reason}`, {
           absPath: fullPath, relPath, code: DIAGNOSTIC_CODES.METADATA_INVALID,
           hint: 'Rename the file/folder using lowercase ASCII letters, digits, and interior hyphens (avoid "assets/").',
-        });
-        continue;
-      }
-
-      const route = computeCanonicalRoute(ct.folder, stem);
-      const reservedHit = findReservedRouteCollision(route, reservedPaths);
-      if (reservedHit) {
-        report(`Document "${relPath}" produces route "${route}" which collides with reserved output path "${reservedHit}".`, {
-          absPath: fullPath, relPath, code: DIAGNOSTIC_CODES.ROUTE_CONFLICT, target: route,
-          hint: `Rename "${relPath}" so its route does not collide with "${reservedHit}".`,
-        });
-        continue;
-      }
-
-      const routeKey = route.toLowerCase();
-      if (routeOwners.has(routeKey)) {
-        const existing = routeOwners.get(routeKey);
-        report(`Duplicate route "${route}" produced by "${relPath}" and "${existing.relPath}".`, {
-          absPath: fullPath, relPath, code: DIAGNOSTIC_CODES.ROUTE_CONFLICT, target: route,
-          hint: 'Remove or rename one of the conflicting Markdown files (e.g. "foo.md" vs "foo/index.md").',
         });
         continue;
       }
@@ -222,130 +416,121 @@ export function scanProjectDocuments(
           diagnostics.push(createDiagnostic({
             severity: diag.severity ?? 'error', code: diag.code ?? DIAGNOSTIC_CODES.METADATA_INVALID,
             file: relPath, line: diag.line ?? 1, column: diag.column ?? 1,
+            key: diag.key ?? null,
             target: diag.target ?? diag.key ?? relPath, message: diag.message, fix: diag.fix ?? null,
           }));
         }
         if (parsed.header?.fatal) continue;
       }
 
-      const key = `${ct.folder}/${stem}`;
-      const authored = parsed.authored ?? parsed.header?.authored ?? parsed.metadata ?? {};
-      const resolved = resolveEntryMetadata(config, ct.folder, authored, {
-        entryPath: relPath, title: parsed.metadata?.title, registry: DEFAULT_METADATA_REGISTRY,
+      const routeInfo = resolveUniqueRoute(ct, stem, parsed.metadata?.date ?? null, {
+        absPath: fullPath,
+        relPath,
+        parsed,
       });
-      const overrides = selectOverrides(resolved.authored, DEFAULT_METADATA_REGISTRY);
-      let featuredImage = null;
-      if (typeof resolved.authored?.featuredImage === 'string' && resolved.authored.featuredImage.length > 0) {
-        const computed = computeDocsRelativeAssetPath(resolved.authored.featuredImage, relPath, 'featuredImage');
-        if (computed.ok) featuredImage = computed.docsRelativePath;
-      }
+      if (!routeInfo) continue;
 
-      const doc = {
-        key, folder: ct.folder, wpType: ct.type, hierarchical: ct.hierarchical,
-        stem, slug: stemToSlug(stem), route, relPath, absPath: fullPath,
-        parentStem: null, parentKey: null, postId: null,
-        baseHash, buffer, parsedDocument: parsed, postContent: parsed.postContent,
-        metadata: parsed.metadata, authored: resolved.authored,
-        titleOrigin: parsed.titleOrigin ?? 'frontmatter',
-        titleRange: parsed.titleRange ?? null,
-        resolved,
-        overrides: isPlainObject(overrides) ? overrides : {},
-        inherited: isPlainObject(resolved.inherited) ? resolved.inherited : {},
-        effective: isPlainObject(resolved.effective) ? resolved.effective : {},
-        provenance: isPlainObject(resolved.provenance) ? resolved.provenance : {},
-        featuredImage,
-        assets: null,
-        source: parsed.source,
-        lines: parsed.lines ?? {},
-        locations: parsed.locations ?? parsed.header?.locations ?? {},
-      };
-      doc.assets = populateDocumentAssets(doc, config?.paths?.docs, assetCache);
+      const doc = createDocumentRecord({
+        ct,
+        stem,
+        route: routeInfo.route,
+        relPath,
+        absPath: fullPath,
+        buffer,
+        baseHash,
+        parsed,
+      });
 
-      routeOwners.set(routeKey, doc);
+      routeOwners.set(routeInfo.routeKey, doc);
       folderStems.set(stem, doc);
       allDocs.push(doc);
     }
   }
 
-  for (const doc of allDocs) {
-    const folderStems = stemOwnersByFolder.get(doc.folder);
-    if (Object.prototype.hasOwnProperty.call(doc.metadata, 'parent')) {
-      if (doc.metadata.parent === null) continue;
-      const explicitStem = String(doc.metadata.parent).replace(/\.md$/, '').replace(/^\/+|\/+$/g, '');
-      const loc = metadataLocation(doc, 'parent');
-      if (explicitStem === doc.stem) {
-        report(`Document "${doc.relPath}" cannot specify itself as its own parent.`, {
-          absPath: doc.absPath, relPath: doc.relPath, code: DIAGNOSTIC_CODES.PARENT_INVALID,
-          target: explicitStem, line: loc.line, column: loc.column,
-          hint: 'Set "parent" to another same-type document stem or null.',
-        });
+  // Resolve folder-based parent hierarchy strictly from folder layout for hierarchical content types,
+  // using sub1/index.md -> fallback sub1.md -> synthesized empty sub1/index.md recursively.
+  for (const ct of contentTypes) {
+    if (!ct.hierarchical) continue;
+    const folderStems = stemOwnersByFolder.get(ct.folder);
+    const queue = [...folderStems.values()];
+
+    for (let i = 0; i < queue.length; i += 1) {
+      const doc = queue[i];
+      const parentDir = parentDirOfStem(doc.stem);
+      if (!parentDir) {
+        doc.parentStem = null;
+        doc.parentKey = null;
         continue;
       }
-      if (!folderStems.has(explicitStem)) {
-        report(`Document "${doc.relPath}" references missing explicit parent "${explicitStem}".`, {
-          absPath: doc.absPath, relPath: doc.relPath, code: DIAGNOSTIC_CODES.PARENT_INVALID,
-          target: explicitStem, line: loc.line, column: loc.column,
-          hint: `Create "${doc.folder}/${explicitStem}.md" or update the "parent" frontmatter field.`,
-        });
+
+      const indexCandidate = `${parentDir}/index`;
+      if (folderStems.has(indexCandidate)) {
+        doc.parentStem = indexCandidate;
+        doc.parentKey = `${ct.folder}/${indexCandidate}`;
         continue;
       }
-      doc.parentStem = explicitStem;
-      doc.parentKey = `${doc.folder}/${explicitStem}`;
-    } else {
-      const segments = doc.stem.split('/');
-      let searchDir = segments[segments.length - 1] === 'index' ? segments.slice(0, -2) : segments.slice(0, -1);
-      let inferred = null;
-      while (searchDir.length > 0) {
-        const candidate = `${searchDir.join('/')}/index`;
-        if (candidate !== doc.stem && folderStems.has(candidate)) {
-          inferred = candidate;
-          break;
-        }
-        searchDir = searchDir.slice(0, -1);
+      if (folderStems.has(parentDir)) {
+        doc.parentStem = parentDir;
+        doc.parentKey = `${ct.folder}/${parentDir}`;
+        continue;
       }
-      if (!inferred && doc.stem !== 'index' && folderStems.has('index')) inferred = 'index';
-      doc.parentStem = inferred;
-      doc.parentKey = inferred ? `${doc.folder}/${inferred}` : null;
+
+      // Neither sub1/index.md nor sub1.md exists: synthesize empty sub1/index.md placeholder.
+      const synthRelPath = `${ct.folder}/${indexCandidate}.md`;
+      const synthAbsPath = path.join(config.paths.docs, ct.folder, ...parentDir.split('/'), 'index.md');
+      const synthRouteInfo = resolveUniqueRoute(ct, indexCandidate, null, {
+        synthetic: true,
+        absPath: doc.absPath,
+        relPath: doc.relPath,
+        synthRelPath,
+      });
+      if (!synthRouteInfo) continue;
+
+      const synthParsed = contentAdapter.parseDocument(EMPTY_DOC_BUFFER, {
+        path: synthAbsPath,
+        ...parseOptions,
+      });
+      const synthDoc = createDocumentRecord({
+        ct,
+        stem: indexCandidate,
+        route: synthRouteInfo.route,
+        relPath: synthRelPath,
+        absPath: synthAbsPath,
+        buffer: EMPTY_DOC_BUFFER,
+        baseHash: EMPTY_DOC_HASH,
+        parsed: synthParsed,
+        synthetic: true,
+      });
+
+      routeOwners.set(synthRouteInfo.routeKey, synthDoc);
+      folderStems.set(indexCandidate, synthDoc);
+      allDocs.push(synthDoc);
+      queue.push(synthDoc);
+
+      doc.parentStem = indexCandidate;
+      doc.parentKey = synthDoc.key;
     }
   }
 
-  const allByKey = new Map(allDocs.map((d) => [d.key, d]));
-  const cycleBroken = new Set();
-  for (const doc of allDocs) {
-    const visited = new Set([doc.key]);
-    let cursor = doc.parentKey;
-    while (cursor) {
-      if (visited.has(cursor)) {
-        if (!cycleBroken.has(doc.key)) {
-          const loc = metadataLocation(doc, 'parent');
-          report(`Parent cycle detected involving "${doc.relPath}" and "${cursor}".`, {
-            absPath: doc.absPath, relPath: doc.relPath, code: DIAGNOSTIC_CODES.PARENT_INVALID,
-            target: doc.parentStem ?? cursor, line: loc.line, column: loc.column,
-            hint: 'Break the cycle in frontmatter "parent" references.',
-          });
-          cycleBroken.add(doc.key);
-          doc.parentKey = null;
-          doc.parentStem = null;
-        }
-        break;
-      }
-      visited.add(cursor);
-      cursor = allByKey.get(cursor)?.parentKey ?? null;
-    }
-  }
-
-  const docs = includeDrafts ? allDocs : allDocs.filter((doc) => (doc.metadata?.status ?? 'publish') === 'publish');
-  const docByKey = new Map(docs.map((d) => [d.key, d]));
-
-  if (!includeDrafts) {
+  let docs = allDocs;
+  let docByKey;
+  if (includeDrafts) {
+    docByKey = new Map(docs.map((d) => [d.key, d]));
+  } else {
+    const allByKey = new Map(allDocs.map((d) => [d.key, d]));
+    docs = pruneUnneededSyntheticDocs(
+      allDocs.filter((doc) => doc.synthetic || (doc.metadata?.status ?? 'publish') === 'publish'),
+    );
+    const keptByKey = new Map(docs.map((d) => [d.key, d]));
     for (const doc of docs) {
-      let cursor = doc.parentKey;
-      const visited = new Set([doc.key]);
+      if (!doc.parentKey || keptByKey.has(doc.parentKey)) continue;
+      let cursor = allByKey.get(doc.parentKey)?.parentKey ?? null;
+      const visited = new Set([doc.key, doc.parentKey]);
       let promoted = null;
       while (cursor && !visited.has(cursor)) {
         visited.add(cursor);
-        if (docByKey.has(cursor)) {
-          promoted = docByKey.get(cursor);
+        if (keptByKey.has(cursor)) {
+          promoted = keptByKey.get(cursor);
           break;
         }
         cursor = allByKey.get(cursor)?.parentKey ?? null;
@@ -353,6 +538,15 @@ export function scanProjectDocuments(
       doc.parentKey = promoted ? promoted.key : null;
       doc.parentStem = promoted ? promoted.stem : null;
     }
+    docByKey = keptByKey;
+  }
+
+  for (const doc of docs) {
+    attachResolvedMetadata(doc, config, {
+      ct: typeByFolder.get(doc.folder),
+      byKey: docByKey,
+      assetCache,
+    });
   }
 
   const idMap = allocateDeterministicPostIds(docs.map((d) => ({ key: d.key, wpType: d.wpType, stem: d.stem })));

@@ -50,7 +50,7 @@ test(
       const stderr = createBufferStream();
       const exitCode = await runCli(['build'], { cwd: projectDir, stdout, stderr });
       assert.equal(exitCode, 0, stderr.toString());
-      assert.match(stdout.toString(), /Built 2 pages, \d+ assets?, indexed 2 pages -> \.\.\/configured-site\//);
+      assert.match(stdout.toString(), /Built 3 pages, \d+ assets?, indexed 3 pages -> \.\.\/configured-site\//);
       assert.equal(existsSync(path.join(projectDir, 'dist')), false, 'configured paths.output must leave dist/ absent');
 
       const distDir = configuredOutDir;
@@ -186,7 +186,7 @@ test(
         JSON.stringify(
           {
             version: 1,
-            title: 'Mixed Publish Docs',
+            siteTitle: 'Mixed Publish Docs',
             siteUrl: 'https://example.org/manual/',
             postTypes: {
               guides: { type: 'guide', label: 'Guides', hierarchical: true },

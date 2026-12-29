@@ -30,7 +30,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 
 function withTempProject(fn, configOverrides = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'gutendocs-docstore-'));
-  const cfg = validateConfig({ version: 1, title: 'Live Test', ...configOverrides }, { projectRoot: dir });
+  const cfg = validateConfig({ version: 1, siteTitle: 'Live Test', ...configOverrides }, { projectRoot: dir });
   mkdirSync(path.join(cfg.paths.docs, 'pages'), { recursive: true });
   return Promise.resolve()
     .then(() => fn(dir, cfg))
@@ -137,14 +137,15 @@ test('GD-56: DocumentStore.save() omits inferred/default frontmatter on create &
     const store = new DocumentStore({ config: cfg });
     store.initialize();
 
-    // 1. Create matching filename title + directory-inferred parent + default status/order -> zero frontmatter delimiters
+    // 1. Create matching filename title + default status/order -> zero frontmatter delimiters, folder-derived parent
     const created = await store.save({
       key: 'pages/guide/getting-started',
       baseHash: null,
-      metadata: { title: 'Getting Started', parent: 'guide/index', status: 'publish', order: 0 },
+      metadata: { title: 'Getting Started', status: 'publish', order: 0 },
       postContent: '<!-- wp:paragraph --><p>Welcome aboard.</p><!-- /wp:paragraph -->',
     });
     assert.equal(created.status, 'ok');
+    assert.equal(created.document.parentKey, 'pages/guide/index');
     const createdRaw = readFileSync(path.join(guideDir, 'getting-started.md'), 'utf8');
     assert.equal(createdRaw, 'Welcome aboard.\n');
 
@@ -152,7 +153,7 @@ test('GD-56: DocumentStore.save() omits inferred/default frontmatter on create &
     const customTitleCreate = await store.save({
       key: 'pages/guide/faq',
       baseHash: null,
-      metadata: { title: 'Frequently Asked Questions', parent: 'guide/index', status: 'publish', order: 0 },
+      metadata: { title: 'Frequently Asked Questions', status: 'publish', order: 0 },
       postContent: '<!-- wp:paragraph --><p>Answers.</p><!-- /wp:paragraph -->',
     });
     assert.equal(customTitleCreate.status, 'ok');
@@ -173,31 +174,31 @@ test('GD-56: DocumentStore.save() omits inferred/default frontmatter on create &
     assert.equal(bodyOnlyEdit.status, 'ok');
     assert.equal(readFileSync(explicitTitlePath, 'utf8'), '---\ntitle: Explicit Name\n---\n\nNew body.\n');
 
-    // 2. Override inferred parent to null -> keeps explicit parent: null
-    const promoted = await store.save({
+    // 2. Non-default status and order write explicit keys without ever emitting parent
+    const updated = await store.save({
       key: 'pages/guide/getting-started',
       baseHash: created.currentHash,
-      metadata: { title: 'Getting Started', parent: null, status: 'draft', order: 5 },
+      metadata: { title: 'Getting Started', status: 'draft', order: 5 },
       postContent: created.document.postContent,
     });
-    assert.equal(promoted.status, 'ok');
-    const promotedRaw = readFileSync(path.join(guideDir, 'getting-started.md'), 'utf8');
-    assert.match(promotedRaw, /^parent:\s*null$/m);
-    assert.match(promotedRaw, /^status:\s*draft$/m);
-    assert.match(promotedRaw, /^order:\s*5$/m);
+    assert.equal(updated.status, 'ok');
+    const updatedRaw = readFileSync(path.join(guideDir, 'getting-started.md'), 'utf8');
+    assert.doesNotMatch(updatedRaw, /^parent:/m);
+    assert.match(updatedRaw, /^status:\s*draft$/m);
+    assert.match(updatedRaw, /^order:\s*5$/m);
 
-    // 3. Return parent to directory-inferred parent and status/order to defaults -> removes all three keys while preserving YAML comment
+    // 3. Return status/order to defaults -> removes both keys while preserving YAML comment and custom metadata
     const withCommentPath = path.join(guideDir, 'getting-started.md');
     writeFileSync(
       withCommentPath,
-      '---\n# keep comment\nauthor: steffi\nparent: null\nstatus: draft\norder: 5\n---\n\nWelcome aboard.\n',
+      '---\n# keep comment\nauthor: steffi\nstatus: draft\norder: 5\n---\n\nWelcome aboard.\n',
     );
     store.rescan();
     const doc = store.byKey.get('pages/guide/getting-started');
     const reset = await store.save({
       key: 'pages/guide/getting-started',
       baseHash: doc.baseHash,
-      metadata: { title: 'Getting Started', parent: 'guide/index', status: 'publish', order: 0 },
+      metadata: { title: 'Getting Started', status: 'publish', order: 0 },
       postContent: doc.postContent,
     });
     assert.equal(reset.status, 'ok');
@@ -249,21 +250,37 @@ test('Cut 7: rewriteSrcsetUrls preserves descriptors, irregular whitespace, quer
       rescanCalls += 1;
       return origRescan(...args);
     };
-    // In-place save() updates only the saved doc and keeps folder stats warm (zero rescan on save or follow-up reconcile)
+    // Body-only in-place save() updates only the saved doc and keeps folder stats warm (zero rescan on save or follow-up reconcile)
     const inPlaceSave = await store.save({
       key: 'pages/nested/media',
       baseHash: moved.currentHash,
-      metadata: { title: 'Media Saved In Place' },
-      postContent: moved.postContent,
+      metadata: { title: 'Media' },
+      postContent: moved.postContent.replace('alt="Hero"', 'alt="Hero In Place"'),
     });
     assert.equal(inPlaceSave.status, 'ok');
-    assert.equal(rescanCalls, 0, 'in-place save must not run a project-wide rescan');
+    assert.equal(rescanCalls, 0, 'body-only in-place save must not run a project-wide rescan');
     const postSaveReconcile = await store.reconcile({
       type: 'page',
       known: { 'pages/nested/media': inPlaceSave.currentHash },
     });
     assert.equal(postSaveReconcile.status, 'ok');
     assert.equal(rescanCalls, 0, 'reconcile after in-place save must hit warm folder stats without rescan');
+
+    // Renaming a hierarchical parent's title triggers a rescan and updates descendant titlePattern documentTitle
+    writeFileSync(path.join(cfg.paths.docs, 'pages', 'nested', 'index.md'), '---\ntitle: Nested Old\n---\n');
+    origRescan();
+    assert.equal(store.byKey.get('pages/nested/media').documentTitle, 'Media | Nested Old | Live Test');
+    const parentDoc = store.byKey.get('pages/nested/index');
+    const parentRename = await store.save({
+      key: 'pages/nested/index',
+      baseHash: parentDoc.baseHash,
+      metadata: { title: 'Nested Renamed' },
+      postContent: parentDoc.postContent,
+    });
+    assert.equal(parentRename.status, 'ok');
+    assert.equal(rescanCalls, 1, 'renaming a hierarchical parent title must trigger a rescan');
+    assert.equal(store.byKey.get('pages/nested/media').documentTitle, 'Media | Nested Renamed | Live Test');
+    rescanCalls = 0;
 
     const check1 = await store.check({ key: 'pages/nested/media', baseHash: inPlaceSave.currentHash });
     assert.equal(check1.status, 'ok');
@@ -276,7 +293,7 @@ test('Cut 7: rewriteSrcsetUrls preserves descriptors, irregular whitespace, quer
 
     writeFileSync(
       path.join(cfg.paths.docs, 'pages', 'nested', 'media.md'),
-      readFileSync(path.join(cfg.paths.docs, 'pages', 'nested', 'media.md'), 'utf8').replace('Media Saved In Place', 'Media Single Parse'),
+      readFileSync(path.join(cfg.paths.docs, 'pages', 'nested', 'media.md'), 'utf8').replace('title: Media', 'title: Media Single Parse'),
     );
     const check3 = await store.check({
       key: 'pages/nested/media',
@@ -287,23 +304,34 @@ test('Cut 7: rewriteSrcsetUrls preserves descriptors, irregular whitespace, quer
     assert.equal(check3.document.metadata.title, 'Media Single Parse');
     assert.equal(rescanCalls, 0, 'single-page check must never run a project-wide rescan');
 
-    // Removing explicit parent on disk re-infers parent cleanly on single-page check
-    const childPath = path.join(cfg.paths.docs, 'pages', 'child.md');
-    writeFileSync(path.join(cfg.paths.docs, 'pages', 'index.md'), '---\ntitle: Home\n---\n');
-    writeFileSync(path.join(cfg.paths.docs, 'pages', 'other.md'), '---\ntitle: Other\n---\n');
-    writeFileSync(childPath, '---\ntitle: Child\nparent: other\n---\n\nHi.\n');
-    store.rescan();
-    const childOrig = store.byKey.get('pages/child');
-    assert.equal(childOrig.parentKey, 'pages/other');
+    // Folder structure defines parent; adding removed parent frontmatter fails single-page check, and removing it recovers
+    const guidesDir = path.join(cfg.paths.docs, 'pages', 'guides');
+    mkdirSync(guidesDir, { recursive: true });
+    const childPath = path.join(guidesDir, 'child.md');
+    writeFileSync(path.join(guidesDir, 'index.md'), '---\ntitle: Guides\n---\n');
     writeFileSync(childPath, '---\ntitle: Child\n---\n\nHi.\n');
+    store.rescan();
+    const childOrig = store.byKey.get('pages/guides/child');
+    assert.equal(childOrig.parentKey, 'pages/guides/index');
+
+    writeFileSync(childPath, '---\ntitle: Child\nparent: other\n---\n\nHi.\n');
+    const invalidParentCheck = await store.check({
+      key: 'pages/guides/child',
+      baseHash: childOrig.baseHash,
+      includeDocumentOnChange: true,
+    });
+    assert.equal(invalidParentCheck.status, 'invalid');
+    assert.match(invalidParentCheck.message, /parent/i);
+
+    writeFileSync(childPath, '---\ntitle: Child\n---\n\nRecovered.\n');
     const childCheck = await store.check({
-      key: 'pages/child',
+      key: 'pages/guides/child',
       baseHash: childOrig.baseHash,
       includeDocumentOnChange: true,
     });
     assert.equal(childCheck.status, 'conflict');
-    assert.equal(childCheck.document.parentKey, 'pages/index');
-  });
+    assert.equal(childCheck.document.parentKey, 'pages/guides/index');
+  }, { postTypes: { pages: { titlePattern: '%title% (| %parent%) | %site-title%' } } });
 });
 
 test('Workflow 6: saveRecoveryCopy writes exclusive private draft from reviewed base without agent body and rejects symlinks', async () => {
@@ -682,12 +710,12 @@ test('GD-33: DocumentStore persists footnotes across create, update, empty/defau
   });
 });
 
-test('GD-33: saveThemeFiles persists tagline and logo via settings-only payload without theme dir and rejects invalid/mixed payloads', async () => {
+test('GD-33: saveThemeFiles persists siteTagline and logo via settings-only payload without theme dir and rejects invalid/mixed payloads', async () => {
   await withTempProject(async (dir, cfg) => {
     const store = new DocumentStore({ config: cfg });
     store.initialize();
 
-    // Stage logo media via stageMedia, then persist tagline + logo via settings-only saveThemeFiles (no themes/ dir)
+    // Stage logo media via stageMedia, then persist siteTagline + logo via settings-only saveThemeFiles (no themes/ dir)
     const staged = await store.stageMedia({
       ownerKey: 'pages/index',
       filename: 'site-logo.png',
@@ -697,7 +725,7 @@ test('GD-33: saveThemeFiles persists tagline and logo via settings-only payload 
 
     const saved = await store.saveThemeFiles({
       files: [],
-      settings: { tagline: 'Built with Gutendocs', logo: staged.docsRelativePath },
+      settings: { siteTagline: 'Built with Gutendocs', logo: staged.docsRelativePath },
     });
     assert.equal(saved.status, 'ok');
     assert.equal(saved.settingsSaved, true);
@@ -705,32 +733,34 @@ test('GD-33: saveThemeFiles persists tagline and logo via settings-only payload 
 
     const { loadConfig } = await import('../../src/config/index.js');
     const reloaded = loadConfig(dir);
-    assert.equal(reloaded.tagline, 'Built with Gutendocs');
+    assert.equal(reloaded.siteTagline, 'Built with Gutendocs');
     assert.equal(reloaded.logo, staged.docsRelativePath);
 
     // Clear both via null
     const cleared = await store.saveThemeFiles({
       files: [],
-      settings: { tagline: null, logo: null },
+      settings: { siteTagline: null, logo: null },
     });
     assert.equal(cleared.status, 'ok');
     assert.equal(cleared.settingsSaved, true);
     const reloadedCleared = loadConfig(dir);
-    assert.equal(reloadedCleared.tagline, '');
+    assert.equal(reloadedCleared.siteTagline, '');
     assert.equal(reloadedCleared.logo, null);
     const rawJson = JSON.parse(readFileSync(path.join(dir, 'gutendocs.json'), 'utf8'));
-    assert.equal(Object.hasOwn(rawJson, 'tagline'), false);
+    assert.equal(Object.hasOwn(rawJson, 'siteTagline'), false);
     assert.equal(Object.hasOwn(rawJson, 'logo'), false);
 
-    // Reject unknown keys, numeric IDs, unsafe paths, missing files, and mixed files + settings
+    // Reject unknown/removed keys, numeric IDs, unsafe paths, missing files, and mixed files + settings
     const badPayloads = [
+      { files: [], settings: { siteTitle: 'Disallowed' } },
       { files: [], settings: { title: 'Disallowed' } },
+      { files: [], settings: { tagline: 'Removed legacy key' } },
       { files: [], settings: { unknown: 'x' } },
       { files: [], settings: { logo: 42 } },
       { files: [], settings: { logo: 'https://example.org/logo.png' } },
       { files: [], settings: { logo: '../escape.png' } },
       { files: [], settings: { logo: 'pages/assets/missing.png' } },
-      { files: [{ path: 'theme.json', content: '{}' }], settings: { tagline: 'Mixed' } },
+      { files: [{ path: 'theme.json', content: '{}' }], settings: { siteTagline: 'Mixed' } },
     ];
     for (const payload of badPayloads) {
       const res = await store.saveThemeFiles(payload);

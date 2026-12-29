@@ -316,7 +316,7 @@ function gutendocs_persist_site_settings_after_rest( $response, array $handler, 
 		$after_decoded = gutendocs_decode_site_setting_text( $after_raw );
 		if ( $after_decoded !== $snapshot['description']['decoded'] ) {
 			$changed_options['description'] = $snapshot['description'];
-			$settings_patch['tagline']      = '' === trim( $after_decoded ) ? null : $after_decoded;
+			$settings_patch['siteTagline']  = '' === trim( $after_decoded ) ? null : $after_decoded;
 		}
 	}
 

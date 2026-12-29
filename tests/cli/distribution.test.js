@@ -20,6 +20,8 @@ import { fileURLToPath } from 'node:url';
 import { resolveCliVersion } from '../../src/cli/version.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const PACKAGE_VERSION = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
+const UNEXPANDED_VERSION = PACKAGE_VERSION === '0.0.0' ? '0.0.0 (revision unknown)' : PACKAGE_VERSION;
 const SYNC_SCRIPT = path.join(REPO_ROOT, 'bin', 'sync-public');
 const EXPECTED_GITATTRIBUTES = 'src/cli/public-revision.txt export-subst\n';
 const EXPECTED_PLACEHOLDER = '$Format:%H$\n';
@@ -153,7 +155,7 @@ test('bin/sync-public --export-dir materializes verified markers and rejects inv
     const res1 = runSync(['--export-dir', nonExistent, 'HEAD']);
     assert.equal(res1.status, 0, res1.stderr);
     assertCleanPublicTree(nonExistent, EXPECTED_PLACEHOLDER);
-    assert.equal(resolveCliVersion({ packageRoot: nonExistent }), '0.0.0 (revision unknown)');
+    assert.equal(resolveCliVersion({ packageRoot: nonExistent }), UNEXPANDED_VERSION);
 
     const emptyDir = path.join(tmp, 'empty-export');
     mkdirSync(emptyDir);
@@ -229,13 +231,13 @@ test('bin/sync-public syncs to local bare repo with export-subst commit expansio
     assertCleanPublicTree(commitArchive, `${publicSha}\n`);
     assert.equal(
       resolveCliVersion({ packageRoot: commitArchive }),
-      `0.0.0 (github PressWOW/gutendocs#${publicSha})`,
+      `${PACKAGE_VERSION} (github PressWOW/gutendocs#${publicSha})`,
     );
 
     const treeArchive = path.join(tmp, 'archive-tree');
     extractArchiveTo(bareRepo, 'main^{tree}', treeArchive);
     assertCleanPublicTree(treeArchive, EXPECTED_PLACEHOLDER);
-    assert.equal(resolveCliVersion({ packageRoot: treeArchive }), '0.0.0 (revision unknown)');
+    assert.equal(resolveCliVersion({ packageRoot: treeArchive }), UNEXPANDED_VERSION);
 
     const cleanDryRun = runSync(['--dry-run', 'HEAD'], { env: syncEnv });
     assert.equal(cleanDryRun.status, 0, cleanDryRun.stderr);
@@ -249,6 +251,18 @@ test('bin/sync-public syncs to local bare repo with export-subst commit expansio
       encoding: 'utf8',
     }).trim();
     assert.equal(publicShaAfter, publicSha);
+
+    const tag = `v${PACKAGE_VERSION}`;
+    const publicGit = (...args) => execFileSync('git', ['-C', bareRepo, ...args], {
+      env: offlineEnv(), encoding: 'utf8',
+    }).trim();
+    assert.equal(publicGit('tag', '--list'), '');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const tagged = runSync(['--tag', tag, 'HEAD'], { env: syncEnv });
+      assert.equal(tagged.status, 0, tagged.stderr);
+      assert.equal(publicGit('cat-file', '-t', tag), 'tag');
+      assert.equal(publicGit('rev-parse', `${tag}^{commit}`), publicSha);
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -306,8 +320,8 @@ test('bin/sync-public verifies two-revision rollback provenance and rejects coll
     const rev2Archive = path.join(tmp, 'rollback-archive-2');
     extractArchiveTo(tempBare, sha1, rev1Archive);
     extractArchiveTo(tempBare, 'main', rev2Archive);
-    assert.equal(resolveCliVersion({ packageRoot: rev1Archive }), `0.0.0 (github PressWOW/gutendocs#${sha1})`);
-    assert.equal(resolveCliVersion({ packageRoot: rev2Archive }), `0.0.0 (github PressWOW/gutendocs#${sha2})`);
+    assert.equal(resolveCliVersion({ packageRoot: rev1Archive }), `${PACKAGE_VERSION} (github PressWOW/gutendocs#${sha1})`);
+    assert.equal(resolveCliVersion({ packageRoot: rev2Archive }), `${PACKAGE_VERSION} (github PressWOW/gutendocs#${sha2})`);
 
     execFileSync('git', ['-C', tempRepo, 'reset', '--hard', '--quiet', 'HEAD~1'], { env: gitEnv });
 

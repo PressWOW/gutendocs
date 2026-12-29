@@ -316,13 +316,15 @@ ${localFlagDecl}
     return resolved.href;
   }
 
-  function makeEl(tag, attrs, text) {
-    const node = document.createElement(tag);
+  function makeEl(tag, attrs, text, ns) {
+    const node = ns && typeof document.createElementNS === 'function'
+      ? document.createElementNS(ns, tag)
+      : document.createElement(tag);
     if (attrs) {
       for (const [k, v] of Object.entries(attrs)) {
-        if (k === 'class') node.className = v;
-        else if (k === 'id') node.id = v;
-        else if (k === 'type') node.type = v;
+        if (!ns && (k === 'class' || k === 'id' || k === 'type')) {
+          node[k === 'class' ? 'className' : k] = v;
+        }
         node.setAttribute?.(k, v);
       }
     }
@@ -382,14 +384,212 @@ ${localFlagDecl}
     return false;
   }
 
+  function createNavChevronSvg() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = makeEl('svg', { class: 'gd-nav-chevron', width: '16', height: '16', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' }, undefined, ns);
+    svg.appendChild(makeEl('path', { d: 'M6 3.5L10.5 8L6 12.5', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, undefined, ns));
+    return svg;
+  }
+
+  // Theme switcher (scoped to pages rendering this theme's switcher)
+  function initThemeSwitcher() {
+    const switcher = document.querySelector?.('[data-gd-theme-switcher]') ?? null;
+    const select = switcher?.querySelector?.('[data-gd-theme-select]') ?? null;
+    if (!switcher || !select || select.getAttribute?.('data-gd-theme-bound') === 'true') return;
+
+    const THEME_KEY = 'gutendocs.theme';
+    const root = document.documentElement;
+    if (root?.getAttribute?.('data-gd-js') !== '1') root?.setAttribute?.('data-gd-js', '1');
+
+    const normalize = (val) => (val === 'light' || val === 'dark' ? val : 'system');
+
+    function applyTheme(rawValue, persist) {
+      const mode = normalize(rawValue);
+      const nextAttr = mode === 'system' ? null : mode;
+      if (root && root.getAttribute?.('data-gd-theme') !== nextAttr) {
+        if (nextAttr) root.setAttribute('data-gd-theme', nextAttr);
+        else root.removeAttribute('data-gd-theme');
+      }
+      if (select.value !== mode) select.value = mode;
+      if (persist) {
+        try {
+          if (nextAttr) window.localStorage?.setItem(THEME_KEY, nextAttr);
+          else window.localStorage?.removeItem(THEME_KEY);
+        } catch {
+          // Blocked storage still allows changes on the current page
+        }
+      }
+    }
+
+    let initialTheme = root?.getAttribute?.('data-gd-theme');
+    if (initialTheme !== 'light' && initialTheme !== 'dark') {
+      try {
+        initialTheme = window.localStorage?.getItem?.(THEME_KEY) ?? null;
+      } catch {
+        initialTheme = null;
+      }
+    }
+    applyTheme(initialTheme, false);
+    select.setAttribute?.('data-gd-theme-bound', 'true');
+    switcher.setAttribute?.('data-gd-ready', 'true');
+
+    select.addEventListener('change', () => applyTheme(select.value, true));
+  }
+
+  initThemeSwitcher();
+
+  // WAI disclosure collapsible nested sidebar sections (enhance once before mobile drawer moves #gd-sidebar)
+  function enhanceSidebarNavigation(sidebarRoot) {
+    if (!sidebarRoot) return;
+    const nav = sidebarRoot.querySelector?.('.gd-sidebar-nav')
+      ?? (String(sidebarRoot.tagName || '').toUpperCase() === 'NAV' ? sidebarRoot : null);
+    if (!nav || nav.getAttribute?.('data-gd-disclosure') === 'ready') return;
+
+    const assignedSubmenuIds = new Set();
+    let submenuSeq = 0;
+    function allocateSubmenuId(submenu) {
+      const existing = String(submenu.getAttribute?.('id') || submenu.id || '').trim();
+      if (existing && !assignedSubmenuIds.has(existing)) {
+        assignedSubmenuIds.add(existing);
+        return existing;
+      }
+      let candidate = '';
+      do {
+        submenuSeq += 1;
+        candidate = 'gd-nav-submenu-' + submenuSeq;
+      } while (assignedSubmenuIds.has(candidate) || document.getElementById?.(candidate));
+      assignedSubmenuIds.add(candidate);
+      submenu.id = candidate;
+      submenu.setAttribute?.('id', candidate);
+      return candidate;
+    }
+
+    function setGroupExpanded(btn, submenu, expanded) {
+      btn.setAttribute('aria-expanded', String(expanded));
+      submenu.hidden = !expanded;
+    }
+
+    const groups = [];
+    for (const li of nav.querySelectorAll?.('li') ?? []) {
+      const children = Array.from(li.children || []);
+      const submenu = children.find((c) => c.tagName === 'UL') ?? null;
+      if (!submenu) continue;
+
+      const link = children.find((c) => c.tagName === 'A' && (c.href || c.hasAttribute?.('href'))) ?? null;
+      const nativeBtn = children.find((c) => c.tagName === 'BUTTON') ?? null;
+
+      for (const child of children) {
+        if (child.tagName === 'SPAN' && child.classList?.contains?.('wp-block-navigation__submenu-icon')) {
+          child.remove?.();
+        }
+      }
+
+      li.classList?.remove('open-on-hover-click', 'open-on-click');
+      for (const attr of Array.from(li.attributes || [])) {
+        if (attr.name?.startsWith('data-wp-')) li.removeAttribute?.(attr.name);
+      }
+      li.classList?.add('gd-nav-has-children');
+      submenu.classList?.add('gd-nav-submenu');
+
+      const btn = makeEl('button', {
+        type: 'button',
+        class: link ? 'gd-nav-toggle' : 'gd-nav-toggle gd-nav-toggle--full',
+        'aria-controls': allocateSubmenuId(submenu),
+      });
+
+      if (link) {
+        link.classList?.add('gd-nav-link');
+        const pageTitle = String(link.textContent || '').replace(/\\s+/g, ' ').trim();
+        btn.setAttribute('aria-label', pageTitle ? 'Subpages of ' + pageTitle : 'Subpages');
+      } else {
+        const childNodes = nativeBtn ? [] : Array.from(li.childNodes || li.children || []);
+        const subIdx = childNodes.indexOf(submenu);
+        const leadingNodes = subIdx > 0 ? childNodes.slice(0, subIdx) : [];
+        const labelSource = nativeBtn
+          ? nativeBtn.textContent
+          : leadingNodes.map((n) => String(n.textContent ?? n.nodeValue ?? '')).join(' ');
+        const labelText = String(labelSource || '').replace(/\\s+/g, ' ').trim() || 'Section';
+        btn.appendChild(makeEl('span', { class: 'gd-nav-label' }, labelText));
+        for (const node of leadingNodes) node.parentNode?.removeChild?.(node);
+      }
+
+      btn.appendChild(createNavChevronSvg());
+      li.insertBefore(btn, submenu);
+      nativeBtn?.remove?.();
+      groups.push({ li, btn, submenu });
+    }
+
+    if (groups.length === 0) {
+      nav.setAttribute?.('data-gd-disclosure', 'ready');
+      return;
+    }
+
+    const currentLink = nav.querySelector?.('a[aria-current="page"]') ?? null;
+    const expandedLis = new Set();
+    for (let cursor = currentLink?.parentNode; cursor && cursor !== nav; cursor = cursor.parentNode) {
+      if (cursor.tagName === 'LI') expandedLis.add(cursor);
+    }
+
+    for (const { li, btn, submenu } of groups) {
+      setGroupExpanded(btn, submenu, expandedLis.has(li));
+      btn.addEventListener('click', (event) => {
+        event?.stopPropagation?.();
+        setGroupExpanded(btn, submenu, btn.getAttribute('aria-expanded') !== 'true');
+      });
+    }
+
+    nav.setAttribute?.('data-gd-disclosure', 'ready');
+  }
+
+  const scrollableRegions = Array.from(document.querySelectorAll?.('.gd-prose .wp-block-table, .gd-prose pre') ?? []);
+  if (scrollableRegions.length > 0) {
+    function syncScrollableRegions() {
+      const updates = [];
+      for (const el of scrollableRegions) {
+        const isManaged = el.getAttribute?.('data-gd-scrollable') === 'true';
+        if (!isManaged && el.hasAttribute?.('tabindex')) continue;
+        const { scrollWidth, clientWidth } = el;
+        const overflows = typeof scrollWidth === 'number' && typeof clientWidth === 'number'
+          && scrollWidth > clientWidth + 1;
+        if (overflows !== isManaged) updates.push([el, overflows]);
+      }
+      for (const [el, overflows] of updates) {
+        if (overflows) {
+          el.setAttribute?.('tabindex', '0');
+          el.setAttribute?.('data-gd-scrollable', 'true');
+        } else {
+          el.removeAttribute?.('tabindex');
+          el.removeAttribute?.('data-gd-scrollable');
+        }
+      }
+    }
+
+    syncScrollableRegions();
+    if (typeof window !== 'undefined') {
+      let resizeRaf = 0;
+      window.addEventListener?.('resize', () => {
+        if (resizeRaf) return;
+        const schedule = typeof window.requestAnimationFrame === 'function'
+          ? window.requestAnimationFrame
+          : (cb) => { cb(); return 0; };
+        resizeRaf = schedule(() => {
+          resizeRaf = 0;
+          syncScrollableRegions();
+        });
+      });
+    }
+  }
+
   const triggers = Array.from(document.querySelectorAll?.('[data-gutendocs-search-trigger]') ?? []);
   const trigger = triggers[0] || document.querySelector('[data-gutendocs-search-trigger]');
   if (trigger && !triggers.includes(trigger)) triggers.unshift(trigger);
   const dialog = document.querySelector('[data-gutendocs-search-modal]');
+  let closeSearchModal = null;
 
   // Mobile sidebar drawer progressive enhancement (< 60rem native <dialog>)
   const sidebarToggle = document.querySelector('[data-gutendocs-toggle="sidebar"]');
   const sidebarEl = document.getElementById('gd-sidebar');
+  enhanceSidebarNavigation(sidebarEl);
   const desktopMql = typeof window !== 'undefined' ? window.matchMedia?.('(min-width: 60rem)') ?? null : null;
   let sidebarDialog = null;
   let sidebarCloseBtn = null;
@@ -500,6 +700,7 @@ ${localFlagDecl}
 
     function openSidebarDrawer() {
       if (isDesktopViewport() || isSidebarEmpty() || isSidebarDrawerOpen()) return;
+      if (isOpen(dialog)) closeSearchModal?.({ restoreFocus: false });
       if (!sidebarWrapped) wrapSidebar();
       sidebarEl.setAttribute('data-open', 'true');
       sidebarToggle.setAttribute('aria-expanded', 'true');
@@ -514,6 +715,7 @@ ${localFlagDecl}
         }
       }
       sidebarCloseBtn?.focus?.();
+      sidebarEl.querySelector?.('a[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' });
     }
 
     function syncSidebarViewport() {
@@ -677,21 +879,24 @@ ${nativeDecl}
     }
   }
 
-  function closeSearch() {
+  function closeSearch(options) {
     if (!isOpen(dialog)) return;
+    const shouldRestore = !options || options.restoreFocus !== false;
     const wasModal = openedModally;
     openedModally = false;
+    if (!shouldRestore) pendingRestoreGen = 0;
     if (wasModal && typeof dialog.close === 'function') {
       dialog.close();
     } else {
       pendingRestoreGen = 0;
       dialog.removeAttribute('open');
-      restoreFocus();
+      if (shouldRestore) restoreFocus();
     }
   }
+  closeSearchModal = closeSearch;
 
   for (const trig of triggers) trig?.addEventListener?.('click', () => openSearch());
-  closeBtn?.addEventListener('click', closeSearch);
+  closeBtn?.addEventListener('click', () => closeSearch());
 
   dialog.addEventListener('close', () => {
     if (isOpen(dialog) || pendingRestoreGen === 0) return;

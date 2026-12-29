@@ -452,7 +452,7 @@ test(
 
       // Clean checkout parity & genuine two-project isolation sharing one WP core cache (distinct title & extra page)
       mkdirSync(path.join(cleanDir, 'docs', 'pages'), { recursive: true });
-      writeFileSync(path.join(cleanDir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Isolated Project B' }, null, 2));
+      writeFileSync(path.join(cleanDir, 'gutendocs.json'), JSON.stringify({ version: 1, siteTitle: 'Isolated Project B' }, null, 2));
       writeFileSync(path.join(cleanDir, 'docs', 'pages', 'index.md'), readFileSync(path.join(dir, 'docs', 'pages', 'index.md'), 'utf8'));
       writeFileSync(path.join(cleanDir, 'docs', 'pages', 'proj-b-only.md'), '---\ntitle: Project B Only\n---\n\nPROJ_B_UNIQUE_BODY.\n');
       const cleanCfg = loadConfig(cleanDir);
@@ -528,7 +528,7 @@ test(
     process.env.GUTENDOCS_WP_CACHE_DIR = isolatedCacheDir;
     try {
       mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
-      writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Shadow Test' }, null, 2));
+      writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, siteTitle: 'Shadow Test' }, null, 2));
       writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nTheme shadow check.\n');
 
       // First boot establishes shared WP core with stock themes in isolatedCacheDir
@@ -547,7 +547,7 @@ test(
 
       // Configure project to select that theme slug and mount project-owned themes/<slug>/
       if (slug !== 'gutendocs') {
-        writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Shadow Test', theme: slug }, null, 2));
+        writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, siteTitle: 'Shadow Test', theme: slug }, null, 2));
       }
       const projThemeDir = path.join(dir, 'themes', slug);
       mkdirSync(path.join(projThemeDir, 'templates'), { recursive: true });

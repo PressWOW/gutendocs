@@ -403,7 +403,7 @@ export async function writeDocsFixture(
   );
   writeFileSync(
     path.join(projectDir, 'docs', 'pages', 'guide.md'),
-    `---\ntitle: Guide\norder: 10\nparent: null\n---\n\nUnique guide token: gd34-guide-beta.\n\n## Installation\n\nInstall the package.\n\n## Setup\n\nFirst setup section.\n\n## Setup\n\nDuplicate setup section. Return [Home](./index.md).\n`,
+    `---\ntitle: Guide\norder: 10\n---\n\nUnique guide token: gd34-guide-beta.\n\n## Installation\n\nInstall the package.\n\n## Setup\n\nFirst setup section.\n\n## Setup\n\nDuplicate setup section. Return [Home](./index.md).\n`,
     'utf8',
   );
 

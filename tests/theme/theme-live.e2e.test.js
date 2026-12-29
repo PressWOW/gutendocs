@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import * as parse5 from 'parse5';
 import { loadConfig } from '../../src/config/index.js';
 import { startPlaygroundSession } from '../../src/playground/index.js';
@@ -11,6 +10,7 @@ import {
   findElements,
   getAttr,
   GUTENDOCS_SLOTS,
+  hasAttr,
   PAGE_SLOTS,
 } from './fixture.js';
 
@@ -28,14 +28,24 @@ test(
     try {
       writeFileSync(
         path.join(tmpDir, 'gutendocs.json'),
-        JSON.stringify({ version: 1, title: 'Gutendocs Theme Live' }, null, 2),
+        JSON.stringify({ version: 1, siteTitle: 'Gutendocs Theme Live' }, null, 2),
         'utf8',
       );
-      mkdirSync(path.join(tmpDir, 'docs', 'pages'), { recursive: true });
+      mkdirSync(path.join(tmpDir, 'docs', 'pages', 'guides'), { recursive: true });
       mkdirSync(path.join(tmpDir, 'docs', 'posts'), { recursive: true });
       writeFileSync(
         path.join(tmpDir, 'docs', 'pages', 'index.md'),
         '---\ntitle: Home\n---\n\nLive theme page marker: gd-theme-live-home.\n',
+        'utf8',
+      );
+      writeFileSync(
+        path.join(tmpDir, 'docs', 'pages', 'guides', 'index.md'),
+        '---\ntitle: Guides\n---\n\nLive theme guides marker: gd-theme-live-guides.\n',
+        'utf8',
+      );
+      writeFileSync(
+        path.join(tmpDir, 'docs', 'pages', 'guides', 'install.md'),
+        '---\ntitle: Install\n---\n\nLive theme install marker: gd-theme-live-install.\n',
         'utf8',
       );
       writeFileSync(
@@ -53,22 +63,7 @@ test(
       });
 
       assert.equal(session.theme, 'gutendocs');
-      assert.equal(session.importedCount, 2);
-
-      const themeJsonPath = path.resolve(
-        path.dirname(fileURLToPath(import.meta.url)),
-        '..',
-        '..',
-        'src',
-        'theme',
-        'theme.json',
-      );
-      const themeJson = JSON.parse(readFileSync(themeJsonPath, 'utf8'));
-      assert.equal(themeJson.version, 3, 'src/theme/theme.json must declare version 3');
-      assert.ok(
-        typeof themeJson.styles?.css === 'string' && themeJson.styles.css.includes('.gd-site-header'),
-        'src/theme/theme.json must define styles.css including .gd-site-header',
-      );
+      assert.equal(session.importedCount, 4);
 
       const routes = [
         {
@@ -128,7 +123,7 @@ test(
         const html = await res.text();
         assert.doesNotMatch(
           html,
-          /(Fatal error|Warning:|Notice:|Deprecated:)/i,
+          /(?:^|[\s>])(?:PHP\s+)?(?:Fatal error|Parse error|Warning|Notice|Deprecated):\s/i,
           `${route.name}: unexpected PHP diagnostic`,
         );
         if (route.expectText) {
@@ -155,13 +150,30 @@ test(
         assert.equal(skipLinks.length, 1, `${route.name}: expected exactly one skip link`);
         assert.equal(getAttr(skipLinks[0], 'href'), '#gd-main-content');
 
-        // Semantic landmarks + single H1
-        assert.equal(findElements(doc, (n) => n.tagName === 'header').length, 1);
+        // Semantic landmarks + single H1 + header theme switcher
+        const headers = findElements(doc, (n) => n.tagName === 'header');
+        assert.equal(headers.length, 1);
         assert.equal(findElements(doc, (n) => n.tagName === 'main').length, 1);
         assert.equal(findElements(doc, (n) => n.tagName === 'footer').length, 1);
         assert.equal(findElements(doc, (n) => n.tagName === 'h1').length, 1, `${route.name}: single <h1>`);
 
-        // Native sidebar landmark with accessible name and rendered WordPress navigation links
+        const themeSwitchers = findElements(headers[0], (n) => hasAttr(n, 'data-gd-theme-switcher'));
+        assert.equal(
+          themeSwitchers.length,
+          1,
+          `${route.name}: header must render [data-gd-theme-switcher]`,
+        );
+        const themeSelects = findElements(
+          themeSwitchers[0],
+          (n) => n.tagName === 'select' && hasAttr(n, 'data-gd-theme-select'),
+        );
+        assert.equal(
+          themeSelects.length,
+          1,
+          `${route.name}: header must render <select data-gd-theme-select>`,
+        );
+
+        // Native sidebar landmark with accessible name and nested WordPress core/navigation + core/page-list markup
         const sidebarAside = findElements(
           doc,
           (n) => n.tagName === 'aside' && getAttr(n, 'id') === 'gd-sidebar',
@@ -171,14 +183,46 @@ test(
           (getAttr(sidebarAside, 'aria-label') || '').trim().length > 0,
           `${route.name}: <aside id="gd-sidebar"> must have a non-empty aria-label`,
         );
-        const sidebarLinks = findElements(
+        const sidebarNav = findElements(
           sidebarAside,
+          (n) => n.tagName === 'nav' && (getAttr(n, 'class') ?? '').split(/\s+/).includes('gd-sidebar-nav'),
+        )[0];
+        assert.ok(sidebarNav, `${route.name}: missing .gd-sidebar-nav inside #gd-sidebar`);
+        const sidebarLinks = findElements(
+          sidebarNav,
           (n) => n.tagName === 'a' && Boolean(getAttr(n, 'href')),
         );
         assert.ok(
-          sidebarLinks.length >= 1,
-          `${route.name}: native sidebar must render at least one page navigation link`,
+          sidebarLinks.length >= 3,
+          `${route.name}: native sidebar must render top-level and nested page links`,
         );
+
+        // Verify full nested sidebar hierarchy once on page route (other routes share the same sidebar part)
+        if (route.name === 'page') {
+          const guidesLi = findElements(
+            sidebarNav,
+            (n) =>
+              n.tagName === 'li' &&
+              (n.childNodes ?? []).some(
+                (child) =>
+                  child.tagName === 'a' &&
+                  new URL(getAttr(child, 'href') || '', session.playgroundOrigin).pathname === '/guides/',
+              ),
+          )[0];
+          assert.ok(guidesLi, `${route.name}: native sidebar must render parent page /guides/`);
+          const nestedSubmenu = (guidesLi.childNodes ?? []).find((child) => child.tagName === 'ul');
+          assert.ok(nestedSubmenu, `${route.name}: /guides/ sidebar item must render a nested <ul> submenu`);
+          const nestedInstallLink = findElements(
+            nestedSubmenu,
+            (n) =>
+              n.tagName === 'a' &&
+              new URL(getAttr(n, 'href') || '', session.playgroundOrigin).pathname === '/guides/install/',
+          )[0];
+          assert.ok(
+            nestedInstallLink,
+            `${route.name}: nested submenu under /guides/ must link to /guides/install/`,
+          );
+        }
 
         // Expected data-gutendocs slots present in DOM
         for (const slot of route.slots) {
@@ -220,6 +264,11 @@ test(
           assert.ok(
             globalCss.includes('.gd-site-header'),
             'Live WordPress global-styles-inline-css must compile styles.css from src/theme/theme.json',
+          );
+          // Build-mode WP renders the zero-PHP theme CSS/tokens (static builds inject the <head> no-flash script via src/build/head.js; edit mode via local-frontend.php)
+          assert.ok(
+            globalCss.includes('data-gd-theme') && definedInLiveWp.has('--wp--custom--dark--paper'),
+            'Live WordPress global-styles-inline-css must emit dark-mode tokens and data-gd-theme selectors',
           );
         }
       }

@@ -306,7 +306,6 @@ function gutendocs_enqueue_page_ordering_assets( string $hook_suffix ): void {
 				'moveUp'        => 'Move %s up',
 				'moveDown'      => 'Move %s down',
 				'moveBottom'    => 'Move %s to bottom',
-				'dropInside'    => 'Move under %s',
 				'invalidTarget' => 'Cannot move %s under itself or one of its descendants.',
 				'errorGeneric'  => 'Could not save the new page order.',
 				'dismiss'       => 'Dismiss this notice.',
@@ -373,8 +372,19 @@ function gutendocs_rest_reorder_list( WP_REST_Request $request ) {
 	}
 	$base_digest = trim( $raw_digest );
 
-	// Verify list digest before any reconciliation updates the SQLite snapshot.
-	$current_digest = gutendocs_compute_admin_list_digest( $type );
+	// Fetch active posts once and reuse for digest, key/hash lookup, cycle checks, and sibling permissions.
+	$active_posts   = get_posts(
+		array(
+			'post_type'              => $type,
+			'post_status'            => gutendocs_valid_document_statuses(),
+			'posts_per_page'         => -1,
+			'orderby'                => 'ID',
+			'order'                  => 'ASC',
+			'update_post_term_cache' => false,
+			'suppress_filters'       => true,
+		)
+	);
+	$current_digest = gutendocs_compute_admin_list_digest( $type, $active_posts );
 	if ( ! hash_equals( $current_digest, $base_digest ) ) {
 		return gutendocs_sync_error(
 			'gutendocs_stale_list',
@@ -384,17 +394,26 @@ function gutendocs_rest_reorder_list( WP_REST_Request $request ) {
 		);
 	}
 
-	$key_to_id = gutendocs_active_key_to_id_map( $type );
-	$id_to_key = array_flip( $key_to_id );
-	$known     = array();
-	foreach ( $key_to_id as $doc_key => $pid ) {
-		$known[ $doc_key ] = (string) get_post_meta( $pid, '_gutendocs_base_hash', true );
+	$posts_by_id = array();
+	$key_to_id   = array();
+	$known       = array();
+	foreach ( $active_posts as $post ) {
+		if ( ! $post instanceof WP_Post || 'gutendocs_retired' === $post->post_status ) {
+			continue;
+		}
+		$pid                 = (int) $post->ID;
+		$posts_by_id[ $pid ] = $post;
+		$doc_key             = (string) get_post_meta( $pid, '_gutendocs_key', true );
+		if ( '' !== $doc_key ) {
+			$key_to_id[ $doc_key ] = $pid;
+			$known[ $doc_key ]     = (string) get_post_meta( $pid, '_gutendocs_base_hash', true );
+		}
 	}
+	$id_to_key = array_flip( $key_to_id );
 
-	$resolve_post = static function ( int $pid, string $wrong_type_msg, string $missing_msg ) use ( $id_to_key, $type, $invalid ) {
-		$post = isset( $id_to_key[ $pid ] ) ? get_post( $pid ) : null;
-		if ( $post instanceof WP_Post ) {
-			return $post;
+	$resolve_post = static function ( int $pid, string $wrong_type_msg, string $missing_msg ) use ( $id_to_key, $posts_by_id, $type, $invalid ) {
+		if ( isset( $id_to_key[ $pid ], $posts_by_id[ $pid ] ) ) {
+			return $posts_by_id[ $pid ];
 		}
 		$raw = get_post( $pid );
 		return $raw instanceof WP_Post && $raw->post_type !== $type
@@ -421,13 +440,16 @@ function gutendocs_rest_reorder_list( WP_REST_Request $request ) {
 		}
 		$target_key     = (string) $id_to_key[ $target_id ];
 		$dest_parent_id = ( 'inside' === $position ) ? $target_id : (int) $target_post->post_parent;
-		if ( gutendocs_would_create_parent_cycle( $id, $dest_parent_id ) ) {
+		if ( gutendocs_would_create_parent_cycle( $id, $dest_parent_id, $posts_by_id ) ) {
 			return gutendocs_sync_error(
 				'gutendocs_circular_move',
 				'Cannot move a page under itself or one of its descendants.',
 				422,
 				array( 'code' => 'CYCLE' )
 			);
+		}
+		if ( 'inside' === $position || $dest_parent_id !== (int) $mover_post->post_parent ) {
+			return $invalid( 'Page hierarchy is defined by folder structure. Move the Markdown file to change its parent.' );
 		}
 	}
 
@@ -437,9 +459,8 @@ function gutendocs_rest_reorder_list( WP_REST_Request $request ) {
 	if ( null !== $target_id && ! current_user_can( 'edit_post', $target_id ) ) {
 		return $forbidden( 'You do not have permission to reorder relative to the target page.' );
 	}
-	foreach ( $id_to_key as $sib_id => $sib_key ) {
-		$sib_post = get_post( (int) $sib_id );
-		if ( $sib_post instanceof WP_Post && (int) $sib_post->post_parent === $dest_parent_id && ! current_user_can( 'edit_post', (int) $sib_id ) ) {
+	foreach ( $posts_by_id as $sib_id => $sib_post ) {
+		if ( isset( $id_to_key[ $sib_id ] ) && (int) $sib_post->post_parent === $dest_parent_id && ! current_user_can( 'edit_post', (int) $sib_id ) ) {
 			return $forbidden( 'You do not have permission to reorder all pages in this destination group.' );
 		}
 	}

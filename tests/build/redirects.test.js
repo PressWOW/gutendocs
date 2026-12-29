@@ -290,7 +290,7 @@ test('writeRedirectStubs writes stubs cleanly and refuses to overwrite existing 
 
 test('AssetPipeline rewrites links to active published aliases while rejecting draft aliases', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'Alias Link Test' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Alias Link Test' }, { projectRoot: dir });
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
     const stagingDir = path.join(dir, 'staging');
     mkdirSync(stagingDir, { recursive: true });
@@ -463,7 +463,7 @@ test('runBuild emits published alias stubs, warns on alias links, validates draf
     );
 
     const cfg = validateConfig(
-      { version: 1, title: 'Redirect Build Test', siteUrl: 'https://example.org/manual/' },
+      { version: 1, siteTitle: 'Redirect Build Test', siteUrl: 'https://example.org/manual/' },
       { projectRoot: dir },
     );
 
@@ -630,7 +630,7 @@ test('full GD-15 writer E2E: direct rename -> keep alias -> build -> portable HT
 
     const rawConfig = {
       version: 1,
-      title: 'Writer E2E Docs',
+      siteTitle: 'Writer E2E Docs',
       siteUrl: 'https://example.org/manual/',
     };
     writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify(rawConfig, null, 2), 'utf8');
@@ -663,10 +663,9 @@ test('full GD-15 writer E2E: direct rename -> keep alias -> build -> portable HT
       [
         '---',
         'title: Child Page',
-        'parent: getting-started/install',
         '---',
         '',
-        'Depends on parent key.',
+        'Sibling page under getting-started.',
         '',
       ].join('\n'),
       'utf8',
@@ -762,7 +761,7 @@ test('full GD-15 writer E2E: direct rename -> keep alias -> build -> portable HT
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(
         renderThemeTemplate('page', {
-          siteTitle: config.title,
+          siteTitle: config.siteTitle,
           title: matched.metadata.title,
           contentHtml: matched.postContent,
         }),
@@ -815,8 +814,8 @@ test('full GD-15 writer E2E: direct rename -> keep alias -> build -> portable HT
         stderr,
       });
 
-      assert.equal(summary.renderedPages, 3);
-      assert.equal(summary.indexedPages, 3, 'redirect stub must be excluded from indexed page count');
+      assert.equal(summary.renderedPages, 4);
+      assert.equal(summary.indexedPages, 4, 'redirect stub must be excluded from indexed page count');
       assert.match(stderr.toString(), /alias-link/);
       assert.match(stderr.toString(), /\/guides\/install\//);
 

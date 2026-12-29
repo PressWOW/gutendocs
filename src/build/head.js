@@ -1,10 +1,12 @@
 import { joinSiteUrl, resolveMetadataAsset } from '../config/index.js';
 import { getResolvedMetadata } from './discovery.js';
-import { findElements, getAttr, removeNode, walkElementsReadOnly } from './html-utils.js';
+import { findElements, getAttr, getTextContent, hasAttr, removeNode, walkElementsReadOnly } from './html-utils.js';
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const MANAGED_OG_KEYS = new Set(['og:title', 'og:description', 'og:type', 'og:url', 'og:image']);
 const MANAGED_TWITTER_KEYS = new Set(['twitter:card', 'twitter:title', 'twitter:description', 'twitter:image']);
+export const THEME_INIT_SCRIPT_BODY =
+  "(function(){var d=document.documentElement;d.setAttribute('data-gd-js','1');try{var t=localStorage.getItem('gutendocs.theme');if(t==='light'||t==='dark')d.setAttribute('data-gd-theme',t);}catch(e){}})();";
 
 const isManagedOgKey = (key) => MANAGED_OG_KEYS.has(key) || key.startsWith('og:image:');
 const isManagedTwitterKey = (key) => MANAGED_TWITTER_KEYS.has(key) || key.startsWith('twitter:image:');
@@ -13,6 +15,10 @@ function isManagedHeadNode(node) {
   const tag = node.tagName?.toLowerCase();
   if (!tag) return false;
   if (tag === 'title') return true;
+
+  if (tag === 'script' && !hasAttr(node, 'src')) {
+    return getTextContent(node).trim() === THEME_INIT_SCRIPT_BODY;
+  }
 
   if (tag === 'meta') {
     const name = (getAttr(node, 'name') ?? '').toLowerCase().trim();
@@ -76,6 +82,33 @@ function appendHeadElements(headEl, elements) {
   }
 }
 
+function detectThemeSwitcher(ast) {
+  const stack = [ast];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node) continue;
+    if (node.tagName && hasAttr(node, 'data-gd-theme-switcher')) return true;
+    const children = node.childNodes;
+    if (Array.isArray(children)) {
+      for (let i = children.length - 1; i >= 0; i -= 1) stack.push(children[i]);
+    }
+  }
+  return false;
+}
+
+function insertPrePaintScript(headEl, scriptEl) {
+  if (!Array.isArray(headEl.childNodes)) headEl.childNodes = [];
+  let idx = headEl.childNodes.findIndex((n) => {
+    const tag = n.tagName?.toLowerCase();
+    return tag === 'style' || tag === 'link';
+  });
+  if (idx === -1) idx = 0;
+  const newline = createTextNode('\n');
+  newline.parentNode = headEl;
+  scriptEl.parentNode = headEl;
+  headEl.childNodes.splice(idx, 0, scriptEl, newline);
+}
+
 /**
  * Remove only Gutendocs-managed SEO, social card, canonical, and RSS discovery tags inside `<head>`.
  * Run before `assetPipeline.rewriteDocument()` so obsolete head tags are never fetched or retained.
@@ -99,7 +132,7 @@ export function stripManagedHead(ast) {
  */
 export async function applyDocumentHead(
   ast,
-  { config, doc, resolved, assetPipeline, plan, outputRelPath, strip = true },
+  { config, doc, resolved, assetPipeline, plan, outputRelPath, strip = true, hasThemeSwitcher },
 ) {
   const headEl = findHeadElements(ast)[0];
   if (!headEl) return;
@@ -113,7 +146,7 @@ export async function applyDocumentHead(
   const seoTitle =
     typeof seo.title === 'string' && seo.title.trim().length > 0
       ? seo.title
-      : (effective.title ?? doc?.metadata?.title ?? config?.title ?? '');
+      : (effective.title ?? doc?.metadata?.title ?? config?.siteTitle ?? '');
   const seoDescription =
     typeof seo.description === 'string' && seo.description.trim().length > 0
       ? seo.description
@@ -178,6 +211,10 @@ export async function applyDocumentHead(
         ]));
       }
     }
+  }
+
+  if (hasThemeSwitcher ?? detectThemeSwitcher(ast)) {
+    insertPrePaintScript(headEl, createElement('script', [], [createTextNode(THEME_INIT_SCRIPT_BODY)]));
   }
 
   appendHeadElements(headEl, headNodes);

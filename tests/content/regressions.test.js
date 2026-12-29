@@ -30,20 +30,22 @@ test('preview URL collisions retain each occurrence through text edits and moves
   expectBody(linked, linked.postContent.replace('Two', 'Three'), links.replace('Two', 'Three'));
 });
 
-test('unset parent restores inference in block and flow YAML without touching neighbors', () => {
+test('unset order in block and flow YAML preserves comments without touching neighbors', () => {
   for (const [yaml, expected] of [
-    ['title: T\nparent: null\norder: -3', 'title: T\norder: -3'],
-    ['parent: guide # keep\ntitle: T', '# keep\ntitle: T'],
-    ['title: T\nparent: guide', 'title: T'],
-    ['{title: T, parent: null}', '{title: T}'],
-    ['{parent: guide, title: T}', '{title: T}'],
-    ['{title: T, parent: guide, extra: 1}', '{title: T, extra: 1}'],
+    ['title: T\norder: -3\nstatus: draft', 'title: T\nstatus: draft'],
+    ['order: 5 # keep\ntitle: T', '# keep\ntitle: T'],
+    ['title: T\norder: 5', 'title: T'],
+    ['{title: T, order: 5}', '{title: T}'],
+    ['{order: 5, title: T}', '{title: T}'],
+    ['{title: T, order: 5, extra: 1}', '{title: T, extra: 1}'],
   ]) {
     const buffer = (value) => Buffer.from(('\uFEFF---\n' + value + '\n---\n\nText').replaceAll('\n', '\r\n'));
     const doc = parseDocument(buffer(yaml));
-    const saved = serializeDocument(doc, { metadata: { parent: undefined } });
+    const saved = serializeDocument(doc, { metadata: { order: undefined } });
     assert.deepEqual(saved, buffer(expected));
-    assert(!Object.hasOwn(parseDocument(saved).metadata, 'parent'));
+    const reparsed = parseDocument(saved);
+    assert(!Object.hasOwn(reparsed.authored, 'order'));
+    assert.equal(reparsed.metadata.order, 0);
   }
 });
 

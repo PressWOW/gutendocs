@@ -17,8 +17,9 @@ import {
   validateReservedOutputCollisions,
   writeDiscovery,
 } from '../../src/build/index.js';
-import { escapeXml } from '../../src/build/discovery.js';
+import { escapeXml, getResolvedMetadata } from '../../src/build/discovery.js';
 import { findElements, getAttr, getTextContent } from '../../src/build/html-utils.js';
+import { createBufferStream } from './e2e-helpers.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -31,18 +32,6 @@ function withTempDir(fn) {
   return Promise.resolve()
     .then(() => fn(dir))
     .finally(() => rmSync(dir, { recursive: true, force: true }));
-}
-
-function createBufferStream() {
-  let out = '';
-  return {
-    write(chunk) {
-      out += String(chunk);
-    },
-    toString() {
-      return out;
-    },
-  };
 }
 
 function collectMeta(ast) {
@@ -67,7 +56,7 @@ test('stripManagedHead and applyDocumentHead replace conflicting tags, escape on
     const cfg = validateConfig(
       {
         version: 1,
-        title: 'Docs',
+        siteTitle: 'Docs',
         siteUrl: 'https://example.org/manual/',
         postTypes: { guides: { type: 'guide', label: 'Guides', hierarchical: true } },
         defaults: { seo: { image: 'assets/default.png' } },
@@ -197,7 +186,7 @@ test('stripManagedHead and applyDocumentHead replace conflicting tags, escape on
 
     // Tier 4: no image anywhere -> summary card, no og:image / twitter:image
     const noImgCfg = validateConfig(
-      { version: 1, title: 'Docs', siteUrl: 'https://example.org/' },
+      { version: 1, siteTitle: 'Docs', siteUrl: 'https://example.org/' },
       { projectRoot: dir },
     );
     const ast5 = parse5.parse(baseHtml);
@@ -215,7 +204,7 @@ test('stripManagedHead and applyDocumentHead replace conflicting tags, escape on
 
     // Without siteUrl: omit canonical, og:url, og:image, twitter:image, RSS links; keep text meta
     const noUrlCfg = validateConfig(
-      { version: 1, title: 'Docs', defaults: { seo: { description: 'Local desc', image: 'assets/default.png' } } },
+      { version: 1, siteTitle: 'Docs', defaults: { seo: { description: 'Local desc', image: 'assets/default.png' } } },
       { projectRoot: dir },
     );
     const ast6 = parse5.parse(baseHtml);
@@ -258,7 +247,7 @@ test('planDiscovery and writeDiscovery handle root/subpath/absent siteUrl, XML e
     const cfg = validateConfig(
       {
         version: 1,
-        title: 'Docs & Notes',
+        siteTitle: 'Docs & Notes',
         siteUrl: 'https://example.org/manual/',
         postTypes: { guides: { type: 'guide', label: 'Guides' } },
         robots: { rules: ['User-agent: *', 'Disallow: /private/'] },
@@ -321,7 +310,7 @@ test('planDiscovery and writeDiscovery handle root/subpath/absent siteUrl, XML e
     assert.equal(noRobotsPlan.files.has('robots.txt'), false);
 
     // Without siteUrl: omit sitemap, feeds, and Sitemap: line; keep robots.txt
-    const noUrlCfg = validateConfig({ version: 1, title: 'Docs' }, { projectRoot: dir });
+    const noUrlCfg = validateConfig({ version: 1, siteTitle: 'Docs' }, { projectRoot: dir });
     const noUrlPlan = planDiscovery(noUrlCfg, docs);
     assert.deepEqual([...noUrlPlan.files.keys()], ['robots.txt']);
     assert.equal(noUrlPlan.files.get('robots.txt'), 'User-agent: *\nAllow: /\n');
@@ -378,7 +367,7 @@ test('runBuild emits exact no-siteUrl note once and fails fast before Playground
     };
 
     try {
-      const noUrlCfg = validateConfig({ version: 1, title: 'No URL' }, { projectRoot: dir });
+      const noUrlCfg = validateConfig({ version: 1, siteTitle: 'No URL' }, { projectRoot: dir });
       const out = createBufferStream();
       await runBuild({ config: noUrlCfg, startSession: mockSession, stdout: out });
       assert.equal(out.toString().split(NO_SITE_URL_NOTE).length - 1, 1, 'exact no-siteUrl note must appear once');
@@ -390,7 +379,7 @@ test('runBuild emits exact no-siteUrl note once and fails fast before Playground
 
       // With siteUrl: note must NOT be emitted
       const withUrlCfg = validateConfig(
-        { version: 1, title: 'With URL', siteUrl: 'https://example.org/' },
+        { version: 1, siteTitle: 'With URL', siteUrl: 'https://example.org/' },
         { projectRoot: dir },
       );
       const out2 = createBufferStream();
@@ -411,7 +400,7 @@ test('runBuild emits exact no-siteUrl note once and fails fast before Playground
           '---\ntitle: Home\nseo:\n  image: ../assets/valid.png\n---\n\nHi.\n',
         );
         const shadowedDefaultCfg = validateConfig(
-          { version: 1, title: 'D', defaults: { seo: { image: 'assets/missing-default.png' } } },
+          { version: 1, siteTitle: 'D', defaults: { seo: { image: 'assets/missing-default.png' } } },
           { projectRoot: dir },
         );
         await assert.rejects(
@@ -458,7 +447,7 @@ test('runBuild with includeDrafts: false excludes draft HTML and draft items fro
       JSON.stringify(
         {
           version: 1,
-          title: 'Manual & Docs',
+          siteTitle: 'Manual & Docs',
           siteUrl: 'https://example.org/manual/',
           postTypes: {
             guides: { type: 'guide', label: 'Guides', hierarchical: true },
@@ -556,7 +545,7 @@ test('planDiscovery excludes draft, pending, private, and future entries across 
     const cfg = validateConfig(
       {
         version: 1,
-        title: 'Mixed Discovery',
+        siteTitle: 'Mixed Discovery',
         siteUrl: 'https://example.org/manual/',
         postTypes: {
           guides: { type: 'guide', label: 'Guides', hierarchical: true },
@@ -630,5 +619,76 @@ test('planDiscovery excludes draft, pending, private, and future entries across 
         `${name} must exclude all unpublished statuses`,
       );
     }
+  });
+});
+
+test('getResolvedMetadata and applyDocumentHead plumb titlePattern, seo.title override, and GD-69 pre-paint theme init script', async () => {
+  await withTempDir(async (dir) => {
+    const cfg = validateConfig(
+      {
+        version: 1,
+        siteTitle: 'Acme Docs',
+        siteTagline: 'Build Fast',
+        siteUrl: 'https://example.org/',
+        postTypes: {
+          pages: { titlePattern: '%title% (| %parent%) | %site-title% - %site-tagline%' },
+        },
+      },
+      { projectRoot: dir },
+    );
+
+    const parentDoc = {
+      key: 'pages/guide/index',
+      folder: 'pages',
+      stem: 'guide/index',
+      parentKey: null,
+      relPath: 'pages/guide/index.md',
+      route: '/guide/',
+      metadata: { title: 'Guide' },
+    };
+    const childDoc = {
+      key: 'pages/guide/install',
+      folder: 'pages',
+      stem: 'guide/install',
+      parentKey: 'pages/guide/index',
+      relPath: 'pages/guide/install.md',
+      route: '/guide/install/',
+      metadata: { title: 'Install' },
+    };
+    const docs = [parentDoc, childDoc];
+    const renderHeadTitle = async (doc) => {
+      const ast = parse5.parse('<!doctype html><html><head><title>WP</title></head><body><main>Hi</main></body></html>');
+      const resolved = getResolvedMetadata(cfg, doc, docs);
+      await applyDocumentHead(ast, { config: cfg, doc, resolved, outputRelPath: 'index.html' });
+      const titleText = getTextContent(findElements(ast, (n) => n.tagName === 'title')[0]);
+      assert.equal(collectMeta(ast).byProp.get('og:title'), titleText);
+      return titleText;
+    };
+
+    assert.equal(await renderHeadTitle(childDoc), 'Install | Guide | Acme Docs - Build Fast');
+    assert.equal(
+      await renderHeadTitle({ ...childDoc, metadata: { title: 'Install', seo: { title: 'Explicit SEO Title' } } }),
+      'Explicit SEO Title',
+    );
+
+    // GD-69: pre-paint theme init script is injected before <style>/<link> only when theme switcher exists, and stays idempotent
+    const switcherAst = parse5.parse(
+      '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="a.css"><style>body{}</style></head><body><div data-gd-theme-switcher></div></body></html>',
+    );
+    const resolvedParent = getResolvedMetadata(cfg, parentDoc, docs);
+    await applyDocumentHead(switcherAst, { config: cfg, doc: parentDoc, resolved: resolvedParent, outputRelPath: 'index.html' });
+    await applyDocumentHead(switcherAst, { config: cfg, doc: parentDoc, resolved: resolvedParent, outputRelPath: 'index.html' });
+    const headEl = findElements(switcherAst, (n) => n.tagName === 'head')[0];
+    const headTags = (headEl.childNodes ?? []).filter((n) => n.tagName);
+    const initScripts = headTags.filter((n) => n.tagName === 'script' && getTextContent(n).includes('gutendocs.theme'));
+    assert.equal(initScripts.length, 1, 'pre-paint theme init script must be emitted exactly once');
+    const initIdx = headTags.indexOf(initScripts[0]);
+    const firstStyleOrLinkIdx = headTags.findIndex((n) => n.tagName === 'link' || n.tagName === 'style');
+    assert.ok(initIdx >= 0 && initIdx < firstStyleOrLinkIdx, 'pre-paint theme init script must precede stylesheets');
+
+    const bareAst = parse5.parse('<!doctype html><html><head><link rel="stylesheet" href="a.css"></head><body><main></main></body></html>');
+    await applyDocumentHead(bareAst, { config: cfg, doc: parentDoc, resolved: resolvedParent, outputRelPath: 'index.html' });
+    const bareScripts = findElements(bareAst, (n) => n.tagName === 'script' && getTextContent(n).includes('gutendocs.theme'));
+    assert.equal(bareScripts.length, 0, 'pages without [data-gd-theme-switcher] must not receive theme init script');
   });
 });

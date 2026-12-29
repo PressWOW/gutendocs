@@ -231,12 +231,14 @@ export function applySlotsAndPagefind(document, { slots = {}, indexable = true }
   let hasSearchDialog = false;
   let hasSidebarEl = false;
   let hasSidebarToggleAttr = false;
+  let hasThemeSwitcher = false;
 
   const inspectElement = (node) => {
     const id = getAttr(node, 'id');
     if (id === 'gd-search-dialog') hasSearchDialog = true;
     else if (id === 'gd-sidebar') hasSidebarEl = true;
     if (getAttr(node, 'data-gutendocs-toggle') === 'sidebar') hasSidebarToggleAttr = true;
+    if (hasAttr(node, 'data-gd-theme-switcher')) hasThemeSwitcher = true;
     tracker.visit(node);
   };
 
@@ -284,6 +286,7 @@ export function applySlotsAndPagefind(document, { slots = {}, indexable = true }
     omitted,
     hasSearchSlot: populated.includes('search'),
     hasSidebarToggle: hasSidebarEl && hasSidebarToggleAttr,
+    hasThemeSwitcher,
     hasSearchDialog,
   };
 }

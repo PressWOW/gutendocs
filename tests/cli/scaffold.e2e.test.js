@@ -198,7 +198,7 @@ test(
       ]) {
         writeFileSync(
           path.join(dir, 'gutendocs.json'),
-          JSON.stringify({ version: 1, title: 'Scaffold Theme Site', theme: theme.slug }, null, 2),
+          JSON.stringify({ version: 1, siteTitle: 'Scaffold Theme Site', theme: theme.slug }, null, 2),
           'utf8',
         );
 

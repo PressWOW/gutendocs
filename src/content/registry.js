@@ -5,12 +5,13 @@ export const FIELD_SEGMENT_RE = /^[A-Za-z][A-Za-z0-9_-]*$/;
 export const IMAGE_EXTENSIONS = Object.freeze(['.png', '.jpg', '.jpeg', '.webp', '.avif', '.gif', '.svg']);
 export const ALLOWED_STATUSES = Object.freeze(['publish', 'draft', 'private', 'pending', 'future']);
 export const UNSAFE_PROPERTY_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+export const REMOVED_FRONTMATTER_KEYS = Object.freeze(new Set(['parent']));
 
 const IMAGE_EXTENSION_SET = new Set(IMAGE_EXTENSIONS);
 const VALID_FIELD_TYPES = new Set(['string', 'integer', 'boolean', 'string[]']);
 const VALID_SCOPES = new Set(['entry', 'defaults']);
 const VALID_BINDING_KINDS = new Set(['native', 'override']);
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+export const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const HTML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>]*)?\/?>|<!--/;
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:/;
@@ -468,7 +469,6 @@ const BUILTIN_METADATA_FIELDS = Object.freeze([
     enum: [...ALLOWED_STATUSES],
     binding: { kind: 'native', key: 'status' },
   },
-  { path: 'parent', type: 'string', scopes: ['entry'], nullable: true, binding: { kind: 'native', key: 'parent' } },
   { path: 'featuredImage', type: 'string', scopes: ['entry'], binding: { kind: 'native', key: 'featured_media' } },
   {
     path: 'footnotes',

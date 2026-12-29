@@ -1,12 +1,18 @@
 {
   "version": 1,
-  "title": "Gutendocs Docs",
+  "siteTitle": "Gutendocs Docs",
+  "siteTagline": "Documentation for Gutendocs",
   "siteUrl": "https://docs.gutendocs.com/",
   "theme": "gutendocs-docs",
+  "postTypes": {
+    "pages": {
+      "titlePattern": "%title% (| %parent%) | %site-title%"
+    }
+  },
   "defaults": {
     "seo": {
       "description": "Guides for installing, writing, building, and extending Gutendocs documentation sites with Gutenberg and Markdown.",
-      "image": "pages/authoring/editor-session.png"
+      "image": "pages/write-pages/authoring/editor-session.png"
     },
     "feed": true
   }

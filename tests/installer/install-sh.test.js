@@ -583,7 +583,7 @@ test('install.sh runs fresh and repeat installs directly via npm and verifies fr
 test('install.sh handles forced npm failure without restore, retries cleanly, and preserves user project, customized SKILL.md, and dotfiles', async () => {
   await withSandbox({ installSha: SHA_A }, async (sb) => {
     const files = [
-      [path.join(sb.project, 'gutendocs.json'), '{"version":1,"title":"My Docs"}\n'],
+      [path.join(sb.project, 'gutendocs.json'), '{"version":1,"siteTitle":"My Docs"}\n'],
       [path.join(sb.project, 'docs', 'pages', 'index.md'), '# Home\n'],
       [path.join(sb.project, '.agents', 'skills', 'gutendocs', 'SKILL.md'), '# Custom team skill\n'],
       [path.join(sb.home, '.bashrc'), '# existing bashrc\n'],

@@ -6,7 +6,7 @@ Edit pages visually in Gutenberg or edit the same local Markdown files directly 
 
 - Website: [gutendocs.com](https://gutendocs.com)
 - Documentation: [docs.gutendocs.com](https://docs.gutendocs.com)
-- [Changelog](https://docs.gutendocs.com/changelog/)
+- [Changelog](https://docs.gutendocs.com/help/changelog/)
 - Source: [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs)
 
 ## Install
@@ -21,7 +21,7 @@ curl -fsSL https://gutendocs.com/install.sh | bash
 
 The installer checks prerequisites and runs npm directly to install the current public GitHub `main` snapshot. Check the install with `gutendocs --version`, which prints `0.0.0 (github PressWOW/gutendocs#<sha>)`.
 
-For Windows setup, direct npm install (`npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main`), updates, uninstall steps (`npm uninstall -g @presswow/gutendocs`), and contributor checkout installs, see [Getting started](https://docs.gutendocs.com/getting-started/) and the [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/#install-update-and-uninstall).
+For Windows setup, direct npm install (`npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main`), updates, uninstall steps (`npm uninstall -g @presswow/gutendocs`), and contributor checkout installs, see [Getting started](https://docs.gutendocs.com/getting-started/) and the [CLI reference](https://docs.gutendocs.com/look-it-up/cli-reference/#install-update-and-uninstall).
 
 ## Quick start
 
@@ -97,4 +97,4 @@ That writes `SKILL.md` and `references/` (`blocks.md`, `project.md`, and `custom
 
 ## License
 
-Gutendocs is licensed under the [MIT License](LICENSE) ([license details](https://docs.gutendocs.com/license/)). Third-party dependencies, WordPress Core, and `@wp-playground/cli` remain under their own licenses (including GPL-2.0-or-later for WordPress and WordPress Playground).
+Gutendocs is licensed under the [MIT License](LICENSE) ([license details](https://docs.gutendocs.com/help/license/)). Third-party dependencies, WordPress Core, and `@wp-playground/cli` remain under their own licenses (including GPL-2.0-or-later for WordPress and WordPress Playground).

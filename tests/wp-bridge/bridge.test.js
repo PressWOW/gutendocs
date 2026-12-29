@@ -1712,12 +1712,12 @@ test('GD-33: site-editor.php persists tagline & site_logo via /wp/v2/settings wi
   assert.deepEqual(out.combinedPayload, {
     themeSlug: 'gutendocs',
     files: [],
-    settings: { tagline: 'Fast & clean', logo: 'pages/assets/logo.png' },
+    settings: { siteTagline: 'Fast & clean', logo: 'pages/assets/logo.png' },
   });
   assert.deepEqual(out.clearPayload, {
     themeSlug: 'gutendocs',
     files: [],
-    settings: { tagline: null, logo: null },
+    settings: { siteTagline: null, logo: null },
   });
   assert.equal(out.badLogoCode, 'gutendocs_invalid_site_logo');
   assert.equal(out.afterBadLogoDesc, 'Keep me');
@@ -1736,7 +1736,7 @@ test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears s
       class WP_Rewrite { public function set_permalink_structure($s) {} public function flush_rules($h = false) {} }
       $GLOBALS['wp_rewrite'] = new WP_Rewrite();
       $GLOBALS['__options'] = array('site_logo' => 777);
-      $GLOBALS['__cfg'] = array('mode' => 'edit', 'ipcDir' => ${JSON.stringify(ipcDir)}, 'theme' => 'gutendocs', 'title' => 'Docs', 'tagline' => 'Tagline v1', 'logo' => 'pages/assets/brand.png');
+      $GLOBALS['__cfg'] = array('mode' => 'edit', 'ipcDir' => ${JSON.stringify(ipcDir)}, 'theme' => 'gutendocs', 'siteTitle' => 'Docs', 'siteTagline' => 'Tagline v1', 'logo' => 'pages/assets/brand.png');
       $GLOBALS['__attachments'] = array();
       $GLOBALS['__post_meta'] = array();
       $GLOBALS['__user_meta'] = array();
@@ -1773,19 +1773,20 @@ test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears s
       require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
       require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
 
-      // 1. Configured tagline + logo restored; edit mode initializes per-page defaults to 200
+      // 1. Configured siteTitle + siteTagline + logo restored; edit mode initializes per-page defaults to 200
       gutendocs_bootstrap_import();
       $run1 = array(
+        'name' => get_option('blogname'),
         'desc' => get_option('blogdescription'),
         'logo' => get_option('site_logo'),
         'perPage' => $GLOBALS['__user_meta'][1] ?? array(),
         'status' => json_decode(file_get_contents(${JSON.stringify(ipcDir)} . '/bootstrap-status.json'), true),
       );
 
-      // 2. Unconfigured tagline + logo deletes stale site_logo option and resets blogdescription; build mode skips per-page defaults
+      // 2. Unconfigured siteTagline + logo deletes stale site_logo option and resets blogdescription; build mode skips per-page defaults
       @unlink(${JSON.stringify(ipcDir)} . '/bootstrap-status.json');
       $GLOBALS['__cfg']['mode'] = 'build';
-      $GLOBALS['__cfg']['tagline'] = '';
+      $GLOBALS['__cfg']['siteTagline'] = '';
       $GLOBALS['__cfg']['logo'] = null;
       $GLOBALS['__user_meta'] = array();
       gutendocs_bootstrap_import();
@@ -1804,6 +1805,7 @@ test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears s
       echo json_encode(array('run1' => $run1, 'run2' => $run2, 'run3' => $run3));
     `;
     const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+    assert.equal(out.run1.name, 'Docs');
     assert.equal(out.run1.desc, 'Tagline v1');
     assert.equal(out.run1.logo, 600);
     assert.deepEqual(out.run1.perPage, {
@@ -1886,6 +1888,7 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
     }
 
     $GLOBALS['__is_admin'] = false;
+    $GLOBALS['__template'] = 'gutendocs';
     $GLOBALS['__is_search'] = false;
     $GLOBALS['__is_singular'] = false;
     $GLOBALS['__singular_type'] = 'page';
@@ -1918,6 +1921,7 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
     };
 
     function is_admin() { return $GLOBALS['__is_admin']; }
+    function get_template() { return $GLOBALS['__template']; }
     function is_search() { return $GLOBALS['__is_search']; }
     function is_singular($t = '') { return $GLOBALS['__is_singular'] && ('' === $t || $t === $GLOBALS['__singular_type']); }
     function get_queried_object_id() { return $GLOBALS['__queried_id']; }
@@ -2066,6 +2070,16 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
     $loggedInWhere = "WHERE p.post_date > '2026-12-26 00:00:00' AND p.post_type = 'post' AND ( p.post_status = 'publish' OR p.post_status = 'private' )";
     $nextWhereLoggedIn = gutendocs_local_frontend_adjacent_post_where($loggedInWhere, false, '', 'category', $GLOBALS['__posts'][20]);
 
+    // 9. GD-69: pre-paint theme init script prints only for gutendocs parent template
+    ob_start();
+    gutendocs_local_frontend_print_theme_init_script();
+    $themeInitGutendocs = ob_get_clean();
+    $GLOBALS['__template'] = 'twentytwentyfive';
+    ob_start();
+    gutendocs_local_frontend_print_theme_init_script();
+    $themeInitOther = ob_get_clean();
+    $GLOBALS['__template'] = 'gutendocs';
+
     echo json_encode(array(
       'handledSearch' => $handledSearch,
       'handledNormal' => $handledNormal,
@@ -2091,6 +2105,8 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
       'rewrittenContent' => $rewrittenContent,
       'nextWhere' => $nextWhere,
       'nextWhereLoggedIn' => $nextWhereLoggedIn,
+      'themeInitGutendocs' => $themeInitGutendocs,
+      'themeInitOther' => $themeInitOther,
     ));
   `;
   const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
@@ -2103,10 +2119,11 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
   assert.deepEqual(out.searchQueryVars.post_status, ['publish', 'draft', 'private', 'pending', 'future']);
   assert.equal(out.searchQueryVars.meta_query[0].key, '_gutendocs_key');
 
-  assert.equal(
-    out.enqueued['gutendocs-local-frontend-client'].src,
+  assert.equal(out.enqueued['gutendocs-local-frontend-client'].src,
     'http://127.0.0.1:4123/wp-content/gutendocs-client/gutendocs-client-abc123456789.js',
   );
+  assert.match(out.themeInitGutendocs, /^<script>\(function\(\)\{[\s\S]*gutendocs\.theme[\s\S]*data-gd-theme[\s\S]*<\/script>\n$/);
+  assert.equal(out.themeInitOther, '');
   assert.deepEqual(out.enqueued['gutendocs-local-frontend-client'].args, { in_footer: true, strategy: 'defer' });
   assert.equal(out.scriptAttrs['data-gutendocs-local-frontend'], '1');
   assert.equal(out.otherAttrs['data-gutendocs-local-frontend'], undefined);
@@ -2196,7 +2213,7 @@ test('bootstrap import skips unchanged posts via native post/meta comparison and
         'mode' => 'edit',
         'ipcDir' => ${JSON.stringify(ipcDir)},
         'theme' => 'gutendocs',
-        'title' => 'Docs',
+        'siteTitle' => 'Docs',
         'documents' => array(
           array_merge($fileDocs[0], array('key' => 'pages/inline-ignored', 'postId' => 999, 'slug' => 'inline-ignored', 'route' => '/inline-ignored/')),
         ),
@@ -2479,7 +2496,7 @@ test('dateGmt, modifiedGmt, and customMeta sync across bridge date helper, raw P
         'mode' => 'edit',
         'ipcDir' => ${JSON.stringify(ipcDir)},
         'theme' => 'gutendocs',
-        'title' => 'Blog',
+        'siteTitle' => 'Blog',
         'contentTypes' => array(
           array('folder' => 'posts', 'type' => 'post', 'hierarchical' => false),
           array('folder' => 'pages', 'type' => 'page', 'hierarchical' => true),

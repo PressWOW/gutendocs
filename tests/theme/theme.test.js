@@ -4,6 +4,8 @@ import path from 'node:path';
 import test from 'node:test';
 import * as parse5 from 'parse5';
 import {
+  collectDefinedWpCssVars,
+  compactStyleCss,
   findElements,
   getAttr,
   GUTENDOCS_SLOTS,
@@ -11,6 +13,7 @@ import {
   PAGE_PREV_NEXT_TEMPLATES,
   PAGE_SLOTS,
   populateGutendocsSlots,
+  relativeLuminance,
   renderThemeTemplate,
   REPO_ROOT,
   SAMPLE_SLOTS,
@@ -67,15 +70,6 @@ function parseThemeHeaders(cssText) {
   return headers;
 }
 
-function relativeLuminance(hex) {
-  const n = Number.parseInt(hex.slice(1), 16);
-  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((channel) => {
-    const s = channel / 255;
-    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
 function contrastRatio(hexA, hexB) {
   const la = relativeLuminance(hexA);
   const lb = relativeLuminance(hexB);
@@ -94,41 +88,6 @@ function listBlockStylesheets() {
         return false;
       }
     });
-}
-
-function compactStyleCss(cssText) {
-  return cssText.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim();
-}
-
-function collectDefinedWpCssVars(themeJson) {
-  const vars = new Set();
-
-  for (const entry of themeJson.settings?.color?.palette ?? []) {
-    vars.add(`--wp--preset--color--${wpToKebabCase(entry.slug)}`);
-  }
-  for (const entry of themeJson.settings?.typography?.fontFamilies ?? []) {
-    vars.add(`--wp--preset--font-family--${wpToKebabCase(entry.slug)}`);
-  }
-  for (const entry of themeJson.settings?.typography?.fontSizes ?? []) {
-    vars.add(`--wp--preset--font-size--${wpToKebabCase(entry.slug)}`);
-  }
-  for (const entry of themeJson.settings?.spacing?.spacingSizes ?? []) {
-    vars.add(`--wp--preset--spacing--${wpToKebabCase(entry.slug)}`);
-  }
-
-  function walkCustom(obj, prefix) {
-    for (const [key, value] of Object.entries(obj ?? {})) {
-      const next = [...prefix, wpToKebabCase(key)];
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        walkCustom(value, next);
-      } else {
-        vars.add(`--wp--custom--${next.join('--')}`);
-      }
-    }
-  }
-  walkCustom(themeJson.settings?.custom, []);
-
-  return vars;
 }
 
 function validateGutenbergBlocks(html, fileLabel) {
@@ -338,6 +297,7 @@ test('theme.json uses v3 schema, WordPress kebab-safe CSS variables, matching te
     ['accent-strong', 'accent-soft'],
     ['paper', 'accent'],
     ['success', 'paper'],
+    ['warning', 'paper'],
     ['error', 'paper'],
   ]) {
     const ratio = contrastRatio(paletteBySlug[fgSlug], paletteBySlug[bgSlug]);
@@ -345,6 +305,61 @@ test('theme.json uses v3 schema, WordPress kebab-safe CSS variables, matching te
       ratio >= 4.5,
       `${fgSlug} (${paletteBySlug[fgSlug]}) vs ${bgSlug} (${paletteBySlug[bgSlug]}) must be >= 4.5:1, got ${ratio.toFixed(2)}:1`,
     );
+  }
+
+  // Dark mode tokens in settings.custom.dark must be valid hex colors and satisfy WCAG 2.1 AA contrast
+  const darkTokens = themeJson.settings?.custom?.dark;
+  assert.ok(darkTokens && typeof darkTokens === 'object', 'settings.custom.dark tokens must be defined');
+  const darkEntries = Object.entries(darkTokens);
+  assert.ok(darkEntries.length > 0, 'settings.custom.dark must define color tokens');
+  for (const [key, value] of darkEntries) {
+    assert.match(
+      String(value ?? ''),
+      /^#[0-9a-fA-F]{6}$/,
+      `settings.custom.dark.${key} must be a 6-digit hex color`,
+    );
+  }
+  const assertDarkContrast = (fgKey, bgKey, minRatio) => {
+    const fg = darkTokens[fgKey];
+    const bg = darkTokens[bgKey];
+    assert.match(String(fg ?? ''), /^#[0-9a-fA-F]{6}$/, `settings.custom.dark.${fgKey} must be a 6-digit hex color`);
+    assert.match(String(bg ?? ''), /^#[0-9a-fA-F]{6}$/, `settings.custom.dark.${bgKey} must be a 6-digit hex color`);
+    const ratio = contrastRatio(fg, bg);
+    assert.ok(
+      ratio >= minRatio,
+      `dark.${fgKey} (${fg}) vs dark.${bgKey} (${bg}) must be >= ${minRatio}:1, got ${ratio.toFixed(2)}:1`,
+    );
+  };
+  for (const [fgKey, bgKey] of [
+    ['borderStrong', 'paper'],
+    ['borderStrong', 'surface'],
+    ['borderStrong', 'surfaceSubtle'],
+    ['focusColor', 'paper'],
+    ['focusColor', 'surface'],
+    ['focusColor', 'surfaceSubtle'],
+  ]) {
+    assertDarkContrast(fgKey, bgKey, 3);
+  }
+  for (const [fgKey, bgKey] of [
+    ['ink', 'paper'],
+    ['ink', 'surface'],
+    ['ink', 'surfaceSubtle'],
+    ['ink', 'codeBg'],
+    ['muted', 'paper'],
+    ['muted', 'surface'],
+    ['accent', 'paper'],
+    ['accent', 'surface'],
+    ['accentStrong', 'accentSoft'],
+    ['paper', 'accent'],
+    ['paper', 'accentStrong'],
+    ['success', 'paper'],
+    ['success', 'surface'],
+    ['warning', 'paper'],
+    ['warning', 'surface'],
+    ['error', 'paper'],
+    ['error', 'surface'],
+  ]) {
+    assertDarkContrast(fgKey, bgKey, 4.5);
   }
 
   // Template parts registration matches parts/*.html 1:1
@@ -406,7 +421,7 @@ test('all templates and parts are Site Editor valid (balanced blocks, no data-* 
   // Header & footer flex layouts prevent WordPress .is-layout-flow top-margin drift
   const headerHtml = readFileSync(path.join(THEME_DIR, 'parts/header.html'), 'utf8');
   const headerBlocks = validateGutenbergBlocks(headerHtml, 'parts/header.html');
-  for (const cls of ['gd-header-inner', 'gd-header-brand']) {
+  for (const cls of ['gd-header-inner', 'gd-header-brand', 'gd-header-actions']) {
     const block = headerBlocks.find((b) => b.name === 'group' && b.attrs?.className === cls);
     assert.ok(block, `parts/header.html: missing group ${cls}`);
     assert.equal(block.attrs?.layout?.type, 'flex', `${cls} must use flex layout`);
@@ -425,6 +440,35 @@ test('all templates and parts are Site Editor valid (balanced blocks, no data-* 
   assert.ok(footerInner, 'parts/footer.html: missing group gd-footer-inner');
   assert.equal(footerInner.attrs?.layout?.type, 'flex', 'gd-footer-inner must use flex layout');
 });
+
+function assertThemeSwitcherInHeader(doc, templateName) {
+  const headerEl = findElements(doc, (n) => n.tagName === 'header')[0];
+  assert.ok(headerEl, `${templateName}: expected <header>`);
+  const switchers = findElements(headerEl, (n) => hasAttr(n, 'data-gd-theme-switcher'));
+  assert.equal(switchers.length, 1, `${templateName}: header must render one [data-gd-theme-switcher]`);
+  assert.equal(
+    hasAttr(switchers[0], 'data-pagefind-ignore'),
+    true,
+    `${templateName}: [data-gd-theme-switcher] must carry data-pagefind-ignore`,
+  );
+
+  const selects = findElements(
+    switchers[0],
+    (n) => n.tagName === 'select' && hasAttr(n, 'data-gd-theme-select'),
+  );
+  assert.equal(selects.length, 1, `${templateName}: [data-gd-theme-switcher] must contain <select data-gd-theme-select>`);
+  const hasLabel =
+    (getAttr(selects[0], 'aria-label') || '').trim().length > 0 ||
+    (getAttr(selects[0], 'aria-labelledby') || '').trim().length > 0;
+  assert.equal(hasLabel, true, `${templateName}: [data-gd-theme-select] must have an accessible label`);
+
+  const optionValues = findElements(selects[0], (n) => n.tagName === 'option').map((n) => getAttr(n, 'value'));
+  assert.deepEqual(
+    optionValues,
+    ['system', 'light', 'dark'],
+    `${templateName}: [data-gd-theme-select] must expose system, light, and dark option values`,
+  );
+}
 
 test('rendered documentation templates provide semantic landmarks, single skip link, single h1, native navigation, export slots, and Pagefind boundaries', () => {
   for (const templateName of DOC_READING_TEMPLATES) {
@@ -479,6 +523,9 @@ test('rendered documentation templates provide semantic landmarks, single skip l
       1,
       `${templateName}: sidebar toggle aria-controls="${controlsId}" exists`,
     );
+
+    // Header theme switcher with Pagefind exclusion and accessible select label
+    assertThemeSwitcherInHeader(doc, templateName);
 
     // Export-only data-gutendocs slots present exactly once
     const expectedSlots = PAGE_PREV_NEXT_TEMPLATES.includes(templateName)
@@ -605,6 +652,7 @@ test('archive, index, and 404 templates each have a single h1, semantic landmark
       findElements(doc, (n) => getAttr(n, 'data-gutendocs') === 'search').length,
       1,
     );
+    assertThemeSwitcherInHeader(doc, templateName);
     assert.equal(
       findElements(doc, (n) => getAttr(n, 'data-gutendocs') === 'prev-next').length,
       0,

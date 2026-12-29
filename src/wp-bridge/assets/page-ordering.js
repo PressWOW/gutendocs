@@ -41,7 +41,7 @@
     down: ['down', 'up', 'top', 'bottom'],
     bottom: ['bottom', 'up', 'top', 'down'],
   };
-  const DROP_CLASSES = ['gutendocs-po-drop-before', 'gutendocs-po-drop-after', 'gutendocs-po-drop-inside', 'gutendocs-po-drop-invalid'];
+  const DROP_CLASSES = ['gutendocs-po-drop-before', 'gutendocs-po-drop-after', 'gutendocs-po-drop-invalid'];
   const DRAG_CLASSES = ['gutendocs-po-drag-source', 'gutendocs-po-drag-descendant', 'gutendocs-po-invalid-target'];
 
   let saving = false;
@@ -228,8 +228,6 @@
     for (const row of tbody.querySelectorAll(DROP_CLASSES.map((c) => `.${c}`).join(', '))) {
       row.classList.remove(...DROP_CLASSES);
       row.removeAttribute('data-gutendocs-drop-position');
-      row.removeAttribute('data-gutendocs-drop-label');
-      row.querySelector('.gutendocs-po-title-cell')?.removeAttribute('data-gutendocs-drop-label');
     }
   }
 
@@ -253,7 +251,7 @@
       if (clientY >= rect.top && clientY <= rect.bottom) {
         matched = entry;
         const relY = rect.height > 0 ? (clientY - rect.top) / rect.height : 0.5;
-        position = relY < 0.28 ? 'before' : relY > 0.72 ? 'after' : 'inside';
+        position = relY < 0.5 ? 'before' : 'after';
         break;
       }
     }
@@ -270,13 +268,17 @@
       }
     }
 
-    const invalid = matched.id === state.postId || Boolean(state.subtreeIds[matched.id]);
+    const sourceEntry = state.hierarchy.byId[state.postId];
+    const invalid =
+      matched.id === state.postId ||
+      Boolean(state.subtreeIds[matched.id]) ||
+      (sourceEntry && matched.parentId !== sourceEntry.parentId);
     let indicatorRow = matched.row;
     if (!invalid && position === 'after') {
       const sub = getSubtreeEntries(matched, state.hierarchy);
       indicatorRow = sub[sub.length - 1].row;
     }
-    return { position, targetId: matched.id, targetTitle: matched.title, indicatorRow, invalid };
+    return { position, targetId: matched.id, indicatorRow, invalid };
   }
 
   function updateDropVisuals(target) {
@@ -291,11 +293,6 @@
 
     target.indicatorRow.classList.add(`gutendocs-po-drop-${target.position}`);
     target.indicatorRow.setAttribute('data-gutendocs-drop-position', target.position);
-    if (target.position === 'inside') {
-      const dropLabel = formatLabel(strings.dropInside || 'Move under %s', target.targetTitle);
-      target.indicatorRow.setAttribute('data-gutendocs-drop-label', dropLabel);
-      target.indicatorRow.querySelector('.gutendocs-po-title-cell')?.setAttribute('data-gutendocs-drop-label', dropLabel);
-    }
   }
 
   function cleanupDragDom() {

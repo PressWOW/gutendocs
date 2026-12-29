@@ -30,14 +30,15 @@ test('minimal gutendocs.json resolves all defaults', () => {
   withTempDir((dir) => {
     writeFileSync(
       path.join(dir, 'gutendocs.json'),
-      JSON.stringify({ version: 1, title: 'Docs' }),
+      JSON.stringify({ version: 1, siteTitle: 'Docs' }),
       'utf8',
     );
     const cfg = loadConfig(dir);
     const realRoot = realpathSync(dir);
 
     assert.equal(cfg.version, 1);
-    assert.equal(cfg.title, 'Docs');
+    assert.equal(cfg.siteTitle, 'Docs');
+    assert.equal(cfg.siteTagline, '');
     assert.equal(cfg.wordpress, 'latest');
     assert.equal(cfg.theme, 'gutendocs');
     assert.deepEqual(cfg.postTypes, {});
@@ -57,7 +58,7 @@ test('partial and full paths overrides resolve consistently relative to gutendoc
 
     // Partial override: only docs changes
     const partial = validateConfig(
-      { version: 1, title: 'Docs', paths: { docs: 'content/manual/' } },
+      { version: 1, siteTitle: 'Docs', paths: { docs: 'content/manual/' } },
       { projectRoot: dir },
     );
     assert.equal(partial.relativePaths.docs, 'content/manual');
@@ -71,7 +72,7 @@ test('partial and full paths overrides resolve consistently relative to gutendoc
     const full = validateConfig(
       {
         version: 1,
-        title: 'Docs',
+        siteTitle: 'Docs',
         wordpress: '6.8.1',
         theme: 'custom-theme',
         paths: {
@@ -108,17 +109,17 @@ test('rejects duplicate JSON keys at top-level and nested objects', () => {
   withTempDir((dir) => {
     writeFileSync(
       path.join(dir, 'gutendocs.json'),
-      '{"version":1,"title":"First","title":"Second"}',
+      '{"version":1,"siteTitle":"First","siteTitle":"Second"}',
       'utf8',
     );
     assert.throws(
       () => loadConfig(dir),
-      (err) => err instanceof ConfigError && err.key === 'title' && /Duplicate key/i.test(err.message),
+      (err) => err instanceof ConfigError && err.key === 'siteTitle' && /Duplicate key/i.test(err.message),
     );
 
     writeFileSync(
       path.join(dir, 'gutendocs.json'),
-      '{"version":1,"title":"Docs","paths":{"docs":"a","docs":"b"}}',
+      '{"version":1,"siteTitle":"Docs","paths":{"docs":"a","docs":"b"}}',
       'utf8',
     );
     assert.throws(
@@ -131,28 +132,28 @@ test('rejects duplicate JSON keys at top-level and nested objects', () => {
 test('rejects unknown keys, invalid types, unsupported versions, and reserved names', () => {
   withTempDir((dir) => {
     assert.throws(
-      () => validateConfig({ version: 2, title: 'Docs' }, { projectRoot: dir }),
+      () => validateConfig({ version: 2, siteTitle: 'Docs' }, { projectRoot: dir }),
       (err) => err instanceof ConfigError && err.key === 'version',
     );
     assert.throws(
-      () => validateConfig({ version: 1, title: '   ' }, { projectRoot: dir }),
-      (err) => err instanceof ConfigError && err.key === 'title',
+      () => validateConfig({ version: 1, siteTitle: '   ' }, { projectRoot: dir }),
+      (err) => err instanceof ConfigError && err.key === 'siteTitle',
     );
     assert.throws(
-      () => validateConfig({ version: 1, title: 'Docs', extra: true }, { projectRoot: dir }),
+      () => validateConfig({ version: 1, siteTitle: 'Docs', extra: true }, { projectRoot: dir }),
       (err) => err instanceof ConfigError && err.key === 'extra',
     );
     assert.throws(
-      () => validateConfig({ version: 1, title: 'Docs', wordpress: 'nightly' }, { projectRoot: dir }),
+      () => validateConfig({ version: 1, siteTitle: 'Docs', wordpress: 'nightly' }, { projectRoot: dir }),
       (err) => err instanceof ConfigError && err.key === 'wordpress',
     );
     assert.throws(
-      () => validateConfig({ version: 1, title: 'Docs', paths: { extra: 'foo' } }, { projectRoot: dir }),
+      () => validateConfig({ version: 1, siteTitle: 'Docs', paths: { extra: 'foo' } }, { projectRoot: dir }),
       (err) => err instanceof ConfigError && err.key === 'paths.extra',
     );
     for (const badTheme of ['Bad Theme!', '../escape', 'UPPERCASE', '.hidden', '', '   ', 'foo/bar']) {
       assert.throws(
-        () => validateConfig({ version: 1, title: 'Docs', theme: badTheme }, { projectRoot: dir }),
+        () => validateConfig({ version: 1, siteTitle: 'Docs', theme: badTheme }, { projectRoot: dir }),
         (err) =>
           err instanceof ConfigError &&
           err.key === 'theme' &&
@@ -162,33 +163,35 @@ test('rejects unknown keys, invalid types, unsupported versions, and reserved na
     }
     for (const validTheme of ['twentytwentyfive', 'twentytwentyfour', 'my-custom-theme-2']) {
       const stockThemeCfg = validateConfig(
-        { version: 1, title: 'Docs', theme: validTheme },
+        { version: 1, siteTitle: 'Docs', theme: validTheme },
         { projectRoot: dir },
       );
       assert.equal(stockThemeCfg.theme, validTheme);
     }
 
-    // Reserved folder names & WP post types
-    for (const reserved of ['pages', 'page', 'posts', 'post']) {
+    // Reserved singular folder names rejected; reserved WP post types rejected for custom entries
+    for (const reservedFolder of ['page', 'post']) {
       assert.throws(
         () =>
           validateConfig(
             {
               version: 1,
-              title: 'Docs',
-              postTypes: { [reserved]: { type: 'custom_x', label: 'X' } },
+              siteTitle: 'Docs',
+              postTypes: { [reservedFolder]: { type: 'custom_x', label: 'X' } },
             },
             { projectRoot: dir },
           ),
-        (err) => err instanceof ConfigError && err.key === `postTypes.${reserved}`,
+        (err) => err instanceof ConfigError && err.key === `postTypes.${reservedFolder}`,
       );
+    }
+    for (const reservedWpType of ['pages', 'page', 'posts', 'post']) {
       assert.throws(
         () =>
           validateConfig(
             {
               version: 1,
-              title: 'Docs',
-              postTypes: { custom: { type: reserved, label: 'X' } },
+              siteTitle: 'Docs',
+              postTypes: { custom: { type: reservedWpType, label: 'X' } },
             },
             { projectRoot: dir },
           ),
@@ -202,7 +205,7 @@ test('rejects unknown keys, invalid types, unsupported versions, and reserved na
         validateConfig(
           {
             version: 1,
-            title: 'Docs',
+            siteTitle: 'Docs',
             postTypes: {
               guides: { type: 'doc_item', label: 'Guides' },
               manuals: { type: 'doc_item', label: 'Manuals' },
@@ -212,6 +215,54 @@ test('rejects unknown keys, invalid types, unsupported versions, and reserved na
         ),
       (err) => err instanceof ConfigError && err.key === 'postTypes.manuals.type',
     );
+  });
+});
+
+test('postTypes overrides built-in pages and posts while fixing type and hierarchical', () => {
+  withTempDir((dir) => {
+    const cfg = validateConfig(
+      {
+        version: 1,
+        siteTitle: 'Docs',
+        postTypes: {
+          pages: { type: 'page', hierarchical: true, label: 'Handbook', permalink: '/docs/%path%' },
+          posts: { titlePattern: '%title% | %site-title%' },
+          guides: { type: 'guide', label: 'Guides', hierarchical: true, permalink: '/guides/%slug%/' },
+        },
+      },
+      { projectRoot: dir },
+    );
+
+    assert.deepEqual(
+      getContentTypes(cfg).map(({ folder, type, label, hierarchical, builtin, permalink, titlePattern }) => ({
+        folder, type, label, hierarchical, builtin, permalink, titlePattern,
+      })),
+      [
+        { folder: 'pages', type: 'page', label: 'Handbook', hierarchical: true, builtin: true, permalink: '/docs/%path%/', titlePattern: null },
+        { folder: 'posts', type: 'post', label: 'Posts', hierarchical: false, builtin: true, permalink: null, titlePattern: '%title% | %site-title%' },
+        { folder: 'guides', type: 'guide', label: 'Guides', hierarchical: true, builtin: false, permalink: '/guides/%slug%/', titlePattern: null },
+      ],
+    );
+
+    // Reject changing fixed type or hierarchical on built-in pages/posts, or blank label
+    for (const [folder, override, expectedKey] of [
+      ['pages', { type: 'custom_x' }, 'postTypes.pages.type'],
+      ['pages', { hierarchical: false }, 'postTypes.pages.hierarchical'],
+      ['pages', { label: '   ' }, 'postTypes.pages.label'],
+      ['posts', { type: 'article' }, 'postTypes.posts.type'],
+      ['posts', { hierarchical: true }, 'postTypes.posts.hierarchical'],
+      ['posts', { label: '' }, 'postTypes.posts.label'],
+    ]) {
+      assert.throws(
+        () =>
+          validateConfig(
+            { version: 1, siteTitle: 'Docs', postTypes: { [folder]: override } },
+            { projectRoot: dir },
+          ),
+        (err) => err instanceof ConfigError && err.code === 'config-invalid' && err.key === expectedKey,
+        `Expected ${expectedKey} rejection for ${folder}: ${JSON.stringify(override)}`,
+      );
+    }
   });
 });
 
@@ -240,7 +291,7 @@ test('rejects absolute, drive-qualified, UNC, traversal, root, and reserved dire
 
     for (const bad of badPaths) {
       assert.throws(
-        () => validateConfig({ version: 1, title: 'Docs', paths: { docs: bad } }, { projectRoot: dir }),
+        () => validateConfig({ version: 1, siteTitle: 'Docs', paths: { docs: bad } }, { projectRoot: dir }),
         (err) => err instanceof ConfigError && err.key === 'paths.docs',
         `Expected paths.docs="${bad}" to be rejected`,
       );
@@ -259,7 +310,7 @@ test('rejects symlink escapes through existing parents even when leaf directory 
           validateConfig(
             {
               version: 1,
-              title: 'Docs',
+              siteTitle: 'Docs',
               paths: { docs: 'escaped-parent/not-created-yet' },
             },
             { projectRoot: projectDir },
@@ -277,7 +328,7 @@ test('rejects symlink escapes through existing parents even when leaf directory 
           validateConfig(
             {
               version: 1,
-              title: 'Docs',
+              siteTitle: 'Docs',
               paths: { docs: 'dangling-escape/docs' },
             },
             { projectRoot: projectDir },
@@ -297,7 +348,7 @@ test('rejects __proto__ keys in JSON without mutating prototypes or bypassing un
   withTempDir((dir) => {
     writeFileSync(
       path.join(dir, 'gutendocs.json'),
-      '{"version":1,"title":"Docs","__proto__":{"polluted":true}}',
+      '{"version":1,"siteTitle":"Docs","__proto__":{"polluted":true}}',
       'utf8',
     );
     assert.throws(
@@ -308,7 +359,7 @@ test('rejects __proto__ keys in JSON without mutating prototypes or bypassing un
 
     writeFileSync(
       path.join(dir, 'gutendocs.json'),
-      '{"version":1,"title":"Docs","paths":{"__proto__":{"docs":"x"}}}',
+      '{"version":1,"siteTitle":"Docs","paths":{"__proto__":{"docs":"x"}}}',
       'utf8',
     );
     assert.throws(
@@ -324,7 +375,7 @@ test('rejects case-folded collisions and output overlap in both directions', () 
     assert.throws(
       () =>
         validateConfig(
-          { version: 1, title: 'Docs', paths: { docs: 'Content', plugins: 'content' } },
+          { version: 1, siteTitle: 'Docs', paths: { docs: 'Content', plugins: 'content' } },
           { projectRoot: dir },
         ),
       (err) => err instanceof ConfigError && /collision/i.test(err.message),
@@ -334,7 +385,7 @@ test('rejects case-folded collisions and output overlap in both directions', () 
     assert.throws(
       () =>
         validateConfig(
-          { version: 1, title: 'Docs', paths: { output: 'docs' } },
+          { version: 1, siteTitle: 'Docs', paths: { output: 'docs' } },
           { projectRoot: dir },
         ),
       (err) => err instanceof ConfigError && err.key === 'paths.output',
@@ -344,7 +395,7 @@ test('rejects case-folded collisions and output overlap in both directions', () 
     assert.throws(
       () =>
         validateConfig(
-          { version: 1, title: 'Docs', paths: { output: 'docs/generated' } },
+          { version: 1, siteTitle: 'Docs', paths: { output: 'docs/generated' } },
           { projectRoot: dir },
         ),
       (err) => err instanceof ConfigError && err.key === 'paths.output',
@@ -354,7 +405,7 @@ test('rejects case-folded collisions and output overlap in both directions', () 
     assert.throws(
       () =>
         validateConfig(
-          { version: 1, title: 'Docs', paths: { docs: 'site/docs', output: 'site' } },
+          { version: 1, siteTitle: 'Docs', paths: { docs: 'site/docs', output: 'site' } },
           { projectRoot: dir },
         ),
       (err) => err instanceof ConfigError && err.key === 'paths.output',
@@ -366,7 +417,7 @@ test('rejects case-folded collisions and output overlap in both directions', () 
     assert.throws(
       () =>
         validateConfig(
-          { version: 1, title: 'Docs', paths: { output: 'alias-out' } },
+          { version: 1, siteTitle: 'Docs', paths: { output: 'alias-out' } },
           { projectRoot: dir },
         ),
       (err) => err instanceof ConfigError && /symbolic link|collision|overlaps/i.test(err.message),
@@ -377,9 +428,9 @@ test('rejects case-folded collisions and output overlap in both directions', () 
 test('GD-55: rejects deploy in gutendocs.json via ordinary unknown-key validation', () => {
   withTempDir((dir) => {
     for (const raw of [
-      { version: 1, title: 'Docs', deploy: null },
-      { version: 1, title: 'Docs', deploy: {} },
-      { version: 1, title: 'Docs', deploy: { live: { plugin: 'rsync', options: { host: 'x', path: '/y' } } } },
+      { version: 1, siteTitle: 'Docs', deploy: null },
+      { version: 1, siteTitle: 'Docs', deploy: {} },
+      { version: 1, siteTitle: 'Docs', deploy: { live: { plugin: 'rsync', options: { host: 'x', path: '/y' } } } },
     ]) {
       assert.throws(
         () => validateConfig(raw, { projectRoot: dir }),
@@ -404,7 +455,7 @@ test('GD-55: paths.output and resolveBuildOutputConfig support external dedicate
 
     // Relative sibling and native absolute path outside project root are valid
     const relExt = validateConfig(
-      { version: 1, title: 'Docs', paths: { output: '../site' } },
+      { version: 1, siteTitle: 'Docs', paths: { output: '../site' } },
       { projectRoot: projectDir },
     );
     assert.equal(relExt.paths.output, path.join(realOuter, 'site'));
@@ -412,7 +463,7 @@ test('GD-55: paths.output and resolveBuildOutputConfig support external dedicate
 
     const absTarget = path.join(realOuter, 'abs-export');
     const absExt = validateConfig(
-      { version: 1, title: 'Docs', paths: { output: absTarget } },
+      { version: 1, siteTitle: 'Docs', paths: { output: absTarget } },
       { projectRoot: projectDir },
     );
     assert.equal(absExt.paths.output, absTarget);
@@ -439,7 +490,7 @@ test('GD-55: paths.output and resolveBuildOutputConfig support external dedicate
       (err) => err instanceof ConfigError && err.key === '--output',
     );
     const nestedCfg = validateConfig(
-      { version: 1, title: 'Docs', paths: { output: '../parent/site' } },
+      { version: 1, siteTitle: 'Docs', paths: { output: '../parent/site' } },
       { projectRoot: projectDir },
     );
     assert.throws(
@@ -524,14 +575,15 @@ test('deriveTitle, on-demand loadConfig without gutendocs.json, and symlink reje
     const cfg = loadConfig(projectDir);
     assert.equal(cfg.configExists, false);
     assert.equal(cfg.version, 1);
-    assert.equal(cfg.title, 'Sample Handbook');
+    assert.equal(cfg.siteTitle, 'Sample Handbook');
+    assert.equal(cfg.siteTagline, '');
     assert.equal(cfg.theme, 'gutendocs');
     assert.equal(cfg.wordpress, 'latest');
     assert.equal(existsSync(path.join(projectDir, 'gutendocs.json')), false);
 
     // Reject symlink gutendocs.json
     const outside = path.join(dir, 'external.json');
-    writeFileSync(outside, JSON.stringify({ version: 1, title: 'External' }), 'utf8');
+    writeFileSync(outside, JSON.stringify({ version: 1, siteTitle: 'External' }), 'utf8');
     symlinkSync(outside, path.join(projectDir, 'gutendocs.json'));
     assert.throws(
       () => loadConfig(projectDir),
@@ -552,7 +604,7 @@ test('saveConfigOverrides handles no-op, minimal first create, nested merges, de
     assert.equal(existsSync(configPath), false);
 
     const noop2 = saveConfigOverrides(projectDir, {
-      title: 'My Site',
+      siteTitle: 'My Site',
       theme: 'gutendocs',
       wordpress: 'latest',
       paths: { docs: 'docs' },
@@ -560,13 +612,15 @@ test('saveConfigOverrides handles no-op, minimal first create, nested merges, de
     assert.equal(noop2.configExists, false);
     assert.equal(existsSync(configPath), false);
 
-    // Invalid input does not create file
+    // Invalid input (including removed title/tagline keys) does not create file
     assert.throws(() => saveConfigOverrides(projectDir, null), ConfigError);
     assert.throws(() => saveConfigOverrides(projectDir, { unknownKey: true }), ConfigError);
+    assert.throws(() => saveConfigOverrides(projectDir, { title: 'Old' }), ConfigError);
+    assert.throws(() => saveConfigOverrides(projectDir, { tagline: 'Old' }), ConfigError);
     assert.throws(() => saveConfigOverrides(projectDir, { paths: { docs: '../escape' } }), ConfigError);
     assert.equal(existsSync(configPath), false);
 
-    // First creation writes only version, title, and non-default overrides
+    // First creation writes only version, siteTitle, and non-default overrides
     const created = saveConfigOverrides(projectDir, {
       theme: 'twentytwentyfive',
       wordpress: 'latest',
@@ -577,13 +631,13 @@ test('saveConfigOverrides handles no-op, minimal first create, nested merges, de
     assert.equal(created.relativePaths.docs, 'content');
     assert.deepEqual(JSON.parse(readFileSync(configPath, 'utf8')), {
       version: 1,
-      title: 'My Site',
+      siteTitle: 'My Site',
       theme: 'twentytwentyfive',
       paths: { docs: 'content' },
     });
 
     // Byte-identical untouched file on no-op even with custom formatting
-    const customFormatted = '{\n    "version": 1,\n    "title": "My Site",\n    "theme": "twentytwentyfive",\n    "defaults": { "feed": false }\n}\n';
+    const customFormatted = '{\n    "version": 1,\n    "siteTitle": "My Site",\n    "theme": "twentytwentyfive",\n    "defaults": { "feed": false }\n}\n';
     writeFileSync(configPath, customFormatted, 'utf8');
     const unchanged = saveConfigOverrides(projectDir, { defaults: { feed: false } });
     assert.equal(unchanged.configExists, true);
@@ -673,20 +727,34 @@ test('resolveContainedRegularFile validates containment, rejects symlinks/escape
   });
 });
 
-test('removed config keys (wordpressStorage, buildWorkers, contentTypes) fail uniformly as unknown keys', () => {
+test('removed config keys (title, tagline, wordpressStorage, buildWorkers, contentTypes) fail uniformly as unknown keys', () => {
   withTempDir((dir) => {
     const def = loadConfig(dir);
+    assert.equal(Object.hasOwn(def, 'title'), false);
+    assert.equal(Object.hasOwn(def, 'tagline'), false);
     assert.equal(Object.hasOwn(def, 'wordpressStorage'), false);
     assert.equal(Object.hasOwn(def, 'buildWorkers'), false);
 
+    // Legacy title-only config (without siteTitle) is rejected immediately on "title"
+    assert.throws(
+      () => validateConfig({ version: 1, title: 'Legacy' }, { projectRoot: dir }),
+      (e) =>
+        e instanceof ConfigError &&
+        e.code === 'config-invalid' &&
+        e.key === 'title' &&
+        /Unknown configuration key "title"/i.test(e.message),
+    );
+
     for (const [key, value] of [
+      ['title', 'Old Title'],
+      ['tagline', 'Old Tagline'],
       ['wordpressStorage', 'shared'],
       ['wordpressStorage', 'project'],
       ['buildWorkers', 4],
       ['contentTypes', { pages: { feed: true } }],
     ]) {
       assert.throws(
-        () => validateConfig({ version: 1, title: 'Docs', [key]: value }, { projectRoot: dir }),
+        () => validateConfig({ version: 1, siteTitle: 'Docs', [key]: value }, { projectRoot: dir }),
         (e) =>
           e instanceof ConfigError &&
           e.code === 'config-invalid' &&

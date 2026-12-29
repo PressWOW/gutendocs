@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   DEFAULT_METADATA_REGISTRY,
   documentIdentity,
+  formatTitlePattern,
   normalizeSlug,
   normalizeStem,
   parseDocument,
@@ -34,15 +35,40 @@ test('partial metadata edits touch exactly one scalar and preserve unknown field
   );
 });
 
-test('null parents, omitted defaults, quoted strings, flow YAML and explicit scalar changes', () => {
-  const doc = parse('title: A\nparent: null');
-  assert.deepEqual(doc.metadata, { title: 'A', status: 'publish', order: 0, parent: null });
-  const changed = serializeDocument(doc, { metadata: { title: 'true', order: 3, parent: 'guide/index' } });
-  assert.equal(changed.toString(), '---\ntitle: "true"\nparent: guide/index\norder: 3\n---\nBody');
+test('omitted defaults, quoted strings, flow YAML and explicit scalar changes', () => {
+  const doc = parse('title: A\nstatus: draft');
+  assert.deepEqual(doc.metadata, { title: 'A', status: 'draft', order: 0 });
+  const changed = serializeDocument(doc, { metadata: { title: 'true', order: 3, status: 'private' } });
+  assert.equal(changed.toString(), '---\ntitle: "true"\nstatus: private\norder: 3\n---\nBody');
   assert.equal(
     serializeDocument(parse('{title: Hi}'), { metadata: { order: 5 } }).toString(),
     '---\n{title: Hi, order: 5}\n---\nBody',
   );
+});
+
+test('removed parent frontmatter is rejected with file, line, and metadata-invalid diagnostic', () => {
+  for (const yaml of ['title: Hi\nparent: guide', 'title: Hi\nparent: null', 'title: Hi\nparent:']) {
+    assert.throws(
+      () => parse(yaml),
+      (e) =>
+        e.path === path &&
+        e.line === 3 &&
+        e.code === 'metadata-invalid' &&
+        e.diagnostics?.[0]?.key === 'parent' &&
+        /parent.*removed/i.test(e.message),
+      `Expected parent rejection for ${JSON.stringify(yaml)}`,
+    );
+
+    const collected = parseDocument(Buffer.from(`---\n${yaml}\n---\nBody`), {
+      path,
+      collectDiagnostics: true,
+    });
+    assert.equal(collected.diagnostics.length, 1);
+    assert.equal(collected.diagnostics[0].code, 'metadata-invalid');
+    assert.equal(collected.diagnostics[0].key, 'parent');
+    assert.equal(collected.diagnostics[0].file, path);
+    assert.equal(collected.diagnostics[0].line, 3);
+  }
 });
 
 test('invalid YAML and invalid values report file, line and reason', () => {
@@ -53,7 +79,7 @@ test('invalid YAML and invalid values report file, line and reason', () => {
     ['title: Hi\nstatus: archived', 3, /status/],
     ['title: Hi\nextra: !!str hello', 3, /tags/],
     ['title: Hi\nextra: &a hey\ncopy: *a', 3, /aliases/],
-    ['title: Hi\nparent: ../a', 3, /slug/],
+    ['title: Hi\nparent: ../a', 3, /removed/i],
     ['title: Hi\norder: 2.2', 3, /integer/],
     ['title: Hi\norder: 9007199254740992', 3, /integer/],
     ['title: broken: text', 2, /mapping/i],
@@ -71,7 +97,7 @@ test('invalid YAML and invalid values report file, line and reason', () => {
   }
 });
 
-test('home, type roots, configured paths and portable segments', () => {
+test('home, type roots, configured paths, custom permalinks and portable segments', () => {
   const route = (stem) => documentIdentity('docs/' + stem + '.md').route;
   assert.equal(route('pages/index'), '/');
   assert.equal(route('pages/guide/index'), '/guide/');
@@ -85,9 +111,24 @@ test('home, type roots, configured paths and portable segments', () => {
       path: 'manual/guides/start.md',
       folder: 'guides',
       type: 'guide',
+      hierarchical: false,
       stem: 'start',
       route: '/guides/start/',
     },
+  );
+  assert.equal(
+    documentIdentity('docs/posts/release.md', {
+      postTypes: { posts: { permalink: '/blog/%year%/%month%/%postname%/' } },
+      date: '2026-05-09',
+    }).route,
+    '/blog/2026/05/release/',
+  );
+  assert.throws(
+    () =>
+      documentIdentity('docs/posts/release.md', {
+        postTypes: { posts: { permalink: '/blog/%year%/%postname%/' } },
+      }),
+    /date/i,
   );
   for (const bad of ['pages/assets/a', 'pages/pagefind', 'pages/Mixed', 'pages/../a', 'missing/a']) {
     assert.throws(() => route(bad), /docs\//);
@@ -96,16 +137,31 @@ test('home, type roots, configured paths and portable segments', () => {
   assert.throws(() => normalizeStem('a//b'), /slug/);
 });
 
-test('infer nearest index, exclude self, honor null and reject missing parents, cycles and collisions', () => {
-  const page = (stem, parent) =>
-    parse('title: A' + (parent === undefined ? '' : '\nparent: ' + parent), 'docs/pages/' + stem + '.md');
-  const tree = validateTree([page('index'), page('a/index'), page('a/b/c'), page('a/d', null)]);
+test('folder-based hierarchy derives parents strictly from folder layout and rejects route collisions', () => {
+  const page = (stem) => parse('title: A', 'docs/pages/' + stem + '.md');
+  const tree = validateTree([
+    page('index'),
+    page('top'),
+    page('a/index'),
+    page('a/child'),
+    page('a/b/c'),
+    page('alt'),
+    page('alt/leaf'),
+    parse('title: Nested Post', 'docs/posts/2026/news.md'),
+  ]);
   assert.deepEqual(
-    tree.map((item) => item.parent),
-    [null, 'index', 'a/index', null],
+    tree.map((item) => [item.folder + '/' + item.stem, item.parent]),
+    [
+      ['pages/index', null],
+      ['pages/top', null],
+      ['pages/a/index', null],
+      ['pages/a/child', 'a/index'],
+      ['pages/a/b/c', 'a/b/index'],
+      ['pages/alt', null],
+      ['pages/alt/leaf', 'alt'],
+      ['posts/2026/news', null],
+    ],
   );
-  assert.throws(() => validateTree([page('a', 'b')]), /a.md:3: Missing parent b/);
-  assert.throws(() => validateTree([page('a', 'b'), page('b', 'a')]), /a.md:3: Parent cycle/);
   assert.throws(() => validateTree([page('a'), page('a/index')]), /a\/index.md:1: Duplicate route.*a.md/);
   assert.throws(
     () => validateTree([page('posts/x'), parse('title: X', 'docs/posts/x.md')]),
@@ -113,10 +169,39 @@ test('infer nearest index, exclude self, honor null and reject missing parents, 
   );
 });
 
-test('comments survive edits to block scalars and empty parent values', () => {
-  const doc = parse('title: | # heading\n  Old\nparent: # root');
-  const result = serializeDocument(doc, { metadata: { title: 'New', parent: 'intro' } });
-  assert.equal(result.toString(), '---\ntitle: New # heading\nparent: intro # root\n---\nBody');
+test('formatTitlePattern expands repeating parent groups, site tokens, dates, and escaped parens', () => {
+  const pat = '%title% (| %parent%) | %site-title%';
+  assert.equal(formatTitlePattern(pat, { title: 'Home', parents: [], siteTitle: 'Acme' }), 'Home | Acme');
+  assert.equal(formatTitlePattern(pat, { title: 'Install', parents: ['Guides'], siteTitle: 'Acme' }), 'Install | Guides | Acme');
+  assert.equal(
+    formatTitlePattern(pat, { title: 'Linux', parents: ['Install', 'Guides'], siteTitle: 'Acme' }),
+    'Linux | Install | Guides | Acme',
+  );
+  assert.equal(
+    formatTitlePattern('%title% \\(beta\\) (- %parent%) | %site-tagline%', {
+      title: 'CLI',
+      parents: ['Tools', 'Reference'],
+      siteTagline: 'Fast docs',
+    }),
+    'CLI (beta) - Tools - Reference | Fast docs',
+  );
+  assert.equal(
+    formatTitlePattern('%title% (%date% %year%/%month%/%monthnum%/%day% %hour%:%minute%:%second%)', {
+      title: 'Release',
+      date: '2026-05-09T14:07:03Z',
+    }),
+    'Release (2026-05-09 2026/05/05/09 14:07:03)',
+  );
+  assert.equal(
+    formatTitlePattern('%title% - %parent% | %site-title%', { title: 'Leaf', parents: ['Section'], siteTitle: 'Acme' }),
+    'Leaf - Section | Acme',
+  );
+});
+
+test('comments survive edits to block scalars and sibling fields', () => {
+  const doc = parse('title: | # heading\n  Old\nstatus: draft # state');
+  const result = serializeDocument(doc, { metadata: { title: 'New', status: 'private' } });
+  assert.equal(result.toString(), '---\ntitle: New # heading\nstatus: private # state\n---\nBody');
 });
 
 test('Workflow 3: absent frontmatter derives H1 or filename title, excludes inferred H1 from postContent, and synthesizes minimal YAML only when needed', () => {
@@ -263,7 +348,7 @@ test('intentional empty seo.description and seo.title overrides preserve "" and 
   const cfg = validateConfig(
     {
       version: 1,
-      title: 'Docs Site',
+      siteTitle: 'Docs Site',
       siteUrl: 'https://example.org/',
       defaults: {
         feed: true,

@@ -41,6 +41,7 @@ export const TIER3_LPT_ORDER = Object.freeze([
   'tests/blocks/custom-block-browser.e2e.test.js',
   'tests/cli/scaffold-browser.e2e.test.js',
   'tests/blocks/code-copy-browser.test.js',
+  'tests/theme/theme-browser.test.js',
 ]);
 
 const THEME_COMPAT_TESTS = Object.freeze([
@@ -174,6 +175,7 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/blocks/custom-block-browser.e2e.test.js': 'editor-browser',
   'tests/cli/scaffold-browser.e2e.test.js': 'editor-browser',
   'tests/blocks/code-copy-browser.test.js': 'reader-browser',
+  'tests/theme/theme-browser.test.js': 'reader-browser',
   'tests/playground/live-integration.test.js': 'playground-runtime',
   'tests/playground/plugin-compat.e2e.test.js': 'playground-runtime',
   'tests/playground/gd14-live-e2e.test.js': 'playground-runtime',
@@ -1299,6 +1301,7 @@ function matchManifestRule(file) {
             'tests/theme/theme-live.e2e.test.js',
             'tests/blocks/editor-blocks-browser.test.js',
             'tests/blocks/code-copy-browser.test.js',
+            'tests/theme/theme-browser.test.js',
           ]);
           if (
             file === 'src/theme/templates/page.html' ||
@@ -1444,6 +1447,7 @@ function matchManifestRule(file) {
           'tests/playground/live-integration.test.js',
           'tests/playground/editor-browser.test.js',
           'tests/blocks/code-copy-browser.test.js',
+          'tests/theme/theme-browser.test.js',
           'tests/playground/core-blocks-browser.test.js',
           ...THEME_COMPAT_TESTS,
         ]);

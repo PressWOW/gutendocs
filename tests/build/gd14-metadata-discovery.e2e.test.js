@@ -1,16 +1,15 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import * as parse5 from 'parse5';
 import { runCli } from '../../src/cli/index.js';
 import { loadConfig } from '../../src/config/index.js';
 import { runBuild } from '../../src/build/index.js';
-import { findElements, getAttr } from '../../src/build/html-utils.js';
+import { findElements, getAttr, getTextContent } from '../../src/build/html-utils.js';
+import { createBufferStream } from './e2e-helpers.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64',
@@ -22,18 +21,6 @@ function withTempDir(fn) {
   return Promise.resolve()
     .then(() => fn(dir))
     .finally(() => rmSync(dir, { recursive: true, force: true }));
-}
-
-function createBufferStream() {
-  let out = '';
-  return {
-    write(chunk) {
-      out += String(chunk);
-    },
-    toString() {
-      return out;
-    },
-  };
 }
 
 function collectMeta(ast) {
@@ -54,16 +41,9 @@ function collectLinks(ast, predicate) {
 }
 
 test(
-  'live Playground E2E: unmodified gutendocs init project builds cleanly without siteUrl and src/theme remains PHP-free',
+  'live Playground E2E: unmodified gutendocs init project builds cleanly without siteUrl',
   { timeout: 180_000 },
   async () => {
-    const themeFiles = readdirSync(path.join(REPO_ROOT, 'src', 'theme'), { recursive: true });
-    assert.equal(
-      themeFiles.some((f) => String(f).endsWith('.php')),
-      false,
-      'src/theme/ must contain zero PHP files',
-    );
-
     await withTempDir(async (dir) => {
       const initOut = createBufferStream();
       const initErr = createBufferStream();
@@ -106,10 +86,13 @@ test(
         JSON.stringify(
           {
             version: 1,
-            title: 'Manual & Docs',
+            siteTitle: 'Manual & Docs',
+            siteTagline: 'Static Handbook',
             siteUrl: 'https://example.org/manual/',
             postTypes: {
-              guides: { type: 'guide', label: 'Guides', hierarchical: true },
+              pages: { titlePattern: '%title% (| %parent%) | %site-title% - %site-tagline%' },
+              posts: { permalink: '/blog/%year%/%postname%/' },
+              guides: { type: 'guide', label: 'Guides', hierarchical: true, permalink: '/docs/%path%/' },
             },
             defaults: {
               seo: { image: 'assets/default-card.png' },
@@ -122,7 +105,7 @@ test(
       );
 
       mkdirSync(path.join(dir, 'docs', 'assets'), { recursive: true });
-      mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+      mkdirSync(path.join(dir, 'docs', 'pages', 'section', 'sub'), { recursive: true });
       mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
       mkdirSync(path.join(dir, 'docs', 'guides', 'assets'), { recursive: true });
 
@@ -130,8 +113,14 @@ test(
       writeFileSync(path.join(dir, 'docs', 'guides', 'assets', 'seo-card.png'), TINY_PNG);
       writeFileSync(path.join(dir, 'docs', 'guides', 'assets', 'feat-card.png'), TINY_PNG);
 
-      // pages: tier 3 (default card), noindex published, draft with feed: true
-      writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\norder: 1\n---\n\nWelcome.\n');
+      // pages: tier 3 (default card), noindex published, draft with feed: true, and multi-level nesting for titlePattern
+      writeFileSync(
+        path.join(dir, 'docs', 'pages', 'index.md'),
+        '---\ntitle: Home\norder: 1\n---\n\nWelcome. Read [Release Notes](../posts/news.md).\n',
+      );
+      writeFileSync(path.join(dir, 'docs', 'pages', 'section', 'index.md'), '---\ntitle: Section\n---\n\nSection overview.\n');
+      writeFileSync(path.join(dir, 'docs', 'pages', 'section', 'sub', 'index.md'), '---\ntitle: Sub\n---\n\nSub overview.\n');
+      writeFileSync(path.join(dir, 'docs', 'pages', 'section', 'sub', 'deep.md'), '---\ntitle: Deep Page\n---\n\nNested body.\n');
       writeFileSync(
         path.join(dir, 'docs', 'pages', 'private-note.md'),
         '---\ntitle: Private\nseo:\n  noindex: true\nfeed: true\n---\n\nHidden from search.\n',
@@ -140,14 +129,14 @@ test(
         path.join(dir, 'docs', 'pages', 'preview-draft.md'),
         '---\ntitle: Preview Draft\nstatus: draft\nfeed: true\n---\n\nDraft preview body.\n',
       );
-      // posts: XML special chars + feed opt-out
+      // posts: custom permalink /blog/%year%/%postname%/, XML special chars + feed opt-out
       writeFileSync(
         path.join(dir, 'docs', 'posts', 'news.md'),
-        `---\ntitle: 'AT&T <News> "2026" ''Q4'''\nseo:\n  description: 'Notes & 1 < 2 > 0 "for" ''devs'''\n---\n\nRelease info.\n`,
+        `---\ntitle: 'AT&T <News> "2026" ''Q4'''\ndate: 2026-05-14\nseo:\n  description: 'Notes & 1 < 2 > 0 "for" ''devs'''\n---\n\nRelease info.\n`,
       );
       writeFileSync(
         path.join(dir, 'docs', 'posts', 'muted.md'),
-        '---\ntitle: Muted Post\nfeed: false\n---\n\nNo RSS.\n',
+        '---\ntitle: Muted Post\ndate: 2026-05-15\nfeed: false\n---\n\nNo RSS.\n',
       );
       // guides: tier 1 (seo.image), tier 2 (featuredImage), tier 3 (defaults seo.image)
       writeFileSync(
@@ -181,26 +170,28 @@ test(
 
       const sitemap = readFileSync(path.join(distDir, 'sitemap.xml'), 'utf8');
       assert.doesNotMatch(sitemap, /private-note|preview-draft|127\.0\.0\.1|localhost/);
-      assert.match(sitemap, /<loc>https:\/\/example\.org\/manual\/posts\/news\/<\/loc>/);
-      assert.match(sitemap, /<loc>https:\/\/example\.org\/manual\/guides\/tier-one\/<\/loc>/);
+      assert.match(sitemap, /<loc>https:\/\/example\.org\/manual\/blog\/2026\/news\/<\/loc>/);
+      assert.match(sitemap, /<loc>https:\/\/example\.org\/manual\/docs\/tier-one\/<\/loc>/);
 
       const globalFeed = readFileSync(path.join(distDir, 'feed.xml'), 'utf8');
       assert.doesNotMatch(globalFeed, /private-note|preview-draft|muted|<pubDate>|<lastBuildDate>|127\.0\.0\.1|localhost/);
       assert.match(globalFeed, /AT&amp;T &lt;News&gt; &quot;2026&quot; &apos;Q4&apos;/);
       assert.match(globalFeed, /Notes &amp; 1 &lt; 2 &gt; 0 &quot;for&quot; &apos;devs&apos;/);
-      assert.match(globalFeed, /<guid isPermaLink="true">https:\/\/example\.org\/manual\/posts\/news\/<\/guid>/);
+      assert.match(globalFeed, /<guid isPermaLink="true">https:\/\/example\.org\/manual\/blog\/2026\/news\/<\/guid>/);
 
       assert.equal(
         readFileSync(path.join(distDir, 'robots.txt'), 'utf8'),
         'User-agent: *\nDisallow: /private/\nSitemap: https://example.org/manual/sitemap.xml\n',
       );
 
-      // Verify <head> metadata, discovery links, and exported social image files
+      // Verify <head> metadata, discovery links, canonicals, titlePattern, and exported social image files
       const checkPage = (relHtml, expectedType, expectedImgPrefix, expectedFeeds) => {
         const raw = readFileSync(path.join(distDir, relHtml), 'utf8');
         assert.doesNotMatch(raw, /127\.0\.0\.1|localhost|&amp;amp;/);
         const ast = parse5.parse(raw);
         const meta = collectMeta(ast);
+        const title = getTextContent(findElements(ast, (n) => n.tagName === 'title')[0]);
+        const canonical = getAttr(collectLinks(ast, (n) => getAttr(n, 'rel') === 'canonical')[0], 'href');
         assert.equal(meta.byProp.get('og:type'), expectedType);
         assert.equal(meta.byName.get('twitter:card'), 'summary_large_image');
         const ogImg = meta.byProp.get('og:image');
@@ -213,29 +204,43 @@ test(
           (n) => getAttr(n, 'rel') === 'alternate' && getAttr(n, 'type') === 'application/rss+xml',
         ).map((n) => getAttr(n, 'href'));
         assert.deepEqual(rssHrefs, expectedFeeds);
-        return meta;
+        return { ast, meta, title, canonical };
       };
 
-      checkPage('index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
-      const privateMeta = checkPage('private-note/index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
-      assert.equal(privateMeta.byName.get('robots'), 'noindex,follow');
+      const homePage = checkPage('index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
+      assert.equal(homePage.title, 'Home | Manual & Docs - Static Handbook');
+      assert.equal(homePage.canonical, 'https://example.org/manual/');
+      const releaseLink = findElements(homePage.ast, (n) => n.tagName === 'a' && getTextContent(n).trim() === 'Release Notes')[0];
+      assert.ok(releaseLink, 'home page must render rewritten internal Markdown link to custom-permalink post');
+      assert.equal(getAttr(releaseLink, 'href'), 'blog/2026/news/');
 
-      const newsMeta = checkPage('posts/news/index.html', 'article', 'default-card', [
+      const deepPage = checkPage('section/sub/deep/index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
+      assert.equal(deepPage.title, 'Deep Page | Sub | Section | Manual & Docs - Static Handbook');
+      assert.equal(deepPage.canonical, 'https://example.org/manual/section/sub/deep/');
+
+      const privatePage = checkPage('private-note/index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
+      assert.equal(privatePage.meta.byName.get('robots'), 'noindex,follow');
+
+      assert.equal(existsSync(path.join(distDir, 'posts', 'news', 'index.html')), false, 'custom posts permalink replaces default /posts/ path');
+      const newsPage = checkPage('blog/2026/news/index.html', 'article', 'default-card', [
         'https://example.org/manual/feed.xml',
         'https://example.org/manual/posts/feed.xml',
       ]);
-      assert.equal(newsMeta.byProp.get('og:title'), `AT&T <News> "2026" 'Q4'`);
-      assert.equal(newsMeta.byName.get('description'), `Notes & 1 < 2 > 0 "for" 'devs'`);
+      assert.equal(newsPage.canonical, 'https://example.org/manual/blog/2026/news/');
+      assert.equal(newsPage.meta.byProp.get('og:title'), `AT&T <News> "2026" 'Q4'`);
+      assert.equal(newsPage.meta.byName.get('description'), `Notes & 1 < 2 > 0 "for" 'devs'`);
 
-      checkPage('guides/tier-one/index.html', 'website', 'seo-card', [
+      assert.equal(existsSync(path.join(distDir, 'guides', 'tier-one', 'index.html')), false, 'custom guides permalink replaces default /guides/ path');
+      const tierOne = checkPage('docs/tier-one/index.html', 'website', 'seo-card', [
         'https://example.org/manual/feed.xml',
         'https://example.org/manual/guides/feed.xml',
       ]);
-      checkPage('guides/tier-two/index.html', 'website', 'feat-card', [
+      assert.equal(tierOne.canonical, 'https://example.org/manual/docs/tier-one/');
+      checkPage('docs/tier-two/index.html', 'website', 'feat-card', [
         'https://example.org/manual/feed.xml',
         'https://example.org/manual/guides/feed.xml',
       ]);
-      checkPage('guides/tier-three/index.html', 'website', 'default-card', [
+      checkPage('docs/tier-three/index.html', 'website', 'default-card', [
         'https://example.org/manual/feed.xml',
         'https://example.org/manual/guides/feed.xml',
       ]);

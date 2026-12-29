@@ -368,7 +368,7 @@ test(
       mkdirSync(project1, { recursive: true });
       writeFileSync(
         path.join(project1, 'gutendocs.json'),
-        JSON.stringify({ version: 1, title: 'GD-49 Site Editor Docs' }, null, 2),
+        JSON.stringify({ version: 1, siteTitle: 'GD-49 Site Editor Docs' }, null, 2),
         'utf8',
       );
       seedTwoPageDocs(project1);
@@ -871,7 +871,7 @@ test(
     try {
       writeFileSync(
         path.join(projectDir, 'gutendocs.json'),
-        JSON.stringify({ version: 1, title: 'GD-49 Classic Theme', theme: 'classic-site' }, null, 2),
+        JSON.stringify({ version: 1, siteTitle: 'GD-49 Classic Theme', theme: 'classic-site' }, null, 2),
         'utf8',
       );
       seedTwoPageDocs(projectDir);

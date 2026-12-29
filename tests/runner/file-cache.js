@@ -54,7 +54,13 @@ export function isFileCacheable(testFile) {
  * Whether a test file boots WordPress Playground and depends on the resolved WP version.
  */
 export function needsResolvedWpVersion(testFile, classified) {
-  if (!testFile || testFile === 'tests/blocks/code-copy-browser.test.js') return false;
+  if (
+    !testFile ||
+    testFile === 'tests/blocks/code-copy-browser.test.js' ||
+    testFile === 'tests/theme/theme-browser.test.js'
+  ) {
+    return false;
+  }
   return Boolean(classified?.tier2Set?.has(testFile) || classified?.tier3Set?.has(testFile));
 }
 

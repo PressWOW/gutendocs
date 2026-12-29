@@ -165,9 +165,7 @@ a.skip-link.screen-reader-text:focus-visible {
 
 .gd-section { width: var(--gd-wide); max-width: var(--gd-wide); margin: 0 auto clamp(120px, 14vw, 238px); }
 .gd-section > h2 { margin: 0; }
-.gd-section > h2 + p, .gd-page-content > h2 + p { color: var(--gd-muted); font-size: clamp(17px, 1.4vw, 21px); line-height: 1.5; text-wrap: pretty; }
-.gd-section > h2 + p { margin: 20px 0 0; }
-.gd-page-content > h2 + p { margin-block-start: 0; }
+.gd-section > h2 + p { color: var(--gd-muted); font-size: clamp(17px, 1.4vw, 21px); line-height: 1.5; text-wrap: pretty; margin: 20px 0 0; }
 .gd-closing > h2 { margin: 0 auto; text-shadow: 0 1px 5px var(--gd-bg), 0 0 12px var(--gd-bg); }
 .gd-closing .wp-block-buttons { justify-content: center; margin-top: 36px; }
 
@@ -267,7 +265,7 @@ a.skip-link.screen-reader-text:focus-visible {
 
 .gd-page-content { color: var(--gd-body); font-size: 18px; line-height: 1.6; overflow-wrap: anywhere; }
 :where(.gd-page-content p) { margin-block: 0 22px; }
-.gd-page-content > h2 { margin-block: 72px 16px; }
+.gd-page-content > h2 { font-size: clamp(24px, 2.2vw, 32px); letter-spacing: -0.025em; line-height: 1.2; margin-block: 40px 12px; }
 .gd-page-content > h3 { margin-block: 52px 12px; color: #f2f9ff; }
 .gd-page-content > :is(h2, h3):first-child { margin-block-start: 0; }
 .gd-page-content > :is(h4, h5, h6) { margin-block: 32px 12px; color: #f2f9ff; }
@@ -511,7 +509,7 @@ span.gd-comment[data-gd-comment] { background-color: #261d19; border-bottom: 2px
   .gd-nav a[href*="github"] { display: none; }
   .gd-nav a.gd-start { padding: 7px 9px; }
   .gd-hero-title { font-size: 8.6vw; }
-  .gd-section > h2, .gd-closing > h2, .gd-page-title, .gd-content h2 { font-size: clamp(35px, 9vw, 48px); }
+  .gd-section > h2, .gd-closing > h2, .gd-page-title, .gd-content:not(.gd-page-content) h2 { font-size: clamp(35px, 9vw, 48px); }
   .gd-catalog > h2 { font-size: 8.6vw; letter-spacing: -0.025em; }
   .gd-bench > h2 { letter-spacing: -0.025em; }
   .gd-hero-lead, .gd-intro > p { margin: 23px auto 30px; font-size: 17px; }

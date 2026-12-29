@@ -4,7 +4,6 @@
 # docs-proficiency: New to Gutendocs
 title: Help
 order: 60
-parent: null
 seo:
   description: Troubleshoot common Gutendocs errors by symptom and read user-visible release changes.
 ---
@@ -17,5 +16,5 @@ Fix a specific error or see what changed in Gutendocs.
   - [`gutendocs check` reports a broken link or anchor](troubleshooting.md#gutendocs-check-reports-a-broken-link-or-anchor)
   - [`gutendocs build` fails on an image](troubleshooting.md#gutendocs-build-fails-on-an-image)
   - [Local preview looks outdated](troubleshooting.md#local-preview-looks-outdated)
-- [Changelog](../changelog/index.md): user-visible additions, changes, and fixes.
-- [License](../license/index.md): MIT License terms, scope, and third-party notices.
+- [Changelog](changelog/index.md): user-visible additions, changes, and fixes.
+- [License](license/index.md): MIT License terms, scope, and third-party notices.

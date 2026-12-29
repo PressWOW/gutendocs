@@ -23,7 +23,7 @@ const DEFAULT_FIX_BY_CODE = Object.freeze({
   'document-read': 'Ensure the file is a readable UTF-8 regular Markdown file inside paths.docs.',
   'metadata-invalid': 'Fix the YAML frontmatter field in this document.',
   'route-conflict': 'Rename or move one of the conflicting files so every document has a unique valid route.',
-  'parent-invalid': 'Point parent to an existing sibling/ancestor stem in the same content type without cycles.',
+  'parent-invalid': 'Remove "parent" frontmatter and organize files into folders to define page hierarchy.',
   'parse-invalid': 'Fix the Markdown, directive, or Gutenberg block syntax error in this document.',
   'roundtrip-mismatch': 'Simplify adjacent custom blocks or Markdown delimiters so editor saves preserve exact structure.',
   'roundtrip-noop-drift': 'Check frontmatter formatting, line endings, or block delimiters for round-trip byte drift.',
@@ -355,7 +355,7 @@ export async function checkProject(
   }
 
   for (const { doc, docFile } of orderedDocs) {
-    if (!doc?.parsedDocument || blockedFiles.has(docFile)) continue;
+    if (!doc?.parsedDocument || doc.synthetic || blockedFiles.has(docFile)) continue;
     diagnostics.push(
       ...roundTripVerifier(doc.parsedDocument, {
         file: docFile,

@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -10,7 +11,9 @@ import {
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as parse5 from 'parse5';
 import sharp from 'sharp';
+import { findElements, getAttr, getTextContent, hasAttr } from '../../src/build/html-utils.js';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -41,6 +44,120 @@ export function createBufferStream() {
       return out;
     },
   };
+}
+
+export function snapshotMarkdownFiles(rootDir) {
+  const out = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs);
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        out.push([path.relative(rootDir, abs).split(path.sep).join('/'), readFileSync(abs, 'utf8')]);
+      }
+    }
+  };
+  walk(rootDir);
+  return out.sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+export function resolveBuiltRelPath(distDir, fromOutputRelPath, href) {
+  const cleanHref = String(href || '').split(/[?#]/)[0];
+  const fromAbsDir = path.dirname(path.join(distDir, ...fromOutputRelPath.split('/')));
+  const abs = path.resolve(fromAbsDir, cleanHref);
+  const target = abs.endsWith('.html') ? abs : path.join(abs, 'index.html');
+  assert.equal(
+    existsSync(target),
+    true,
+    `Expected built target for href="${href}" from ${fromOutputRelPath} at ${target}`,
+  );
+  return path.relative(distDir, target).split(path.sep).join('/');
+}
+
+export function parsePageListTree(html, { distDir = null, fromOutputRelPath = null } = {}) {
+  const ast = typeof html === 'string' ? parse5.parse(html) : html;
+  const rootUl = findElements(
+    ast,
+    (n) => n.tagName === 'ul' && (getAttr(n, 'class') ?? '').split(/\s+/).includes('wp-block-page-list'),
+  )[0];
+  assert.ok(rootUl, 'Expected .wp-block-page-list in sidebar');
+
+  const walk = (ul, depth = 0) => {
+    const out = [];
+    for (const li of ul.childNodes ?? []) {
+      if (li.tagName !== 'li') continue;
+      const a = (li.childNodes ?? []).find((c) => c.tagName === 'a');
+      const sub = (li.childNodes ?? []).find((c) => c.tagName === 'ul');
+      const href = a ? (getAttr(a, 'href') ?? null) : null;
+      const entry = {
+        label: a ? getTextContent(a).trim() : '',
+        href,
+        depth,
+        children: sub ? walk(sub, depth + 1) : [],
+      };
+      if (distDir && fromOutputRelPath && href) {
+        entry.relPath = resolveBuiltRelPath(distDir, fromOutputRelPath, href);
+      }
+      out.push(entry);
+    }
+    return out;
+  };
+  return walk(rootUl);
+}
+
+export function findTreeNode(nodes, predicateOrLabel) {
+  const pred =
+    typeof predicateOrLabel === 'function'
+      ? predicateOrLabel
+      : (node) => node.label === predicateOrLabel;
+  for (const node of nodes) {
+    if (pred(node)) return node;
+    const hit = findTreeNode(node.children || [], pred);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function flattenTree(nodes, mapper = (node) => node, out = []) {
+  for (const node of nodes) {
+    out.push(mapper(node));
+    flattenTree(node.children || [], mapper, out);
+  }
+  return out;
+}
+
+export function assertPrevNextChain(distDir, expectedRelPaths, { checkPagefindIgnore = false } = {}) {
+  for (let i = 0; i < expectedRelPaths.length; i += 1) {
+    const relPage = expectedRelPaths[i];
+    const ast = parse5.parse(readFileSync(path.join(distDir, ...relPage.split('/')), 'utf8'));
+    const nav = findElements(
+      ast,
+      (n) => n.tagName === 'nav' && getAttr(n, 'data-gutendocs') === 'prev-next',
+    )[0];
+    assert.ok(nav, `${relPage}: missing <nav data-gutendocs="prev-next">`);
+    assert.equal(hasAttr(nav, 'hidden'), false, `${relPage}: prev-next must be visible`);
+    if (checkPagefindIgnore) {
+      assert.equal(hasAttr(nav, 'data-pagefind-ignore'), true, `${relPage}: prev-next must be ignored by Pagefind`);
+    }
+
+    const prevLink = findElements(nav, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'prev')[0];
+    const nextLink = findElements(nav, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'next')[0];
+
+    if (i === 0) {
+      assert.equal(prevLink, undefined, `${relPage}: first page must not have rel="prev"`);
+    } else {
+      assert.ok(prevLink, `${relPage}: expected rel="prev"`);
+      assert.equal(resolveBuiltRelPath(distDir, relPage, getAttr(prevLink, 'href')), expectedRelPaths[i - 1]);
+    }
+
+    if (i === expectedRelPaths.length - 1) {
+      assert.equal(nextLink, undefined, `${relPage}: last page must not have rel="next"`);
+    } else {
+      assert.ok(nextLink, `${relPage}: expected rel="next"`);
+      assert.equal(resolveBuiltRelPath(distDir, relPage, getAttr(nextLink, 'href')), expectedRelPaths[i + 1]);
+    }
+  }
 }
 
 export function createAnimatedGifBuffer() {
@@ -130,7 +247,7 @@ export async function createRichBuildProject(workDir) {
     JSON.stringify(
       {
         version: 1,
-        title: 'Rich Build Docs',
+        siteTitle: 'Rich Build Docs',
         postTypes: {
           guides: { type: 'guide', label: 'Guides', hierarchical: true },
         },
@@ -216,14 +333,14 @@ export async function createRichBuildProject(workDir) {
     ].join('\n'),
   );
 
-  // Hidden draft parent + published child explicitly referencing that draft parent
+  // Hidden draft parent + published child nested under that draft parent folder
   writeFileSync(
     path.join(projectDir, 'docs', 'pages', 'section', 'index.md'),
     '---\ntitle: Draft Section Parent\nstatus: draft\norder: 2\n---\n\nSecret draft parent content.\n',
   );
   writeFileSync(
     path.join(projectDir, 'docs', 'pages', 'section', 'child.md'),
-    '---\ntitle: Published Child\nparent: section/index\norder: 3\n---\n\n## Setup\n\nChild content.\n\n## Setup\n\nDuplicate heading.\n',
+    '---\ntitle: Published Child\norder: 3\n---\n\n## Setup\n\nChild content.\n\n## Setup\n\nDuplicate heading.\n',
   );
   writeFileSync(
     path.join(projectDir, 'docs', 'posts', 'changelog.md'),

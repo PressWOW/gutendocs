@@ -90,8 +90,8 @@ test(
             if (phpFence) writeFileSync(path.join(blockDir, 'render.php'), phpFence.body, 'utf8');
             if (jsFence) writeFileSync(path.join(blockDir, 'editor.js'), jsFence.body, 'utf8');
             if (cssFence) writeFileSync(path.join(blockDir, 'style.css'), cssFence.body, 'utf8');
-          } else if (parsed.version === 1 && typeof parsed.title === 'string' && projectTitle === 'Skill Examples') {
-            projectTitle = parsed.title;
+          } else if (parsed.version === 1 && typeof parsed.siteTitle === 'string' && projectTitle === 'Skill Examples') {
+            projectTitle = parsed.siteTitle;
           }
         }
 
@@ -102,7 +102,7 @@ test(
 
       writeFileSync(
         path.join(dir, 'gutendocs.json'),
-        JSON.stringify({ version: 1, title: projectTitle }, null, 2),
+        JSON.stringify({ version: 1, siteTitle: projectTitle }, null, 2),
         'utf8',
       );
       const pagesDir = path.join(dir, 'docs', 'pages');

@@ -1,4 +1,4 @@
-import { compareUtf8Bytes } from '../content/ids.js';
+import { compareUtf8Bytes, parentDirOfStem } from '../content/ids.js';
 
 function compareTitleText(a, b) {
   const left = (a.metadata?.title ?? a.slug ?? '').toLowerCase();
@@ -19,14 +19,11 @@ export function compareSiblings(a, b) {
 }
 
 export function inferDirectoryParentStem(folder, stem, byKey) {
-  const segs = stem.split('/');
-  let dirs = segs.at(-1) === 'index' ? segs.slice(0, -2) : segs.slice(0, -1);
-  while (dirs.length > 0) {
-    const cand = `${dirs.join('/')}/index`;
-    if (cand !== stem && byKey.has(`${folder}/${cand}`)) return cand;
-    dirs = dirs.slice(0, -1);
-  }
-  if (stem !== 'index' && byKey.has(`${folder}/index`)) return 'index';
+  const dirPrefix = parentDirOfStem(stem);
+  if (!dirPrefix) return null;
+  const indexCand = `${dirPrefix}/index`;
+  if (indexCand !== stem && byKey.has(`${folder}/${indexCand}`)) return indexCand;
+  if (dirPrefix !== stem && byKey.has(`${folder}/${dirPrefix}`)) return dirPrefix;
   return null;
 }
 
@@ -86,7 +83,6 @@ function insertionIndex(position, siblings, target, from) {
   switch (position) {
     case 'before': return siblings.indexOf(target);
     case 'after': return siblings.indexOf(target) + 1;
-    case 'inside':
     case 'bottom': return siblings.length;
     case 'top': return 0;
     case 'up': return Math.max(0, from - 1);
@@ -106,10 +102,16 @@ export function planReorder(documents, { key, position, targetKey }) {
   }
   const error = validateParent(byKey, key, targetKey ?? mover.parentKey);
   if (error) return error;
-  const parentKey = position === 'inside' ? targetKey : (target ?? mover).parentKey ?? null;
+  const parentKey = (target ?? mover).parentKey ?? null;
+  if (position === 'inside' || parentKey !== (mover.parentKey ?? null)) {
+    return {
+      code: 'INVALID_MOVE',
+      message: 'Page hierarchy is defined by folder structure. Move the Markdown file to change its parent.',
+    };
+  }
   const siblings = documents.filter((doc) => (doc.parentKey ?? null) === parentKey).sort(compareSiblings);
   const from = siblings.indexOf(mover);
-  if (from !== -1) siblings.splice(from, 1);
+  siblings.splice(from, 1);
   const index = insertionIndex(position, siblings, target, from);
   if (index < 0) return { code: 'INVALID_MOVE', message: 'Unknown move position.' };
   if (from === index) return { changes: [] };
@@ -118,14 +120,7 @@ export function planReorder(documents, { key, position, targetKey }) {
   if (!orders) return { code: 'INVALID_MOVE', message: 'Page order exceeds the supported integer range.' };
   const changes = [];
   for (const [doc, value] of orders) {
-    const metadata = {};
-    if (value !== order(doc)) metadata.order = value;
-    if (doc === mover && from === -1) {
-      const nextParent = parentKey === null ? null : byKey.get(parentKey).stem;
-      const inferredParent = inferDirectoryParentStem(doc.folder, doc.stem, byKey);
-      metadata.parent = nextParent === inferredParent ? undefined : nextParent;
-    }
-    if (Object.keys(metadata).length) changes.push({ doc, metadata });
+    if (value !== order(doc)) changes.push({ doc, metadata: { order: value } });
   }
   return { changes };
 }

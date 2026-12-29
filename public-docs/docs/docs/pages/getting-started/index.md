@@ -4,7 +4,6 @@
 # docs-proficiency: Terminal and file basics; new to Gutendocs
 title: Getting started
 order: 10
-parent: null
 aliases:
   - /getting-started/first-build/
 seo:
@@ -13,7 +12,7 @@ seo:
 
 ## Install Gutendocs
 
-You need Node.js `>=24.18.0` and npm `>=11.16.0`. No Git, PHP, database, or WordPress install is required. For Windows setup or a direct npm install, see [CLI reference](cli-reference.md#install-update-and-uninstall).
+You need Node.js `>=24.18.0` and npm `>=11.16.0`. No Git, PHP, database, or WordPress install is required. For Windows setup or a direct npm install, see [CLI reference](../look-it-up/cli-reference.md#install-update-and-uninstall).
 
 On macOS and Linux (in `bash` or `zsh`), run:
 
@@ -115,7 +114,7 @@ When you are done, return to the terminal running `gutendocs edit` and press `Ct
 ## Next steps
 
 - Insert and edit blocks in [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md).
-- Edit Markdown files directly or bring an existing file in [Authoring in Markdown](../authoring/index.md).
+- Edit Markdown files directly or bring an existing file in [Authoring in Markdown](../write-pages/authoring/index.md).
 - Upload `dist/` to a static host in [Publish your site](../run-your-site/publish-your-site.md).
-- Install the global coding agent skill in [Agent skill](../agent-skill/index.md).
-- Add an optional `gutendocs.json` in [Configuration](../configuration/index.md) or look up all flags in [CLI reference](cli-reference.md).
+- Install the global coding agent skill in [Agent skill](../write-pages/agent-skill/index.md).
+- Add an optional `gutendocs.json` in [Configuration](../look-it-up/configuration/index.md) or look up all flags in [CLI reference](../look-it-up/cli-reference.md).

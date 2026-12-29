@@ -372,7 +372,7 @@ test('relative .md links in ::button rewrite/restore for preview and participate
     );
     writeFileSync(path.join(pages, 'invalid-nesting.md'), '---\ntitle: Bad\n---\n\n:::column\nOrphan\n:::\n');
 
-    const result = await checkProject(validateConfig({ version: 1, title: 'Button Link Check' }, { projectRoot: dir }));
+    const result = await checkProject(validateConfig({ version: 1, siteTitle: 'Button Link Check' }, { projectRoot: dir }));
     assert.deepEqual(
       result.diagnostics.filter((d) => d.file === 'docs/pages/buttons.md').map((d) => [d.code, d.line]),
       [

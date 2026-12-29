@@ -37,7 +37,7 @@ function withTempDir(fn) {
 
 function writeBasicProject(dir) {
   mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
-  writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'Preview Unit Docs' }, null, 2), 'utf8');
+  writeFileSync(path.join(dir, 'gutendocs.json'), JSON.stringify({ version: 1, siteTitle: 'Preview Unit Docs' }, null, 2), 'utf8');
   writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHello preview.\n', 'utf8');
 }
 

@@ -32,8 +32,8 @@ Select or scaffold a WordPress theme, build a custom block, or add project plugi
 
 Also in these docs:
 
-- [Look it up](look-it-up/index.md): [CLI reference](getting-started/cli-reference.md), [Configuration](configuration/index.md), and [Page settings](look-it-up/page-settings.md).
-- [Help](help/index.md): [Troubleshooting](help/troubleshooting.md), [Changelog](changelog/index.md), and [License](license/index.md).
+- [Look it up](look-it-up/index.md): [CLI reference](look-it-up/cli-reference.md), [Configuration](look-it-up/configuration/index.md), and [Page settings](look-it-up/page-settings.md).
+- [Help](help/index.md): [Troubleshooting](help/troubleshooting.md), [Changelog](help/changelog/index.md), and [License](help/license/index.md).
 
 ## How Gutendocs works
 

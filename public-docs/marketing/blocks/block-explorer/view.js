@@ -33,15 +33,15 @@
       '<div class="gd-explorer__columns"><div><strong>Writers</strong>Write the draft here.</div><div><strong>Reviewers</strong>Leave comments here.</div></div>',
     ],
     Cards: [
-      '::::cards\n:::card {"title":"First steps","href":"./start.md"}\nSet up your project.\n:::\n:::card {"title":"Agent skill","href":"./agent.md"}\nConnect your editor.\n:::\n::::',
-      '<div class="gd-explorer__cards"><a href="https://docs.gutendocs.com/getting-started/"><strong>First steps</strong>Set up your project.</a><a href="https://docs.gutendocs.com/agent-skill/"><strong>Agent skill</strong>Connect your editor.</a></div>',
+      '::::cards\n:::card {"title":"First steps","href":"start.md"}\nSet up your project.\n:::\n:::card {"title":"Agent skill","href":"agent.md"}\nConnect your editor.\n:::\n::::',
+      '<div class="gd-explorer__cards"><a href="https://docs.gutendocs.com/getting-started/"><strong>First steps</strong>Set up your project.</a><a href="https://docs.gutendocs.com/write-pages/agent-skill/"><strong>Agent skill</strong>Connect your editor.</a></div>',
     ],
     'Custom block': [
       ':::hint[Keep media nearby]\nSave images beside your page.\n:::',
       '<div class="gd-explorer__callout is-hint" role="note"><strong>Keep media nearby</strong>Save images beside your page.</div>',
     ],
     'WordPress core blocks': [
-      '![Gutendocs](./mark.svg)\n\n## Start here\n\nAsk your team lead before you change a published page.\n\n> Every change gets a second pair of eyes.\n\n| Who | Owns |\n| --- | --- |\n| Writers | The words |\n| Reviewers | The sign-off |\n\n:::group\n## Your first week\n\nRead this handbook, then shadow one publish.\n:::',
+      '![Gutendocs](mark.svg)\n\n## Start here\n\nAsk your team lead before you change a published page.\n\n> Every change gets a second pair of eyes.\n\n| Who | Owns |\n| --- | --- |\n| Writers | The words |\n| Reviewers | The sign-off |\n\n:::group\n## Your first week\n\nRead this handbook, then shadow one publish.\n:::',
       MARK_SVG +
         '<h3>Start here</h3><p>Ask your team lead before you change a published page.</p><blockquote>Every change gets a second pair of eyes.</blockquote><table><thead><tr><th scope="col">Who</th><th scope="col">Owns</th></tr></thead><tbody><tr><td>Writers</td><td>The words</td></tr><tr><td>Reviewers</td><td>The sign-off</td></tr></tbody></table><div class="group"><strong>Your first week</strong>Read this handbook, then shadow one publish.</div>',
     ],

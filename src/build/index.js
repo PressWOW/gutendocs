@@ -5,6 +5,7 @@ import * as parse5 from 'parse5';
 import { resolveStaticFiles } from '../config/index.js';
 import { formatDiagnosticLine, runProjectCheck } from '../content/check.js';
 import { diagnoseRenderedLinks } from '../content/graph.js';
+import { pruneUnneededSyntheticDocs } from '../content/index.js';
 import { compareSiblings } from '../playground/page-ordering.js';
 import { startPlaygroundSession } from '../playground/runner.js';
 import { AssetPipeline, createBlockedRssError, stripWordPressCoreNoise } from './assets.js';
@@ -211,7 +212,9 @@ export async function runBuild({
   const allDocuments = graph?.documents ?? [];
   const includedDocuments = includeDrafts
     ? allDocuments.filter((d) => (d.metadata?.status ?? 'publish') !== 'trash')
-    : allDocuments.filter((d) => (d.metadata?.status ?? 'publish') === 'publish');
+    : pruneUnneededSyntheticDocs(
+        allDocuments.filter((d) => d.synthetic || (d.metadata?.status ?? 'publish') === 'publish'),
+      );
 
   const activeRedirects = Array.isArray(graph?.redirects)
     ? graph.redirects
@@ -351,6 +354,7 @@ export async function runBuild({
         plan: discoveryPlan,
         outputRelPath,
         strip: false,
+        hasThemeSwitcher: slotRes.hasThemeSwitcher,
       });
 
       const htmlEl = ast.childNodes?.find((n) => n.tagName === 'html') ?? null;
@@ -359,7 +363,7 @@ export async function runBuild({
         appendHtmlFragment(bodyTarget, `\n${renderSearchDialogHtml()}\n`);
       }
 
-      if (slotRes.hasSearchSlot || hasBlockSearch || slotRes.hasSidebarToggle) {
+      if (slotRes.hasSearchSlot || hasBlockSearch || slotRes.hasSidebarToggle || slotRes.hasThemeSwitcher) {
         const scriptHref = relativeFileHref(outputRelPath, ensureClientScript());
         appendHtmlFragment(
           bodyTarget,

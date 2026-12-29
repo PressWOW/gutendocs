@@ -138,7 +138,7 @@ test(
         JSON.stringify(
           {
             version: 1,
-            title: 'Rich Build Docs',
+            siteTitle: 'Rich Build Docs',
             theme: 'bare-theme',
             paths: {
               docs: 'content/manual',

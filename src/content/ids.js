@@ -150,6 +150,18 @@ export function stemToSlug(stem) {
 }
 
 /**
+ * Derive the parent directory prefix for a document stem, or null for root-level documents.
+ *
+ * @param {string} stem
+ * @returns {string | null}
+ */
+export function parentDirOfStem(stem) {
+  const segments = String(stem ?? '').split('/');
+  const parentDirs = segments[segments.length - 1] === 'index' ? segments.slice(0, -2) : segments.slice(0, -1);
+  return parentDirs.length > 0 ? parentDirs.join('/') : null;
+}
+
+/**
  * Derive the new sibling stem when a document's WordPress slug changes.
  *
  * @param {string} oldStem

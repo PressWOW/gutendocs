@@ -530,7 +530,7 @@ async function seedProjectA(projectDir, externalLogoPath) {
 
   writeFileSync(
     path.join(projectDir, 'gutendocs.json'),
-    JSON.stringify({ version: 1, title: 'GD-33 Core Blocks Docs' }, null, 2),
+    JSON.stringify({ version: 1, siteTitle: 'GD-33 Core Blocks Docs' }, null, 2),
     'utf8',
   );
 
@@ -1163,7 +1163,7 @@ test(
 
       // Verify portable gutendocs.json and theme files on disk
       const cfgA = JSON.parse(readFileSync(path.join(projectA, 'gutendocs.json'), 'utf8'));
-      assert.equal(cfgA.tagline, CUSTOM_TAGLINE, 'gutendocs.json must persist tagline');
+      assert.equal(cfgA.siteTagline, CUSTOM_TAGLINE, 'gutendocs.json must persist siteTagline');
       assert.match(cfgA.logo || '', /^pages\/assets\/site-logo.*\.png$/, `expected portable logo path, got ${cfgA.logo}`);
       assert.equal(typeof cfgA.logo, 'string', 'logo must be a relative path string, never an attachment ID');
 
@@ -1353,7 +1353,7 @@ test(
       }
 
       const cfgB = JSON.parse(readFileSync(path.join(projectB, 'gutendocs.json'), 'utf8'));
-      assert.equal(Object.hasOwn(cfgB, 'tagline'), false, 'clearing tagline must remove tagline key from gutendocs.json');
+      assert.equal(Object.hasOwn(cfgB, 'siteTagline'), false, 'clearing siteTagline must remove siteTagline key from gutendocs.json');
       assert.equal(Object.hasOwn(cfgB, 'logo'), false, 'clearing logo must remove logo key from gutendocs.json');
 
       const clearedViewB = await openBrowserPage(browser.cdp);
@@ -1839,7 +1839,7 @@ test(
       // 1. Offline preflight: configured core/rss in Markdown + DB-only core/block & core/navigation ref detach guidance
       const offDir = path.join(workDir, 'offline');
       mkdirSync(path.join(offDir, 'docs', 'pages'), { recursive: true });
-      writeFileSync(path.join(offDir, 'gutendocs.json'), JSON.stringify({ version: 1, title: 'GD33 Offline Neg' }));
+      writeFileSync(path.join(offDir, 'gutendocs.json'), JSON.stringify({ version: 1, siteTitle: 'GD33 Offline Neg' }));
       writeFileSync(
         path.join(offDir, 'docs', 'pages', 'index.md'),
         '---\ntitle: Home\n---\n\n<!-- wp:rss {"feedURL":"https://example.org/md-feed.xml"} /-->\n',
@@ -1889,7 +1889,7 @@ test(
 
       writeFileSync(
         path.join(negDir, 'gutendocs.json'),
-        JSON.stringify({ version: 1, title: 'GD33 Neg Theme', theme: 'neg-theme' }),
+        JSON.stringify({ version: 1, siteTitle: 'GD33 Neg Theme', theme: 'neg-theme' }),
       );
       writeFileSync(
         path.join(themeDir, 'style.css'),

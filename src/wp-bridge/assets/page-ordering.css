@@ -141,34 +141,6 @@ tr.gutendocs-po-drop-after > td {
 	box-shadow: inset 0 -3px 0 0 var(--wp-admin-theme-color, #2271b1);
 }
 
-tr.gutendocs-po-drop-inside > th,
-tr.gutendocs-po-drop-inside > td {
-	background-color: rgba(34, 113, 177, 0.14);
-	box-shadow: inset 0 1px 0 0 var(--wp-admin-theme-color, #2271b1),
-		inset 0 -1px 0 0 var(--wp-admin-theme-color, #2271b1);
-}
-
-tr.gutendocs-po-drop-inside > .gutendocs-po-title-cell {
-	box-shadow: inset 4px 0 0 0 var(--wp-admin-theme-color, #2271b1),
-		inset 0 1px 0 0 var(--wp-admin-theme-color, #2271b1),
-		inset 0 -1px 0 0 var(--wp-admin-theme-color, #2271b1);
-}
-
-tr.gutendocs-po-drop-inside > .gutendocs-po-title-cell[data-gutendocs-drop-label]::after {
-	background: var(--wp-admin-theme-color, #2271b1);
-	border-radius: 3px;
-	color: #fff;
-	content: attr(data-gutendocs-drop-label);
-	font-size: 11px;
-	font-weight: 600;
-	inset-inline-end: 8px;
-	line-height: 1.4;
-	padding: 2px 7px;
-	pointer-events: none;
-	position: absolute;
-	top: 8px;
-}
-
 tr.gutendocs-po-drop-invalid > th,
 tr.gutendocs-po-drop-invalid > td {
 	background-color: rgba(214, 54, 56, 0.12);

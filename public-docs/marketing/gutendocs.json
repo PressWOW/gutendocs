@@ -1,12 +1,18 @@
 {
   "version": 1,
-  "title": "Gutendocs",
+  "siteTitle": "Gutendocs",
+  "siteTagline": "Markdown meets Gutenberg",
   "siteUrl": "https://gutendocs.com/",
   "theme": "marketing",
   "staticFiles": [
     "install.sh",
     "install.ps1"
   ],
+  "postTypes": {
+    "pages": {
+      "titlePattern": "%title% (| %parent%) | %site-title%"
+    }
+  },
   "defaults": {
     "seo": {
       "description": "Write Markdown or edit visually in WordPress's block editor. Synced whenever you save - and published websites run as a fast static site without WordPress.",

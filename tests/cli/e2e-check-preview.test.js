@@ -70,7 +70,7 @@ function writeNewcomerFixture(dir) {
   mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
   writeFileSync(
     path.join(dir, 'gutendocs.json'),
-    JSON.stringify({ version: 1, title: 'GD16 Acceptance Handbook' }, null, 2),
+    JSON.stringify({ version: 1, siteTitle: 'GD16 Acceptance Handbook' }, null, 2),
     'utf8',
   );
   writeFileSync(

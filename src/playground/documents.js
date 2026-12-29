@@ -25,17 +25,19 @@ import * as parse5 from 'parse5';
 import {
   getContentTypes,
   getReservedOutputPaths,
-  resolveEntryMetadata,
   saveConfigOverrides,
 } from '../config/index.js';
 import { scanCssReferences } from '../content/css.js';
+import { attachResolvedMetadata } from '../content/discovery.js';
 import { parseSrcsetCandidates } from '../content/graph.js';
 import { parseCommentElement } from '../content/inline.js';
 import * as content from '../content/index.js';
 import {
   computeCanonicalRoute,
+  computePermalinkRoute,
   DEFAULT_METADATA_REGISTRY,
   DocumentStoreError,
+  EMPTY_DOC_HASH,
   normalizeAlias,
   scanProjectDocuments,
   selectOverrides,
@@ -44,7 +46,7 @@ import {
   validateStem,
 } from '../content/index.js';
 import { isPlainObject, parseFrontmatterDateToMysqlGmt } from '../content/registry.js';
-import { inferDirectoryParentStem, planReorder, validateParent } from './page-ordering.js';
+import { inferDirectoryParentStem, planReorder } from './page-ordering.js';
 
 export { DocumentStoreError, scanProjectDocuments, sha256Hex };
 
@@ -52,11 +54,6 @@ const MEDIA_BASE_PATH = '/wp-content/gutendocs-media';
 const FORBIDDEN_MEDIA_EXTS = new Set(['.php', '.phtml', '.phar', '.md', '.markdown', '.html', '.htm', '.js', '.mjs', '.cjs', '.htaccess']);
 const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 const VALID_STATUSES = new Set(['publish', 'draft', 'private', 'pending', 'future']);
-
-function normalizeParentStem(rawParent) {
-  if (rawParent === null || rawParent === undefined) return rawParent;
-  return String(rawParent).replace(/\.md$/, '').replace(/^\/+|\/+$/g, '') || null;
-}
 
 function statSignature(st) {
   return `${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.ino}`;
@@ -93,8 +90,7 @@ function checkNoSymlinkPath(rootDir, targetAbsPath) {
   return { ok: true, realRoot, realPath: cursor, stat: lst };
 }
 
-function checkContainedRegularFile(rootDir, targetAbsPath) {
-  const check = checkNoSymlinkPath(rootDir, targetAbsPath);
+function finalizeContainedRegularFile(check) {
   if (!check.ok) return { status: 'invalid', message: check.reason };
   if (!check.stat) return { status: 'missing', message: 'File does not exist.' };
   if (!check.stat.isFile()) return { status: 'invalid', message: 'Path is not a regular file.' };
@@ -103,6 +99,10 @@ function checkContainedRegularFile(rootDir, targetAbsPath) {
     return { status: 'invalid', message: 'Resolved path escapes root directory.' };
   }
   return { status: 'ok', realPath: realFile, stat: check.stat };
+}
+
+function checkContainedRegularFile(rootDir, targetAbsPath) {
+  return finalizeContainedRegularFile(checkNoSymlinkPath(rootDir, targetAbsPath));
 }
 
 /**
@@ -509,11 +509,16 @@ function statModifiedGmt(absPath) {
 
 export function projectDocumentForBridge(doc, { docsDir, rawPostContent = doc.postContent, docAbsPath = doc.absPath, stripComments = false }) {
   const modifiedGmt = doc.modifiedGmt !== undefined ? doc.modifiedGmt : statModifiedGmt(docAbsPath);
+  const documentTitle =
+    typeof doc.documentTitle === 'string' && doc.documentTitle.trim().length > 0
+      ? doc.documentTitle
+      : null;
   return {
     key: doc.key,
     folder: doc.folder,
     wpType: doc.wpType,
     hierarchical: doc.hierarchical,
+    synthetic: Boolean(doc.synthetic),
     stem: doc.stem,
     slug: doc.slug,
     route: doc.route,
@@ -521,6 +526,7 @@ export function projectDocumentForBridge(doc, { docsDir, rawPostContent = doc.po
     parentKey: doc.parentKey ?? null,
     baseHash: doc.baseHash,
     metadata: doc.metadata,
+    documentTitle,
     dateGmt: parseFrontmatterDateToMysqlGmt(doc.metadata?.date),
     modifiedGmt: modifiedGmt ?? null,
     customMeta: doc.customMeta ?? doc.parsedDocument?.customMeta ?? {},
@@ -643,7 +649,9 @@ export class DocumentStore {
     this.coreThemesDir = coreThemesDir ?? null;
     this.documents = [];
     this.byKey = new Map();
-    this.typeByFolder = new Map(getContentTypes(config).map((ct) => [ct.folder, ct]));
+    const contentTypes = getContentTypes(config);
+    this.typeByFolder = new Map(contentTypes.map((ct) => [ct.folder, ct]));
+    this.typeByWpType = new Map(contentTypes.map((ct) => [ct.type, ct]));
     this._initialDocuments = Array.isArray(initialDocuments) ? initialDocuments : null;
     this._lastDiagnostics = [];
     this._folderStats = new Map();
@@ -755,7 +763,19 @@ export class DocumentStore {
     return result;
   }
 
-  resolveKey(key) {
+  _routeFor(resolved, date = null) {
+    const ct = this.typeByFolder.get(resolved.folder);
+    const routeRes = computePermalinkRoute({
+      folder: resolved.folder,
+      wpType: resolved.wpType,
+      stem: resolved.stem,
+      permalink: ct?.permalink ?? null,
+      date,
+    });
+    return routeRes.ok ? routeRes.route : computeCanonicalRoute(resolved.folder, resolved.stem);
+  }
+
+  resolveKey(key, { date = null } = {}) {
     if (typeof key !== 'string' || !key.includes('/')) {
       throw new DocumentStoreError(`Invalid document key "${key}".`);
     }
@@ -771,17 +791,17 @@ export class DocumentStore {
     if (!isStrictlyInside(this.config.paths.docs, absPath)) {
       throw new DocumentStoreError(`Document key "${key}" escapes docs directory.`);
     }
-    return {
+    const resolved = {
       key,
       folder,
       stem,
       slug: stemToSlug(stem),
-      route: computeCanonicalRoute(folder, stem),
       wpType: ct.type,
       hierarchical: ct.hierarchical,
       relPath,
       absPath,
     };
+    return { ...resolved, route: this._routeFor(resolved, date) };
   }
 
   _projectDocForEdit(doc) {
@@ -844,11 +864,8 @@ export class DocumentStore {
     return this._folderStatsMatch([folder]) ? this.byKey : this.rescan({ collectErrors: true }).byKey;
   }
 
-  _inferParentKey(resolved, metadata, byKey = this.byKey) {
-    if (Object.prototype.hasOwnProperty.call(metadata, 'parent')) {
-      const stem = normalizeParentStem(metadata.parent);
-      return { parentStem: stem ?? null, parentKey: stem ? `${resolved.folder}/${stem}` : null };
-    }
+  _inferParentKey(resolved, byKey = this.byKey) {
+    if (!resolved.hierarchical) return { parentStem: null, parentKey: null };
     const inferred = inferDirectoryParentStem(resolved.folder, resolved.stem, byKey);
     return { parentStem: inferred, parentKey: inferred ? `${resolved.folder}/${inferred}` : null };
   }
@@ -880,22 +897,35 @@ export class DocumentStore {
       return { error: diags[0]?.message || 'Markdown file has validation errors on disk.', diagnostics: diags };
     }
 
-    const authored = parsed.authored ?? parsed.header?.authored ?? parsed.metadata ?? {};
-    const resolvedMeta = resolveEntryMetadata(this.config, resolved.folder, authored, {
-      entryPath: resolved.relPath,
-      title: parsed.metadata?.title,
-      registry: DEFAULT_METADATA_REGISTRY,
+    const ct = this.typeByFolder.get(resolved.folder);
+    const routeRes = computePermalinkRoute({
+      folder: resolved.folder,
+      wpType: resolved.wpType,
+      stem: resolved.stem,
+      permalink: ct?.permalink ?? null,
+      date: parsed.metadata?.date ?? null,
     });
-    const overrides = selectOverrides(resolvedMeta.authored, DEFAULT_METADATA_REGISTRY);
-    const featuredAsset = typeof resolvedMeta.authored?.featuredImage === 'string'
-      ? resolveLocalDocAsset(resolvedMeta.authored.featuredImage, this.config.paths.docs, path.dirname(resolved.absPath))
-      : null;
+    if (!routeRes.ok) {
+      return {
+        error: routeRes.message,
+        diagnostics: [{
+          severity: 'error',
+          file: resolved.relPath,
+          relativeFile: resolved.relPath,
+          line: 1,
+          column: 1,
+          message: routeRes.message,
+        }],
+      };
+    }
 
     const prev = this.byKey.get(resolved.key);
-    const { parentStem, parentKey } = this._inferParentKey(resolved, parsed.metadata);
+    const { parentStem, parentKey } = this._inferParentKey(resolved);
     const modifiedGmt = mtimeMs != null ? formatMtimeGmt(mtimeMs) : statModifiedGmt(resolved.absPath);
     const doc = {
       ...resolved,
+      route: routeRes.route,
+      synthetic: false,
       parentStem,
       parentKey,
       postId: prev?.postId ?? null,
@@ -906,15 +936,9 @@ export class DocumentStore {
       parsedDocument: parsed,
       postContent: parsed.postContent,
       metadata: parsed.metadata,
-      authored: resolvedMeta.authored,
-      resolved: resolvedMeta,
-      overrides: isPlainObject(overrides) ? overrides : {},
-      inherited: isPlainObject(resolvedMeta.inherited) ? resolvedMeta.inherited : {},
-      effective: isPlainObject(resolvedMeta.effective) ? resolvedMeta.effective : {},
-      provenance: isPlainObject(resolvedMeta.provenance) ? resolvedMeta.provenance : {},
-      featuredImage: featuredAsset?.relFromDocs ?? null,
       source: parsed.source,
     };
+    attachResolvedMetadata(doc, this.config, { ct, byKey: this.byKey, collectAssets: false });
     this.byKey.set(resolved.key, doc);
     const idx = this.documents.findIndex((d) => d.key === resolved.key);
     if (idx >= 0) this.documents[idx] = doc;
@@ -934,6 +958,23 @@ export class DocumentStore {
 
     const contained = checkContainedRegularFile(this.config.paths.docs, resolved.absPath);
     if (contained.status === 'missing') {
+      if (resolved.hierarchical && resolved.stem.endsWith('/index')) {
+        const synth = this._freshByKey(resolved.folder).get(key);
+        if (synth?.synthetic) {
+          const changed = Boolean(baseHash && synth.baseHash !== baseHash);
+          if (!changed && !includeDocument) {
+            return { status: 'ok', exists: true, currentHash: synth.baseHash, mediaStamp: '' };
+          }
+          return {
+            status: changed ? 'conflict' : 'ok',
+            exists: true,
+            currentHash: synth.baseHash,
+            mediaStamp: '',
+            document: this._projectDocForEdit(synth),
+            ancestors: includeAncestors ? this._collectAncestors(synth) : [],
+          };
+        }
+      }
       this.byKey.delete(key);
       this.documents = this.documents.filter((d) => d.key !== key);
       this._folderStats.delete(resolved.folder);
@@ -1005,7 +1046,7 @@ export class DocumentStore {
   }
 
   async reconcile({ type = null, folder = null, known = {} }) {
-    const targetFolder = folder || (type ? getContentTypes(this.config).find((ct) => ct.type === type)?.folder : null);
+    const targetFolder = folder || (type ? this.typeByWpType.get(type)?.folder : null);
     const checkFolders = targetFolder ? [targetFolder] : [...this.typeByFolder.keys()];
     let docs = this.documents;
     let rawDiagnostics = this._lastDiagnostics;
@@ -1100,7 +1141,7 @@ export class DocumentStore {
     return null;
   }
 
-  _buildWriteMetadataPatch({ diskDoc, incomingMetadata, hasOverrides, overrides, hasFeaturedImage, featuredImage, dst, srcDir = null, byKey = null }) {
+  _buildWriteMetadataPatch({ diskDoc, incomingMetadata, hasOverrides, overrides, hasFeaturedImage, featuredImage, dst, srcDir = null }) {
     const patch = {};
     const authored = diskDoc?.authored ?? {};
     const currentMeta = diskDoc?.metadata ?? {};
@@ -1117,20 +1158,6 @@ export class DocumentStore {
     const nextOrder = Number.isInteger(incomingMetadata.order) ? incomingMetadata.order : 0;
     if (nextOrder !== (currentMeta.order ?? 0) || (authored.order !== undefined && nextOrder !== authored.order)) {
       patch.order = nextOrder;
-    }
-
-    if (Object.prototype.hasOwnProperty.call(incomingMetadata, 'parent')) {
-      const normalizedParent = normalizeParentStem(incomingMetadata.parent);
-      const inferredParent = dst.hierarchical
-        ? inferDirectoryParentStem(dst.folder, dst.stem, byKey ?? this.byKey)
-        : null;
-      if (normalizedParent === inferredParent) {
-        if (Object.prototype.hasOwnProperty.call(authored, 'parent')) {
-          patch.parent = undefined;
-        }
-      } else {
-        patch.parent = normalizedParent;
-      }
     }
 
     if (Object.prototype.hasOwnProperty.call(incomingMetadata, 'footnotes')) {
@@ -1190,32 +1217,9 @@ export class DocumentStore {
     return patch;
   }
 
-  _validateParentChange(src, dst, parent, currentHash, knownByKey = null) {
-    if (!dst.hierarchical || parent == null) return null;
-    const byKey = knownByKey ?? this._freshByKey(dst.folder);
-    const parentKey = `${dst.folder}/${parent}`;
-    let tree = byKey;
-    if (!byKey.has(dst.key)) {
-      // Creating or renaming an index can make the proposed parent inherit this page.
-      tree = new Map(byKey);
-      tree.delete(src.key);
-      tree.set(dst.key, dst);
-      for (const doc of byKey.values()) {
-        if (doc.folder !== dst.folder || doc.key === src.key) continue;
-        const inferred = this._inferParentKey(doc, doc.metadata, tree);
-        if (doc.parentKey !== inferred.parentKey) tree.set(doc.key, { ...doc, ...inferred });
-      }
-    }
-    if (src.key !== dst.key && parentKey === src.key) {
-      return reorderFailure('invalid', 'CYCLE', 'A page cannot be its own parent.', currentHash);
-    }
-    const error = validateParent(tree, dst.key, parentKey);
-    return error ? reorderFailure('invalid', error.code, error.message, currentHash) : null;
-  }
-
   async reorder({ key, baseHash, type, position, targetKey, known }) {
     return this.enqueue(() => {
-      const ct = getContentTypes(this.config).find((entry) => entry.type === type);
+      const ct = this.typeByWpType.get(type);
       const inType = (value) => typeof value === 'string' && value.startsWith(ct.folder + '/');
       if (!ct?.hierarchical || !isPlainObject(known) || !inType(key) || (targetKey !== null && !inType(targetKey))) {
         return reorderFailure('invalid', 'INVALID_MOVE', 'Choose pages from the same hierarchical content type.');
@@ -1349,15 +1353,25 @@ export class DocumentStore {
         };
       };
 
-      const isCreate = baseHash === null;
+      const srcPathCheck = checkNoSymlinkPath(this.config.paths.docs, src.absPath);
+      const cachedBeforeSave = this.byKey.get(key);
+      const isMaterializingSynthetic = Boolean(
+        !isMove &&
+        cachedBeforeSave?.synthetic &&
+        baseHash === EMPTY_DOC_HASH &&
+        srcPathCheck.ok &&
+        !srcPathCheck.stat,
+      );
+      const isCreate = baseHash === null || isMaterializingSynthetic;
       if (isCreate) {
-        const destCheck = checkNoSymlinkPath(this.config.paths.docs, src.absPath);
-        if (!destCheck.ok) return { status: 'invalid', currentHash: null, message: destCheck.reason };
-        if (destCheck.stat) {
+        if (!srcPathCheck.ok) return { status: 'invalid', currentHash: null, message: srcPathCheck.reason };
+        if (srcPathCheck.stat) {
           return { status: 'conflict', exists: true, currentHash: null, message: `File "${src.relPath}" already exists on disk.` };
         }
+        const effectiveDate = typeof metadata.date === 'string' && metadata.date.length > 0 ? metadata.date : null;
+        const createDst = effectiveDate ? { ...src, route: this._routeFor(src, effectiveDate) } : src;
         if (hasOverrides) {
-          const ovErr = this._validateIncomingOverrides(overrides, src);
+          const ovErr = this._validateIncomingOverrides(overrides, createDst);
           if (ovErr) return { status: 'invalid', currentHash: null, message: ovErr };
         }
 
@@ -1371,8 +1385,6 @@ export class DocumentStore {
           ? Buffer.from(`---\ntitle: ${JSON.stringify(title)}\n---\n`, 'utf8')
           : Buffer.from('', 'utf8');
         const seedParsed = content.parseDocument(seedBuf, { path: src.absPath, ...this.parseOptions });
-        const hasParentInput = Object.prototype.hasOwnProperty.call(metadata, 'parent');
-        const byKeyForParent = hasParentInput ? this._freshByKey(src.folder) : this.byKey;
         const patch = this._buildWriteMetadataPatch({
           diskDoc: seedParsed,
           incomingMetadata: { ...metadata, title },
@@ -1380,8 +1392,7 @@ export class DocumentStore {
           overrides,
           hasFeaturedImage,
           featuredImage,
-          dst: src,
-          byKey: byKeyForParent,
+          dst: createDst,
         });
         let nextBuffer;
         try {
@@ -1391,8 +1402,6 @@ export class DocumentStore {
         } catch (err) {
           return { status: 'invalid', currentHash: null, message: err?.message || 'Failed to serialize Markdown.' };
         }
-        const parentError = this._validateParentChange(src, src, patch.parent, null, hasParentInput ? byKeyForParent : null);
-        if (parentError) return parentError;
         try {
           writeFileAtomic(src.absPath, nextBuffer, { exclusive: true });
         } catch (err) {
@@ -1409,7 +1418,7 @@ export class DocumentStore {
           status: 'ok',
           key: src.key,
           slug: src.slug,
-          route: src.route,
+          route: createdDoc?.route ?? createDst.route,
           currentHash: nextHash,
           metadata: createdDoc?.metadata ?? metadata,
           document: createdDoc ? this._projectDocForEdit(createdDoc) : null,
@@ -1417,7 +1426,7 @@ export class DocumentStore {
       }
 
       // Existing file update or move
-      const srcCheck = checkContainedRegularFile(this.config.paths.docs, src.absPath);
+      const srcCheck = finalizeContainedRegularFile(srcPathCheck);
       if (srcCheck.status === 'missing') {
         return { status: 'conflict', code: 'DOCUMENT_MISSING', retired: true, exists: false, currentHash: null, message: 'File was deleted or moved on disk.' };
       }
@@ -1482,13 +1491,16 @@ export class DocumentStore {
         }
       }
 
+      const nextDate = Object.prototype.hasOwnProperty.call(metadata, 'date')
+        ? (typeof metadata.date === 'string' && metadata.date.length > 0 ? metadata.date : null)
+        : (diskParsed.metadata?.date ?? null);
+      if (nextDate) dst = { ...dst, route: this._routeFor(dst, nextDate) };
+
       if (hasOverrides) {
         const ovErr = this._validateIncomingOverrides(overrides, dst);
         if (ovErr) return { status: 'invalid', currentHash: diskHash, message: ovErr };
       }
 
-      const hasParentInput = Object.prototype.hasOwnProperty.call(metadata, 'parent');
-      const byKeyForParent = hasParentInput ? this._freshByKey(dst.folder) : this.byKey;
       const patch = this._buildWriteMetadataPatch({
         diskDoc: diskParsed,
         incomingMetadata: metadata,
@@ -1498,7 +1510,6 @@ export class DocumentStore {
         featuredImage,
         dst,
         srcDir,
-        byKey: byKeyForParent,
       });
 
       let nextBuffer;
@@ -1508,14 +1519,6 @@ export class DocumentStore {
         nextBuffer = content.serializeDocument(diskParsed, serializeOpts);
       } catch (err) {
         return { status: 'invalid', currentHash: diskHash, message: err?.message || 'Failed to serialize Markdown.' };
-      }
-      const hasParentPatch = Object.prototype.hasOwnProperty.call(patch, 'parent');
-      const nextParentForCheck = hasParentPatch
-        ? (patch.parent === undefined ? inferDirectoryParentStem(dst.folder, dst.stem, byKeyForParent) : patch.parent)
-        : diskParsed.metadata.parent;
-      if (isMove || hasParentPatch) {
-        const parentError = this._validateParentChange(src, dst, nextParentForCheck, diskHash, hasParentInput ? byKeyForParent : null);
-        if (parentError) return parentError;
       }
       const nextHash = sha256Hex(nextBuffer);
 
@@ -1554,7 +1557,13 @@ export class DocumentStore {
         return { status: 'error', currentHash: diskHash, message: err?.message || 'Failed to commit file to disk.' };
       }
 
-      if (isMove || this._parseSingleDocument(dst, nextBuffer, nextHash, { keepFolderStats: true }).error) {
+      const affectsChildTitles = Boolean(
+        dst.hierarchical &&
+        patch.title !== undefined &&
+        this.typeByFolder.get(dst.folder)?.titlePattern?.includes('%parent%') &&
+        this.documents.some((d) => d.parentKey === dst.key),
+      );
+      if (isMove || affectsChildTitles || this._parseSingleDocument(dst, nextBuffer, nextHash, { keepFolderStats: true }).error) {
         this.rescan({ collectErrors: true });
       }
       const updatedDoc = this.byKey.get(dst.key);
@@ -1563,7 +1572,7 @@ export class DocumentStore {
         status: 'ok',
         key: dst.key,
         slug: dst.slug,
-        route: dst.route,
+        route: updatedDoc?.route ?? dst.route,
         currentHash: nextHash,
         postContent: projected?.postContent ?? postContent,
         metadata: updatedDoc?.metadata ?? metadata,
@@ -1582,6 +1591,13 @@ export class DocumentStore {
       }
       const check = checkContainedRegularFile(this.config.paths.docs, src.absPath);
       if (check.status === 'missing') {
+        if (this.byKey.get(key)?.synthetic) {
+          return {
+            status: 'invalid',
+            currentHash: null,
+            message: 'Cannot delete a synthesized folder placeholder while child pages exist in its folder.',
+          };
+        }
         this.byKey.delete(key);
         return { status: 'conflict', retired: true, exists: false, currentHash: null, message: 'File was already deleted on disk.' };
       }
@@ -1757,7 +1773,7 @@ export class DocumentStore {
         return { status: 'invalid', message: 'Cannot mix theme files and site settings in a single save request.' };
       }
       if (hasSettings) {
-        const allowedKeys = new Set(['tagline', 'logo']);
+        const allowedKeys = new Set(['siteTagline', 'logo']);
         const patch = {};
         for (const [k, v] of Object.entries(settings)) {
           if (!allowedKeys.has(k)) {
@@ -1767,8 +1783,8 @@ export class DocumentStore {
             return {
               status: 'invalid',
               message:
-                k === 'tagline'
-                  ? 'Invalid "tagline": expected a string or null.'
+                k === 'siteTagline'
+                  ? 'Invalid "siteTagline": expected a string or null.'
                   : 'Invalid "logo": expected a local image path under docs or null.',
             };
           }
@@ -1781,7 +1797,7 @@ export class DocumentStore {
             status: 'ok',
             ok: true,
             settingsSaved: true,
-            settings: { tagline: updatedConfig.tagline, logo: updatedConfig.logo },
+            settings: { siteTagline: updatedConfig.siteTagline, logo: updatedConfig.logo },
           };
         } catch (err) {
           const isInvalid =

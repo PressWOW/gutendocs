@@ -713,7 +713,7 @@ test('gutendocs init appends missing .gitignore rules byte-preservingly and pres
     assert.equal(await runCli(['init'], { cwd: freshDir, stdout: createBufferStream(), stderr: createBufferStream() }), 0);
     assert.equal(existsSync(path.join(freshDir, '.agents')), false);
 
-    const customConfigBytes = Buffer.from('{\r\n  "version": 1,\r\n  "title":   "Custom Spacing"\r\n}\r\n', 'utf8');
+    const customConfigBytes = Buffer.from('{\r\n  "version": 1,\r\n  "siteTitle":   "Custom Spacing"\r\n}\r\n', 'utf8');
     const customIndexBytes = Buffer.from('---\r\ntitle: Custom Home\r\n---\r\n\r\nKeep CRLF bytes.\r\n', 'utf8');
     const unrelatedReadmeBytes = Buffer.from('# Unrelated README\r\nDo not touch.\n', 'utf8');
     const unrelatedDocBytes = Buffer.from('---\ntitle: Extra\n---\n\nExtra doc.\n', 'utf8');
@@ -811,7 +811,7 @@ test('edit, preview, and build all consume the exact same resolved optional path
     const configRaw = JSON.stringify(
       {
         version: 1,
-        title: 'Shared Paths',
+        siteTitle: 'Shared Paths',
         paths: {
           docs: 'content/manual',
           plugins: 'wp/plugins',

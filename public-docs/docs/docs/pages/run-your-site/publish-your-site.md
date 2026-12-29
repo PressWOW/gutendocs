@@ -4,7 +4,6 @@
 # docs-proficiency: Intermediate
 title: Publish your site
 order: 20
-parent: run-your-site/index
 seo:
   description: Export static HTML to dist/ with gutendocs build, inspect the built site locally, upload safely with rsync, or choose a custom output folder.
 ---
@@ -75,9 +74,9 @@ To write somewhere other than `dist/`, Gutendocs checks output targets in this o
 gutendocs build --output ../site-output
 ```
 
-2. `paths.output` in `gutendocs.json` for a project default; see [Configuration](../configuration/index.md#paths).
+2. `paths.output` in `gutendocs.json` for a project default; see [Configuration](../look-it-up/configuration/index.md#paths).
 3. `dist/` inside the project root.
 
 Both `--output` and `paths.output` accept a project subfolder or a dedicated external folder, while refusing to clean roots, `.git/`, `.gutendocs/`, symlinks, source folders, or directories holding unrelated files. Upload the same folder you exported.
 
-For hosting requirements and subpaths, see [Host the built site](host-the-built-site.md). For all `build` flags, see [CLI reference](../getting-started/cli-reference.md#build-options).
+For hosting requirements and subpaths, see [Host the built site](host-the-built-site.md). For all `build` flags, see [CLI reference](../look-it-up/cli-reference.md#build-options).

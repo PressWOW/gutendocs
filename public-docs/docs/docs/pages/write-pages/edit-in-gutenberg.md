@@ -4,7 +4,6 @@
 # docs-proficiency: Finished Getting started; new to Gutendocs editing
 title: Edit in Gutenberg
 order: 10
-parent: write-pages/index
 seo:
   description: Insert and edit WordPress core blocks, Gutendocs documentation blocks, and custom blocks in Gutenberg, save changes to Markdown, and preview drafts locally.
 ---
@@ -31,7 +30,7 @@ Standard WordPress blocks for text, lists, quotes, tables, images, and layout si
 
 [Open full-size Block Inserter screenshot](editor-inserter.png)
 
-Paragraph, Heading, List, Quote, Table, Code, Image, and Separator save as plain Markdown; default Group, Columns, Buttons, and Gutendocs documentation blocks save as colon directives; styled blocks and other media blocks save as Gutenberg block markup so no settings are lost. See [Content blocks](../blocks/index.md) for every block's controls and Markdown form.
+Paragraph, Heading, List, Quote, Table, Code, Image, and Separator save as plain Markdown; default Group, Columns, Buttons, and Gutendocs documentation blocks save as colon directives; styled blocks and other media blocks save as Gutenberg block markup so no settings are lost. See [Content blocks](blocks/index.md) for every block's controls and Markdown form.
 
 ## Edit block settings and save to Markdown
 
@@ -57,7 +56,7 @@ Select body text in Gutenberg and use **Tooltip** or **Comment** in the formatti
 - **Tooltip**: inserts a public inline tooltip (`:tooltip[...]`) that stays visible in exported static builds.
 - **Comment**: marks body text with an internal note (`:comment[...]`) visible in Gutenberg and `gutendocs preview`, and stripped by `gutendocs build`.
 
-For Markdown syntax, escaping, and build behavior, see [Inline tooltips](../authoring/index.md#inline-tooltips) and [Inline comments](../authoring/index.md#inline-comments).
+For Markdown syntax, escaping, and build behavior, see [Inline tooltips](authoring/index.md#inline-tooltips) and [Inline comments](authoring/index.md#inline-comments).
 
 ## Save, preview, and publish states
 
@@ -71,7 +70,7 @@ When you are ready to export static HTML for hosting, run `gutendocs build` in a
 
 ## Page settings and images
 
-Switch the right sidebar to the **Page** tab to open the **Gutendocs** panel (SEO title and description, URL `aliases`, and RSS `feed`) or set **Featured Image**; see [Page settings](../look-it-up/page-settings.md). When you upload an image in an **Image** block, Gutendocs saves it to `./assets/` beside the page; see [Images and assets](../authoring/images.md).
+Switch the right sidebar to the **Page** tab to open the **Gutendocs** panel (SEO title and description, URL `aliases`, and RSS `feed`) or set **Featured Image**; see [Page settings](../look-it-up/page-settings.md). When you upload an image in an **Image** block, Gutendocs saves it to `./assets/` beside the page; see [Images and assets](authoring/images.md).
 
 ## Synced patterns and referenced navigation blocks
 
@@ -84,4 +83,4 @@ If a page contains either block, clicking **Save** stops with `Detach synced pat
 
 ## Switching to Markdown or a coding agent
 
-Click **Save** in Gutenberg before editing the same file in a text editor or with a coding agent. You do not need to restart `gutendocs edit`: open pages with no unsaved edits refresh automatically when a file changes on disk, and unsaved edits show **Save my copy** and **Reload from disk** instead of overwriting either version. See [When the file changes on disk](../authoring/index.md#when-the-file-changes-on-disk) and [Agent skill](../agent-skill/index.md).
+Click **Save** in Gutenberg before editing the same file in a text editor or with a coding agent. You do not need to restart `gutendocs edit`: open pages with no unsaved edits refresh automatically when a file changes on disk, and unsaved edits show **Save my copy** and **Reload from disk** instead of overwriting either version. See [When the file changes on disk](authoring/index.md#when-the-file-changes-on-disk) and [Agent skill](agent-skill/index.md).

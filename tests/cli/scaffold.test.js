@@ -93,7 +93,7 @@ test('gutendocs scaffold block generates valid auto-discovered starter files, ho
     // 2. Custom paths.blocks leaves gutendocs.json byte-for-byte untouched
     const customProj = path.join(root, 'custom-proj');
     mkdirSync(customProj, { recursive: true });
-    const rawConfig = '{\n  "version": 1,\n  "title": "Custom Paths",\n  "paths": { "blocks": "ext/blocks" }\n}\n';
+    const rawConfig = '{\n  "version": 1,\n  "siteTitle": "Custom Paths",\n  "paths": { "blocks": "ext/blocks" }\n}\n';
     const configPath = path.join(customProj, 'gutendocs.json');
     writeFileSync(configPath, rawConfig, 'utf8');
 
@@ -119,7 +119,7 @@ test('gutendocs scaffold theme supports default and custom paths.themes, coexist
     // 2. Custom paths.themes with coexisting block and classic starters (--type=X and --type X in both orders + digit-leading slug)
     const proj = path.join(root, 'proj');
     mkdirSync(proj, { recursive: true });
-    const rawConfig = '{\n  "version": 1,\n  "title": "Multi Theme",\n  "paths": { "themes": "custom/themes" }\n}\n';
+    const rawConfig = '{\n  "version": 1,\n  "siteTitle": "Multi Theme",\n  "paths": { "themes": "custom/themes" }\n}\n';
     const configPath = path.join(proj, 'gutendocs.json');
     writeFileSync(configPath, rawConfig, 'utf8');
 

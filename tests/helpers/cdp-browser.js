@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -1076,6 +1077,7 @@ export async function createBrowserContext(
       waitFor,
       waitForLoad,
       mouseClick,
+      pressKey: (keyOrSpec, code, keyCode, opts) => pressKey(page, keyOrSpec, code, keyCode, opts),
       bringToFront,
       close,
     };
@@ -1392,4 +1394,128 @@ export async function dismissWelcomeGuide(
   }
 
   throw new Error(`Unsupported dismissWelcomeGuide mode: ${JSON.stringify(mode)}`);
+}
+
+const STATIC_MIME_BY_EXT = Object.freeze({
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json; charset=utf-8',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.gif': 'image/gif',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.woff2': 'font/woff2',
+});
+
+/**
+ * Start a lightweight local HTTP server serving static files from `rootDir`.
+ * Handles clean directory routes (`/` -> `index.html`), traversal rejection, and 204 `/favicon.ico`.
+ */
+export function startStaticServer(rootDir) {
+  const resolvedRoot = path.resolve(rootDir);
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      let reqPath;
+      try {
+        reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
+      } catch {
+        res.writeHead(400);
+        res.end('Bad Request');
+        return;
+      }
+      let target = path.resolve(resolvedRoot, reqPath.replace(/^\/+/, ''));
+      if (reqPath.endsWith('/') || !path.extname(target)) {
+        target = path.join(target, 'index.html');
+      }
+      if (!target.startsWith(resolvedRoot + path.sep) && target !== resolvedRoot) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+      if (reqPath === '/favicon.ico' && !existsSync(target)) {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (!existsSync(target) || !statSync(target).isFile()) {
+        res.writeHead(404);
+        res.end('Not Found');
+        return;
+      }
+      const ext = path.extname(target).toLowerCase();
+      res.writeHead(200, { 'Content-Type': STATIC_MIME_BY_EXT[ext] || 'application/octet-stream' });
+      res.end(readFileSync(target));
+    });
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({
+        origin: `http://127.0.0.1:${port}`,
+        close: () =>
+          new Promise((done) => {
+            server.closeAllConnections?.();
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+/**
+ * Dispatch a keyboard press (keyDown/rawKeyDown + keyUp) via CDP on a raw or wrapped page.
+ * Accepts either an options object `{ key, code, keyCode, text, modifiers, bringToFront, rawKeyDown }`
+ * or positional `(page, key, code, keyCode, modifiersOrTextOrOpts)`.
+ */
+export async function pressKey(page, keyOrSpec, code, keyCode, opts) {
+  const target = page?.raw && typeof page.raw.send === 'function' ? page.raw : page;
+  let spec;
+  if (typeof keyOrSpec === 'string') {
+    const extra =
+      typeof opts === 'number'
+        ? { modifiers: opts }
+        : typeof opts === 'string'
+          ? { text: opts }
+          : (opts ?? {});
+    spec = { key: keyOrSpec, code: code ?? keyOrSpec, keyCode: keyCode ?? 0, ...extra };
+  } else {
+    spec = keyOrSpec;
+  }
+  const {
+    key,
+    code: keyCodeName = key,
+    keyCode: vKey = 0,
+    text = '',
+    modifiers = 0,
+    bringToFront = false,
+    rawKeyDown = false,
+  } = spec;
+  if (bringToFront) {
+    await target.send('Page.bringToFront');
+  }
+  const down = {
+    type: text ? 'keyDown' : (rawKeyDown ? 'rawKeyDown' : 'keyDown'),
+    key,
+    code: keyCodeName,
+    windowsVirtualKeyCode: vKey,
+    nativeVirtualKeyCode: vKey,
+  };
+  if (modifiers) down.modifiers = modifiers;
+  if (text) {
+    down.text = text;
+    down.unmodifiedText = text;
+  }
+  await target.send('Input.dispatchKeyEvent', down);
+  const up = {
+    type: 'keyUp',
+    key,
+    code: keyCodeName,
+    windowsVirtualKeyCode: vKey,
+    nativeVirtualKeyCode: vKey,
+  };
+  if (modifiers) up.modifiers = modifiers;
+  await target.send('Input.dispatchKeyEvent', up);
 }

@@ -2,8 +2,8 @@ import { isUtf8 } from 'node:buffer';
 import { statSync } from 'node:fs';
 import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { CORE_DIRECTIVES, equivalent, escape, markup, rewrite } from './blocks.js';
-import { DocumentStoreError, scanProjectDocuments as rawScanProjectDocuments, sha256Hex } from './discovery.js';
+import { equivalent, escape, markup, rewrite } from './blocks.js';
+import { scanProjectDocuments as rawScanProjectDocuments } from './discovery.js';
 import { DEFAULT_METADATA_REGISTRY, fail, frontmatter, patchMetadata, sanitizeCustomMeta, validateMetadata } from './metadata.js';
 import { parseTree } from './mixed.js';
 import { patchBody, visitAligned } from './patch.js';
@@ -28,7 +28,22 @@ export {
   resolveHeadingIds, slugifyHeading,
 } from './headings.js';
 export { AliasError, normalizeAlias, validateAliases } from './aliases.js';
-export { CORE_DIRECTIVES, DocumentStoreError, sha256Hex };
+export { CORE_DIRECTIVES } from './blocks.js';
+export {
+  computePermalinkRoute,
+  formatTitlePattern,
+  validatePermalinkPattern,
+  validateTitlePattern,
+} from './patterns.js';
+export {
+  attachResolvedMetadata,
+  collectParentTitles,
+  DocumentStoreError,
+  EMPTY_DOC_HASH,
+  pruneUnneededSyntheticDocs,
+  resolveDocumentMetadata,
+  sha256Hex,
+} from './discovery.js';
 
 function statModifiedGmt(absPath) {
   if (!absPath) return null;
@@ -53,7 +68,10 @@ export {
   loadContentGraph, parseSrcsetCandidates, validateContentGraph,
 } from './graph.js';
 
+const DIRECTIVE_REGISTRIES = new WeakSet();
+
 export function createDirectiveRegistry(entries = {}) {
+  if (entries instanceof Map && DIRECTIVE_REGISTRIES.has(entries)) return entries;
   const registry = new Map();
   for (const [slug, value] of entries instanceof Map || Array.isArray(entries) ? entries : Object.entries(entries)) {
     const mapping = typeof value === 'string' ? { name: value } : value;
@@ -62,6 +80,7 @@ export function createDirectiveRegistry(entries = {}) {
     }
     registry.set(slug, mapping);
   }
+  DIRECTIVE_REGISTRIES.add(registry);
   return registry;
 }
 

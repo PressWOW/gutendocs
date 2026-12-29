@@ -21,6 +21,7 @@ import {
   stageLightweightBlocks,
 } from '../blocks/index.js';
 import { emitClientScript } from '../build/client.js';
+import { THEME_INIT_SCRIPT_BODY } from '../build/head.js';
 import { renderSearchSlotHtml } from '../build/html-utils.js';
 import { getContentTypes } from '../config/index.js';
 import * as content from '../content/index.js';
@@ -644,6 +645,7 @@ export async function startPlaygroundSession({
       localFrontend = {
         searchHtml: renderSearchSlotHtml({ native: true }),
         client: path.basename(clientAsset.relPath),
+        themeInitScript: THEME_INIT_SCRIPT_BODY,
       };
     }
 
@@ -654,8 +656,8 @@ export async function startPlaygroundSession({
       mode,
       includeDrafts: Boolean(includeDrafts),
       siteUrl: effectiveSiteUrl,
-      title: config.title,
-      tagline: config.tagline ?? '',
+      siteTitle: config.siteTitle,
+      siteTagline: config.siteTagline ?? '',
       logo: config.logo ?? null,
       theme: themeDiscovery.activeTheme.slug,
       wordpressVersion: wpVersionInfo.resolved,
@@ -671,6 +673,8 @@ export async function startPlaygroundSession({
         label: ct.label,
         hierarchical: ct.hierarchical,
         builtin: ct.builtin,
+        permalink: ct.permalink ?? null,
+        titlePattern: ct.titlePattern ?? null,
       })),
       plugins: plugins.map(({ slug, name, pluginFile }) => ({ slug, name, pluginFile })),
       blocks: blocks.map(({ slug, name }) => ({ slug, name })),

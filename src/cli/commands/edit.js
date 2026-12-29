@@ -286,7 +286,7 @@ export async function runInteractiveCommand({
 
   const config = loadConfig(cwd);
 
-  progress?.heading?.({ command: cmd, title: config.title });
+  progress?.heading?.({ command: cmd, title: config.siteTitle });
   if (signal?.aborted) throw createAbortError(cmd, signal.reason);
 
   const realRoot = realpathSync(config.projectRoot);

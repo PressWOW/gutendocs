@@ -4,7 +4,6 @@
 # docs-proficiency: Intermediate
 title: Run your site
 order: 30
-parent: null
 seo:
   description: Organize site sections and content types, build and inspect static HTML, host the built folder, and configure SEO, sitemaps, and RSS feeds.
 ---

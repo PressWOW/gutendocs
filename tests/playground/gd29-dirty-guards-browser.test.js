@@ -77,7 +77,7 @@ test(
     const buildCfg = validateConfig(
       {
         version: 1,
-        title: 'Concurrent Build Dirty Test',
+        siteTitle: 'Concurrent Build Dirty Test',
         siteUrl: 'https://docs.example.test/',
         defaults: { feed: true },
       },

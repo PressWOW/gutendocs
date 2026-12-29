@@ -4,7 +4,6 @@
 # docs-proficiency: Advanced; knows WordPress block basics
 title: Create a custom block
 order: 10
-parent: customize/index
 seo:
   description: Scaffold a dynamic WordPress custom block with gutendocs scaffold block, check and build from Markdown first, then edit and save it in Gutenberg.
 ---
@@ -137,4 +136,4 @@ $title = isset( $attributes['title'] ) ? (string) $attributes['title'] : '';
 
 Edit `blocks/hint/style.css` to adjust spacing, borders, or colors. With the global agent skill installed (`gutendocs skill install --global`), you can also ask your coding agent to run `gutendocs scaffold block <slug>` and customize the four files.
 
-For the full `block.json` auto-discovery table, `aliases`, `aliasAttribute`, `required`, and static `save()` blocks without `render.php`, see [Extending Gutendocs](../extending/index.md#custom-blocks).
+For the full `block.json` auto-discovery table, `aliases`, `aliasAttribute`, `required`, and static `save()` blocks without `render.php`, see [Extending Gutendocs](extending/index.md#custom-blocks).

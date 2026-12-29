@@ -510,7 +510,7 @@ test('ResponsiveImageProcessor generates EXIF-oriented variants (480/960/1440), 
 
 test('AssetPipeline rewrites CSS url()/@import recursively and rejects broken links, external runtime deps, leaked localhost, wp-admin, and wp-json', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'Asset Test' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Asset Test' }, { projectRoot: dir });
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
     const stagingDir = path.join(dir, 'staging');
     mkdirSync(stagingDir, { recursive: true });
@@ -934,7 +934,7 @@ test('runBuild fails cleanly on unexpected HTTP redirects, non-2xx responses, an
   await withTempDir(async (dir) => {
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
     writeFileSync(path.join(dir, 'docs', 'pages', 'draft-only.md'), '---\ntitle: Draft\nstatus: draft\n---\n\nWIP.\n');
-    const cfg = validateConfig({ version: 1, title: 'Status Test' }, { projectRoot: dir });
+    const cfg = validateConfig({ version: 1, siteTitle: 'Status Test' }, { projectRoot: dir });
 
     // Zero published docs fails fast before spawning Playground
     await assert.rejects(
@@ -1025,7 +1025,7 @@ test('stripWordPressCoreNoise removes dynamic WP head/emoji/speculationrules/dns
 
 test('AssetPipeline blocks symlink escapes, dotfiles/secrets, uppercase inline URL(), protocol-relative loopback, supports minified @import, allows external /wp-json/ links, and caches shared fetches', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'Security Test' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Security Test' }, { projectRoot: dir });
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
     const stagingDir = path.join(dir, 'staging');
     mkdirSync(stagingDir, { recursive: true });
@@ -1251,7 +1251,7 @@ test('GD-55: manifest-free unrelated-file protection and single shared check pas
 
     // 4. runBuild fails fast (0 Playground starts) on check error and unsafe output, forwards staticFiles,
     //    and otherwise calls runProjectCheck once while reusing parsed docs & blockRegistry with zero manifests.
-    const cfg = validateConfig({ version: 1, title: 'Shared Check Docs' }, { projectRoot });
+    const cfg = validateConfig({ version: 1, siteTitle: 'Shared Check Docs' }, { projectRoot });
     let failSessionCalls = 0;
     const noStartSession = async () => {
       failSessionCalls += 1;
@@ -1295,7 +1295,7 @@ test('GD-55: manifest-free unrelated-file protection and single shared check pas
     mkdirSync(path.join(projectRoot, 'static'), { recursive: true });
     writeFileSync(path.join(projectRoot, 'static', 'install.sh'), '#!/usr/bin/env bash\necho ok\n', 'utf8');
     writeFileSync(path.join(safeDist, 'install.sh'), '#!/usr/bin/env bash\necho ok\n', 'utf8');
-    const cfgWithStatic = validateConfig({ version: 1, title: 'Shared Check Docs', staticFiles: ['install.sh'] }, { projectRoot });
+    const cfgWithStatic = validateConfig({ version: 1, siteTitle: 'Shared Check Docs', staticFiles: ['install.sh'] }, { projectRoot });
     let checkCalls = 0;
     let checkResultObj = null;
     let sessionCalls = 0;
@@ -2080,7 +2080,7 @@ test('runBuild atomic swap rollback preserves prior dist/ intact when afterSwapH
       'utf8',
     );
 
-    const cfg = validateConfig({ version: 1, title: 'Swap Rollback Test' }, { projectRoot: dir });
+    const cfg = validateConfig({ version: 1, siteTitle: 'Swap Rollback Test' }, { projectRoot: dir });
     const server = http.createServer((req, res) => {
       const reqPath = (req.url || '/').split('?')[0];
       res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -2130,7 +2130,7 @@ test('runBuild atomic swap rollback preserves prior dist/ intact when afterSwapH
 
 test('classic theme head compatibility: exact rel="pingback" stripped, exact external rel="profile" preserved, mixed/leaked rels and backend/form endpoints rejected', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'Classic Compat' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Classic Compat' }, { projectRoot: dir });
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
     const stagingDir = path.join(dir, 'staging');
     mkdirSync(stagingDir, { recursive: true });
@@ -2309,7 +2309,7 @@ test('classic theme head compatibility: exact rel="pingback" stripped, exact ext
 
 test('classic theme head deduplicates multiple <title> tags and <div>-only vs .entry-content themes handle ToC and Pagefind cleanly', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'Classic Docs' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Classic Docs' }, { projectRoot: dir });
     const doc = {
       key: 'pages/guide',
       folder: 'pages',
@@ -2389,7 +2389,7 @@ test('classic theme head deduplicates multiple <title> tags and <div>-only vs .e
 
 test('AssetPipeline rewrites WordPress <script type="importmap"> (imports, scopes, integrity) and <link rel="modulepreload"> on root and nested pages and rejects unsafe/malformed import maps', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'Import Map Test' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Import Map Test' }, { projectRoot: dir });
     mkdirSync(path.join(dir, 'docs', 'pages', 'guide'), { recursive: true });
     const stagingDir = path.join(dir, 'staging');
     mkdirSync(stagingDir, { recursive: true });
@@ -2761,7 +2761,7 @@ test('plain core/code copy script emits once on plain-code-only pages, deduplica
     writeFileSync(path.join(dir, 'docs', 'pages', 'plain', 'index.md'), '---\ntitle: Plain\n---\n\n```sh\norbit status\n```\n', 'utf8');
     writeFileSync(path.join(dir, 'docs', 'pages', 'mixed', 'index.md'), '---\ntitle: Mixed\n---\n\n```sh\norbit status\n```\n', 'utf8');
 
-    const cfg = validateConfig({ version: 1, title: 'Code View Dedup Test' }, { projectRoot: dir });
+    const cfg = validateConfig({ version: 1, siteTitle: 'Code View Dedup Test' }, { projectRoot: dir });
     const viewJsBytes = readFileSync(path.resolve('src/blocks/code/view.js'));
     const expectedHash = sha256(viewJsBytes).slice(0, 12);
     const expectedAsset = `assets/view-${expectedHash}.js`;
@@ -2910,7 +2910,7 @@ test('runBuild auto-selects build workers (min(4, cpus, docs) for >= 4 pages, 1 
       );
     }
 
-    const cfg = validateConfig({ version: 1, title: 'Concurrent Build Test' }, { projectRoot: dir });
+    const cfg = validateConfig({ version: 1, siteTitle: 'Concurrent Build Test' }, { projectRoot: dir });
     let capturedWorkers = null;
     let inFlight = 0;
     let maxInFlight = 0;
@@ -2973,7 +2973,7 @@ test('runBuild auto-selects build workers (min(4, cpus, docs) for >= 4 pages, 1 
       for (const name of ['index', 'about', 'third']) {
         writeFileSync(path.join(smallPages, `${name}.md`), `---\ntitle: ${name}\n---\n\nBody ${name}.\n`, 'utf8');
       }
-      const smallCfg = validateConfig({ version: 1, title: 'Small Site' }, { projectRoot: smallDir });
+      const smallCfg = validateConfig({ version: 1, siteTitle: 'Small Site' }, { projectRoot: smallDir });
       const trackedFetch = async (url) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
@@ -3154,7 +3154,7 @@ test('AssetPipeline and runBuild report exact status for excluded draft, pending
     const config = validateConfig(
       {
         version: 1,
-        title: 'Excluded Status Links',
+        siteTitle: 'Excluded Status Links',
         postTypes: { guides: { type: 'guide', label: 'Guides', hierarchical: true } },
       },
       { projectRoot: dir },
@@ -3287,7 +3287,7 @@ test('AssetPipeline and runBuild report exact status for excluded draft, pending
 
 test('AssetPipeline rewrites Interactivity API JSON media (root + nested), escapes <, preserves unrelated data, and rejects leaks/malformed JSON', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'Interactivity Test' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Interactivity Test' }, { projectRoot: dir });
     const mediaDir = path.join(dir, 'docs', 'pages', 'assets');
     mkdirSync(mediaDir, { recursive: true });
     writeFileSync(path.join(mediaDir, 'hero.jpg'), Buffer.from('hero-image-bytes'));
@@ -3446,7 +3446,7 @@ test('AssetPipeline rewrites Interactivity API JSON media (root + nested), escap
 
 test('AssetPipeline preserves core/embed ordinary links, strips author Gravatar without breaking local portraits, and enforces standalone remote/embed boundaries', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'Embed & Author Test' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Embed & Author Test' }, { projectRoot: dir });
     const mediaDir = path.join(dir, 'docs', 'pages', 'assets');
     mkdirSync(mediaDir, { recursive: true });
     writeFileSync(path.join(mediaDir, 'portrait.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"></svg>');
@@ -3549,7 +3549,7 @@ test('AssetPipeline preserves core/embed ordinary links, strips author Gravatar 
 
 test('AssetPipeline rejects live-only comment/login forms and reply/edit controls, preserves read-only output & core/search, and preserves queries for diagnoseRenderedLinks', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'Boundary & Query Test' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Boundary & Query Test' }, { projectRoot: dir });
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
     writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n## Welcome\n');
     writeFileSync(path.join(dir, 'docs', 'pages', 'guide.md'), '---\ntitle: Guide\n---\n## Section\n');
@@ -3653,7 +3653,7 @@ test('AssetPipeline rejects live-only comment/login forms and reply/edit control
 
 test('runBuild rejects configured core/rss blocks (top-level and nested) before startSession or any fetch', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'RSS Preflight Test' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'RSS Preflight Test' }, { projectRoot: dir });
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
 
     let startSessionCalls = 0;
@@ -4114,7 +4114,7 @@ test('GD-45: renderSearchSlotHtml({ native: true }) reuses dialog shell with nat
 
 test('GD-33: static core/search rewrites both block shapes, injects fallback dialog without duplicates, and reuses Pagefind across multiple forms under a subpath', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'Core Search Test' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Core Search Test' }, { projectRoot: dir });
     mkdirSync(path.join(dir, 'docs', 'pages', 'guide'), { recursive: true });
     writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\n---\n\nHome body.\n');
     writeFileSync(path.join(dir, 'docs', 'pages', 'guide', 'config.md'), '---\ntitle: Config\n---\n\nConfig body.\n');
@@ -4481,7 +4481,7 @@ test('GD-33: static core/search rewrites both block shapes, injects fallback dia
 
 test('AssetPipeline.rewriteDocument resolves page assets concurrently with bounded parallelism and preserves document-order error precedence', async () => {
   await withTempDir(async (dir) => {
-    const config = validateConfig({ version: 1, title: 'Concurrent Assets' }, { projectRoot: dir });
+    const config = validateConfig({ version: 1, siteTitle: 'Concurrent Assets' }, { projectRoot: dir });
     mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
     const stagingDir = path.join(dir, 'staging');
     mkdirSync(stagingDir, { recursive: true });

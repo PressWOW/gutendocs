@@ -106,10 +106,10 @@ function listAssets(distDir) {
   return readdirSync(assetsDir).sort();
 }
 
-function writeConfig(projectDir, { title = 'Theme Compat Docs', theme }) {
+function writeConfig(projectDir, { siteTitle = 'Theme Compat Docs', theme }) {
   writeFileSync(
     path.join(projectDir, 'gutendocs.json'),
-    JSON.stringify({ version: 1, title, theme }, null, 2),
+    JSON.stringify({ version: 1, siteTitle, theme }, null, 2),
     'utf8',
   );
 }

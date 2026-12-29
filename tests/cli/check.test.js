@@ -82,7 +82,7 @@ test('gutendocs check runs with zero disk writes, zero network calls, zero WordP
       'gutendocs.json': JSON.stringify(
         {
           version: 1,
-          title: 'Clean Docs',
+          siteTitle: 'Clean Docs',
           postTypes: {
             guides: { type: 'guide', label: 'Guides', hierarchical: true },
           },
@@ -163,12 +163,12 @@ test('absent gutendocs.json checks with in-memory defaults, while malformed or s
     { name: 'invalid JSON', content: '{broken', pattern: /^gutendocs\.json:1:2: error \[config-invalid\]/ },
     {
       name: 'duplicate JSON key',
-      content: '{"version":1,"title":"A","title":"B"}',
+      content: '{"version":1,"siteTitle":"A","siteTitle":"B"}',
       pattern: /^gutendocs\.json:1:\d+: error \[config-invalid\]/,
     },
     {
       name: 'unknown key',
-      content: JSON.stringify({ version: 1, title: 'Docs', nope: true }),
+      content: JSON.stringify({ version: 1, siteTitle: 'Docs', nope: true }),
       pattern: /^gutendocs\.json:1:\d+: error \[config-invalid\]/,
     },
   ];
@@ -207,7 +207,7 @@ test('absent gutendocs.json checks with in-memory defaults, while malformed or s
   for (const rawPaths of [{ docs: '../outside' }, { output: 'docs' }]) {
     await withTempDir(async (dir) => {
       writeProjectFiles(dir, {
-        'gutendocs.json': JSON.stringify({ version: 1, title: 'Bad Paths', paths: rawPaths }),
+        'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Bad Paths', paths: rawPaths }),
         'docs/pages/broken.md': '---\n---\n',
       });
       let discoverCalled = false;
@@ -285,7 +285,7 @@ test('invalid block manifest or stray sidecar inside blocks/ emits block-registr
     {
       name: 'reserved core/ block name in block.json',
       files: {
-        'gutendocs.json': JSON.stringify({ version: 1, title: 'Bad Block' }),
+        'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Bad Block' }),
         'blocks/bad-block/block.json': JSON.stringify({
           apiVersion: 3,
           name: 'core/custom',
@@ -298,7 +298,7 @@ test('invalid block manifest or stray sidecar inside blocks/ emits block-registr
     {
       name: 'stray gutendocs.json sidecar in blocks/',
       files: {
-        'gutendocs.json': JSON.stringify({ version: 1, title: 'Sidecar Block' }),
+        'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Sidecar Block' }),
         'blocks/legacy-block/block.json': JSON.stringify({
           apiVersion: 3,
           name: 'demo/legacy',
@@ -312,7 +312,7 @@ test('invalid block manifest or stray sidecar inside blocks/ emits block-registr
     {
       name: 'reserved core layout directive slug in block.json',
       files: {
-        'gutendocs.json': JSON.stringify({ version: 1, title: 'Reserved Directive' }),
+        'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Reserved Directive' }),
         'blocks/custom-cta/block.json': JSON.stringify({
           apiVersion: 3,
           name: 'demo/custom-cta',
@@ -342,15 +342,13 @@ test('invalid block manifest or stray sidecar inside blocks/ emits block-registr
 test('multi-file check collects all independent errors in deterministic UTF-8 order and returns graph + blockRegistry', async () => {
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'Multi Error Site' }),
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Multi Error Site' }),
       'docs/pages/index.md': '---\ntitle: Home\n---\n\nValid page.\n',
       'docs/pages/BadName.md': '---\ntitle: Bad Name\n---\n\nBody.\n',
       'docs/pages/dup.md': '---\ntitle: Dup File\n---\n\nBody.\n',
       'docs/pages/dup/index.md': '---\ntitle: Dup Index\n---\n\nBody.\n',
       'docs/pages/bad-meta.md': '---\norder: "not-an-int"\n---\n\nBad metadata.\n',
       'docs/pages/orphan.md': '---\ntitle: Orphan\nparent: nope\n---\n\nBody.\n',
-      'docs/pages/cyc-a.md': '---\ntitle: Cycle A\nparent: cyc-b\n---\n\nBody.\n',
-      'docs/pages/cyc-b.md': '---\ntitle: Cycle B\nparent: cyc-a\n---\n\nBody.\n',
       'docs/pages/bad-syntax.md': '---\ntitle: Bad Syntax\n---\n\n<!-- wp:group -->\n',
       'docs/pages/synced.md': '---\ntitle: Synced\n---\n\n<!-- wp:block {"ref":42} /-->\n',
       'docs/pages/bad-utf8.md': Buffer.from([0xff, 0xfe, 0xfd]),
@@ -406,12 +404,7 @@ test('multi-file check collects all independent errors in deterministic UTF-8 or
     );
     assert.ok(byCode('metadata-invalid').some((d) => d.file === 'docs/pages/bad-meta.md'));
     assert.ok(
-      byCode('parent-invalid').some((d) => d.file === 'docs/pages/orphan.md' && /target="nope"/.test(d.rest)),
-    );
-    assert.ok(
-      byCode('parent-invalid').some(
-        (d) => (d.file === 'docs/pages/cyc-a.md' || d.file === 'docs/pages/cyc-b.md') && /cycle/i.test(d.rest),
-      ),
+      byCode('metadata-invalid').some((d) => d.file === 'docs/pages/orphan.md' && /target="parent"/.test(d.rest)),
     );
     assert.ok(byCode('parse-invalid').some((d) => d.file === 'docs/pages/bad-syntax.md'));
     assert.ok(byCode('roundtrip-mismatch').some((d) => d.file === 'docs/pages/synced.md'));
@@ -519,7 +512,7 @@ test('GD-57 offline gutendocs check validates custom blocks, attributes, static 
   //    checks inner Markdown headings statically, and defers unresolved dynamic block anchors to build (1 warning)
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'Clue Valid' }),
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Clue Valid' }),
       ...createClueBlockFiles(),
       'blocks/static-badge/block.json': JSON.stringify({
         apiVersion: 3,
@@ -571,7 +564,7 @@ test('GD-57 offline gutendocs check validates custom blocks, attributes, static 
   // 1b. Static save() block page keeps strict broken-anchor errors (0 dynamic warnings)
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'Static Strict Anchors' }),
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Static Strict Anchors' }),
       'blocks/static-badge/block.json': JSON.stringify({
         apiVersion: 3,
         name: 'my-docs/static-badge',
@@ -603,7 +596,7 @@ test('GD-57 offline gutendocs check validates custom blocks, attributes, static 
   // 2. Invalid directive attributes -> parse-invalid at exact line (exit 1)
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'Clue Bad Directive' }),
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Clue Bad Directive' }),
       ...createClueBlockFiles(),
       'docs/pages/index.md': [
         '---',
@@ -629,7 +622,7 @@ test('GD-57 offline gutendocs check validates custom blocks, attributes, static 
   //    block-attrs-invalid at exact source lines collecting all independent errors
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'Clue Comment Errors' }),
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Clue Comment Errors' }),
       ...createClueBlockFiles(),
       'docs/pages/index.md': [
         '---',
@@ -667,7 +660,7 @@ test('GD-57 offline gutendocs check validates custom blocks, attributes, static 
   // 4. Real checkProject returns graph, blockRegistry, and block-attrs-invalid with zero render-warning codes
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'Clue Graph Path' }),
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Clue Graph Path' }),
       ...createClueBlockFiles(),
       'docs/pages/a.md': '---\ntitle: A\n---\n\n:::clue[Valid]\nBody.\n:::\n',
       'docs/pages/b.md': '---\ntitle: B\n---\n\n<!-- wp:my-docs/clue {} /-->\n',
@@ -691,7 +684,7 @@ test('real merged GD-14 metadata, asset, and siteUrl integration in gutendocs ch
       'gutendocs.json': JSON.stringify(
         {
           version: 1,
-          title: 'GD14 Handbook',
+          siteTitle: 'GD14 Handbook',
           siteUrl: 'https://example.org/manual/',
           postTypes: {
             guides: { type: 'guide', label: 'Guides', hierarchical: true },
@@ -746,12 +739,21 @@ test('real merged GD-14 metadata, asset, and siteUrl integration in gutendocs ch
     writeFileSync(outsideImg, Buffer.from([0xff, 0xd8, 0xff]));
 
     writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD14 Entry Assets' }, null, 2),
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'GD14 Entry Assets' }, null, 2),
       'docs/pages/not-an-image.txt': 'plain text',
       'docs/pages/missing-img.md': [
         '---',
         'title: Missing Img',
         'parent: ghost-parent',
+        'featuredImage: ./missing-hero.jpg',
+        '---',
+        '',
+        'Body.',
+        '',
+      ].join('\n'),
+      'docs/pages/asset-and-roundtrip.md': [
+        '---',
+        'title: Asset And Roundtrip',
         'featuredImage: ./missing-hero.jpg',
         '---',
         '',
@@ -805,10 +807,12 @@ test('real merged GD-14 metadata, asset, and siteUrl integration in gutendocs ch
     assert.equal(code, 1);
     const errText = err.toString();
 
-    // Missing featuredImage at exact line 4 AND still ran parent-invalid + roundtrip-mismatch on the same file
+    // Removed parent frontmatter + missing featuredImage report BOTH errors on the same file,
+    // while an asset-only error still runs round-trip checks on the same file
+    assert.match(errText, /docs\/pages\/missing-img\.md:3:\d+: error \[metadata-invalid\] target="parent"/);
     assert.match(errText, /docs\/pages\/missing-img\.md:4:\d+: error \[missing-asset\] target="\.\/missing-hero\.jpg"/);
-    assert.match(errText, /docs\/pages\/missing-img\.md:3:1: error \[parent-invalid\] target="ghost-parent"/);
-    assert.match(errText, /docs\/pages\/missing-img\.md:7:1: error \[roundtrip-mismatch\]/);
+    assert.match(errText, /docs\/pages\/asset-and-roundtrip\.md:3:\d+: error \[missing-asset\] target="\.\/missing-hero\.jpg"/);
+    assert.match(errText, /docs\/pages\/asset-and-roundtrip\.md:6:1: error \[roundtrip-mismatch\]/);
 
     // Unsafe traversal, symlink, and non-image .txt at exact line 3
     assert.match(errText, /docs\/pages\/escape-img\.md:3:\d+: error \[unsafe-asset\] target="\.\.\/\.\.\/outside\.jpg"/);
@@ -831,7 +835,7 @@ test('real merged GD-14 metadata, asset, and siteUrl integration in gutendocs ch
       'gutendocs.json': [
         '{',
         '  "version": 1,',
-        '  "title": "Bad Config Assets",',
+        '  "siteTitle": "Bad Config Assets",',
         '  "defaults": {',
         '    "seo": {',
         '      "image": "assets/missing-default.png"',
@@ -853,7 +857,7 @@ test('real merged GD-14 metadata, asset, and siteUrl integration in gutendocs ch
       'gutendocs.json': [
         '{',
         '  "version": 1,',
-        '  "title": "Bad Config Symlink",',
+        '  "siteTitle": "Bad Config Symlink",',
         '  "defaults": {',
         '    "seo": {',
         '      "image": "assets/linked-outside.jpg"',
@@ -877,7 +881,7 @@ test('real merged GD-14 metadata, asset, and siteUrl integration in gutendocs ch
         'gutendocs.json': [
           '{',
           '  "version": 1,',
-          '  "title": "Bad SiteUrl",',
+          '  "siteTitle": "Bad SiteUrl",',
           `  "siteUrl": "${badSiteUrl}"`,
           '}',
         ].join('\n'),
@@ -932,7 +936,7 @@ test('real merged GD-15 content graph integration catches links, drafts, anchors
   // 1. Full real GD-15 error matrix (no mocked graphApi!) + valid inner custom block heading passing cleanly
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD15 Full Graph' }, null, 2),
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'GD15 Full Graph' }, null, 2),
       ...headingBlockFiles,
       'docs/pages/index.md': [
         '---',
@@ -1007,7 +1011,7 @@ test('real merged GD-15 content graph integration catches links, drafts, anchors
   // 2. Warnings-only on real GD-15 (valid link through alias + dynamic-only anchor target) -> exit 0!
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD15 Warnings Only' }, null, 2),
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'GD15 Warnings Only' }, null, 2),
       'docs/pages/index.md': [
         '---',
         'title: Home',
@@ -1079,7 +1083,7 @@ test('GD-57 block-registry-invalid diagnostics for stray gutendocs.json, misplac
   for (const [label, manifest, detailRe] of badInlineCases) {
     await withTempDir(async (dir) => {
       writeProjectFiles(dir, {
-        'gutendocs.json': JSON.stringify({ version: 1, title: 'GD57 Inline Err' }),
+        'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'GD57 Inline Err' }),
         ...inlineBlockFiles(manifest),
         'docs/pages/index.md': '---\ntitle: Home\n---\n\nHello.\n',
       });
@@ -1100,7 +1104,7 @@ test('GD-57 block-registry-invalid diagnostics for stray gutendocs.json, misplac
   // 2. Stray block-local gutendocs.json fails with exact clickable relative path and zero leaked temp roots
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'GD57 Stray Sidecar' }),
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'GD57 Stray Sidecar' }),
       ...inlineBlockFiles(baseBlock, { 'blocks/clue/gutendocs.json': '{"directive":"clue"}' }),
       'docs/pages/index.md': '---\ntitle: Home\n---\n\nHello.\n',
     });
@@ -1118,7 +1122,7 @@ test('GD-57 block-registry-invalid diagnostics for stray gutendocs.json, misplac
   const spacedParent = mkdtempSync(path.join(os.tmpdir(), 'gd57 spaces project '));
   try {
     writeProjectFiles(spacedParent, {
-      'gutendocs.json': JSON.stringify({ version: 1, title: 'Spaced Project' }),
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Spaced Project' }),
       ...inlineBlockFiles({
         ...baseBlock,
         gutendocs: { version: 1, directive: 'clue' },
@@ -1141,7 +1145,7 @@ test('gutendocs check accepts intentional empty seo.description and seo.title ov
     writeProjectFiles(dir, {
       'gutendocs.json': JSON.stringify({
         version: 1,
-        title: 'Override Check',
+        siteTitle: 'Override Check',
         defaults: {
           seo: {
             title: 'Inherited Title',
@@ -1187,7 +1191,7 @@ test('gutendocs check flags public links to draft, pending, private, and future 
       'gutendocs.json': JSON.stringify(
         {
           version: 1,
-          title: 'Mixed Status Check',
+          siteTitle: 'Mixed Status Check',
           postTypes: {
             guides: { type: 'guide', label: 'Guides', hierarchical: true },
           },

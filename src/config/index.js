@@ -6,9 +6,10 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { validatePermalinkPattern, validateTitlePattern } from '../content/patterns.js';
 import {
-  computeDocsRelativeAssetPath, createDiagnostic, DEFAULT_METADATA_REGISTRY,
-  getNestedLeaf, hasOwn, isPlainObject, setNestedLeaf, sortDiagnostics,
+  computeDocsRelativeAssetPath, CONTROL_CHAR_RE, createDiagnostic, DEFAULT_METADATA_REGISTRY,
+  getNestedLeaf, hasOwn, isPlainObject, setNestedLeaf, SLUG_RE, sortDiagnostics,
   validateLocalImagePathSyntax, validateSeoText,
 } from '../content/registry.js';
 import { JsonParseError, parseStrictJsonWithLocations } from './json.js';
@@ -24,12 +25,16 @@ export const RESERVED_STATIC_FILENAMES = new Set([
   'index.html', '404.html', 'sitemap.xml', 'robots.txt', 'feed.xml', 'assets', 'pagefind',
 ]);
 export const ALLOWED_TOP_LEVEL_KEYS = Object.freeze([
-  'version', 'title', 'tagline', 'logo', 'siteUrl', 'wordpress', 'theme', 'paths', 'staticFiles',
+  'version', 'siteTitle', 'siteTagline', 'logo', 'siteUrl', 'wordpress', 'theme', 'paths', 'staticFiles',
   'postTypes', 'defaults', 'sitemap', 'robots',
 ]);
 export const ALLOWED_PATH_KEYS = Object.freeze(['docs', 'plugins', 'themes', 'blocks', 'output']);
 export const INPUT_PATH_KEYS = Object.freeze(['docs', 'plugins', 'themes', 'blocks']);
-export const RESERVED_FOLDER_SLUGS = new Set(['pages', 'page', 'posts', 'post']);
+export const BUILTIN_POST_TYPES = Object.freeze({
+  pages: Object.freeze({ folder: 'pages', type: 'page', label: 'Pages', hierarchical: true, builtin: true }),
+  posts: Object.freeze({ folder: 'posts', type: 'post', label: 'Posts', hierarchical: false, builtin: true }),
+});
+export const RESERVED_FOLDER_SLUGS = new Set(['page', 'post']);
 export const RESERVED_WP_POST_TYPES = new Set([
   'post', 'posts', 'page', 'pages', 'attachment', 'revision', 'nav_menu_item',
   'custom_css', 'customize_changeset', 'oembed_cache', 'user_request', 'wp_block',
@@ -38,16 +43,14 @@ export const RESERVED_WP_POST_TYPES = new Set([
 ]);
 
 const DEFAULT_ROBOTS_RULES = Object.freeze(['User-agent: *', 'Allow: /']);
-const ENTRY_ONLY_FIELDS = new Set(['title', 'order', 'status', 'parent', 'featuredImage', 'aliases']);
+const ENTRY_ONLY_FIELDS = new Set(['title', 'order', 'status', 'featuredImage', 'aliases']);
 const ALLOWED_SEO_LAYER_KEYS = new Set(['title', 'description', 'noindex', 'image']);
 const ALLOWED_LAYER_KEYS = new Set(['seo', 'feed']);
 
-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const WP_TYPE_RE = /^[a-z0-9][a-z0-9_-]{0,19}$/;
 const EXACT_WP_VERSION_RE = /^\d+\.\d+(?:\.\d+)?$/;
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:/;
 const UNC_OR_ROOT_RE = /^(?:[\\/]|\\\\)/;
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const SITEMAP_DIRECTIVE_RE = /^\s*sitemap\s*:/i;
 const STATIC_FILENAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$/;
 
@@ -972,7 +975,7 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
   const cfgPath = configPath ?? path.join(path.resolve(projectRoot), CONFIG_FILENAME);
   if (!isPlainObject(rawConfig)) {
     throw new ConfigError(`${CONFIG_FILENAME} must contain a JSON object at the top level.`, {
-      path: cfgPath, hint: 'Wrap configuration fields in a JSON object: { "version": 1, "title": "My Docs" }.',
+      path: cfgPath, hint: 'Wrap configuration fields in a JSON object: { "version": 1, "siteTitle": "My Docs" }.',
     });
   }
 
@@ -984,18 +987,18 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
       hint: 'Set "version": 1.',
     });
   }
-  if (typeof rawConfig.title !== 'string' || rawConfig.title.trim().length === 0) {
-    fail('title', `Invalid or missing "title" in ${CONFIG_FILENAME}: expected a nonblank string.`, {
-      hint: 'Set "title" to a nonblank string, e.g. "Docs".',
+  if (typeof rawConfig.siteTitle !== 'string' || rawConfig.siteTitle.trim().length === 0) {
+    fail('siteTitle', `Invalid or missing "siteTitle" in ${CONFIG_FILENAME}: expected a nonblank string.`, {
+      hint: 'Set "siteTitle" to a nonblank string, e.g. "Docs".',
     });
   }
-  const title = rawConfig.title.trim();
+  const siteTitle = rawConfig.siteTitle.trim();
 
-  let tagline = '';
-  if (rawConfig.tagline !== undefined) {
-    const check = validateSeoText(rawConfig.tagline, 'tagline', { allowEmpty: true });
-    if (!check.ok) fail('tagline', check.message, { hint: check.fix });
-    tagline = check.value;
+  let siteTagline = '';
+  if (rawConfig.siteTagline !== undefined) {
+    const check = validateSeoText(rawConfig.siteTagline, 'siteTagline', { allowEmpty: true });
+    if (!check.ok) fail('siteTagline', check.message, { hint: check.fix });
+    siteTagline = check.value;
   }
 
   let logo = null;
@@ -1056,10 +1059,13 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
   if (rawConfig.postTypes !== undefined) {
     if (!isPlainObject(rawConfig.postTypes)) {
       fail('postTypes', 'Invalid "postTypes": expected an object mapping folder slugs to definitions.', {
-        hint: 'Define custom post types as { "guides": { "type": "guide", "label": "Guides" } }.',
+        hint: 'Define custom or built-in post types as { "guides": { "type": "guide", "label": "Guides" } }.',
       });
     }
+    const allowedPostTypeKeys = ['type', 'label', 'hierarchical', 'permalink', 'titlePattern'];
+    const allowedPostTypeHint = `Allowed fields for a postType entry: ${allowedPostTypeKeys.join(', ')}.`;
     const usedWpTypes = new Set();
+
     for (const [folderSlug, def] of Object.entries(rawConfig.postTypes)) {
       const key = `postTypes.${folderSlug}`;
       if (!SLUG_RE.test(folderSlug)) {
@@ -1068,43 +1074,89 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
         });
       }
       if (RESERVED_FOLDER_SLUGS.has(folderSlug)) {
-        fail(key, `Reserved post type folder name "${folderSlug}" cannot be redefined in "postTypes".`, {
-          hint: '"pages" and "posts" are built-in content folders; choose a different folder name.',
+        fail(key, `Reserved post type folder name "${folderSlug}" cannot be used in "postTypes".`, {
+          hint: 'Use "pages" or "posts" to override built-in post types, or choose another folder name.',
         });
       }
       if (!isPlainObject(def)) {
-        fail(key, `Invalid ${key}: expected an object with "type" and "label".`, {
-          hint: 'Provide { "type": "...", "label": "...", "hierarchical": false }.',
+        fail(key, `Invalid ${key}: expected an object.`, {
+          hint: allowedPostTypeHint,
         });
       }
-      assertAllowedKeys(def, ['type', 'label', 'hierarchical'], key, cfgPath, locations, 'Allowed fields for a postType entry: type, label, hierarchical.');
-      if (typeof def.type !== 'string' || !WP_TYPE_RE.test(def.type)) {
-        fail(`${key}.type`, `Invalid ${key}.type (${JSON.stringify(def.type)}): must be 1-20 lowercase ASCII letters, digits, underscores, or hyphens.`, {
-          hint: 'Use a WordPress-compatible post type slug such as "guide".',
-        });
+      assertAllowedKeys(def, allowedPostTypeKeys, key, cfgPath, locations, allowedPostTypeHint);
+
+      const patterns = {};
+      for (const [field, validate] of [
+        ['permalink', validatePermalinkPattern],
+        ['titlePattern', validateTitlePattern],
+      ]) {
+        if (def[field] === undefined) continue;
+        const check = validate(def[field], `${key}.${field}`);
+        if (!check.ok) {
+          fail(`${key}.${field}`, check.message, {
+            target: typeof def[field] === 'string' ? def[field] : String(def[field]),
+            hint: check.fix,
+          });
+        }
+        patterns[field] = check.value;
       }
-      if (RESERVED_WP_POST_TYPES.has(def.type)) {
-        fail(`${key}.type`, `Reserved WordPress post type "${def.type}" cannot be used in ${key}.type.`, {
-          hint: 'Choose a custom WordPress post type key that does not collide with core types.',
-        });
+
+      const builtinBase = hasOwn(BUILTIN_POST_TYPES, folderSlug) ? BUILTIN_POST_TYPES[folderSlug] : null;
+      let wpType;
+      let hierarchical;
+      if (builtinBase) {
+        if (def.type !== undefined && def.type !== builtinBase.type) {
+          fail(`${key}.type`, `Built-in post type "${folderSlug}" uses WordPress type "${builtinBase.type}" and cannot be changed to ${JSON.stringify(def.type)}.`, {
+            hint: `Omit "type" or set it to "${builtinBase.type}" for "${folderSlug}".`,
+          });
+        }
+        if (def.hierarchical !== undefined && def.hierarchical !== builtinBase.hierarchical) {
+          fail(`${key}.hierarchical`, `Built-in post type "${folderSlug}" has fixed hierarchical=${builtinBase.hierarchical}.`, {
+            hint: `Omit "hierarchical" or set it to ${builtinBase.hierarchical} for "${folderSlug}".`,
+          });
+        }
+        wpType = builtinBase.type;
+        hierarchical = builtinBase.hierarchical;
+      } else {
+        if (typeof def.type !== 'string' || !WP_TYPE_RE.test(def.type)) {
+          fail(`${key}.type`, `Invalid ${key}.type (${JSON.stringify(def.type)}): must be 1-20 lowercase ASCII letters, digits, underscores, or hyphens.`, {
+            hint: 'Use a WordPress-compatible post type slug such as "guide".',
+          });
+        }
+        if (RESERVED_WP_POST_TYPES.has(def.type)) {
+          fail(`${key}.type`, `Reserved WordPress post type "${def.type}" cannot be used in ${key}.type.`, {
+            hint: 'Choose a custom WordPress post type key that does not collide with core types.',
+          });
+        }
+        if (usedWpTypes.has(def.type)) {
+          fail(`${key}.type`, `Duplicate WordPress post type "${def.type}" in ${key}.type.`, {
+            hint: 'Assign a unique WordPress "type" to each custom postTypes entry.',
+          });
+        }
+        usedWpTypes.add(def.type);
+        if (def.hierarchical !== undefined && typeof def.hierarchical !== 'boolean') {
+          fail(`${key}.hierarchical`, `Invalid ${key}.hierarchical: expected a boolean.`, {
+            hint: 'Set "hierarchical" to true or false (or omit it to default to false).',
+          });
+        }
+        wpType = def.type;
+        hierarchical = def.hierarchical === true;
       }
-      if (usedWpTypes.has(def.type)) {
-        fail(`${key}.type`, `Duplicate WordPress post type "${def.type}" in ${key}.type.`, {
-          hint: 'Assign a unique WordPress "type" to each custom postTypes entry.',
-        });
-      }
-      usedWpTypes.add(def.type);
-      if (typeof def.label !== 'string' || def.label.trim().length === 0) {
+
+      const rawLabel = def.label !== undefined ? def.label : builtinBase?.label;
+      if (typeof rawLabel !== 'string' || rawLabel.trim().length === 0) {
         fail(`${key}.label`, `Invalid ${key}.label: expected a nonblank string.`, {
-          hint: 'Set "label" to a human-readable plural label such as "Guides".',
+          hint: `Set "label" to a human-readable plural label such as "${builtinBase?.label ?? 'Guides'}".`,
         });
       }
-      if (def.hierarchical !== undefined && typeof def.hierarchical !== 'boolean') {
-        fail(`${key}.hierarchical`, `Invalid ${key}.hierarchical: expected a boolean.`, {
-          hint: 'Set "hierarchical" to true or false (or omit it to default to false).',
-        });
-      }
-      postTypes[folderSlug] = { folder: folderSlug, type: def.type, label: def.label.trim(), hierarchical: def.hierarchical === true };
+
+      postTypes[folderSlug] = {
+        folder: folderSlug,
+        type: wpType,
+        label: rawLabel.trim(),
+        hierarchical,
+        ...patterns,
+      };
     }
   }
 
@@ -1159,7 +1211,7 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
   const staticFiles = validateStaticFilesList(rawConfig.staticFiles, cfgPath, locations);
   const resolvedPaths = resolveProjectPaths(rawConfig.paths, projectRoot, cfgPath, locations);
   const config = {
-    version: 1, title, tagline, logo, siteUrl, wordpress, theme, staticFiles, postTypes, defaults,
+    version: 1, siteTitle, siteTagline, logo, siteUrl, wordpress, theme, staticFiles, postTypes, defaults,
     sitemap, robots, projectRoot: resolvedPaths.realProjectRoot, configPath: cfgPath,
     configExists: Boolean(configExists), paths: resolvedPaths.absolute, relativePaths: resolvedPaths.relative,
   };
@@ -1207,7 +1259,7 @@ export function loadConfig(projectRoot = process.cwd()) {
   const configPath = path.join(absRoot, CONFIG_FILENAME);
   const existing = readExistingConfigRaw(configPath);
   if (!existing) {
-    return validateConfig({ version: 1, title: deriveTitle(absRoot) }, { projectRoot: absRoot, configPath, configExists: false });
+    return validateConfig({ version: 1, siteTitle: deriveTitle(absRoot) }, { projectRoot: absRoot, configPath, configExists: false });
   }
   return validateConfig(existing.value, {
     projectRoot: absRoot, configPath, locations: existing.locations, configExists: true,
@@ -1237,9 +1289,9 @@ function mergeConfigPatch(base, patch) {
 }
 
 function stripDefaultOverrides(merged, validated, defaultTitle) {
-  const minimal = { version: 1, title: validated.title };
+  const minimal = { version: 1, siteTitle: validated.siteTitle };
   const checks = [
-    ['tagline', validated.tagline !== '', validated.tagline],
+    ['siteTagline', validated.siteTagline !== '', validated.siteTagline],
     ['logo', validated.logo !== null, validated.logo],
     ['siteUrl', validated.siteUrl !== null, merged.siteUrl],
     ['wordpress', validated.wordpress !== 'latest', validated.wordpress],
@@ -1260,7 +1312,7 @@ function stripDefaultOverrides(merged, validated, defaultTitle) {
     }
     if (Object.keys(nonDefault).length > 0) minimal.paths = nonDefault;
   }
-  return { minimal, isNoOp: Object.keys(minimal).length === 2 && minimal.title === defaultTitle };
+  return { minimal, isNoOp: Object.keys(minimal).length === 2 && minimal.siteTitle === defaultTitle };
 }
 
 export function saveConfigOverrides(projectRoot, patch) {
@@ -1272,8 +1324,8 @@ export function saveConfigOverrides(projectRoot, patch) {
   }
 
   const normalizedPatch = { ...patch };
-  if (hasOwn(normalizedPatch, 'tagline') && (normalizedPatch.tagline === null || normalizedPatch.tagline === '')) {
-    normalizedPatch.tagline = undefined;
+  if (hasOwn(normalizedPatch, 'siteTagline') && (normalizedPatch.siteTagline === null || normalizedPatch.siteTagline === '')) {
+    normalizedPatch.siteTagline = undefined;
   }
   if (hasOwn(normalizedPatch, 'logo') && normalizedPatch.logo === null) {
     normalizedPatch.logo = undefined;
@@ -1286,7 +1338,7 @@ export function saveConfigOverrides(projectRoot, patch) {
 
   if (!existing) {
     const defaultTitle = deriveTitle(absRoot);
-    const merged = mergeConfigPatch({ version: 1, title: defaultTitle }, normalizedPatch);
+    const merged = mergeConfigPatch({ version: 1, siteTitle: defaultTitle }, normalizedPatch);
     const validated = validateConfig(merged, { projectRoot: absRoot, configPath, configExists: false });
     if (hasOwn(normalizedPatch, 'logo') && normalizedPatch.logo !== undefined) {
       const resolvedLogo = resolveMetadataAsset(validated, normalizedPatch.logo, { field: 'logo', file: configPath });
@@ -1349,12 +1401,24 @@ export function saveConfigOverrides(projectRoot, patch) {
 }
 
 export function getContentTypes(config) {
-  const types = [
-    { folder: 'pages', type: 'page', label: 'Pages', hierarchical: true, builtin: true },
-    { folder: 'posts', type: 'post', label: 'Posts', hierarchical: false, builtin: true },
-  ];
-  for (const folder of Object.keys(config?.postTypes ?? {}).sort()) {
-    types.push({ ...config.postTypes[folder], builtin: false });
+  const raw = config?.postTypes ?? {};
+  const types = Object.values(BUILTIN_POST_TYPES).map((base) => {
+    const override = raw[base.folder];
+    return {
+      ...base,
+      label: override?.label ?? base.label,
+      permalink: override?.permalink ?? null,
+      titlePattern: override?.titlePattern ?? null,
+    };
+  });
+  for (const folder of Object.keys(raw).sort()) {
+    if (hasOwn(BUILTIN_POST_TYPES, folder)) continue;
+    types.push({
+      ...raw[folder],
+      permalink: raw[folder].permalink ?? null,
+      titlePattern: raw[folder].titlePattern ?? null,
+      builtin: false,
+    });
   }
   return types;
 }
@@ -1436,7 +1500,7 @@ export function resolveEntryMetadata(
   config,
   folder,
   authoredMetadata,
-  { entryPath = null, title = undefined, registry = DEFAULT_METADATA_REGISTRY } = {},
+  { entryPath = null, title = undefined, formattedTitle = null, registry = DEFAULT_METADATA_REGISTRY } = {},
 ) {
   const defaultsLayer = config?.defaults ?? {};
   const authored = {};
@@ -1451,36 +1515,41 @@ export function resolveEntryMetadata(
     title: entryTitle,
     order: hasOwn(authored, 'order') ? authored.order : 0,
     status: hasOwn(authored, 'status') ? authored.status : 'publish',
-    ...(hasOwn(authored, 'parent') ? { parent: authored.parent } : {}),
   };
   const provenance = {};
 
   for (const field of registry.values()) {
-    if (field.path === 'title' || field.path === 'order' || field.path === 'status' || field.path === 'parent') {
+    if (field.path === 'title' || field.path === 'order' || field.path === 'status') {
       continue;
     }
 
     let hasInherited = false;
     let inheritedValue;
     let inheritedSource;
-    const fromDefaults = field.scopes.includes('defaults') ? getNestedLeaf(defaultsLayer, field.path) : { found: false };
 
-    if (fromDefaults.found && fromDefaults.value !== undefined) {
+    if (field.path === 'seo.title' && typeof formattedTitle === 'string' && formattedTitle.trim().length > 0) {
       hasInherited = true;
-      inheritedValue = cloneLeaf(fromDefaults.value);
-      inheritedSource = 'defaults';
-    } else if (field.fallback === 'title' && entryTitle !== undefined) {
-      hasInherited = true;
-      inheritedValue = entryTitle;
-      inheritedSource = 'builtin';
-    } else if (field.fallback === 'posts') {
-      hasInherited = true;
-      inheritedValue = folder === 'posts';
-      inheritedSource = 'builtin';
-    } else if (field.defaultValue !== undefined) {
-      hasInherited = true;
-      inheritedValue = cloneLeaf(field.defaultValue);
-      inheritedSource = 'builtin';
+      inheritedValue = formattedTitle;
+      inheritedSource = 'postType';
+    } else {
+      const fromDefaults = field.scopes.includes('defaults') ? getNestedLeaf(defaultsLayer, field.path) : null;
+      if (fromDefaults?.found && fromDefaults.value !== undefined) {
+        hasInherited = true;
+        inheritedValue = cloneLeaf(fromDefaults.value);
+        inheritedSource = 'defaults';
+      } else if (field.fallback === 'title' && entryTitle !== undefined) {
+        hasInherited = true;
+        inheritedValue = entryTitle;
+        inheritedSource = 'builtin';
+      } else if (field.fallback === 'posts') {
+        hasInherited = true;
+        inheritedValue = folder === 'posts';
+        inheritedSource = 'builtin';
+      } else if (field.defaultValue !== undefined) {
+        hasInherited = true;
+        inheritedValue = cloneLeaf(field.defaultValue);
+        inheritedSource = 'builtin';
+      }
     }
 
     if (hasInherited) setNestedLeaf(inherited, field.path, cloneLeaf(inheritedValue));

@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import * as parse5 from 'parse5';
 import { runBuild } from '../../src/build/index.js';
-import { findElements, getAttr, hasAttr } from '../../src/build/html-utils.js';
 import { runEditCommand } from '../../src/cli/commands/edit.js';
 import { loadConfig } from '../../src/config/index.js';
+import {
+  assertPrevNextChain,
+  createBufferStream,
+  findTreeNode,
+  flattenTree,
+  parsePageListTree,
+  snapshotMarkdownFiles,
+} from '../build/e2e-helpers.js';
+import { pressKey } from '../helpers/cdp-browser.js';
 import {
   assertCleanBrowserSession,
   clickVisibleElement,
@@ -141,95 +148,8 @@ async function finishPointerDrag(page, x, y) {
   });
 }
 
-async function pressKey(page, key, code, windowsVirtualKeyCode, text = undefined) {
-  const down = { type: 'keyDown', key, code, windowsVirtualKeyCode };
-  if (text !== undefined) {
-    down.text = text;
-    down.unmodifiedText = text;
-  }
-  await page.raw.send('Input.dispatchKeyEvent', down);
-  await page.raw.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode });
-}
-
-function parsePageListTree(html) {
-  const ast = parse5.parse(html);
-  const rootUl = findElements(
-    ast,
-    (n) => n.tagName === 'ul' && (getAttr(n, 'class') ?? '').split(/\s+/).includes('wp-block-page-list'),
-  )[0];
-  assert.ok(rootUl, 'Expected #gd-sidebar .wp-block-page-list');
-
-  const textOf = (node) => (node.nodeName === '#text' ? node.value : (node.childNodes ?? []).map(textOf).join(''));
-  const walk = (ul, depth = 0) => {
-    const out = [];
-    for (const li of ul.childNodes ?? []) {
-      if (li.tagName !== 'li') continue;
-      const a = (li.childNodes ?? []).find((c) => c.tagName === 'a');
-      const sub = (li.childNodes ?? []).find((c) => c.tagName === 'ul');
-      out.push({
-        label: a ? textOf(a).trim() : '',
-        href: a ? getAttr(a, 'href') : null,
-        depth,
-        children: sub ? walk(sub, depth + 1) : [],
-      });
-    }
-    return out;
-  };
-  return walk(rootUl);
-}
-
-function findTreeNode(nodes, label) {
-  for (const node of nodes) {
-    if (node.label === label) return node;
-    const hit = findTreeNode(node.children || [], label);
-    if (hit) return hit;
-  }
-  return null;
-}
-
-function flattenTreeLabels(nodes, out = []) {
-  for (const n of nodes) {
-    out.push(n.label);
-    flattenTreeLabels(n.children, out);
-  }
-  return out;
-}
-
-function resolveBuiltRelPath(distDir, fromOutputRelPath, href) {
-  const cleanHref = String(href || '').split(/[?#]/)[0];
-  const fromAbsDir = path.dirname(path.join(distDir, ...fromOutputRelPath.split('/')));
-  const abs = path.resolve(fromAbsDir, cleanHref);
-  const target = abs.endsWith('.html') ? abs : path.join(abs, 'index.html');
-  assert.equal(existsSync(target), true, `Missing built target for href="${href}" from ${fromOutputRelPath}`);
-  return path.relative(distDir, target).split(path.sep).join('/');
-}
-
-function createBufferStream() {
-  let out = '';
-  return {
-    write(chunk) { out += String(chunk); },
-    toString() { return out; },
-  };
-}
-
-function snapshotMarkdownFiles(rootDir) {
-  const out = [];
-  const walk = (dir) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const abs = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(abs);
-      } else if (entry.isFile() && entry.name.endsWith('.md')) {
-        out.push([path.relative(rootDir, abs).split(path.sep).join('/'), readFileSync(abs, 'utf8')]);
-      }
-    }
-  };
-  walk(rootDir);
-  return out.sort((a, b) => a[0].localeCompare(b[0]));
-}
-
 test(
-  'GD-23 acceptance: drag under childless parent, sibling drag + keyboard reorder with focus restore, Escape cancel, Quick Edit parent: null, restart, and built site parity',
+  'GD-23 acceptance: sibling drag, keyboard reorder, Escape cancel, list-sync pause, circular/cross-parent/Quick Edit guards, conflict 409, restart, and built site parity',
   { skip: GD29_SKIP_REASON, timeout: BROWSER_TIMEOUT_MS },
   async (t) => {
     const faqInitial = '---\ntitle: FAQ\norder: 40\n---\n\nFAQ body untouched.\n';
@@ -238,6 +158,8 @@ test(
     let restartedEdit = null;
     let docsDir = '';
     let faqPath = '';
+    let gettingStartedPath = '';
+    let guidesPath = '';
     let installPath = '';
     let refPath = '';
     let setupPath = '';
@@ -259,6 +181,8 @@ test(
         });
         docsDir = path.join(env.projectDir, 'docs');
         faqPath = path.join(docsDir, 'pages', 'faq.md');
+        gettingStartedPath = path.join(docsDir, 'pages', 'getting-started.md');
+        guidesPath = path.join(docsDir, 'pages', 'guides', 'index.md');
         installPath = path.join(docsDir, 'pages', 'installation.md');
         refPath = path.join(docsDir, 'pages', 'reference.md');
         setupPath = path.join(docsDir, 'pages', 'guides', 'setup.md');
@@ -317,21 +241,49 @@ test(
         assert.deepEqual(snapshotMarkdownFiles(docsDir), docsBeforeGate);
       });
 
-      await t.test('drags Installation under childless Getting Started and cancels Escape drag cleanly', async () => {
-        // Drag Installation into middle (50%) of childless Getting Started
-        const drag1 = await startPointerDrag(page, ids['pages/installation'], ids['pages/getting-started'], 0.5);
+      await t.test('rejects cross-parent drag, reorders sibling Installation before Getting Started, and cancels Escape drag cleanly', async () => {
+        // Sole child Setup under Guides must omit .gutendocs-po-controls
+        assert.equal(
+          await page.evaluate((id) => document.querySelector(`#post-${id} .gutendocs-po-controls`), { args: [ids['pages/guides/setup']] }),
+          null,
+          'single child row must omit .gutendocs-po-controls',
+        );
+
+        // Cross-parent drag (Guides/setup onto Getting Started) is marked invalid and rejected without mutating disk
+        const setupBeforeInvalid = readFileSync(setupPath, 'utf8');
+        const orderBeforeInvalid = await readListHierarchy(page);
+        const dragCross = await startPointerDrag(page, ids['pages/guides/setup'], ids['pages/getting-started'], 0.5);
+        try {
+          await page.waitFor(
+            'invalid drop indicator shown on cross-parent target',
+            `document.querySelector('#post-${ids['pages/getting-started']}')?.getAttribute('data-gutendocs-drop-position') === 'invalid'
+              && !document.querySelector('#post-${ids['pages/getting-started']}')?.getAttribute('data-gutendocs-drop-label')`,
+            5_000,
+          );
+          await finishPointerDrag(page, dragCross.dropX, dragCross.dropY);
+        } catch (err) {
+          await pressKey(page, 'Escape', 'Escape', 27).catch(() => {});
+          await finishPointerDrag(page, dragCross.dropX, dragCross.dropY).catch(() => {});
+          throw err;
+        }
+        await page.waitFor(
+          'cross-parent drop alert shown',
+          `Boolean(document.querySelector('.gutendocs-po-notice[role="alert"]'))`,
+          5_000,
+        );
+        assert.deepEqual(await readListHierarchy(page), orderBeforeInvalid);
+        assert.equal(readFileSync(setupPath, 'utf8'), setupBeforeInvalid);
+        await clickVisibleElement(page, '.gutendocs-po-notice .notice-dismiss', { label: 'Dismiss cross-parent alert' });
+        await page.waitFor('cross-parent alert dismissed', `!document.querySelector('.gutendocs-po-notice')`, 5_000);
+
+        // Same-parent sibling drag: Installation before Getting Started
+        const drag1 = await startPointerDrag(page, ids['pages/installation'], ids['pages/getting-started'], 0.14);
         let drag1Finished = false;
         try {
           await page.waitFor(
-            'inside drop indicator and label shown on Getting Started',
-            `(() => {
-              const tr = document.querySelector('#post-${ids['pages/getting-started']}');
-              const titleCell = tr?.querySelector('.gutendocs-po-title-cell');
-              return tr?.getAttribute('data-gutendocs-drop-position') === 'inside'
-                && tr?.getAttribute('data-gutendocs-drop-label') === 'Move under Getting Started'
-                && titleCell?.getAttribute('data-gutendocs-drop-label') === 'Move under Getting Started'
-                && !document.querySelector('.gutendocs-po-drag-badge');
-            })()`,
+            'before drop indicator shown on Getting Started',
+            `document.querySelector('#post-${ids['pages/getting-started']}')?.getAttribute('data-gutendocs-drop-position') === 'before'
+              && !document.querySelector('.gutendocs-po-drag-badge')`,
             5_000,
           );
           await captureOptionalScreenshot(page, '03-mid-drag.png');
@@ -344,16 +296,14 @@ test(
           }
         }
         await page.waitFor(
-          'Installation nested under Getting Started in #the-list',
-          `document.querySelector('#inline_${ids['pages/installation']} .post_parent')?.textContent.trim() === '${ids['pages/getting-started']}'`,
+          'Installation moved before Getting Started in #the-list',
+          `(() => {
+            const titles = Array.from(document.querySelectorAll('#the-list tr.iedit[id^="post-"] .row-title')).map((el) => el.textContent.trim());
+            return titles.indexOf('Installation') < titles.indexOf('Getting Started');
+          })()`,
           EDITOR_REFRESH_WAIT_MS,
         );
-        assert.equal(
-          await page.evaluate((id) => document.querySelector(`#post-${id} .gutendocs-po-controls`), { args: [ids['pages/installation']] }),
-          null,
-          'single child row must omit .gutendocs-po-controls',
-        );
-        assert.match(readFileSync(installPath, 'utf8'), /^parent:\s*getting-started$/m);
+        assert.doesNotMatch(readFileSync(installPath, 'utf8'), /^parent:/m);
         assert.match(readFileSync(installPath, 'utf8'), /owner: docs-team # keep comment/);
         assert.equal(readFileSync(faqPath, 'utf8'), faqInitial);
 
@@ -372,13 +322,13 @@ test(
       });
 
       await t.test('reorders siblings via drag and keyboard with focus restoration', async () => {
-        // Drag Reference before (14%) Getting Started
-        const dragBefore = await startPointerDrag(page, ids['pages/reference'], ids['pages/getting-started'], 0.14);
+        // Drag Reference before (14%) Home so Reference becomes the first top-level sibling
+        const dragBefore = await startPointerDrag(page, ids['pages/reference'], ids['pages/index'], 0.14);
         let dragBeforeFinished = false;
         try {
           await page.waitFor(
-            'before drop indicator shown on Getting Started',
-            `document.querySelector('#post-${ids['pages/getting-started']}')?.getAttribute('data-gutendocs-drop-position') === 'before'`,
+            'before drop indicator shown on Home',
+            `document.querySelector('#post-${ids['pages/index']}')?.getAttribute('data-gutendocs-drop-position') === 'before'`,
             5_000,
           );
           await finishPointerDrag(page, dragBefore.dropX, dragBefore.dropY);
@@ -390,10 +340,10 @@ test(
           }
         }
         await page.waitFor(
-          'Reference moved before Getting Started',
+          'Reference moved before Home',
           `(() => {
             const titles = Array.from(document.querySelectorAll('#the-list tr.iedit[id^="post-"] .row-title')).map((el) => el.textContent.trim());
-            return titles.indexOf('Reference') < titles.indexOf('Getting Started');
+            return titles.indexOf('Reference') < titles.indexOf('Home');
           })()`,
           EDITOR_REFRESH_WAIT_MS,
         );
@@ -423,10 +373,10 @@ test(
         await captureOptionalScreenshot(page, '02-keyboard-focus.png');
         await pressKey(page, 'Enter', 'Enter', 13, '\r');
         await page.waitFor(
-          'Reference moved back after Getting Started via keyboard',
+          'Reference moved back after Home via keyboard',
           `(() => {
             const titles = Array.from(document.querySelectorAll('#the-list tr.iedit[id^="post-"] .row-title')).map((el) => el.textContent.trim());
-            return titles.indexOf('Getting Started') < titles.indexOf('Reference');
+            return titles.indexOf('Home') < titles.indexOf('Reference');
           })()`,
           EDITOR_REFRESH_WAIT_MS,
         );
@@ -460,8 +410,8 @@ test(
         await captureOptionalScreenshot(page, '01-nested-list-at-rest.png');
       });
 
-      await t.test('clears folder-inferred parent via Quick Edit to parent: null', async () => {
-        // Quick Edit clears folder-inferred parent on Guides/setup -> parent: null
+      await t.test('rejects Quick Edit parent change on folder-derived child without mutating disk', async () => {
+        const setupBeforeQe = readFileSync(setupPath, 'utf8');
         await page.evaluate((id) => {
           const row = document.getElementById(`post-${id}`);
           row?.classList.add('is-expanded');
@@ -478,170 +428,51 @@ test(
         });
         await clickVisibleElement(page, '#the-list tr.inline-editor .save', { label: 'Quick Edit Update button' });
         await page.waitFor(
-          'Setup promoted to top level in #the-list',
-          `!document.querySelector('#the-list tr.inline-editor')
-            && document.querySelector('#inline_${ids['pages/guides/setup']} .post_parent')?.textContent.trim() === '0'
-            && Boolean(document.getElementById('post-${ids['pages/guides/setup']}')?.classList.contains('level-0'))`,
+          'Quick Edit shows folder-structure error notice',
+          `Boolean(document.querySelector('#the-list tr.inline-editor .notice-error, #the-list tr.inline-editor .error')?.textContent?.match(/folder structure/i))`,
           EDITOR_REFRESH_WAIT_MS,
         );
+        await clickVisibleElement(page, '#the-list tr.inline-editor .cancel', { label: 'Quick Edit Cancel button' });
+        await page.waitFor('Quick Edit closed', `!document.querySelector('#the-list tr.inline-editor')`, 5_000);
         await page.evaluate(() => window.gutendocsListSync.pollNow());
-        assert.match(readFileSync(setupPath, 'utf8'), /^parent:\s*null$/m);
+        assert.equal(readFileSync(setupPath, 'utf8'), setupBeforeQe);
 
         const finalListHierarchy = await readListHierarchy(page);
         expectedLabels = finalListHierarchy.map((r) => r.title);
         assert.deepEqual(
-          expectedLabels.slice(0, 3),
-          ['Home', 'Getting Started', 'Installation'],
+          expectedLabels.slice(0, 4),
+          ['Home', 'Reference', 'Installation', 'Getting Started'],
         );
         assert.equal(
           finalListHierarchy.find((r) => r.title === 'Setup')?.parentId,
-          0,
+          ids['pages/guides/index'],
         );
 
         assertCleanBrowserSession(page);
       });
 
-      await t.test('restarts gutendocs edit and preserves Pages list and local sidebar order', async () => {
-        // Restart edit session and verify Pages list + local active-theme sidebar match
-        await env.edit.stop();
-        restartedEdit = await runEditCommand({
-          args: ['--no-open'],
-          cwd: env.projectDir,
-          stdout: { write() {} },
-          waitForSignal: false,
-        });
-        assert.equal(restartedEdit.session.installed, false);
-
-        await page.navigate(restartedEdit.links.localUrl);
-        await waitForListReady(page);
-        const restartedTitles = (await readListHierarchy(page)).map((r) => r.title);
-        assert.deepEqual(restartedTitles, expectedLabels);
-
-        const localHomeHtml = await (await fetch(`${restartedEdit.session.playgroundOrigin}/`)).text();
-        const localSidebarLabels = flattenTreeLabels(parsePageListTree(localHomeHtml));
-        assert.deepEqual(localSidebarLabels, expectedLabels);
-
-        await page.close();
-        page = null;
-        await restartedEdit.stop();
-        restartedEdit = null;
-      });
-
-      await t.test('builds static site with matching sidebar, prev-next links, and untouched sibling files', async () => {
-        // Build static site and verify sidebar + prev-next agree with exact depth-first pre-order
-        const config = loadConfig(env.projectDir);
-        const summary = await runBuild({ config, includeDrafts: false, stdout: createBufferStream() });
-        assert.equal(summary.renderedPages, 7);
-
-        const distDir = config.paths.output;
-        const builtHomeTree = parsePageListTree(readFileSync(path.join(distDir, 'index.html'), 'utf8'));
-        const builtSidebarOrder = [];
-        const collectBuilt = (nodes) => {
-          for (const n of nodes) {
-            builtSidebarOrder.push({
-              label: n.label,
-              relPath: resolveBuiltRelPath(distDir, 'index.html', n.href),
-            });
-            collectBuilt(n.children);
-          }
-        };
-        collectBuilt(builtHomeTree);
-
-        const restartedOrderTitles = builtSidebarOrder.map((e) => e.label);
-        const gsBuilt = findTreeNode(builtHomeTree, 'Getting Started');
-        assert.ok(gsBuilt?.children.some((c) => c.label === 'Installation'));
-        assert.ok(builtHomeTree.some((n) => n.label === 'Setup' && n.depth === 0));
-        assert.deepEqual(restartedOrderTitles, expectedLabels);
-
-        for (let i = 0; i < builtSidebarOrder.length; i += 1) {
-          const cur = builtSidebarOrder[i];
-          const ast = parse5.parse(readFileSync(path.join(distDir, ...cur.relPath.split('/')), 'utf8'));
-          const nav = findElements(ast, (n) => n.tagName === 'nav' && getAttr(n, 'data-gutendocs') === 'prev-next')[0];
-          assert.ok(nav, `${cur.relPath}: expected prev-next nav`);
-          assert.equal(hasAttr(nav, 'hidden'), false);
-          const prev = findElements(nav, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'prev')[0];
-          const next = findElements(nav, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'next')[0];
-          if (i === 0) {
-            assert.equal(prev, undefined);
-          } else {
-            assert.equal(resolveBuiltRelPath(distDir, cur.relPath, getAttr(prev, 'href')), builtSidebarOrder[i - 1].relPath);
-          }
-          if (i === builtSidebarOrder.length - 1) {
-            assert.equal(next, undefined);
-          } else {
-            assert.equal(resolveBuiltRelPath(distDir, cur.relPath, getAttr(next, 'href')), builtSidebarOrder[i + 1].relPath);
-          }
+      await t.test('pauses list-sync during drag, rejects circular drag, and recovers from stale disk conflict 409', async () => {
+        // 1. Hold active drag while agent writes a new page on disk -> list-sync must stay paused and queue deferred refresh
+        const agentAddedPath = path.join(docsDir, 'pages', 'agent-added.md');
+        const heldDrag = await startPointerDrag(page, ids['pages/faq'], ids['pages/guides/index'], 0.14);
+        try {
+          writeFileSync(
+            agentAddedPath,
+            '---\ntitle: Agent Added\norder: 60\n---\n\nAdded during drag.\n',
+            'utf8',
+          );
+          assert.equal(await page.evaluate(() => window.gutendocsListSync.pollNow()), false);
+          const dragState = await page.evaluate(() => ({
+            dragging: Boolean(document.querySelector('#the-list')?.classList.contains('gutendocs-po-dragging')),
+            hasAgentAdded: Boolean(document.querySelector('#the-list')?.innerText.includes('Agent Added')),
+          }));
+          assert.deepEqual(dragState, { dragging: true, hasAgentAdded: false });
+        } finally {
+          // Cancel drag via Escape + release -> deferred refresh populates Agent Added and reattaches working controls
+          await pressKey(page, 'Escape', 'Escape', 27);
+          await finishPointerDrag(page, heldDrag.dropX, heldDrag.dropY);
         }
 
-        // Unchanged sibling and original paths/bodies stay intact
-        assert.equal(readFileSync(faqPath, 'utf8'), faqInitial);
-        assert.match(readFileSync(installPath, 'utf8'), /Install body\./);
-        assert.match(readFileSync(refPath, 'utf8'), /Reference body\./);
-        assert.match(readFileSync(setupPath, 'utf8'), /Setup body\./);
-      });
-    } finally {
-      if (page) await page.close().catch(() => {});
-      if (restartedEdit) await restartedEdit.stop().catch(() => {});
-      if (env) await env.stop().catch(() => {});
-    }
-  },
-);
-
-test(
-  'GD-23 coordination: list-sync pauses during drag and reattaches after Escape, circular drop shows alert, and disk conflict recovers cleanly',
-  { skip: GD29_SKIP_REASON, timeout: BROWSER_TIMEOUT_MS },
-  async (t) => {
-    let env = null;
-    let page = null;
-    let docsDir = '';
-    let siblingPath = '';
-    let parentPath = '';
-    let parentInitial = '';
-    let ids = null;
-
-    try {
-      await t.test('pauses list-sync during active drag and reattaches keyboard controls after Escape', async () => {
-        env = await createDirectBrowserEnv({
-          seedPages: {
-            'pages/index.md': '---\ntitle: Home\norder: 0\n---\n\nHome.\n',
-            'pages/parent.md': '---\ntitle: Parent\norder: 10\n---\n\nParent.\n',
-            'pages/child.md': '---\ntitle: Child\norder: 1\nparent: parent\n---\n\nChild.\n',
-            'pages/sibling.md': '---\ntitle: Sibling\norder: 20\n---\n\nSibling.\n',
-          },
-        });
-        docsDir = path.join(env.projectDir, 'docs');
-        siblingPath = path.join(docsDir, 'pages', 'sibling.md');
-        parentPath = path.join(docsDir, 'pages', 'parent.md');
-        parentInitial = readFileSync(parentPath, 'utf8');
-        ids = env.session.keyToPostId;
-
-        page = await env.newPage();
-        await page.navigate(env.pagesUrl);
-        await waitForListReady(page);
-
-        assert.equal(
-          await page.evaluate((id) => document.querySelector(`#post-${id} .gutendocs-po-controls`), { args: [ids['pages/child']] }),
-          null,
-          'sole child row must omit .gutendocs-po-controls',
-        );
-
-        // 1. Hold active drag while agent writes a new page on disk -> list-sync must NOT clobber the active drag
-        const heldDrag = await startPointerDrag(page, ids['pages/sibling'], ids['pages/parent'], 0.14);
-        writeFileSync(
-          path.join(docsDir, 'pages', 'agent-added.md'),
-          '---\ntitle: Agent Added\norder: 30\n---\n\nAdded during drag.\n',
-          'utf8',
-        );
-        await new Promise((r) => setTimeout(r, 2600));
-        const dragState = await page.evaluate(() => ({
-          dragging: Boolean(document.querySelector('#the-list')?.classList.contains('gutendocs-po-dragging')),
-          hasAgentAdded: Boolean(document.querySelector('#the-list')?.innerText.includes('Agent Added')),
-        }));
-        assert.deepEqual(dragState, { dragging: true, hasAgentAdded: false });
-
-        // Cancel drag via Escape + release -> deferred refresh populates Agent Added and reattaches working controls
-        await pressKey(page, 'Escape', 'Escape', 27);
-        await finishPointerDrag(page, heldDrag.dropX, heldDrag.dropY);
         await page.waitFor(
           'Agent Added row refreshed with reorder controls',
           `document.querySelector('#the-list')?.innerText.includes('Agent Added')
@@ -671,38 +502,50 @@ test(
         assert.deepEqual(agentBtnReady, { found: true, focused: true, disabled: false });
         await pressKey(page, 'Enter', 'Enter', 13, '\r');
         await page.waitFor(
-          'Agent Added moved above Sibling via reattached keyboard control',
+          'Agent Added moved above Guides via reattached keyboard control',
           `(() => {
             const titles = Array.from(document.querySelectorAll('#the-list tr.iedit[id^="post-"] .row-title')).map((el) => el.textContent.trim());
-            return titles.indexOf('Agent Added') < titles.indexOf('Sibling');
+            return titles.indexOf('Agent Added') < titles.indexOf('Guides');
           })()`,
           EDITOR_REFRESH_WAIT_MS,
         );
-      });
 
-      await t.test('rejects circular drag with invalid indicator and dismissible alert', async () => {
-        // 2. Circular drag (Parent onto center of Child) shows invalid indicator and alert notice with zero disk change
+        // Remove temporary agent-added.md and refresh list back to the 7-page state
+        rmSync(agentAddedPath, { force: true });
+        await page.evaluate(() => window.gutendocsListSync.forceRefresh());
+        await page.waitFor(
+          'Agent Added removed from #the-list',
+          `!document.querySelector('#the-list')?.innerText.includes('Agent Added')`,
+          EDITOR_REFRESH_WAIT_MS,
+        );
+
+        // 2. Circular drag (Guides onto center of Setup) shows invalid indicator and dismissible alert with zero disk change
+        const guidesBeforeCycle = readFileSync(guidesPath, 'utf8');
         const beforeCycleHierarchy = await readListHierarchy(page);
-        const cycDrag = await startPointerDrag(page, ids['pages/parent'], ids['pages/child'], 0.5);
-        const invalidAttrs = await page.evaluate((childId) => {
-          const row = document.getElementById(`post-${childId}`);
-          return {
-            dropPos: row?.getAttribute('data-gutendocs-drop-position'),
-            dropInvalid: row?.getAttribute('data-gutendocs-drop-invalid'),
-          };
-        }, { args: [ids['pages/child']] });
-        assert.deepEqual(invalidAttrs, { dropPos: 'invalid', dropInvalid: '1' });
-
-        await finishPointerDrag(page, cycDrag.dropX, cycDrag.dropY);
+        const cycDrag = await startPointerDrag(page, ids['pages/guides/index'], ids['pages/guides/setup'], 0.5);
+        try {
+          const invalidAttrs = await page.evaluate((childId) => {
+            const row = document.getElementById(`post-${childId}`);
+            return {
+              dropPos: row?.getAttribute('data-gutendocs-drop-position'),
+              dropInvalid: row?.getAttribute('data-gutendocs-drop-invalid'),
+            };
+          }, { args: [ids['pages/guides/setup']] });
+          assert.deepEqual(invalidAttrs, { dropPos: 'invalid', dropInvalid: '1' });
+          await finishPointerDrag(page, cycDrag.dropX, cycDrag.dropY);
+        } catch (err) {
+          await pressKey(page, 'Escape', 'Escape', 27).catch(() => {});
+          await finishPointerDrag(page, cycDrag.dropX, cycDrag.dropY).catch(() => {});
+          throw err;
+        }
         await page.waitFor(
           'circular drop alert shown',
           `Boolean(document.querySelector('.gutendocs-po-notice[role="alert"]'))`,
           5_000,
         );
         assert.deepEqual(await readListHierarchy(page), beforeCycleHierarchy);
-        assert.equal(readFileSync(parentPath, 'utf8'), parentInitial);
+        assert.equal(readFileSync(guidesPath, 'utf8'), guidesBeforeCycle);
 
-        // Dismiss circular-drop alert so step 3 proves a fresh conflict alert renders
         await clickVisibleElement(page, '.gutendocs-po-notice .notice-dismiss', {
           label: 'Dismiss circular drop alert',
         });
@@ -711,26 +554,23 @@ test(
           `!document.querySelector('.gutendocs-po-notice')`,
           5_000,
         );
-      });
 
-      await t.test('recovers from stale disk conflict with 409 alert and clean browser session', async () => {
         // 3. Stale disk conflict returns 409, shows alert, refreshes #the-list, and preserves external edit on disk
-        await page.evaluate(() => window.gutendocsListSync.pollNow());
-        const externalSibling = '---\ntitle: Agent Conflict Title\norder: 20\n---\n\nExternal edit.\n';
-        writeFileSync(siblingPath, externalSibling, 'utf8');
+        await page.evaluate(() => window.gutendocsListSync.forceRefresh());
+        const gettingStartedBefore = readFileSync(gettingStartedPath, 'utf8');
+        const externalGettingStarted = '---\ntitle: Agent Conflict Title\norder: 10\n---\n\nExternal edit.\n';
+        writeFileSync(gettingStartedPath, externalGettingStarted, 'utf8');
         await page.evaluate((id) => {
           document.getElementById(`gutendocs-po-btn-${id}-up`)?.click();
-        }, { args: [ids['pages/sibling']] });
+        }, { args: [ids['pages/getting-started']] });
         await page.waitFor(
           'conflict alert shown and external title refreshed into #the-list',
           `Boolean(document.querySelector('.gutendocs-po-notice[role="alert"]'))
             && Boolean(document.querySelector('#the-list')?.innerText.includes('Agent Conflict Title'))`,
           EDITOR_REFRESH_WAIT_MS,
         );
-        assert.equal(readFileSync(siblingPath, 'utf8'), externalSibling);
+        assert.equal(readFileSync(gettingStartedPath, 'utf8'), externalGettingStarted);
 
-        // Assert zero pageErrors (ignoring WP 7.2 ViewTransition), zero consoleErrors,
-        // at least one 409 on /gutendocs/v1/list/page/reorder, and zero other 4xx/5xx (ignoring /favicon.ico)
         const realPageErrors = (page.pageErrors || []).filter(
           (msg) => !/ViewTransition opt-in disabled/i.test(String(msg)),
         );
@@ -759,9 +599,75 @@ test(
           return true;
         });
         assert.deepEqual(unexpectedBad, []);
+
+        // Restore getting-started.md so restart + static build see the exact expected 7-page state
+        writeFileSync(gettingStartedPath, gettingStartedBefore, 'utf8');
+        await clickVisibleElement(page, '.gutendocs-po-notice .notice-dismiss', {
+          label: 'Dismiss conflict alert',
+        });
+        await page.evaluate(() => window.gutendocsListSync.forceRefresh());
+        await page.waitFor(
+          'Getting Started restored after conflict test cleanup',
+          `Boolean(document.querySelector('#the-list')?.innerText.includes('Getting Started'))
+            && !document.querySelector('#the-list')?.innerText.includes('Agent Conflict Title')`,
+          EDITOR_REFRESH_WAIT_MS,
+        );
+      });
+
+      await t.test('restarts gutendocs edit and preserves Pages list and local sidebar order', async () => {
+        // Restart edit session and verify Pages list + local active-theme sidebar match
+        await env.edit.stop();
+        restartedEdit = await runEditCommand({
+          args: ['--no-open'],
+          cwd: env.projectDir,
+          stdout: { write() {} },
+          waitForSignal: false,
+        });
+        assert.equal(restartedEdit.session.installed, false);
+
+        await page.navigate(restartedEdit.links.localUrl);
+        await waitForListReady(page);
+        const restartedTitles = (await readListHierarchy(page)).map((r) => r.title);
+        assert.deepEqual(restartedTitles, expectedLabels);
+
+        const localHomeHtml = await (await fetch(`${restartedEdit.session.playgroundOrigin}/`)).text();
+        const localSidebarLabels = flattenTree(parsePageListTree(localHomeHtml), (n) => n.label);
+        assert.deepEqual(localSidebarLabels, expectedLabels);
+
+        await page.close();
+        page = null;
+        await restartedEdit.stop();
+        restartedEdit = null;
+      });
+
+      await t.test('builds static site with matching sidebar, prev-next links, and untouched sibling files', async () => {
+        // Build static site and verify sidebar + prev-next agree with exact depth-first pre-order
+        const config = loadConfig(env.projectDir);
+        const summary = await runBuild({ config, includeDrafts: false, stdout: createBufferStream() });
+        assert.equal(summary.renderedPages, 7);
+
+        const distDir = config.paths.output;
+        const builtHomeTree = parsePageListTree(readFileSync(path.join(distDir, 'index.html'), 'utf8'), {
+          distDir,
+          fromOutputRelPath: 'index.html',
+        });
+        const builtSidebarOrder = flattenTree(builtHomeTree, (n) => ({ label: n.label, relPath: n.relPath }));
+
+        const guidesBuilt = findTreeNode(builtHomeTree, 'Guides');
+        assert.ok(guidesBuilt?.children.some((c) => c.label === 'Setup'));
+        assert.deepEqual(builtSidebarOrder.map((e) => e.label), expectedLabels);
+
+        assertPrevNextChain(distDir, builtSidebarOrder.map((e) => e.relPath));
+
+        // Unchanged sibling and original paths/bodies stay intact
+        assert.equal(readFileSync(faqPath, 'utf8'), faqInitial);
+        assert.match(readFileSync(installPath, 'utf8'), /Install body\./);
+        assert.match(readFileSync(refPath, 'utf8'), /Reference body\./);
+        assert.match(readFileSync(setupPath, 'utf8'), /Setup body\./);
       });
     } finally {
       if (page) await page.close().catch(() => {});
+      if (restartedEdit) await restartedEdit.stop().catch(() => {});
       if (env) await env.stop().catch(() => {});
     }
   },

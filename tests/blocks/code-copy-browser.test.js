@@ -2,15 +2,12 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -22,13 +19,15 @@ import {
   connectSharedOrLaunchChromium,
   createBrowserContext,
   findChromiumBinary,
+  startStaticServer,
 } from '../helpers/cdp-browser.js';
 import {
+  buildThemeJsonGlobalStylesCss,
+  compactStyleCss,
   populateGutendocsSlots,
   renderThemeTemplate,
   SAMPLE_SLOTS,
   THEME_DIR,
-  wpToKebabCase,
 } from '../theme/fixture.js';
 
 const REPO_ROOT = path.resolve(THEME_DIR, '../..');
@@ -64,66 +63,6 @@ const LONG_PLAIN_COMMAND = [
   '  --checksum sha256 --strict',
 ].join('\n');
 
-function compactStyleCss(cssText) {
-  return cssText.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim();
-}
-
-function buildThemeJsonGlobalStylesCss(themeJson) {
-  const decls = [];
-  for (const entry of themeJson.settings?.color?.palette ?? []) {
-    decls.push(`--wp--preset--color--${wpToKebabCase(entry.slug)}: ${entry.color};`);
-  }
-  for (const entry of themeJson.settings?.typography?.fontFamilies ?? []) {
-    decls.push(`--wp--preset--font-family--${wpToKebabCase(entry.slug)}: ${entry.fontFamily};`);
-  }
-  for (const entry of themeJson.settings?.typography?.fontSizes ?? []) {
-    const size = typeof entry.fluid === 'object' && entry.fluid?.max ? entry.fluid.max : entry.size;
-    decls.push(`--wp--preset--font-size--${wpToKebabCase(entry.slug)}: ${size};`);
-  }
-  for (const entry of themeJson.settings?.spacing?.spacingSizes ?? []) {
-    decls.push(`--wp--preset--spacing--${wpToKebabCase(entry.slug)}: ${entry.size};`);
-  }
-  function walkCustom(obj, prefix) {
-    for (const [key, value] of Object.entries(obj ?? {})) {
-      const next = [...prefix, wpToKebabCase(key)];
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        walkCustom(value, next);
-      } else {
-        decls.push(`--wp--custom--${next.join('--')}: ${value};`);
-      }
-    }
-  }
-  walkCustom(themeJson.settings?.custom, []);
-
-  const bodyTypo = themeJson.styles?.typography ?? {};
-  const bodyColor = themeJson.styles?.color ?? {};
-  const codeBlock = themeJson.styles?.blocks?.['core/code'] ?? {};
-
-  return [
-    `:root { ${decls.join(' ')} }`,
-    `body {` +
-      (bodyColor.background ? ` background-color: ${bodyColor.background};` : '') +
-      (bodyColor.text ? ` color: ${bodyColor.text};` : '') +
-      (bodyTypo.fontFamily ? ` font-family: ${bodyTypo.fontFamily};` : '') +
-      (bodyTypo.fontSize ? ` font-size: ${bodyTypo.fontSize};` : '') +
-      (bodyTypo.lineHeight ? ` line-height: ${bodyTypo.lineHeight};` : '') +
-      ` }`,
-    // Match WordPress core block styles that load before theme CSS so theme.json styles.css overrides are exercised directly.
-    '.wp-block-code code { display: block; font-family: inherit; overflow-wrap: break-word; white-space: pre-wrap; }',
-    '.wp-block-code {' +
-      (codeBlock.color?.background ? ` background-color: ${codeBlock.color.background};` : '') +
-      (codeBlock.color?.text ? ` color: ${codeBlock.color.text};` : '') +
-      (codeBlock.border?.color
-        ? ` border: ${codeBlock.border.width ?? '1px'} ${codeBlock.border.style ?? 'solid'} ${codeBlock.border.color};`
-        : '') +
-      (codeBlock.border?.radius ? ` border-radius: ${codeBlock.border.radius};` : '') +
-      (codeBlock.typography?.fontFamily ? ` font-family: ${codeBlock.typography.fontFamily};` : '') +
-      (codeBlock.typography?.fontSize ? ` font-size: ${codeBlock.typography.fontSize};` : '') +
-      (codeBlock.typography?.lineHeight ? ` line-height: ${codeBlock.typography.lineHeight};` : '') +
-      ' }',
-  ].join('\n');
-}
-
 function buildRenderedPage(stagingDir) {
   const registry = discoverBlocks();
   const markdown = [
@@ -158,7 +97,7 @@ function buildRenderedPage(stagingDir) {
     'src/theme/theme.json styles.css must stay synced with src/theme/style.css',
   );
 
-  const wpBaseCss = buildThemeJsonGlobalStylesCss(themeJson);
+  const wpBaseCss = buildThemeJsonGlobalStylesCss(themeJson, { includeCoreCode: true });
   const withWpStyles = rawHtml.replace(
     /<style id="gutendocs-theme-css">[\s\S]*?<\/style>/,
     `<style id="global-styles-inline-css">\n${wpBaseCss}\n</style>\n<style id="gutendocs-theme-css">\n${themeJson.styles.css}\n</style>`,
@@ -206,7 +145,7 @@ function renderEnhancedCodeFixturePage({ title, contentHtml }) {
     'src/theme/theme.json styles.css must stay synced with src/theme/style.css',
   );
 
-  const wpBaseCss = buildThemeJsonGlobalStylesCss(themeJson);
+  const wpBaseCss = buildThemeJsonGlobalStylesCss(themeJson, { includeCoreCode: true });
   return [
     '<!doctype html>',
     '<html lang="en">',
@@ -283,48 +222,6 @@ function buildEnhancedCodeFixturePages(stagingDir) {
     }),
     'utf8',
   );
-}
-
-function mimeTypeFor(filePath) {
-  if (filePath.endsWith('.html')) return 'text/html; charset=utf-8';
-  if (filePath.endsWith('.js')) return 'application/javascript; charset=utf-8';
-  if (filePath.endsWith('.css')) return 'text/css; charset=utf-8';
-  if (filePath.endsWith('.svg')) return 'image/svg+xml';
-  return 'application/octet-stream';
-}
-
-function startStaticServer(rootDir) {
-  const server = http.createServer((req, res) => {
-    const reqPath = (req.url || '/').split('?')[0];
-    const rel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
-    const full = path.resolve(rootDir, rel);
-    if (!full.startsWith(rootDir + path.sep) && full !== rootDir) {
-      res.writeHead(403);
-      res.end('Forbidden');
-      return;
-    }
-    if (!existsSync(full) || !statSync(full).isFile()) {
-      res.writeHead(404);
-      res.end('Not Found');
-      return;
-    }
-    res.writeHead(200, { 'Content-Type': mimeTypeFor(full) });
-    res.end(readFileSync(full));
-  });
-  return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      resolve({
-        origin: `http://127.0.0.1:${port}`,
-        close: () =>
-          new Promise((done) => {
-            server.closeAllConnections?.();
-            server.close(done);
-          }),
-      });
-    });
-  });
 }
 
 async function openRenderedPage(cdp, origin, { width = 420, height = 844, routePath = '/' } = {}) {
