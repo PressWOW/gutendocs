@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -676,4 +677,59 @@ test('GD-54: stock theme isolation, Template/override/security guards, user plug
     assert.equal(existsSync(path.join(corePlugins, 'index.php')), true);
     assert.equal(existsSync(path.join(coreThemes, 'twentytwentyfive', 'style.css')), true);
   });
+});
+
+test('wp-bridge auth rewrites content/plugin/upload/dependency URLs to request origin in edit mode only', () => {
+  const authPhpPath = new URL('../../src/wp-bridge/includes/auth.php', import.meta.url).pathname;
+  const runCase = (mode, host) => {
+    const php = `
+      define('ABSPATH', '/tmp/');
+      $_SERVER['HTTP_HOST'] = ${JSON.stringify(host)};
+      $hooks = [];
+      function gutendocs_bridge_mode() { return ${JSON.stringify(mode)}; }
+      function add_filter($tag, $fn) { global $hooks; $hooks[$tag][] = $fn; }
+      function add_action($tag, $fn) { global $hooks; $hooks[$tag][] = $fn; }
+      require ${JSON.stringify(authPhpPath)};
+      gutendocs_register_auth_hooks();
+      $apply = function($tag, $val) use (&$hooks) {
+        foreach ($hooks[$tag] ?? [] as $fn) { $val = $fn($val); }
+        return $val;
+      };
+      $scripts = (object) ['content_url' => 'http://127.0.0.1:36545/wp-content'];
+      $styles  = (object) ['content_url' => 'http://127.0.0.1:36545/wp-content'];
+      foreach ($hooks['wp_default_scripts'] ?? [] as $fn) { $fn($scripts); }
+      foreach ($hooks['wp_default_styles'] ?? [] as $fn) { $fn($styles); }
+      echo json_encode([
+        'home' => $apply('option_home', 'http://127.0.0.1:36545'),
+        'siteurl' => $apply('option_siteurl', 'http://127.0.0.1:36545'),
+        'content' => $apply('content_url', 'http://127.0.0.1:36545/wp-content/themes/marketing/style.css'),
+        'plugins' => $apply('plugins_url', 'http://127.0.0.1:36545/wp-content/mu-plugins/gutendocs-blocks/icon/style.css'),
+        'upload' => $apply('upload_dir', [
+          'url' => 'http://127.0.0.1:36545/wp-content/uploads/fonts',
+          'baseurl' => 'http://127.0.0.1:36545/wp-content/uploads',
+        ]),
+        'scriptsContentUrl' => $scripts->content_url,
+        'stylesContentUrl' => $styles->content_url,
+      ]);
+    `;
+    return JSON.parse(execFileSync('php', ['-r', php], { encoding: 'utf8' }));
+  };
+
+  const editRemote = runCase('edit', 'dev-1:36545');
+  assert.equal(editRemote.home, 'http://dev-1:36545');
+  assert.equal(editRemote.siteurl, 'http://dev-1:36545');
+  assert.equal(editRemote.content, 'http://dev-1:36545/wp-content/themes/marketing/style.css');
+  assert.equal(editRemote.plugins, 'http://dev-1:36545/wp-content/mu-plugins/gutendocs-blocks/icon/style.css');
+  assert.deepEqual(editRemote.upload, {
+    url: 'http://dev-1:36545/wp-content/uploads/fonts',
+    baseurl: 'http://dev-1:36545/wp-content/uploads',
+  });
+  assert.equal(editRemote.scriptsContentUrl, 'http://dev-1:36545/wp-content');
+  assert.equal(editRemote.stylesContentUrl, 'http://dev-1:36545/wp-content');
+
+  // Build mode must never register request-origin URL rewrites
+  const buildResult = runCase('build', 'dev-1:36545');
+  assert.equal(buildResult.content, 'http://127.0.0.1:36545/wp-content/themes/marketing/style.css');
+  assert.equal(buildResult.plugins, 'http://127.0.0.1:36545/wp-content/mu-plugins/gutendocs-blocks/icon/style.css');
+  assert.equal(buildResult.scriptsContentUrl, 'http://127.0.0.1:36545/wp-content');
 });

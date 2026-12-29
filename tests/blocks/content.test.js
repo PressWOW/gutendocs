@@ -750,3 +750,112 @@ test('GD-46 Markdown preservation, inline/block since, core/columns cards, and C
   }).toString('utf8');
   assert.ok(crlfExpanded.includes('````ts title="a & <b.ts>"\r\nconst tick = "```nested```";\r\n````\r\n'));
 });
+
+test('bundled gutendocs/* blocks enable customClassName, round-trip className cleanly, and render it in PHP', () => {
+  const { blocks, directives, fencedCode } = discoverBlocks();
+  const registry = { directives, fencedCode };
+  const bundledNames = [
+    'gutendocs/callout',
+    'gutendocs/tabs',
+    'gutendocs/tab',
+    'gutendocs/code',
+    'gutendocs/steps',
+    'gutendocs/cards',
+    'gutendocs/card',
+    'gutendocs/since',
+  ];
+
+  for (const name of bundledNames) {
+    const plugin = blocks.get(name);
+    assert.ok(plugin, `missing bundled block ${name}`);
+    assert.notEqual(plugin.metadata.supports?.customClassName, false, `${name} must allow customClassName`);
+  }
+
+  // Directive & block round-trip with className (including block style classes and fenced code fallback)
+  const source = [
+    '---',
+    'title: Styled Builtins',
+    '---',
+    '',
+    ':::note {"className":"is-style-highlight custom-note","title":"Heads up"}',
+    'Styled callout.',
+    ':::',
+    '',
+    '::::tabs {"className":"is-style-pills"}',
+    ':::tab {"className":"panel-a","label":"A"}',
+    'Tab A.',
+    ':::',
+    '::::',
+    '',
+    ':::steps {"className":"is-style-compact"}',
+    '1. First step.',
+    ':::',
+    '',
+    '::::cards {"className":"grid-3"}',
+    ':::card {"className":"featured-card","href":"/docs/","title":"Docs"}',
+    'Read more.',
+    ':::',
+    '::::',
+    '',
+    ':::since {"className":"is-style-accent","version":"1.2.0"}',
+    'Added in 1.2.',
+    ':::',
+    '',
+    '<!-- wp:gutendocs/code {"className":"is-style-terminal","content":"npm test","language":"sh","title":"Test"} /-->',
+    '',
+  ].join('\n');
+
+  const doc = parseDocument(Buffer.from(source), registry);
+  assert.deepEqual(serializeDocument(doc), doc.buffer, 'no-op round-trip must stay byte-identical');
+  const fresh = parseDocument(Buffer.from('---\ntitle: Styled Builtins\n---\n\n'), registry);
+  const regenerated = serializeDocument(fresh, { postContent: doc.postContent }).toString('utf8');
+  assert.equal(regenerated, source, 'fresh serialization must preserve className across all bundled blocks');
+
+  // Adding className to a fenced code block preserves it via Gutenberg block markup
+  const fencedDoc = parseDocument(Buffer.from('---\ntitle: Code\n---\n\n```sh title="Test"\nnpm test\n```\n'), registry);
+  const styledCode = serializeDocument(fencedDoc, {
+    postContent: fencedDoc.postContent.replace(
+      '<!-- wp:gutendocs/code {',
+      '<!-- wp:gutendocs/code {"className":"is-style-terminal",',
+    ),
+  }).toString('utf8');
+  assert.ok(styledCode.includes('<!-- wp:gutendocs/code {"className":"is-style-terminal","language":"sh","title":"Test","content":"npm test"} /-->'));
+
+  // PHP renderers include escaped className on all 8 bundled blocks
+  const importPhpPath = new URL('../../src/wp-bridge/includes/import.php', import.meta.url).pathname;
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    require ${JSON.stringify(importPhpPath)};
+    $empty = (object) ['parsed_block' => ['innerHTML' => '']];
+    $tabsRaw = [
+      'blockName' => 'gutendocs/tabs',
+      'attrs' => ['className' => 'is-style-pills'],
+      'innerHTML' => '',
+      'innerBlocks' => [
+        ['blockName' => 'gutendocs/tab', 'attrs' => ['label' => 'A', 'className' => 'panel-a'], 'innerHTML' => '', 'innerBlocks' => []],
+      ],
+    ];
+    $filtered = gutendocs_filter_tabs_block_data($tabsRaw);
+    $tabHtml = gutendocs_render_bundled_block('gutendocs/tab', $filtered['innerBlocks'][0]['attrs'], '<p>A</p>', (object) ['parsed_block' => $filtered['innerBlocks'][0]]);
+    echo json_encode([
+      'callout' => gutendocs_render_bundled_block('gutendocs/callout', ['tone' => 'tip', 'className' => 'is-style-a  extra"x'], '<p>Hi</p>', $empty),
+      'tabs' => gutendocs_render_bundled_block('gutendocs/tabs', $filtered['attrs'], $tabHtml, (object) ['parsed_block' => $filtered]),
+      'tabFallback' => gutendocs_render_bundled_block('gutendocs/tab', ['className' => 'solo-tab'], '<p>S</p>', $empty),
+      'code' => gutendocs_render_bundled_block('gutendocs/code', ['language' => 'sh', 'title' => 'T', 'content' => 'ls', 'className' => 'is-style-term'], '', $empty),
+      'steps' => gutendocs_render_bundled_block('gutendocs/steps', ['className' => 'is-style-compact'], '<ol><li>1</li></ol>', $empty),
+      'cards' => gutendocs_render_bundled_block('gutendocs/cards', ['className' => 'grid-3'], '', $empty),
+      'card' => gutendocs_render_bundled_block('gutendocs/card', ['title' => 'Docs', 'className' => 'featured-card'], '', $empty),
+      'since' => gutendocs_render_bundled_block('gutendocs/since', ['version' => '1.2', 'className' => 'is-style-accent'], '', $empty),
+    ]);
+  `;
+  const rendered = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.match(rendered.callout, /^<div class="wp-block-gutendocs-callout is-style-a extra&quot;x" /);
+  assert.match(rendered.tabs, /^<div class="wp-block-gutendocs-tabs gd-tabs is-style-pills" /);
+  assert.match(rendered.tabs, /<div class="wp-block-gutendocs-tab gd-tabs__panel panel-a" role="tabpanel"/);
+  assert.match(rendered.tabFallback, /^<div class="wp-block-gutendocs-tab gd-tabs__panel solo-tab">/);
+  assert.match(rendered.code, /^<div class="wp-block-gutendocs-code gd-code is-style-term" /);
+  assert.match(rendered.steps, /^<div class="wp-block-gutendocs-steps is-style-compact">/);
+  assert.match(rendered.cards, /^<div class="wp-block-gutendocs-cards grid-3">/);
+  assert.match(rendered.card, /^<article class="wp-block-gutendocs-card featured-card">/);
+  assert.match(rendered.since, /^<span class="wp-block-gutendocs-since is-style-accent">/);
+});

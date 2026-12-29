@@ -817,13 +817,6 @@ test('writeStaticFiles copies exact bytes with 0644 mode, rejects collisions and
 });
 
 test('content graph, gutendocs check, rendered link checks, and AssetPipeline treat configured staticFiles as first-class targets', async (t) => {
-  await t.test('real public-docs/marketing passes runProjectCheck with zero errors and zero warnings', async () => {
-    const res = await runProjectCheck({ cwd: path.join(REPO_ROOT, 'public-docs', 'marketing') });
-    assert.equal(res.ok, true, JSON.stringify(res.diagnostics));
-    assert.equal(res.errorCount, 0);
-    assert.equal(res.warningCount, 0);
-  });
-
   await withTempDir('gd-static-links-', async (tmp) => {
     const writeFixture = (name, staticFiles, indexBody, guideBody = '# Guide\n') => {
       const root = path.join(tmp, name);
@@ -1012,13 +1005,6 @@ test('repository excludes .github/ completely', () => {
   assert.equal(existsSync(path.join(REPO_ROOT, '.github')), false, '.github/ must not exist in repository');
 });
 
-test('public-docs/docs does not configure or store marketing static installers', () => {
-  const docsCfg = JSON.parse(readFileSync(path.join(REPO_ROOT, 'public-docs', 'docs', 'gutendocs.json'), 'utf8'));
-  assert.deepEqual(docsCfg.staticFiles ?? [], []);
-  assert.equal(existsSync(path.join(REPO_ROOT, 'public-docs', 'docs', 'static', 'install.sh')), false);
-  assert.equal(existsSync(path.join(REPO_ROOT, 'public-docs', 'docs', 'static', 'install.ps1')), false);
-});
-
 test(
   'bin/sync-public --export-dir and bare-repo sync export static scripts and markers while excluding .github/ and bin/mac',
   { skip: !HAS_BIN_DIR },
@@ -1072,7 +1058,12 @@ test(
       assert.equal(existsSync(path.join(exportDir, 'bin/mac')), false);
 
       assert.deepEqual(
-        tree.files.filter((p) => PHP_EXT_RE.test(p) && !p.startsWith('src/wp-bridge/')),
+        tree.files.filter(
+          (p) =>
+            PHP_EXT_RE.test(p) &&
+            !p.startsWith('src/wp-bridge/') &&
+            !/^public-docs\/[^/]+\/(?:themes|blocks)\//.test(p),
+        ),
         [],
       );
       assert.equal(

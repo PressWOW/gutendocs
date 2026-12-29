@@ -1,0 +1,139 @@
+.wp-block-marketing-block-explorer.gd-explorer-studio { background: #0d151e; overflow: hidden; }
+
+.gd-explorer__choices {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 24px var(--pad);
+  gap: 6px;
+  background: var(--wp--preset--gradient--picker);
+}
+
+.gd-explorer__choices button,
+.gd-explorer__choice-preview {
+  font: inherit;
+  background: none;
+  border: 1px solid transparent;
+  color: #cbd8e4;
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.gd-explorer__choices button:is(:hover, [aria-pressed="true"]),
+.gd-explorer__choice-preview.is-active { background: #173347; border-color: #7ac7ea; color: #c9f0ff; }
+.gd-explorer__choices svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.6; flex: none; }
+
+.gd-explorer__split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--gd-line, #293441);
+  position: relative;
+}
+
+.gd-explorer__split::after {
+  content: "→";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: #102332f2;
+  border: 1px solid #395062;
+  color: var(--gd-ice, #9adfff);
+  font-size: 25px;
+  display: grid;
+  place-content: center;
+  width: 44px;
+  height: 44px;
+  box-shadow: 0 3px 16px #05253b25;
+}
+
+.gd-explorer__split > div { padding: var(--pad); min-height: 310px; }
+.gd-explorer__split > div + div { border-left: 1px solid var(--gd-line, #293441); }
+.gd-explorer__paper { color: #dcebf5; }
+
+.gd-explorer__render { position: relative; color: var(--gd-body, #c8d6e4); font-size: clamp(17px, 1.28vw, 20px); line-height: 1.6; overflow-wrap: anywhere; }
+.gd-explorer__render > * + * { margin-top: 22px; }
+.gd-explorer__render p { margin-block: 0; }
+.gd-explorer__render blockquote { margin: 22px 0; }
+.gd-explorer__render h3 { margin: 0; color: #f2f9ff; font-weight: 630; font-size: clamp(29px, 2.6vw, 42px); letter-spacing: -0.03em; line-height: 1.2; }
+.gd-explorer__render h3:not(:first-child) { margin-top: 24px; }
+.gd-explorer__render h3 + p { margin-top: 12px; }
+.gd-explorer__mark { display: block; width: 44px; height: 44px; background: #0a1c30; padding: 8px; border-radius: 8px; }
+
+.gd-explorer__terminal { padding: 18px; background: #070e16; border-radius: 10px; color: #caddeb; }
+.gd-explorer__terminal > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 16px; padding-bottom: 16px; }
+.gd-explorer__term-status { margin-left: auto; color: var(--gd-ice, #9adfff); font-size: 14px; }
+.gd-explorer__term-status:empty { display: none; }
+.gd-explorer__terminal button { font: inherit; background: none; border: none; color: var(--gd-ice, #9adfff); padding: 8px; cursor: pointer; }
+.gd-explorer__terminal code { font-family: var(--gd-font-mono); color: #acdfcc; }
+
+.gd-explorer__tools { display: flex; flex-wrap: wrap; gap: 16px; border-bottom: 1px solid #c4d7e6; margin-bottom: 14px; }
+.gd-explorer__tools button { font: inherit; background: none; border: none; border-bottom: 2px solid transparent; padding: 10px 20px; cursor: pointer; }
+.gd-explorer__package { padding: 20px; }
+
+.gd-explorer__render p:has(.gd-explorer__term) { position: relative; }
+.gd-explorer__term { font: inherit; background: none; border: none; padding: 0; text-decoration: underline dotted; text-underline-offset: 4px; color: #a0e5ff; cursor: pointer; position: relative; }
+.gd-explorer__term::after { content: ""; position: absolute; inset: 100% 0 -12px; }
+.gd-explorer__render [role="tooltip"] { position: absolute; top: 100%; left: 0; z-index: 1; visibility: hidden; }
+.gd-explorer__term:not(.dismissed):is(:focus, :hover) + [role="tooltip"],
+.gd-explorer__term:not(.dismissed) + [role="tooltip"]:hover { visibility: visible; }
+
+.gd-explorer__columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+.gd-explorer__columns > * { min-width: 0; }
+.gd-explorer__columns div + div { padding-left: 16px; border-left: 1px solid #538098; }
+.gd-explorer__cards a { display: inline-block; color: var(--gd-ice, #9adfff); text-decoration: none; overflow-wrap: anywhere; }
+.gd-explorer__cards a::after { margin-top: 20px; }
+
+.gd-explorer__core, .gd-explorer__custom { display: block; margin: 0; padding: 24px var(--pad); background: #122130; color: var(--gd-body, #c8d6e4); }
+.gd-explorer__custom { color: var(--gd-ice, #9adfff); text-decoration: underline; text-underline-offset: 4px; }
+.gd-explorer__core code { color: var(--gd-ice, #9adfff); font-family: var(--gd-font-mono); }
+
+@media (min-width: 1150px) {
+  .gd-explorer__choices { justify-content: space-between; gap: 0; padding-inline: 20px; }
+  .gd-explorer__choices button { padding-inline: 7px; gap: 6px; font-size: 15px; }
+  .gd-explorer__choices svg { width: 18px; height: 18px; }
+}
+
+@media (max-width: 760px) {
+  .gd-explorer__split { grid-template-columns: 100%; }
+  .gd-explorer__split > div { min-height: auto; }
+  .gd-explorer__split > div + div { border-left: 0; border-top: 1px solid var(--gd-line, #293441); }
+  .gd-explorer__split::after { display: none; }
+  .gd-explorer__paper { position: relative; }
+  .gd-explorer-studio .gd-pane-label { margin-bottom: 20px; }
+
+  .gd-explorer__paper::before {
+    content: "↓";
+    position: absolute;
+    top: -17px;
+    right: 22px;
+    background: #102332f2;
+    border: 1px solid #395062;
+    color: var(--gd-ice, #9adfff);
+    border-radius: 50%;
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-content: center;
+  }
+}
+
+@media (max-width: 600px) {
+  .gd-explorer__choices { padding: 14px; display: grid; grid-template-columns: 1fr 1fr; }
+  .gd-explorer__choices button { font-size: 15px; padding: 10px 6px; gap: 7px; }
+  .gd-explorer__choices button:last-child { grid-column: 1 / -1; }
+  .gd-explorer__choices svg { width: 17px; height: 17px; }
+  .gd-explorer__render { font-size: 16px; min-height: 120px; }
+  .gd-explorer__columns { grid-template-columns: 100%; }
+  .gd-explorer__columns div + div { padding: 0; border: none; }
+}
+
+@media (max-width: 360px) {
+  .gd-explorer__choices { padding: 10px; }
+  .gd-explorer__choices button { font-size: 14px; }
+  .gd-explorer__choices svg { width: 15px; height: 15px; }
+}

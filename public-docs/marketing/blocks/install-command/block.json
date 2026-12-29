@@ -1,0 +1,16 @@
+{
+  "apiVersion": 3,
+  "name": "marketing/install-command",
+  "title": "Install Command",
+  "category": "widgets",
+  "icon": "download",
+  "description": "Synced OS-detecting install command switcher with copy action and requirements note.",
+  "attributes": {},
+  "supports": {
+    "html": false,
+    "customClassName": false
+  },
+  "gutendocs": {
+    "directive": "install-command"
+  }
+}

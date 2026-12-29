@@ -1,0 +1,68 @@
+.wp-block-marketing-terminal.gd-terminal-session {
+  width: min(100%, 620px);
+  max-width: 620px;
+  margin: 0 auto 36px;
+  text-align: left;
+  background: var(--gd-terminal, #070e16);
+  border: 1px solid #35495b;
+  border-radius: 10px;
+  padding: 0;
+  overflow: hidden;
+  box-shadow: 0 16px 45px #0005;
+}
+
+.gd-terminal-session__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: #132130;
+  padding: 6px 16px 6px 24px;
+  color: #d4e1ed;
+  font-size: 16px;
+}
+
+.gd-terminal-session__status { margin-left: auto; color: var(--gd-ice, #9adfff); font-size: 14px; }
+.gd-terminal-session__status:empty { display: none; }
+.gd-terminal-session__copy, .gd-terminal-session__copy-preview { font: inherit; background: none; border: none; color: var(--gd-ice, #9adfff); padding: 8px; cursor: pointer; }
+.gd-terminal-session__copy:hover { color: #ffffff; }
+
+.gd-terminal-session__code {
+  display: block;
+  padding: 24px;
+  font-family: var(--gd-font-mono);
+  font-size: clamp(15px, 1.32vw, 20px);
+  line-height: 1.9;
+  color: #e0edfa;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.gd-terminal-session__code span { display: inline-block; }
+.gd-terminal-session__code span::before { content: "$ "; color: #85c7f2; }
+
+.gd-terminal-session__editor { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.45em; padding: 20px 24px; font: 16px/1.9 var(--gd-font-mono); }
+.gd-terminal-session__gutter { display: flex; flex-direction: column; color: #85c7f2; user-select: none; }
+.gd-terminal-session__input { width: 100%; margin: 0; padding: 0; border: 0; background: transparent; color: #e0edfa; font: inherit; line-height: inherit; resize: vertical; outline: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) and (animation-range: entry-crossing 10% entry-crossing 90%) {
+    .gd-terminal-session.has-scroll-typing:not(.is-editor-preview) {
+      view-timeline-name: --gd-commands;
+      overflow: clip;
+      --timeline: --gd-commands;
+      --range: cover;
+      --start: 5vh;
+      --tick: min(0.4vh, 3.3px);
+    }
+
+    .gd-terminal-session.has-scroll-typing:not(.is-editor-preview) .gd-terminal-session__code span:first-child { --at: 0; --to: 43; }
+    .gd-terminal-session.has-scroll-typing:not(.is-editor-preview) .gd-terminal-session__code span:nth-child(2) { --at: 45; --to: 67; }
+    .gd-terminal-session.has-scroll-typing:not(.is-editor-preview) .gd-terminal-session__code span:last-child { --at: 69; --to: 100; }
+  }
+}
+
+@media (max-width: 760px) {
+  .gd-terminal-session__code { padding: 18px; font-size: clamp(14px, 4vw, 17px); }
+}

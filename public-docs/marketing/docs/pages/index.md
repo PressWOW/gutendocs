@@ -1,55 +1,193 @@
 ---
-title: Edit in Gutenberg or Markdown, publish a static site
+title: Your local Markdown, edited in Gutenberg.
 order: 0
 seo:
-  title: "Gutendocs: Edit in Gutenberg or Markdown, publish a static site"
-  description: Edit pages in Gutenberg or as Markdown files on your own disk, then publish a searchable static site with no WordPress server to run.
+  title: Gutendocs - Markdown and Gutenberg for static documentation
+  description: Write Markdown or edit visually in WordPress's block editor. Synced whenever you save - and published websites run as a fast static site without WordPress.
 ---
 
-Documentation lives in Markdown files on your disk. You can edit those files in Gutenberg, in a text editor, or with a coding agent, then build a searchable static site that needs no WordPress server to host.
+<!-- wp:group {"tagName":"section","align":"full","className":"gd-intro","layout":{"type":"default"}} -->
+<section class="wp-block-group alignfull gd-intro">
+<!-- wp:heading {"level":1,"textAlign":"center","className":"gd-hero-title"} -->
+<h1 class="wp-block-heading has-text-align-center gd-hero-title">Your local Markdown,<br> edited in Gutenberg.</h1>
+<!-- /wp:heading -->
 
-[Get started](https://docs.gutendocs.com/getting-started/)
+<!-- wp:paragraph {"align":"center","className":"gd-hero-lead"} -->
+<p class="has-text-align-center gd-hero-lead">Write Markdown or edit visually in WordPress's block editor. Synced whenever you save - and published websites run as a fast static site without WordPress.</p>
+<!-- /wp:paragraph -->
 
-## One change, three places
-
-A new starter project opens as **My Docs**. Its home page has a note titled `Next steps` below the opening paragraph, before you have changed anything.
-
-Edit the `Next steps` note in Gutenberg and click **Save**.
-
-![Gutenberg editor with My Docs open, the Callout block showing Before you begin and Create a project folder, and the Page updated notice at the bottom.](assets/editor-note-before-you-begin.png)
-
-[Open full-size Gutenberg editor screenshot](assets/editor-note-before-you-begin.png)
-
-Gutendocs writes that change to `docs/pages/index.md`:
-
-```md title="docs/pages/index.md"
-:::note[Before you begin]
-Create a project folder.
+:::install-command
 :::
-```
+</section>
+<!-- /wp:group -->
 
-`gutendocs build` puts the same note on the exported site:
+<!-- wp:group {"tagName":"section","align":"wide","className":"gd-section gd-bench","layout":{"type":"default"}} -->
+<section class="wp-block-group alignwide gd-section gd-bench">
 
-![Exported My Docs home page showing the Before you begin note with Create a project folder.](assets/preview-before-you-begin.png)
+## Edit either side. Both move.
 
-[Open full-size exported site screenshot](assets/preview-before-you-begin.png)
+There is no import, no export, and no second copy to fix later.
 
-You keep one copy of the content. Use Gutenberg when you want to place blocks and see the page take shape. Edit the file when that is faster, or hand it to a coding agent. The next build uses whatever you saved last.
+:::scroll-sync-split
+:::
 
-## Install
+</section>
+<!-- /wp:group -->
 
-You need Node.js >=24.18.0 and npm >=11.16.0. No Git, PHP, database, or WordPress install is needed.
+<!-- wp:group {"tagName":"section","align":"wide","className":"gd-section gd-explorer","layout":{"type":"default"}} -->
+<section class="wp-block-group alignwide gd-section gd-explorer">
 
-On macOS and Linux, run:
+## Explore our blocks.
 
-```sh title="Install Gutendocs"
-curl -fsSL https://gutendocs.com/install.sh | bash
-```
+Every block here is ordinary WordPress. Gutendocs makes it live in a Markdown file you own.
 
-Open a fresh terminal and check the install with `gutendocs --version`. [Getting started](https://docs.gutendocs.com/getting-started/) takes you from an empty folder to your first edit. The [CLI reference](https://docs.gutendocs.com/getting-started/cli-reference/#install-update-and-uninstall) has the Windows setup and the direct npm install.
+:::block-explorer
+:::
 
-## See it on a real site
+</section>
+<!-- /wp:group -->
 
-The [documentation](https://docs.gutendocs.com/) runs on Gutendocs. Read a page there, then open its Markdown source in the [repository](https://github.com/PressWOW/gutendocs) to see what produced it.
+<!-- wp:group {"tagName":"section","align":"wide","className":"gd-section gd-catalog","layout":{"type":"default"}} -->
+<section class="wp-block-group alignwide gd-section gd-catalog">
 
-See [what changed in Gutendocs](https://docs.gutendocs.com/changelog/).
+## Everything your website needs.
+
+One local install gives you the whole website, with no server to host or patch afterwards.
+
+<!-- wp:group {"align":"wide","layout":{"type":"grid"},"rowColumns":"2 1, 1 1, 1 2, 1 1"} -->
+<div class="wp-block-group alignwide">
+
+<!-- wp:group {"tagName":"section","className":"is-style-bento-spotlight-cool","layout":{"type":"default"}} -->
+<section class="wp-block-group is-style-bento-spotlight-cool">
+
+:::icon {"color":"ice","icon":"spotlight-editors","size":"drawing"}
+:::
+
+### Two editors, one file.
+
+Edit the same local Markdown files in your editor or visually in Gutenberg, ready for you and your agent.
+
+</section>
+<!-- /wp:group -->
+
+<!-- wp:group {"tagName":"section","className":"is-style-bento-tile","layout":{"type":"default"}} -->
+<section class="wp-block-group is-style-bento-tile">
+
+:::icon {"color":"ice","icon":"core-blocks","size":"md"}
+:::
+
+### Blocks built in.
+
+Use our pre-built blocks alongside all WordPress core blocks. Add your own with `gutendocs scaffold block`.
+
+</section>
+<!-- /wp:group -->
+
+<!-- wp:group {"tagName":"section","className":"is-style-bento-tile","layout":{"type":"default"}} -->
+<section class="wp-block-group is-style-bento-tile">
+
+:::icon {"color":"ice","icon":"code","size":"md"}
+:::
+
+### Ready for your agent.
+
+Give your agent clean Markdown and install the [agent skill](https://docs.gutendocs.com/agent-skill/) with `gutendocs skill install --global`. Add private review notes that never publish.
+
+</section>
+<!-- /wp:group -->
+
+<!-- wp:group {"tagName":"section","className":"is-style-bento-tile","layout":{"type":"default"}} -->
+<section class="wp-block-group is-style-bento-tile">
+
+:::icon {"color":"ice","icon":"check","size":"md"}
+:::
+
+### Catch errors before you publish.
+
+`gutendocs check` catches broken links and faulty pages before anything goes live.
+
+</section>
+<!-- /wp:group -->
+
+<!-- wp:group {"tagName":"section","className":"is-style-bento-tile","layout":{"type":"default"}} -->
+<section class="wp-block-group is-style-bento-tile">
+
+:::icon {"color":"ice","icon":"share","size":"md"}
+:::
+
+### SEO optimized out of the box.
+
+Every page ships ready for search and sharing, with no extra plugins and nothing to wire up.
+
+</section>
+<!-- /wp:group -->
+
+<!-- wp:group {"tagName":"section","className":"is-style-bento-spotlight-warm","layout":{"type":"default"}} -->
+<section class="wp-block-group is-style-bento-spotlight-warm">
+
+:::icon {"color":"copper","icon":"spotlight-search","size":"drawing"}
+:::
+
+### Instant search and sharp images.
+
+Every website ships with instant search and responsive images sized for the screen reading them.
+
+</section>
+<!-- /wp:group -->
+
+<!-- wp:group {"tagName":"section","className":"is-style-bento-tile","layout":{"type":"default"}} -->
+<section class="wp-block-group is-style-bento-tile">
+
+:::icon {"color":"ice","icon":"theme","size":"md"}
+:::
+
+### Themes you already like.
+
+Use the bundled theme, any from the WordPress theme directory, or create your own. WordPress runs locally while you host pure static HTML anywhere.
+
+</section>
+<!-- /wp:group -->
+
+<!-- wp:group {"tagName":"section","className":"is-style-bento-tile","layout":{"type":"default"}} -->
+<section class="wp-block-group is-style-bento-tile">
+
+:::icon {"color":"ice","icon":"preview","size":"md"}
+:::
+
+### Preview drafts before anyone sees them.
+
+`gutendocs preview` shows unpublished drafts and private pages on your real local site, so you publish only when a page is ready.
+
+</section>
+<!-- /wp:group -->
+
+</div>
+<!-- /wp:group -->
+
+</section>
+<!-- /wp:group -->
+
+<!-- wp:group {"tagName":"section","align":"full","className":"gd-closing","layout":{"type":"default"}} -->
+<section class="wp-block-group alignfull gd-closing">
+
+<!-- wp:heading {"textAlign":"center"} -->
+<h2 class="wp-block-heading has-text-align-center">Create your first page.</h2>
+<!-- /wp:heading -->
+
+:::install-command
+:::
+
+:::icon {"color":"ice","icon":"flow-arrow","size":"flow"}
+:::
+
+:::terminal {"content":"gutendocs init my-docs\ncd my-docs\ngutendocs edit"}
+:::
+
+<!-- wp:buttons {"layout":{"type":"flex","justifyContent":"center"}} -->
+<div class="wp-block-buttons">
+::button [Getting started](https://docs.gutendocs.com/getting-started/)
+</div>
+<!-- /wp:buttons -->
+
+</section>
+<!-- /wp:group -->

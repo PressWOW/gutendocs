@@ -1,0 +1,79 @@
+.wp-block-marketing-install-command.gd-install {
+  width: min(100%, 620px);
+  max-width: 620px;
+  margin: 40px auto 0;
+  position: relative;
+  text-align: center;
+}
+
+.gd-install__platforms {
+  display: flex;
+  justify-content: center;
+  gap: 24px;
+  margin-bottom: 14px;
+  text-shadow: 0 1px 5px var(--gd-bg, #070c12), 0 0 12px var(--gd-bg, #070c12);
+}
+
+.gd-install__platforms button,
+.gd-install__tab {
+  font: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--gd-muted, #adbbc9);
+}
+
+.gd-install__platforms button:is(:hover, [aria-pressed="true"]),
+.gd-install__tab.is-active { color: var(--gd-ice, #9adfff); border-color: currentColor; }
+
+.gd-install__command {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  text-align: left;
+  background: #d7f0ff;
+  color: #081b29;
+  border: none;
+  border-radius: 10px;
+  padding: 19px 24px;
+  font: inherit;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.gd-install__command:hover { background: #ffffff; color: var(--gd-bg, #070c12); }
+.gd-install__command code { font-family: var(--gd-font-mono); color: inherit; font-size: inherit; overflow-wrap: anywhere; white-space: pre-wrap; }
+.gd-install__command svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.6; flex: none; }
+
+.gd-install__note,
+.gd-install__status {
+  display: block;
+  font-size: 15px;
+  margin: 18px auto 0;
+  color: #c0cedb;
+  text-wrap: balance;
+  text-shadow: 0 1px 5px var(--gd-bg, #070c12), 0 0 12px var(--gd-bg, #070c12);
+}
+
+.gd-install__status { position: absolute; inset: 100% 0 auto; margin-top: 5px; color: var(--gd-ice, #9adfff); }
+
+@media (max-width: 760px) {
+  .gd-install__command { font-size: 14px; padding: 16px; }
+  .gd-install__note { font-size: 14px; }
+}
+
+@media (max-width: 600px) {
+  .wp-block-marketing-install-command.gd-install { margin-top: 30px; }
+  .gd-install__platforms { gap: 12px; }
+  .gd-install__command { padding: 15px 12px; gap: 10px; }
+  .gd-install__command code { font-size: clamp(12px, 3.55vw, 14px); }
+}
+
+@media (max-width: 360px) { .gd-install__command { font-size: 13px; padding: 14px; } }

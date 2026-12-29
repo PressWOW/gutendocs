@@ -16,6 +16,7 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Added
 
+- Built-in Gutendocs blocks (`callout`, `tabs`, `tab`, `code`, `steps`, `cards`, `card`, and `since`) now support custom CSS classes and WordPress block styles (`is-style-*`), preserving `className` across Gutenberg saves, Markdown round-trips, local previews, and static builds.
 - Install the coding agent skill once for your user account with `gutendocs skill install --global` (`~/.agents/skills/gutendocs/`), keeping custom files you add there on updates. See [Agent skill](../agent-skill/index.md).
 - Scaffold a custom block with `gutendocs scaffold block <slug>` (`paths.blocks/<slug>/`) and a classic or block theme with `gutendocs scaffold theme <slug> --type=classic|block` (`paths.themes/<slug>/`), without modifying `gutendocs.json`. See [Create a custom block](../customize/create-a-custom-block.md) and [CLI reference](../getting-started/cli-reference.md).
 - Write WordPress layout blocks in Markdown: `:::group`, `::::columns` with `:::column`, and `::button [Label](url)` standalone or inside `:::buttons`. Styled or custom-width blocks keep their block markup on save. See [Group](../blocks/group.md), [Columns](../blocks/columns.md), and [Buttons](../blocks/buttons.md).
@@ -43,6 +44,7 @@ These changes are available from the [source repository](https://github.com/Pres
 
 ### Fixed
 
+- Accessing `gutendocs preview --host 0.0.0.0` or `gutendocs edit --host 0.0.0.0` from another host on the network now serves theme stylesheets, fonts, plugins, and block assets from the incoming request origin instead of `127.0.0.1`.
 - Opening a page in Gutenberg loads the latest Markdown file without restarting `gutendocs edit`. Unmodified open pages refresh automatically; unsaved edits offer **Save my copy** (to `.gutendocs/recovery/`) and **Reload from disk** instead of overwriting changes.
 - Static builds reject local links, forms, and assets targeting WordPress backend endpoints, keep code copy buttons and redirect stubs out of Pagefind search, and report missing themes, invalid `style.css`, or failing plugins before rendering starts.
 - On mobile screens, wide tables scroll within the page, the navigation drawer includes a Close button, and keyboard focus stays visible below the header.

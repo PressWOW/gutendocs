@@ -106,8 +106,32 @@ function gutendocs_register_auth_hooks(): void {
 	// Match WordPress URLs to the validated direct request Host (e.g. 127.0.0.1:<port> or dev-1:<port>).
 	$origin = gutendocs_direct_request_origin();
 	if ( null !== $origin ) {
+		$origin_prefix   = $origin . '/';
+		$rewrite_url     = static fn( $url ) => is_string( $url ) && ! str_starts_with( $url, $origin_prefix ) && $url !== $origin
+			? ( preg_replace( '#^https?://[^/?\#]+#i', $origin, $url, 1 ) ?? $url )
+			: $url;
+		$rewrite_uploads = static function ( $uploads ) use ( $rewrite_url ) {
+			if ( is_array( $uploads ) ) {
+				foreach ( array( 'url', 'baseurl' ) as $key ) {
+					if ( isset( $uploads[ $key ] ) ) {
+						$uploads[ $key ] = $rewrite_url( $uploads[ $key ] );
+					}
+				}
+			}
+			return $uploads;
+		};
+		$rewrite_assets  = static function ( $deps ) use ( $rewrite_url ): void {
+			if ( is_object( $deps ) && ! empty( $deps->content_url ) ) {
+				$deps->content_url = $rewrite_url( $deps->content_url );
+			}
+		};
 		add_filter( 'option_home', static fn() => $origin, 20 );
 		add_filter( 'option_siteurl', static fn() => $origin, 20 );
+		add_filter( 'content_url', $rewrite_url, 20 );
+		add_filter( 'plugins_url', $rewrite_url, 20 );
+		add_filter( 'upload_dir', $rewrite_uploads, 20 );
+		add_action( 'wp_default_scripts', $rewrite_assets, 20 );
+		add_action( 'wp_default_styles', $rewrite_assets, 20 );
 	}
 
 	add_filter( 'determine_current_user', 'gutendocs_determine_edit_user', 99 );

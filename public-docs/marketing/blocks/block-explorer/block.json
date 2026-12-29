@@ -1,0 +1,16 @@
+{
+  "apiVersion": 3,
+  "name": "marketing/block-explorer",
+  "title": "Block Explorer",
+  "category": "widgets",
+  "icon": "screenoptions",
+  "description": "Interactive 9-block comparison pairing Markdown syntax with Gutenberg and static output.",
+  "attributes": {},
+  "supports": {
+    "html": false,
+    "customClassName": false
+  },
+  "gutendocs": {
+    "directive": "block-explorer"
+  }
+}

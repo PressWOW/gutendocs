@@ -590,18 +590,24 @@ function wrapBrowserPage(page, initialViewport) {
     );
     await dismissWelcomeGuide(page, { mode: 'store' });
     await waitFor(
-      'editor canvas blocks mounted',
+      'editor canvas blocks mounted and stylesheets loaded',
       `(() => {
         const blocks = window.wp.data.select('core/block-editor').getBlocks();
         if (!blocks.length) return false;
         const iframe = document.querySelector('iframe[name="editor-canvas"]');
         const rootDoc = iframe?.contentDocument || document;
-        return Boolean(rootDoc.querySelector('[data-block="' + blocks[0].clientId + '"]'));
+        if (!rootDoc.querySelector('[data-block="' + blocks[0].clientId + '"]')) return false;
+        const links = Array.from(rootDoc.querySelectorAll('link[rel="stylesheet"][href]'));
+        return links.every((link) => link.disabled || Boolean(link.sheet));
       })()`,
       30_000,
     );
     await page.evaluate(
-      `return new Promise((r) => { const t = setTimeout(r, 120); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r(); })); });`,
+      `return new Promise((r) => {
+        const win = document.querySelector('iframe[name="editor-canvas"]')?.contentWindow || window;
+        const t = setTimeout(r, 120);
+        win.requestAnimationFrame(() => win.requestAnimationFrame(() => { clearTimeout(t); r(); }));
+      });`,
     );
   }
 

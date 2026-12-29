@@ -55,9 +55,8 @@ test('two-sided merge escalating to --full reuses unchanged per-file cache entri
     const { repoDir, env, cacheDir, markerDir } = fx;
     const unrelatedLog = path.join(markerDir, 'unrelated.log');
     const helpLog = path.join(markerDir, 'help.log');
-    const sitesLog = path.join(markerDir, 'sites.log');
-    const docsE2eLog = path.join(markerDir, 'docs-e2e.log');
-    const mktE2eLog = path.join(markerDir, 'mkt-e2e.log');
+    const deliveryLog = path.join(markerDir, 'delivery.log');
+    const skillE2eLog = path.join(markerDir, 'skill-e2e.log');
 
     // Add stub WP version helpers so Tier 2 e2e.test.js can be per-file cached too
     writeFile(
@@ -74,14 +73,12 @@ export function findAnyCachedWordPressVersion() { return '6.8.1'; }
 `,
     );
     writeFile(repoDir, 'src/cli/help.js', 'export const help = "v1";\n');
-    writeFile(repoDir, 'bin/dev', '#!/usr/bin/env bash\necho dev1\n');
+    writeFile(repoDir, 'bin/deploy', '#!/usr/bin/env bash\necho deploy1\n');
     writeFile(repoDir, 'tests/hygiene.test.js', 'import test from "node:test"; test("hyg", () => {});\n');
-    // Present split e2e siblings so sites.test.js classifies as Tier 1 (matching real repo layout)
-    appendMarkerTest(repoDir, 'tests/public-docs/docs-build.e2e.test.js', 'docs-e2e');
-    appendMarkerTest(repoDir, 'tests/public-docs/marketing-build.e2e.test.js', 'mkt-e2e');
+    appendMarkerTest(repoDir, 'tests/skill/skill-build.e2e.test.js', 'skill-e2e');
     appendMarkerTest(repoDir, 'tests/installer/unrelated.test.js', 'unrelated');
     appendMarkerTest(repoDir, 'tests/cli/help.test.js', 'help');
-    appendMarkerTest(repoDir, 'tests/public-docs/sites.test.js', 'sites');
+    appendMarkerTest(repoDir, 'tests/installer/delivery.test.js', 'delivery');
     fx.git(['add', '.']);
     fx.git(['commit', '-m', 'seed file-cache merge repo']);
 
@@ -92,7 +89,8 @@ export function findAnyCachedWordPressVersion() { return '6.8.1'; }
     fx.git(['push', '-u', 'origin', 'main']);
     assert.equal(fx.countLines(unrelatedLog), 1);
     assert.equal(fx.countLines(helpLog), 1);
-    assert.equal(fx.countLines(sitesLog), 1);
+    assert.equal(fx.countLines(deliveryLog), 1);
+    assert.equal(fx.countLines(skillE2eLog), 1);
     assert.equal(fx.countLines(fx.tier2Marker), 1);
     assert.equal(fx.countLines(fx.tier1Marker), 1);
 
@@ -102,16 +100,16 @@ export function findAnyCachedWordPressVersion() { return '6.8.1'; }
     assert.equal(fileCache.entries['tests/baseline.test.js'], undefined);
     assert.equal(fileCache.entries['tests/hygiene.test.js'], undefined);
 
-    // Branch feat touches src/cli/help.js; main touches bin/dev -> 2-sided merge escalates to --full
+    // Branch feat touches src/cli/help.js; main touches bin/deploy -> 2-sided merge escalates to --full
     fx.git(['checkout', '-b', 'feat-help']);
     writeFile(repoDir, 'src/cli/help.js', 'export const help = "v2";\n');
     fx.git(['add', 'src/cli/help.js']);
     fx.git(['commit', '-m', 'update help']);
 
     fx.git(['checkout', 'main']);
-    writeFile(repoDir, 'bin/dev', '#!/usr/bin/env bash\necho dev2\n');
-    fx.git(['add', 'bin/dev']);
-    fx.git(['commit', '-m', 'update bin/dev']);
+    writeFile(repoDir, 'bin/deploy', '#!/usr/bin/env bash\necho deploy2\n');
+    fx.git(['add', 'bin/deploy']);
+    fx.git(['commit', '-m', 'update bin/deploy']);
     const mainSha = fx.git(['rev-parse', 'HEAD']).trim();
     fx.git(['update-ref', 'refs/remotes/origin/main', mainSha]);
     fx.git(['merge', '--no-ff', '--no-edit', 'feat-help']);
@@ -120,19 +118,17 @@ export function findAnyCachedWordPressVersion() { return '6.8.1'; }
     fx.resetMarkers();
     rmSync(unrelatedLog, { force: true });
     rmSync(helpLog, { force: true });
-    rmSync(sitesLog, { force: true });
-    rmSync(docsE2eLog, { force: true });
-    rmSync(mktE2eLog, { force: true });
+    rmSync(deliveryLog, { force: true });
+    rmSync(skillE2eLog, { force: true });
     const mergeCheck = await fx.runCmdAsync('bash', ['bin/check']);
     assert.equal(mergeCheck.status, 0, mergeCheck.stderr + mergeCheck.stdout);
     assert.match(mergeCheck.stdout, /mode=full/);
     assert.match(mergeCheck.stdout, /Reusing \d+ already-verified test file/);
     assert.equal(fx.countLines(unrelatedLog), 0, 'unrelated Tier 1 file must be reused from per-file cache');
     assert.equal(fx.countLines(fx.tier2Marker), 0, 'unchanged Tier 2 file must be reused from per-file cache');
-    assert.equal(fx.countLines(docsE2eLog), 0, 'unchanged docs-build.e2e must be reused from per-file cache');
-    assert.equal(fx.countLines(mktE2eLog), 0, 'unchanged marketing-build.e2e must be reused from per-file cache');
+    assert.equal(fx.countLines(skillE2eLog), 0, 'unchanged skill-build.e2e must be reused from per-file cache');
     assert.equal(fx.countLines(helpLog), 1, 'help-affected test must re-run');
-    assert.equal(fx.countLines(sitesLog), 1, 'bin/dev-affected test must re-run');
+    assert.equal(fx.countLines(deliveryLog), 1, 'bin/deploy-affected test must re-run');
     assert.equal(fx.countLines(fx.tier1Marker), 1, 'non-file-cacheable baseline.test.js must always re-run');
 
     // Tree cache is now upgraded to fullPassed: true so repeat --full skips everything
@@ -143,14 +139,14 @@ export function findAnyCachedWordPressVersion() { return '6.8.1'; }
     fx.resetMarkers();
     rmSync(unrelatedLog, { force: true });
     rmSync(helpLog, { force: true });
-    rmSync(sitesLog, { force: true });
+    rmSync(deliveryLog, { force: true });
     const repeatFull = await fx.runCmdAsync('bash', ['bin/check', '--full']);
     assert.equal(repeatFull.status, 0, repeatFull.stderr + repeatFull.stdout);
     assert.equal(fx.countLines(fx.tier1Marker), 0);
     assert.equal(fx.countLines(fx.tier2Marker), 0);
     assert.equal(fx.countLines(unrelatedLog), 0);
     assert.equal(fx.countLines(helpLog), 0);
-    assert.equal(fx.countLines(sitesLog), 0);
+    assert.equal(fx.countLines(deliveryLog), 0);
   } finally {
     fx.cleanup();
   }

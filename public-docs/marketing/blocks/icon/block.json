@@ -1,0 +1,19 @@
+{
+  "apiVersion": 3,
+  "name": "marketing/icon",
+  "title": "Icon",
+  "category": "media",
+  "icon": "star-filled",
+  "description": "Curated Concept 3 stroke icon, animated spotlight illustration, or closing flow arrow.",
+  "attributes": {
+    "icon": {
+      "type": "string",
+      "enum": ["callout", "tabs", "steps", "code", "tooltip", "columns", "cards", "custom-block", "core-blocks", "check", "share", "theme", "preview", "spotlight-editors", "spotlight-search", "flow-arrow"],
+      "default": "core-blocks"
+    },
+    "color": { "type": "string", "default": "ice" },
+    "size": { "type": "string", "enum": ["sm", "md", "lg", "drawing", "flow"], "default": "md" }
+  },
+  "supports": { "html": false, "customClassName": false },
+  "gutendocs": { "directive": "icon" }
+}

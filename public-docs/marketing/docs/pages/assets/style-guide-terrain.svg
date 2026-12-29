@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" role="img">
+  <title>Concept 3 landscape sample</title>
+  <desc>Stylized twilight horizon with ice-to-copper contour lines over a dark obsidian ridge.</desc>
+  <defs>
+    <linearGradient id="sg-dusk" x2="1" y2=".4">
+      <stop stop-color="#193b51"/><stop offset=".55" stop-color="#0d1620"/><stop offset="1" stop-color="#412c23"/>
+    </linearGradient>
+    <linearGradient id="sg-ridge">
+      <stop stop-color="#9adfff"/><stop offset=".52" stop-color="#adbbc9"/><stop offset="1" stop-color="#ffc493"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="360" fill="url(#sg-dusk)"/>
+  <circle cx="710" cy="140" r="68" fill="#ffc493"/>
+  <circle cx="710" cy="140" r="86" stroke="#ffc493" stroke-opacity=".4" fill="none"/>
+  <path d="M0 245 C230 275 275 40 525 165 S850 100 1200 110 V360 H0Z" fill="#0d1620"/>
+  <g stroke="url(#sg-ridge)" stroke-width="1.35" fill="none">
+    <path opacity="1.00" d="M0 245 C230 275 275 40 525 165 S850 100 1200 110"/>
+    <path opacity="0.90" d="M0 254 C230 290 275 73 525 183 S850 124 1200 137"/>
+    <path opacity="0.80" d="M0 263 C230 305 275 106 525 201 S850 148 1200 164"/>
+    <path opacity="0.70" d="M0 272 C230 320 275 139 525 219 S850 172 1200 191"/>
+    <path opacity="0.60" d="M0 281 C230 335 275 172 525 237 S850 196 1200 218"/>
+    <path opacity="0.50" d="M0 290 C230 350 275 205 525 255 S850 220 1200 245"/>
+    <path opacity="0.40" d="M0 299 C230 365 275 238 525 273 S850 244 1200 272"/>
+    <path opacity="0.30" d="M0 308 C230 380 275 271 525 291 S850 268 1200 299"/>
+  </g>
+</svg>

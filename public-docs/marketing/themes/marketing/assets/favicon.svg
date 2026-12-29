@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="#10283a" role="img">
+  <title>Gutendocs favicon</title>
+  <desc>Adaptive Gutendocs brand mark switching between deep navy on light backgrounds and ice blue on dark backgrounds.</desc>
+  <style>@media(prefers-color-scheme:dark){svg{fill:#afe3ff}}</style>
+  <path d="M1 3l13 5v22L1 25zm17 5 13-5v9l-13 5zm0 13 13-5v9l-13 5z"/>
+</svg>

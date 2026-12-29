@@ -14,7 +14,6 @@ export const TIER1_LPT_ORDER = Object.freeze([
 export const TIER2_LPT_ORDER = Object.freeze([
   'tests/theme/theme-compat-classic.e2e.test.js',
   'tests/theme/theme-compat-block.e2e.test.js',
-  'tests/public-docs/docs-build.e2e.test.js',
   'tests/playground/plugin-compat.e2e.test.js',
   'tests/playground/live-integration.test.js',
   'tests/playground/gd14-live-e2e.test.js',
@@ -26,7 +25,6 @@ export const TIER2_LPT_ORDER = Object.freeze([
   'tests/build/hierarchy-order.e2e.test.js',
   'tests/cli/scaffold.e2e.test.js',
   'tests/skill/skill-build.e2e.test.js',
-  'tests/public-docs/marketing-build.e2e.test.js',
   'tests/theme/theme-live.e2e.test.js',
   'tests/playground/page-ordering-live.e2e.test.js',
 ]);
@@ -64,13 +62,6 @@ export const SPLIT_E2E_PAIRS = Object.freeze([
   Object.freeze({
     legacy: 'tests/build/gd14-metadata-discovery.test.js',
     e2e: Object.freeze(['tests/build/gd14-metadata-discovery.e2e.test.js']),
-  }),
-  Object.freeze({
-    legacy: 'tests/public-docs/sites.test.js',
-    e2e: Object.freeze([
-      'tests/public-docs/docs-build.e2e.test.js',
-      'tests/public-docs/marketing-build.e2e.test.js',
-    ]),
   }),
   Object.freeze({
     legacy: 'tests/skill/skill.test.js',
@@ -194,9 +185,6 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/build/gd14-metadata-discovery.test.js': 'static-build',
   'tests/blocks/local-e2e.test.js': 'static-build',
   'tests/cli/e2e-check-preview.test.js': 'static-build',
-  'tests/public-docs/docs-build.e2e.test.js': 'public-sites',
-  'tests/public-docs/marketing-build.e2e.test.js': 'public-sites',
-  'tests/public-docs/sites.test.js': 'public-sites',
   'tests/skill/skill-build.e2e.test.js': 'skill-and-theme',
   'tests/skill/skill.test.js': 'skill-and-theme',
   'tests/cli/scaffold.e2e.test.js': 'skill-and-theme',
@@ -1100,30 +1088,29 @@ function matchManifestRule(file) {
       kind: 'ruled',
       reason: `Root public file (${file})`,
       apply(selected, classified) {
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addResolved(selected, classified.allSet, ['tests/playground/ids-plugins-ipc.test.js']);
       },
     };
   }
 
-  // 4. Unified public-docs category and bundled skill
-  if (file.startsWith('public-docs/')) {
+  // 4. Public-docs static installer scripts vs non-tested public sites, and bundled skill
+  if (file.startsWith('public-docs/marketing/static/')) {
     return {
       kind: 'ruled',
-      reason: `Public docs content (${file})`,
+      reason: `Static installer script (${file})`,
       apply(selected, classified) {
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-        addFastTarget(selected, classified, 'tests/skill/skill.test.js');
         addFastTarget(selected, classified, 'tests/installer/install-sh.test.js');
         addFastTarget(selected, classified, 'tests/installer/install-ps1.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
         addFastTarget(selected, classified, 'tests/cli/distribution.test.js');
-        addResolved(selected, classified.allSet, [
-          'tests/cli/check.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-          'tests/public-docs/marketing-build.e2e.test.js',
-        ]);
       },
+    };
+  }
+  if (file.startsWith('public-docs/')) {
+    return {
+      kind: 'ruled',
+      reason: `Public site content/theme/blocks (${file})`,
+      apply() {},
     };
   }
   if (file.startsWith('skills/gutendocs/')) {
@@ -1132,7 +1119,6 @@ function matchManifestRule(file) {
       reason: `Bundled agent skill (${file})`,
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/skill/skill.test.js');
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addResolved(selected, classified.allSet, [
           'tests/cli/cli.test.js',
           'tests/skill/skill-build.e2e.test.js',
@@ -1146,9 +1132,7 @@ function matchManifestRule(file) {
     return {
       kind: 'ruled',
       reason: 'Dev launcher script (bin/dev)',
-      apply(selected, classified) {
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-      },
+      apply() {},
     };
   }
   if (file === 'bin/deploy') {
@@ -1156,13 +1140,8 @@ function matchManifestRule(file) {
       kind: 'ruled',
       reason: 'Deploy wrapper script (bin/deploy)',
       apply(selected, classified) {
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
         addFastTarget(selected, classified, 'tests/runner/check-cache.test.js');
-        addResolved(selected, classified.allSet, [
-          'tests/public-docs/marketing-build.e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-        ]);
       },
     };
   }
@@ -1253,7 +1232,6 @@ function matchManifestRule(file) {
           'tests/build/blocks-theme.e2e.test.js',
           'tests/cli/e2e-check-preview.test.js',
           'tests/skill/skill-build.e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
           ...THEME_COMPAT_TESTS,
           'tests/playground/plugin-compat.e2e.test.js',
         ]);
@@ -1292,7 +1270,6 @@ function matchManifestRule(file) {
           'tests/cli/e2e-check-preview.test.js',
           'tests/playground/live-integration.test.js',
           'tests/skill/skill-build.e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
         ]);
       },
     };
@@ -1314,14 +1291,12 @@ function matchManifestRule(file) {
         reason,
         apply(selected, classified) {
           addFastTarget(selected, classified, 'tests/theme/theme.test.js');
-          addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
           addResolved(selected, classified.allSet, [
             'tests/build/unit.test.js',
             'tests/build/redirects.test.js',
             'tests/playground/live-integration.test.js',
             'tests/playground/editor-browser.test.js',
             'tests/theme/theme-live.e2e.test.js',
-            'tests/public-docs/docs-build.e2e.test.js',
             'tests/blocks/editor-blocks-browser.test.js',
             'tests/blocks/code-copy-browser.test.js',
           ]);
@@ -1353,7 +1328,6 @@ function matchManifestRule(file) {
             if (f.startsWith('tests/content/') && f.endsWith('.test.js')) selected.add(f);
           }
           addFastTarget(selected, classified, 'tests/skill/skill.test.js');
-          addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
           addResolved(selected, classified.allSet, [
             'tests/cli/check.test.js',
             'tests/cli/scaffold.test.js',
@@ -1364,8 +1338,6 @@ function matchManifestRule(file) {
             'tests/build/blocks-theme.e2e.test.js',
             'tests/playground/editor-browser.test.js',
             'tests/blocks/editor-blocks-browser.test.js',
-            'tests/public-docs/docs-build.e2e.test.js',
-            'tests/public-docs/marketing-build.e2e.test.js',
             'tests/skill/skill-build.e2e.test.js',
             'tests/blocks/code-copy-browser.test.js',
             'tests/blocks/custom-block-browser.e2e.test.js',
@@ -1388,10 +1360,9 @@ function matchManifestRule(file) {
             addFastTarget(selected, classified, 'tests/blocks/registry.test.js');
             if (blockSlug === 'code') {
               addFastTarget(selected, classified, 'tests/build/unit.test.js');
-              addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
               addResolved(selected, classified.allSet, ['tests/blocks/code-copy-browser.test.js']);
             }
-            addResolved(selected, classified.allSet, ['tests/public-docs/docs-build.e2e.test.js', 'tests/blocks/editor-blocks-browser.test.js']);
+            addResolved(selected, classified.allSet, ['tests/blocks/editor-blocks-browser.test.js']);
           },
         };
       }
@@ -1402,8 +1373,7 @@ function matchManifestRule(file) {
           apply(selected, classified) {
             addFastTarget(selected, classified, 'tests/theme/theme.test.js');
             addFastTarget(selected, classified, 'tests/blocks/registry.test.js');
-            addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-            addResolved(selected, classified.allSet, ['tests/public-docs/docs-build.e2e.test.js', 'tests/blocks/editor-blocks-browser.test.js']);
+            addResolved(selected, classified.allSet, ['tests/blocks/editor-blocks-browser.test.js']);
             if (blockSlug === 'code') {
               addResolved(selected, classified.allSet, ['tests/blocks/code-copy-browser.test.js']);
             }
@@ -1436,7 +1406,6 @@ function matchManifestRule(file) {
             if (f.startsWith('tests/content/') && f.endsWith('.test.js')) selected.add(f);
           }
           addFastTarget(selected, classified, 'tests/skill/skill.test.js');
-          addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
           addResolved(selected, classified.allSet, [
             'tests/cli/check.test.js',
             'tests/cli/scaffold.test.js',
@@ -1444,15 +1413,9 @@ function matchManifestRule(file) {
             'tests/playground/editor-browser.test.js',
             'tests/blocks/editor-blocks-browser.test.js',
             'tests/build/blocks-theme.e2e.test.js',
-            'tests/public-docs/docs-build.e2e.test.js',
             'tests/skill/skill-build.e2e.test.js',
             'tests/blocks/custom-block-browser.e2e.test.js',
           ]);
-          if (blockSlug === 'callout' || blockSlug === 'code') {
-            addResolved(selected, classified.allSet, [
-              'tests/public-docs/marketing-build.e2e.test.js',
-            ]);
-          }
           if (blockSlug === 'code') {
             addResolved(selected, classified.allSet, ['tests/blocks/code-copy-browser.test.js']);
           }
@@ -1476,13 +1439,10 @@ function matchManifestRule(file) {
         addFastTarget(selected, classified, 'tests/build/unit.test.js');
         addFastTarget(selected, classified, 'tests/build/redirects.test.js');
         addFastTarget(selected, classified, 'tests/theme/theme.test.js');
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addResolved(selected, classified.allSet, [
           'tests/build/e2e.test.js',
           'tests/playground/live-integration.test.js',
           'tests/playground/editor-browser.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-          'tests/public-docs/marketing-build.e2e.test.js',
           'tests/blocks/code-copy-browser.test.js',
           'tests/playground/core-blocks-browser.test.js',
           ...THEME_COMPAT_TESTS,
@@ -1499,8 +1459,6 @@ function matchManifestRule(file) {
         addFastTarget(selected, classified, 'tests/build/unit.test.js');
         addResolved(selected, classified.allSet, [
           'tests/build/e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-          'tests/public-docs/marketing-build.e2e.test.js',
           'tests/cli/e2e-check-preview.test.js',
           'tests/playground/core-blocks-browser.test.js',
         ]);
@@ -1516,8 +1474,6 @@ function matchManifestRule(file) {
         for (const f of getTier1ByPrefix(classified, 'tests/build/')) selected.add(f);
         addResolved(selected, classified.allSet, [
           'tests/build/blocks-theme.e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-          'tests/public-docs/marketing-build.e2e.test.js',
         ]);
       },
     };
@@ -1530,11 +1486,6 @@ function matchManifestRule(file) {
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/build/unit.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
-        addResolved(selected, classified.allSet, [
-          'tests/public-docs/marketing-build.e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-        ]);
       },
     };
   }
@@ -1547,11 +1498,8 @@ function matchManifestRule(file) {
         addFastTarget(selected, classified, 'tests/build/unit.test.js');
         addFastTarget(selected, classified, 'tests/build/redirects.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addResolved(selected, classified.allSet, [
           'tests/build/e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-          'tests/public-docs/marketing-build.e2e.test.js',
         ]);
       },
     };
@@ -1564,12 +1512,9 @@ function matchManifestRule(file) {
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/build/unit.test.js');
         addFastTarget(selected, classified, 'tests/build/gd14-metadata-discovery.test.js');
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addResolved(selected, classified.allSet, [
           'tests/build/gd14-metadata-discovery.e2e.test.js',
           'tests/build/e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-          'tests/public-docs/marketing-build.e2e.test.js',
         ]);
       },
     };
@@ -1584,8 +1529,6 @@ function matchManifestRule(file) {
         addFastTarget(selected, classified, 'tests/content/graph.test.js');
         addResolved(selected, classified.allSet, [
           'tests/build/e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-          'tests/public-docs/marketing-build.e2e.test.js',
           ...THEME_COMPAT_TESTS,
         ]);
       },
@@ -1598,7 +1541,6 @@ function matchManifestRule(file) {
       apply(selected, classified) {
         for (const f of getTier1ByPrefix(classified, 'tests/build/')) selected.add(f);
         addFastTarget(selected, classified, 'tests/skill/skill.test.js');
-        addFastTarget(selected, classified, 'tests/public-docs/sites.test.js');
         addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
         addResolved(selected, classified.allSet, [
           'tests/build/e2e.test.js',
@@ -1607,8 +1549,6 @@ function matchManifestRule(file) {
           'tests/build/gd14-metadata-discovery.e2e.test.js',
           'tests/blocks/local-e2e.test.js',
           'tests/cli/e2e-check-preview.test.js',
-          'tests/public-docs/marketing-build.e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
           'tests/skill/skill-build.e2e.test.js',
           ...THEME_COMPAT_TESTS,
           'tests/playground/plugin-compat.e2e.test.js',
@@ -1658,7 +1598,6 @@ function matchManifestRule(file) {
               'tests/build/unit.test.js',
               'tests/build/hierarchy-order.e2e.test.js',
               'tests/build/e2e.test.js',
-              'tests/public-docs/docs-build.e2e.test.js',
               'tests/theme/theme-compat-block.e2e.test.js',
             ]);
           }
@@ -1741,8 +1680,6 @@ function matchManifestRule(file) {
         addResolved(selected, classified.allSet, [
           'tests/build/e2e.test.js',
           'tests/blocks/local-e2e.test.js',
-          'tests/public-docs/docs-build.e2e.test.js',
-          'tests/public-docs/marketing-build.e2e.test.js',
         ]);
       },
     };

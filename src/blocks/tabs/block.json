@@ -12,8 +12,7 @@
   ],
   "attributes": {},
   "supports": {
-    "html": false,
-    "customClassName": false
+    "html": false
   },
   "editorScript": "file:./editor.js",
   "style": "file:./style.css",

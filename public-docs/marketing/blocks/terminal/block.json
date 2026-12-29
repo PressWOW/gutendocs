@@ -1,0 +1,14 @@
+{
+  "apiVersion": 3,
+  "name": "marketing/terminal",
+  "title": "Terminal",
+  "category": "text",
+  "icon": "editor-code",
+  "description": "Shell command session with $ prompts, copy button, and scroll-reveal typing for 3-line sessions.",
+  "attributes": {
+    "title": { "type": "string", "default": "Terminal" },
+    "content": { "type": "string", "default": "" }
+  },
+  "supports": { "html": false, "customClassName": false },
+  "gutendocs": { "directive": "terminal" }
+}

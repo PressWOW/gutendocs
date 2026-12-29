@@ -14,8 +14,7 @@
   },
   "supports": {
     "html": false,
-    "reusable": false,
-    "customClassName": false
+    "reusable": false
   },
   "editorScript": "file:./editor.js",
   "style": "file:./style.css",

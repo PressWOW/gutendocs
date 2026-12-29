@@ -414,11 +414,14 @@ function compileMapping({ directory, name, metadata, mapping }) {
   const missingableRequired = required.filter(
     (key) => !(isObj(schemas[key]) && Object.hasOwn(schemas[key], 'default')),
   );
+  const validSchemas = metadata?.supports?.customClassName !== false && !Object.hasOwn(schemas, 'className')
+    ? { ...schemas, className: { type: 'string' } }
+    : schemas;
 
   const resolveAttributes = (rawAttrs) => {
     const input = isObj(rawAttrs) ? rawAttrs : {};
     for (const [key, value] of Object.entries(input)) {
-      if (!Object.hasOwn(schemas, key)) {
+      if (!Object.hasOwn(validSchemas, key)) {
         return {
           ok: false,
           kind: 'unknown',
@@ -427,7 +430,7 @@ function compileMapping({ directory, name, metadata, mapping }) {
           hint: `Remove "${key}" from the block or declare it under "attributes" in ${file}.`,
         };
       }
-      const schema = schemas[key];
+      const schema = validSchemas[key];
       if (!isObj(schema)) continue;
       const badEnum = Array.isArray(schema.enum) && !schema.enum.some((opt) => isDeepStrictEqual(opt, value));
       const badType = !badEnum && (Array.isArray(schema.type)

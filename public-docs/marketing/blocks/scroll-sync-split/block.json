@@ -1,0 +1,16 @@
+{
+  "apiVersion": 3,
+  "name": "marketing/scroll-sync-split",
+  "title": "Scroll-Sync Split",
+  "category": "widgets",
+  "icon": "columns",
+  "description": "Scroll-animated side-by-side Gutenberg and Markdown manuscript comparison.",
+  "attributes": {},
+  "supports": {
+    "html": false,
+    "customClassName": false
+  },
+  "gutendocs": {
+    "directive": "scroll-sync-split"
+  }
+}

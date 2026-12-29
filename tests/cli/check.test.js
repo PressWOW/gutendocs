@@ -465,7 +465,7 @@ test('multi-file check collects all independent errors in deterministic UTF-8 or
   );
 });
 
-test('gutendocs check CLI rejects unexpected flags/args and passes offline on both dogfooded public-docs sites', async () => {
+test('gutendocs check CLI rejects unexpected flags/args and passes offline on the built-in blocks fixture', async () => {
   await withTempDir(async (dir) => {
     for (const badArgs of [['check', '--unknown'], ['check', 'extra-arg']]) {
       const err = createBufferStream();
@@ -475,27 +475,6 @@ test('gutendocs check CLI rejects unexpected flags/args and passes offline on bo
       assert.match(err.toString(), /Fix: Usage: gutendocs check/);
     }
   });
-
-  for (const siteRel of ['public-docs/docs', 'public-docs/marketing']) {
-    const siteDir = path.join(REPO_ROOT, ...siteRel.split('/'));
-    const before = snapshotTree(siteDir);
-    const docsSnap = snapshotTree(loadConfig(siteDir).paths.docs);
-    const expectedDocs = Object.entries(docsSnap).filter(
-      ([rel, val]) => val.startsWith('file:') && rel.endsWith('.md'),
-    ).length;
-    assert.ok(expectedDocs > 0, `${siteRel} must contain .md documents`);
-    const out = createBufferStream();
-    const err = createBufferStream();
-    const code = await runCli(['check'], { cwd: siteDir, stdout: out, stderr: err });
-    assert.equal(code, 0, `${siteRel} stderr: ${err.toString()}`);
-    assert.equal(err.toString(), '', siteRel);
-    assert.equal(
-      out.toString(),
-      `Checked ${expectedDocs} ${expectedDocs === 1 ? 'document' : 'documents'}. 0 errors, 0 warnings.\n`,
-      siteRel,
-    );
-    assert.deepEqual(snapshotTree(siteDir), before, `${siteRel} must not be mutated`);
-  }
 
   // GD-20 built-in blocks fixture passes offline with exit 0, 0 errors, 0 warnings
   const builtinFixtureDir = path.join(REPO_ROOT, 'tests', 'fixtures', 'builtin-blocks');

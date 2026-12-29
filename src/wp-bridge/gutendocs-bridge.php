@@ -15,13 +15,7 @@ if ( ! defined( 'GUTENDOCS_IPC_CONFIG_PATH' ) ) {
 }
 
 function gutendocs_bridge_url( string $path = '' ): string {
-	$trimmed = ltrim( $path, '/' );
-	$base    = defined( 'WPMU_PLUGIN_URL' )
-		? rtrim( (string) WPMU_PLUGIN_URL, '/' ) . '/gutendocs-bridge'
-		: ( function_exists( 'content_url' )
-			? rtrim( (string) content_url( 'mu-plugins/gutendocs-bridge' ), '/' )
-			: '/wp-content/mu-plugins/gutendocs-bridge' );
-	return '' !== $trimmed ? $base . '/' . $trimmed : $base;
+	return gutendocs_mu_plugin_url( 'gutendocs-bridge/' . ltrim( $path, '/' ) );
 }
 
 function gutendocs_bridge_config(): array {

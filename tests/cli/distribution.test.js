@@ -97,8 +97,17 @@ function assertCleanPublicTree(rootDir, expectedRevisionContent) {
   }
 
   const allPaths = listFilesRecursive(rootDir);
-  const phpLeaks = allPaths.filter((p) => /\.php$/i.test(p) && !p.startsWith('src/wp-bridge/'));
-  assert.deepEqual(phpLeaks, [], 'no PHP files allowed outside src/wp-bridge/');
+  const phpLeaks = allPaths.filter(
+    (p) =>
+      /\.php$/i.test(p) &&
+      !p.startsWith('src/wp-bridge/') &&
+      !/^public-docs\/[^/]+\/(?:themes|blocks)\//.test(p),
+  );
+  assert.deepEqual(
+    phpLeaks,
+    [],
+    'no PHP files allowed outside src/wp-bridge/ or site themes/blocks under public-docs/',
+  );
 
   const secretLeaks = allPaths.filter((p) => {
     const base = path.posix.basename(p);
