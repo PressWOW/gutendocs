@@ -94,3 +94,7 @@ That writes `SKILL.md` and `references/` (`blocks.md`, `project.md`, and `custom
 - `skills/gutendocs/` - Bundled coding-agent skill.
 - `public-docs/marketing/` - `gutendocs.com` site, built with Gutendocs.
 - `public-docs/docs/` - `docs.gutendocs.com` site, built with Gutendocs.
+
+## License
+
+Gutendocs is licensed under the [MIT License](LICENSE) ([license details](https://docs.gutendocs.com/license/)). Third-party dependencies, WordPress Core, and `@wp-playground/cli` remain under their own licenses (including GPL-2.0-or-later for WordPress and WordPress Playground).

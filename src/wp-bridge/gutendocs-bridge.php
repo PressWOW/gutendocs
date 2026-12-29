@@ -2,6 +2,9 @@
 /**
  * Gutendocs WordPress Bridge (Must-Use Plugin)
  *
+ * License: MIT
+ * SPDX-License-Identifier: MIT
+ *
  * Isolated WordPress integration for Gutendocs. Communicates with the
  * Node.js Gutendocs runtime exclusively across the private mounted file IPC
  * directory outside the webroot.

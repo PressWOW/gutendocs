@@ -18,3 +18,4 @@ Fix a specific error or see what changed in Gutendocs.
   - [`gutendocs build` fails on an image](troubleshooting.md#gutendocs-build-fails-on-an-image)
   - [Local preview looks outdated](troubleshooting.md#local-preview-looks-outdated)
 - [Changelog](../changelog/index.md): user-visible additions, changes, and fixes.
+- [License](../license/index.md): MIT License terms, scope, and third-party notices.

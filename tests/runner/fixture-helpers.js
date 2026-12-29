@@ -268,6 +268,11 @@ async function buildTemplateVariant({ withDeploySites = false, preChecked = fals
     }
 
     writeFile(repoDir, 'README.md', '# Fixture\n');
+    writeFile(
+      repoDir,
+      'LICENSE',
+      'MIT License\n\nCopyright (c) 2026 Stefanie Hetjens\n\nPermission is hereby granted, free of charge, to any person obtaining a copy.\n',
+    );
     writeFile(repoDir, 'AGENTS.md', '# Agents\n');
     symlinkSync('AGENTS.md', path.join(repoDir, 'CLAUDE.md'));
     writeFile(repoDir, 'paseo.json', '{}\n');
@@ -304,10 +309,11 @@ if (args[0] === 'build') {
       name: '@presswow/gutendocs',
       version: '0.0.0',
       type: 'module',
+      license: 'MIT',
       publishConfig: { access: 'public' },
       engines: { node: '>=24.18.0', npm: '>=11.16.0' },
       bin: { gutendocs: 'src/cli/index.js' },
-      files: ['src/', 'skills/', 'README.md'],
+      files: ['src/', 'skills/', 'LICENSE', 'README.md'],
       scripts: { test: 'node tests/runner/run-tests.js --full' },
     };
     writeFile(repoDir, 'package.json', `${JSON.stringify(pkg, null, 2)}\n`);
@@ -319,7 +325,7 @@ if (args[0] === 'build') {
           name: pkg.name,
           version: pkg.version,
           lockfileVersion: 3,
-          packages: { '': { name: pkg.name, version: pkg.version, engines: pkg.engines } },
+          packages: { '': { name: pkg.name, version: pkg.version, license: pkg.license, engines: pkg.engines } },
         },
         null,
         2,

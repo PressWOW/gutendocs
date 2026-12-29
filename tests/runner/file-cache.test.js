@@ -202,6 +202,64 @@ test('failing run invalidates ONLY failed file hash while preserving unrelated p
   }
 });
 
+test('partial failing run records freshly passed per-file hashes while refusing tree cache and stamp', { skip: !hasInternalBinScripts }, async () => {
+  const fx = await cloneFixtureRepo({ preChecked: false, prefix: 'gd-fc-partial-fail-' });
+  try {
+    const { repoDir, cacheDir, markerDir } = fx;
+    const freshPassLog = path.join(markerDir, 'fresh-pass.log');
+    const freshFailLog = path.join(markerDir, 'fresh-fail.log');
+    const freshFailFlag = path.join(markerDir, 'fresh-fail-flag');
+    const stampPath = path.join(repoDir, '.git', 'check-passed');
+
+    appendMarkerTest(repoDir, 'tests/installer/fresh-pass.test.js', 'fresh-pass');
+    appendMarkerTest(repoDir, 'tests/cli/fresh-fail.test.js', 'fresh-fail', 'fresh-fail-flag');
+    fx.git(['add', '.']);
+    fx.git(['commit', '-m', 'add fresh-pass and fresh-fail']);
+    const headSha = fx.git(['rev-parse', 'HEAD']).trim();
+    const treeSha = fx.git(['rev-parse', 'HEAD^{tree}']).trim();
+    const treeCachePath = path.join(cacheDir, `${treeSha}.json`);
+
+    writeFileSync(freshFailFlag, '1', 'utf8');
+    const failRun = await fx.runCmdAsync('bash', ['bin/check', '--full']);
+    assert.notEqual(failRun.status, 0);
+    assert.equal(fx.countLines(freshPassLog), 1);
+    assert.equal(fx.countLines(freshFailLog), 2);
+    assert.equal(existsSync(stampPath), false, 'failing run must not stamp HEAD');
+    assert.equal(existsSync(treeCachePath), false, 'failing run must not write tree cache');
+
+    const partialCache = readFileCache(cacheDir);
+    assert.equal(
+      partialCache.entries['tests/installer/fresh-pass.test.js']?.length,
+      1,
+      'freshly passed cacheable file must be recorded on partial failure',
+    );
+    assert.equal(
+      partialCache.entries['tests/cli/fresh-fail.test.js'],
+      undefined,
+      'failed file must not be cached',
+    );
+    assert.equal(
+      partialCache.entries['tests/baseline.test.js'],
+      undefined,
+      'non-file-cacheable baseline must not be cached',
+    );
+
+    rmSync(freshFailFlag, { force: true });
+    fx.resetMarkers();
+    rmSync(freshPassLog, { force: true });
+    rmSync(freshFailLog, { force: true });
+    const passRun = await fx.runCmdAsync('bash', ['bin/check', '--full']);
+    assert.equal(passRun.status, 0, passRun.stderr + passRun.stdout);
+    assert.equal(fx.countLines(freshPassLog), 0, 'fresh-pass must be reused from partial file cache');
+    assert.equal(fx.countLines(freshFailLog), 1, 'previously failed fresh-fail must re-run');
+    assert.equal(fx.countLines(fx.tier1Marker), 1, 'non-file-cacheable baseline must re-run');
+    assert.equal(existsSync(treeCachePath), true, 'clean passing run must write tree cache');
+    assert.equal(readFileSync(stampPath, 'utf8').trim(), headSha, 'clean passing run must stamp HEAD');
+  } finally {
+    fx.cleanup();
+  }
+});
+
 test('file-cache invalidates exact dependency, fixture, lockfile, deletion, new unmapped file, WP version, and Chromium identity inputs', async () => {
   const fx = await cloneFixtureRepo({ preChecked: false, prefix: 'gd-fc-inputs-' });
   try {

@@ -8,6 +8,8 @@ Requires at least: 6.6
 Tested up to: 6.9
 Requires PHP: 8.1
 Version: 1.0.0
+License: MIT
+License URI: https://github.com/PressWOW/gutendocs/blob/main/LICENSE
 Text Domain: gutendocs-marketing
 Tags: full-site-editing, one-column, dark, accessibility-ready
 */
@@ -118,6 +120,8 @@ a.skip-link.screen-reader-text:focus-visible {
 .gd-actions { justify-content: center; margin-top: 32px; }
 .gd-footer-inner { flex-wrap: wrap; text-shadow: 0 1px 5px var(--gd-bg), 0 0 12px var(--gd-bg); }
 .gd-footer-inner small { color: var(--gd-muted); font-size: 15px; }
+.gd-footer-inner small a { color: var(--gd-text); text-decoration: underline; text-underline-offset: 0.18em; }
+.gd-footer-inner small a:hover { color: var(--gd-ice); }
 
 /* 3. Constrained Layout Widths & Page Sections */
 

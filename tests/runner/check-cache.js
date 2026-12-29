@@ -856,8 +856,9 @@ export function recordCheckResult({
 }
 
 /**
- * Invalidate the tree-level cache entry for the checked tree/environment and remove matching
- * per-file hashes for failed, cancelled, or unrun files. Fails safe if the tree or env mutated.
+ * Invalidate the tree-level cache entry for the checked tree/environment, record freshly passed
+ * cacheable per-file hashes when a failing file was identified, and remove matching per-file hashes
+ * for failed, cancelled, or unrun files. Fails safe if the tree or env mutated.
  */
 export function invalidateCheckCache({
   repoRoot = DEFAULT_REPO_ROOT,
@@ -902,10 +903,14 @@ export function invalidateCheckCache({
   }
 
   const failedFiles = new Set();
+  const passedFiles = new Set();
   if (timingReport && typeof timingReport === 'object') {
     for (const tier of [timingReport.tier1, timingReport.tier2, timingReport.tier3]) {
       for (const res of Array.isArray(tier?.results) ? tier.results : []) {
-        if (res && res.passed !== true && typeof res.file === 'string' && res.file) {
+        if (!res || typeof res.file !== 'string' || !res.file) continue;
+        if (res.passed === true) {
+          passedFiles.add(res.file);
+        } else {
           failedFiles.add(res.file);
         }
       }
@@ -921,9 +926,22 @@ export function invalidateCheckCache({
     }
   }
   if (failedFiles.size === 0) {
+    passedFiles.clear();
     for (const f of Array.isArray(plan.remainingFiles) ? plan.remainingFiles : []) {
       if (typeof f === 'string' && f) failedFiles.add(f);
     }
+  }
+  for (const f of failedFiles) {
+    passedFiles.delete(f);
+  }
+
+  let recordedPassedFiles = 0;
+  if (passedFiles.size > 0 && plan.fileHashes && Object.keys(plan.fileHashes).length > 0) {
+    const rec = recordFileCachePasses(plan.cacheDir, plan.fileHashes, [...passedFiles], {
+      runId: timingReport?.runId ?? null,
+      env,
+    });
+    recordedPassedFiles = rec?.recordedCount ?? 0;
   }
 
   const { removedCount } = invalidateFileCacheEntries(
@@ -935,6 +953,7 @@ export function invalidateCheckCache({
     invalidated: treeRemoved || removedCount > 0,
     treeRemoved,
     removedFileEntries: removedCount,
+    recordedPassedFiles,
   };
 }
 

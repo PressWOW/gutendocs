@@ -152,12 +152,13 @@ test('package.json matches the distribution metadata contract', () => {
     name: 'EVERYWOW AG (PressWOW)',
     url: 'https://www.everywow.ch',
   });
+  assert.equal(pkg.license, 'MIT');
   assert.ok(Array.isArray(pkg.keywords) && pkg.keywords.length > 0);
   assert.ok(pkg.keywords.every((kw) => typeof kw === 'string' && kw.trim().length > 0));
   assert.doesNotMatch(pkgRaw, /gutendocs-internal/i);
   assert.equal(pkg.bin?.gutendocs, 'src/cli/index.js');
   assert.ok(Array.isArray(pkg.files));
-  for (const entry of ['src/', 'skills/', 'README.md']) {
+  for (const entry of ['src/', 'skills/', 'LICENSE', 'README.md']) {
     assert.ok(pkg.files.includes(entry), `files must include ${entry}`);
   }
   for (const excluded of ['CHANGELOG.md', 'public-docs/', 'tests/']) {
@@ -178,6 +179,7 @@ test('package-lock.json root matches package.json and engines cover all locked d
   assert.equal(lock.version, pkg.version);
   assert.equal(rootEntry.name, pkg.name);
   assert.equal(rootEntry.version, pkg.version);
+  assert.equal(rootEntry.license, pkg.license);
   assert.deepEqual(rootEntry.bin, pkg.bin);
   assert.deepEqual(rootEntry.engines, pkg.engines);
   assert.equal(rootEntry.devDependencies?.ajv, '8.18.0');
@@ -360,6 +362,7 @@ test('npm pack --dry-run enforces entrypoints, GD-50 runtime files, and leak bou
 
   for (const required of [
     'package.json',
+    'LICENSE',
     'README.md',
     'skills/gutendocs/SKILL.md',
     ...bundledSkillFiles,
@@ -384,7 +387,7 @@ test('npm pack --dry-run enforces entrypoints, GD-50 runtime files, and leak bou
   );
   assert.deepEqual(unsafePaths, [], 'tarball must not contain absolute, traversal, backslash, or node_modules paths');
 
-  const allowedExact = new Set(['package.json', 'README.md']);
+  const allowedExact = new Set(['package.json', 'README.md', 'LICENSE']);
   const unexpectedPaths = paths.filter(
     (p) => !allowedExact.has(p) && !p.startsWith('src/') && !p.startsWith('skills/'),
   );

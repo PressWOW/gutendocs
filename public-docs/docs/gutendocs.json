@@ -2,6 +2,7 @@
   "version": 1,
   "title": "Gutendocs Docs",
   "siteUrl": "https://docs.gutendocs.com/",
+  "theme": "gutendocs-docs",
   "defaults": {
     "seo": {
       "description": "Guides for installing, writing, building, and extending Gutendocs documentation sites with Gutenberg and Markdown.",

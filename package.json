@@ -23,6 +23,7 @@
     "wordpress",
     "pagefind"
   ],
+  "license": "MIT",
   "publishConfig": {
     "access": "public"
   },
@@ -36,6 +37,7 @@
   "files": [
     "src/",
     "skills/",
+    "LICENSE",
     "README.md"
   ],
   "scripts": {

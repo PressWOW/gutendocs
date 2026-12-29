@@ -81,6 +81,7 @@ function assertCleanPublicTree(rootDir, expectedRevisionContent) {
 
   for (const required of [
     'README.md',
+    'LICENSE',
     'skills/gutendocs/SKILL.md',
     'src/cli/index.js',
     'package.json',
@@ -262,6 +263,7 @@ test('bin/sync-public verifies two-revision rollback provenance and rejects coll
     // Overlay live worktree Track 2 files so we exercise the exact script under test
     copyFileSync(SYNC_SCRIPT, path.join(tempRepo, 'bin', 'sync-public'));
     chmodSync(path.join(tempRepo, 'bin', 'sync-public'), 0o755);
+    copyFileSync(path.join(REPO_ROOT, 'LICENSE'), path.join(tempRepo, 'LICENSE'));
     copyFileSync(path.join(REPO_ROOT, 'package.json'), path.join(tempRepo, 'package.json'));
     copyFileSync(path.join(REPO_ROOT, 'package-lock.json'), path.join(tempRepo, 'package-lock.json'));
 

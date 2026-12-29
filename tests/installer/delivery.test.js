@@ -390,13 +390,18 @@ function createMinimalCheckRepo(repoDir) {
   symlinkSync('AGENTS.md', path.join(repoDir, 'CLAUDE.md'));
   writeFileSync(path.join(repoDir, 'paseo.json'), '{}\n', 'utf8');
   writeFileSync(path.join(repoDir, '.paseo', 'engineers.json'), '{}\n', 'utf8');
+  writeFileSync(
+    path.join(repoDir, 'LICENSE'),
+    'MIT License\n\nCopyright (c) 2026 Stefanie Hetjens\n\nPermission is hereby granted, free of charge, to any person obtaining a copy.\n',
+    'utf8',
+  );
   writeFileSync(path.join(repoDir, 'README.md'), '# Demo\n', 'utf8');
   writeFileSync(path.join(repoDir, 'skills', 'gutendocs', 'SKILL.md'), '# Skill\n', 'utf8');
   writeFileSync(path.join(repoDir, 'src', 'cli', 'index.js'), '#!/usr/bin/env node\n', 'utf8');
   chmodSync(path.join(repoDir, 'src', 'cli', 'index.js'), 0o755);
   writeFileSync(
     path.join(repoDir, 'package.json'),
-    `${JSON.stringify({ name: '@presswow/gutendocs', version: '0.0.0', bin: { gutendocs: 'src/cli/index.js' }, files: ['src/', 'skills/', 'README.md'] }, null, 2)}\n`,
+    `${JSON.stringify({ name: '@presswow/gutendocs', version: '0.0.0', license: 'MIT', bin: { gutendocs: 'src/cli/index.js' }, files: ['src/', 'skills/', 'LICENSE', 'README.md'] }, null, 2)}\n`,
     'utf8',
   );
   writeFileSync(path.join(repoDir, 'package-lock.json'), '{}\n', 'utf8');
