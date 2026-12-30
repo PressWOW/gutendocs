@@ -421,6 +421,7 @@ test('renderSearchSlotHtml includes accessible close control, autofocus input, a
   assert.equal(getAttr(closeBtn, 'aria-label'), 'Close search');
   const input = findElements(dialog, (n) => n.tagName === 'input' && (getAttr(n, 'class') ?? '').includes('gd-search-input'))[0];
   assert.ok(input && hasAttr(input, 'autofocus'), 'search input carries autofocus');
+  assert.equal(getAttr(input, 'placeholder'), 'Search documentation...');
   const results = findElements(dialog, (n) => (getAttr(n, 'class') ?? '').includes('gd-search-results'))[0];
   assert.ok(results, 'search results region present');
   assert.equal(getAttr(results, 'role'), 'region');
@@ -4112,6 +4113,111 @@ test('GD-45: renderSearchSlotHtml({ native: true }) reuses dialog shell with nat
   assert.equal(nativeRun.mockDoc.activeElement, nativeRun.triggerEl);
 });
 
+function createVmDomEl(tag, attrs = {}, docRef = null) {
+  const listeners = new Map();
+  const attrMap = new Map(Object.entries(attrs).map(([k, v]) => [k, String(v)]));
+  const el = {
+    tagName: tag.toUpperCase(),
+    attrs: attrMap,
+    children: [],
+    get childNodes() { return this.children; },
+    parentNode: null,
+    isConnected: true,
+    id: attrMap.get('id') ?? '',
+    className: attrMap.get('class') ?? '',
+    value: attrMap.get('value') ?? '',
+    href: attrMap.get('href') ?? '',
+    open: false,
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.children.indexOf(this);
+      return idx >= 0 && idx + 1 < this.parentNode.children.length ? this.parentNode.children[idx + 1] : null;
+    },
+    get textContent() { return this._text ?? this.children.map((c) => c.textContent ?? '').join(''); },
+    set textContent(v) { this._text = String(v); this.children = []; },
+    getAttribute(k) { return attrMap.has(k) ? attrMap.get(k) : null; },
+    setAttribute(k, v) { attrMap.set(k, String(v)); if (k === 'class') this.className = String(v); },
+    removeAttribute(k) { attrMap.delete(k); },
+    hasAttribute(k) { return attrMap.has(k); },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatch(type, event = {}) {
+      let defaultPrevented = false;
+      const ev = {
+        target: this,
+        preventDefault() { defaultPrevented = true; },
+        get defaultPrevented() { return defaultPrevented; },
+        ...event,
+      };
+      for (const fn of listeners.get(type) ?? []) fn(ev);
+      return ev;
+    },
+    appendChild(child) {
+      if (child && typeof child === 'object') {
+        if (child.parentNode) {
+          const i = child.parentNode.children.indexOf(child);
+          if (i >= 0) child.parentNode.children.splice(i, 1);
+        }
+        child.parentNode = this;
+      }
+      this.children.push(child);
+      return child;
+    },
+    insertBefore(child, ref) {
+      if (child.parentNode) {
+        const i = child.parentNode.children.indexOf(child);
+        if (i >= 0) child.parentNode.children.splice(i, 1);
+      }
+      child.parentNode = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx === -1) this.children.push(child);
+      else this.children.splice(idx, 0, child);
+      return child;
+    },
+    contains(other) {
+      for (let cur = other; cur; cur = cur.parentNode) if (cur === this) return true;
+      return false;
+    },
+    closest(sel) {
+      const cls = sel.startsWith('.') ? sel.slice(1) : null;
+      for (let cur = this; cur; cur = cur.parentNode) {
+        if (cls && String(cur.className || '').split(/\s+/).includes(cls)) return cur;
+        if (sel === 'a[href]' && cur.tagName === 'A' && (cur.href || cur.hasAttribute('href'))) return cur;
+      }
+      return null;
+    },
+    focus() { if (docRef) docRef.activeElement = this; },
+    select() {},
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; },
+    querySelectorAll(sel) {
+      const out = [];
+      const visit = (node) => {
+        for (const c of node.children ?? []) {
+          if (!c?.tagName) continue;
+          const classes = String(c.className || '').split(/\s+/);
+          const hit =
+            (sel.startsWith('.') && classes.includes(sel.slice(1))) ||
+            (sel === '[data-gutendocs="toc"]' && c.getAttribute('data-gutendocs') === 'toc') ||
+            (sel === 'input[type="search"][name="s"]' && c.tagName === 'INPUT' && c.getAttribute('type') === 'search' && c.getAttribute('name') === 's') ||
+            (sel === 'form[data-gutendocs-search-form]' && c.tagName === 'FORM' && c.hasAttribute('data-gutendocs-search-form')) ||
+            (sel === 'a.gd-search-result-link[href]' && c.tagName === 'A' && classes.includes('gd-search-result-link') && Boolean(c.href));
+          if (hit) out.push(c);
+          visit(c);
+        }
+      };
+      visit(this);
+      return out;
+    },
+  };
+  if (tag === 'dialog') {
+    el.showModal = function showModal() { this.open = true; };
+    el.close = function close() { this.open = false; this.dispatch('close'); };
+  }
+  return el;
+}
+
 test('GD-33: static core/search rewrites both block shapes, injects fallback dialog without duplicates, and reuses Pagefind across multiple forms under a subpath', async () => {
   await withTempDir(async (dir) => {
     const config = validateConfig({ version: 1, siteTitle: 'Core Search Test' }, { projectRoot: dir });
@@ -4226,112 +4332,8 @@ test('GD-33: static core/search rewrites both block shapes, injects fallback dia
 
     // 5. Static VM runtime: no header trigger + multiple core/search forms (standard + button-only collapsed)
     //    submits prevent default, run immediate Pagefind search, resolve subpath URLs, and restore focus
-    const createVmEl = (tag, attrs = {}) => {
-      const listeners = new Map();
-      const attrMap = new Map(Object.entries(attrs));
-      const el = {
-        tagName: tag.toUpperCase(),
-        attrs: attrMap,
-        children: [],
-        parentNode: null,
-        isConnected: true,
-        className: attrs.class || '',
-        value: attrs.value || '',
-        href: attrs.href || '',
-        open: false,
-        get textContent() {
-          return this._text ?? this.children.map((c) => c.textContent ?? '').join('');
-        },
-        set textContent(v) {
-          this._text = String(v);
-          this.children = [];
-        },
-        getAttribute(k) {
-          return attrMap.has(k) ? attrMap.get(k) : null;
-        },
-        setAttribute(k, v) {
-          attrMap.set(k, String(v));
-          if (k === 'class') this.className = String(v);
-        },
-        removeAttribute(k) {
-          attrMap.delete(k);
-        },
-        hasAttribute(k) {
-          return attrMap.has(k);
-        },
-        addEventListener(type, fn) {
-          if (!listeners.has(type)) listeners.set(type, []);
-          listeners.get(type).push(fn);
-        },
-        dispatch(type, event = {}) {
-          let defaultPrevented = false;
-          const ev = {
-            target: this,
-            preventDefault() {
-              defaultPrevented = true;
-            },
-            get defaultPrevented() {
-              return defaultPrevented;
-            },
-            ...event,
-          };
-          for (const fn of listeners.get(type) ?? []) fn(ev);
-          return ev;
-        },
-        appendChild(child) {
-          if (child && typeof child === 'object') child.parentNode = this;
-          this.children.push(child);
-          return child;
-        },
-        contains(other) {
-          let cur = other;
-          while (cur) {
-            if (cur === this) return true;
-            cur = cur.parentNode;
-          }
-          return false;
-        },
-        focus() {
-          vmDoc.activeElement = this;
-        },
-        select() {},
-        querySelector(sel) {
-          return this.querySelectorAll(sel)[0] ?? null;
-        },
-        querySelectorAll(sel) {
-          const out = [];
-          const visit = (node) => {
-            for (const c of node.children ?? []) {
-              if (!c?.tagName) continue;
-              const classes = String(c.className || '').split(/\s+/);
-              const hit =
-                (sel === '.gd-search-input' && classes.includes('gd-search-input')) ||
-                (sel === '.gd-search-close' && classes.includes('gd-search-close')) ||
-                (sel === '.gd-search-results' && classes.includes('gd-search-results')) ||
-                (sel === '.wp-block-search__input' && classes.includes('wp-block-search__input')) ||
-                (sel === '.wp-block-search__button' && classes.includes('wp-block-search__button')) ||
-                (sel === 'input[type="search"][name="s"]' && c.tagName === 'INPUT' && c.getAttribute('type') === 'search' && c.getAttribute('name') === 's') ||
-                (sel === 'form[data-gutendocs-search-form]' && c.tagName === 'FORM' && c.hasAttribute('data-gutendocs-search-form')) ||
-                (sel === 'a.gd-search-result-link[href]' && c.tagName === 'A' && classes.includes('gd-search-result-link') && Boolean(c.href));
-              if (hit) out.push(c);
-              visit(c);
-            }
-          };
-          visit(this);
-          return out;
-        },
-      };
-      if (tag === 'dialog') {
-        el.showModal = function showModal() {
-          this.open = true;
-        };
-        el.close = function close() {
-          this.open = false;
-          this.dispatch('close');
-        };
-      }
-      return el;
-    };
+    const vmDoc = { activeElement: null };
+    const createVmEl = (tag, attrs = {}) => createVmDomEl(tag, attrs, vmDoc);
 
     const body = createVmEl('body');
     const form1 = createVmEl('form', { class: 'wp-block-search', 'data-gutendocs-search-form': '' });
@@ -4361,7 +4363,7 @@ test('GD-33: static core/search rewrites both block shapes, injects fallback dia
     body.appendChild(dialog);
 
     const docListeners = new Map();
-    const vmDoc = {
+    Object.assign(vmDoc, {
       body,
       documentElement: createVmEl('html'),
       currentScript: { getAttribute: (k) => (k === 'data-gutendocs-root' ? '../../' : null) },
@@ -4376,15 +4378,9 @@ test('GD-33: static core/search rewrites both block shapes, injects fallback dia
         if (sel === '[data-gutendocs-search-trigger]') return [];
         return body.querySelectorAll(sel);
       },
-      getElementById() {
-        return null;
-      },
-      createElement(tag) {
-        return createVmEl(tag);
-      },
-      createTextNode(text) {
-        return { nodeName: '#text', textContent: String(text) };
-      },
+      getElementById() { return null; },
+      createElement(tag) { return createVmEl(tag); },
+      createTextNode(text) { return { nodeName: '#text', textContent: String(text) }; },
       addEventListener(type, fn) {
         if (!docListeners.has(type)) docListeners.set(type, []);
         docListeners.get(type).push(fn);
@@ -4392,18 +4388,14 @@ test('GD-33: static core/search rewrites both block shapes, injects fallback dia
       dispatch(type, event = {}) {
         let defaultPrevented = false;
         const ev = {
-          preventDefault() {
-            defaultPrevented = true;
-          },
-          get defaultPrevented() {
-            return defaultPrevented;
-          },
+          preventDefault() { defaultPrevented = true; },
+          get defaultPrevented() { return defaultPrevented; },
           ...event,
         };
         for (const fn of docListeners.get(type) ?? []) fn(ev);
         return ev;
       },
-    };
+    });
 
     const immediateQueries = [];
     const debouncedQueries = [];
@@ -4477,6 +4469,105 @@ test('GD-33: static core/search rewrites both block shapes, injects fallback dia
     assert.equal(dialog.open, false);
     assert.equal(vmDoc.activeElement, form2Btn, 'collapsed button-only search input must fall back to .wp-block-search__button');
   });
+});
+
+test('client.js mobile ToC disclosure relocates #gd-toc below article header, toggles open/closed, collapses on link click & Escape, and restores desktop rail on resize', () => {
+  const mockDocListeners = new Map();
+  const mockDoc = {
+    activeElement: null,
+    currentScript: { getAttribute: () => './' },
+    querySelector(sel) { return sel === '[data-gutendocs-toggle="toc"]' ? tocToggle : null; },
+    querySelectorAll() { return []; },
+    getElementById(id) { return id === 'gd-toc' ? tocAside : null; },
+    addEventListener(type, fn) {
+      if (!mockDocListeners.has(type)) mockDocListeners.set(type, []);
+      mockDocListeners.get(type).push(fn);
+    },
+    dispatch(type, event = {}) {
+      const ev = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...event };
+      for (const fn of mockDocListeners.get(type) ?? []) fn(ev);
+      return ev;
+    },
+  };
+  const makeNode = (tag, attrs = {}) => createVmDomEl(tag, attrs, mockDoc);
+
+  const layout = makeNode('div', { class: 'gd-layout' });
+  const main = makeNode('main', { id: 'gd-main-content', class: 'gd-main' });
+  const article = makeNode('article', { class: 'gd-article' });
+  const header = makeNode('div', { class: 'gd-article-header' });
+  const h1 = makeNode('h1', { class: 'gd-article-title' });
+  const tocToggle = makeNode('button', {
+    type: 'button',
+    class: 'gd-toc-toggle',
+    'aria-label': 'On this page',
+    'aria-expanded': 'false',
+    'aria-controls': 'gd-toc',
+    'data-gutendocs-toggle': 'toc',
+  });
+  const prose = makeNode('div', { class: 'gd-prose' });
+  const tocAside = makeNode('aside', { id: 'gd-toc', class: 'gd-toc' });
+  const tocNav = makeNode('nav', { class: 'gd-toc-nav', 'data-gutendocs': 'toc' });
+  const tocLink = makeNode('a', { href: '#section-1' });
+  tocNav.appendChild(tocLink);
+  tocAside.appendChild(tocNav);
+  header.appendChild(h1);
+  header.appendChild(tocToggle);
+  article.appendChild(header);
+  article.appendChild(prose);
+  main.appendChild(article);
+  layout.appendChild(main);
+  layout.appendChild(tocAside);
+
+  let isDesktop = false;
+  const mqlListeners = [];
+  vm.runInContext(
+    buildClientScriptSource({ includeLocalFrontend: false }),
+    vm.createContext({
+      URL,
+      navigator: { platform: 'Linux' },
+      window: {
+        location: { href: 'https://docs.example.com/guide/' },
+        matchMedia(q) {
+          return {
+            get matches() { return q.includes('72rem') ? isDesktop : false; },
+            addEventListener(_ev, fn) { if (q.includes('72rem')) mqlListeners.push(fn); },
+          };
+        },
+      },
+      document: mockDoc,
+    }),
+  );
+
+  // Mobile initial: relocated right after .gd-article-header and hidden by default
+  assert.equal(tocAside.parentNode, article);
+  assert.equal(header.nextSibling, tocAside);
+  assert.equal(tocAside.nextSibling, prose);
+  assert.equal(tocAside.getAttribute('data-open'), 'false');
+  assert.equal(tocToggle.getAttribute('aria-expanded'), 'false');
+
+  // Click toggle opens and closes; link click collapses; Escape collapses & restores focus; resize restores rail
+  tocToggle.dispatch('click');
+  assert.equal(tocAside.getAttribute('data-open'), 'true');
+  assert.equal(tocToggle.getAttribute('aria-expanded'), 'true');
+
+  tocAside.dispatch('click', { target: tocLink });
+  assert.equal(tocAside.getAttribute('data-open'), 'false');
+  assert.equal(tocToggle.getAttribute('aria-expanded'), 'false');
+
+  tocToggle.dispatch('click');
+  tocLink.focus();
+  mockDoc.dispatch('keydown', { key: 'Escape' });
+  assert.equal(tocAside.getAttribute('data-open'), 'false');
+  assert.equal(tocToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(mockDoc.activeElement, tocToggle);
+
+  tocToggle.dispatch('click');
+  assert.equal(tocAside.getAttribute('data-open'), 'true');
+  isDesktop = true;
+  for (const fn of mqlListeners) fn();
+  assert.equal(tocAside.parentNode, layout);
+  assert.equal(tocAside.getAttribute('data-open'), 'false');
+  assert.equal(tocToggle.getAttribute('aria-expanded'), 'false');
 });
 
 test('AssetPipeline.rewriteDocument resolves page assets concurrently with bounded parallelism and preserves document-order error precedence', async () => {

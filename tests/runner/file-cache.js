@@ -50,17 +50,16 @@ export function isFileCacheable(testFile) {
   return true;
 }
 
+export const NON_WP_BROWSER_FILES = new Set([
+  'tests/blocks/code-copy-browser.test.js',
+  'tests/theme/theme-browser.test.js',
+]);
+
 /**
  * Whether a test file boots WordPress Playground and depends on the resolved WP version.
  */
 export function needsResolvedWpVersion(testFile, classified) {
-  if (
-    !testFile ||
-    testFile === 'tests/blocks/code-copy-browser.test.js' ||
-    testFile === 'tests/theme/theme-browser.test.js'
-  ) {
-    return false;
-  }
+  if (!testFile || NON_WP_BROWSER_FILES.has(testFile)) return false;
   return Boolean(classified?.tier2Set?.has(testFile) || classified?.tier3Set?.has(testFile));
 }
 

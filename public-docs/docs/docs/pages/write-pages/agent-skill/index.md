@@ -1,14 +1,14 @@
 ---
-# docs-goal: Install the global skill, prompt a coding agent on a starter project, review its edits, and hand off safely with Gutenberg.
-# docs-audience: Single reader using coding agents
+# docs-goal: Install the global skill, ask an agent to work on a starter project, review its edits, and hand off safely with Gutenberg.
+# docs-audience: Single reader using an agent
 # docs-proficiency: Intermediate
 title: Agent skill
 order: 60
 seo:
-  description: Install the Gutendocs coding agent skill globally, run a bounded task on your project, review diffs, and hand off safely with Gutenberg.
+  description: Install the Gutendocs agent skill globally, run a bounded task on your project, review diffs, and hand off safely with Gutenberg.
 ---
 
-Install the Gutendocs agent skill once for your user account, then ask your coding agent to create or update pages in your project.
+Install the Gutendocs agent skill once for your user account, then ask your agent to create or update pages in your project.
 
 ## 1. Install the skill globally
 
@@ -22,7 +22,7 @@ This writes `SKILL.md` and three on-demand reference files (`references/blocks.m
 
 ## 2. Confirm your agent sees the skill
 
-1. Open your project in your coding agent and check its loaded skills list for `gutendocs`.
+1. Open your project in your agent and check its loaded skills list for `gutendocs`.
 2. If your agent uses a different skill directory, point it at `~/.agents/skills/gutendocs/SKILL.md`.
 3. Ask the agent what frontmatter and directive syntax it would use for a new top-level page before letting it edit files.
 
@@ -36,7 +36,7 @@ Add a top-level Quick reference page at docs/pages/quick-reference.md with a sho
 
 Verify the result before keeping it:
 
-1. Read `docs/pages/quick-reference.md` and `docs/pages/index.md` on disk (check that the new page sits directly in `docs/pages/` so it stays top-level, the relative link `quick-reference.md`, and every factual claim).
+1. Read `docs/pages/quick-reference.md` and `docs/pages/index.md` (check that the new page sits directly in `docs/pages/` so it stays top-level, the relative link `quick-reference.md`, and every factual claim).
 2. If the project uses Git, run `git status` and `git diff`.
 3. Run `gutendocs check` and `gutendocs build` (or `gutendocs preview` and open the printed `Local:` link). `gutendocs check` verifies links, frontmatter, and assets, not prose accuracy.
 4. Run `gutendocs edit` and open the changed pages in Gutenberg to confirm they load cleanly.
@@ -52,10 +52,10 @@ Gutendocs does not merge simultaneous edits to the same file:
 :::steps
 1. Click **Save** in Gutenberg before asking an agent to edit that file.
 2. Let the agent edit the Markdown file, review the diff, and run `gutendocs check`.
-3. Return to Gutenberg without restarting `gutendocs edit` (open pages with no unsaved edits refresh automatically).
+3. Return to Gutenberg without restarting `gutendocs edit`. If a page is open and you have not typed anything you have yet to save, Gutenberg shows the new version on its own.
 :::
 
-If a file changes on disk while you have unsaved edits in Gutenberg, see [When the file changes on disk](../authoring/index.md#when-the-file-changes-on-disk).
+If a file changes while you have typed in Gutenberg and not saved yet, see [If you change a file while Gutenberg is open](../authoring/index.md#if-you-change-a-file-while-gutenberg-is-open).
 
 To scaffold a custom block or theme with your agent, use `gutendocs scaffold block <slug>` or `gutendocs scaffold theme <slug> --type=classic|block`; see [Create a custom block](../../customize/create-a-custom-block.md) and [CLI reference](../../look-it-up/cli-reference.md).
 

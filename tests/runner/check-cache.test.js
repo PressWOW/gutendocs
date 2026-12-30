@@ -17,10 +17,13 @@ import test from 'node:test';
 import {
   computeProjectState,
   evaluateCheckCache,
+  invalidateCheckCache,
+  isTimeoutOnlyFailureReport,
   pruneCheckCache,
   recordCheckResult,
   resolveCheckCacheDir,
 } from './check-cache.js';
+import { readFileCache } from './file-cache.js';
 import {
   cloneFixtureRepo,
   hasInternalBinScripts,
@@ -54,7 +57,106 @@ async function runPoolSettled(items, concurrency, fn) {
   }
 }
 
-test('check-cache E2E groups run independently (repeat, dirty->commit, cross-worktree merge/deploy, guards, failing --force invalidation)', { skip: !hasInternalBinScripts }, async () => {
+function seedTimeoutFixture(fx) {
+  const { repoDir, markerDir } = fx;
+  const paths = {
+    stampPath: path.join(repoDir, '.git', 'check-passed'),
+    passFastLog: path.join(markerDir, 'pass-fast.log'),
+    timeoutALog: path.join(markerDir, 'timeout-a.log'),
+    timeoutAFlag: path.join(markerDir, 'timeout-a-flag'),
+    assertAFlag: path.join(markerDir, 'assert-a-flag'),
+    assertThenTimeoutAFlag: path.join(markerDir, 'assert-then-timeout-a-flag'),
+    assertThenTimeoutCount: path.join(markerDir, 'assert-then-timeout-count'),
+    hangT2Flag: path.join(markerDir, 'hang-t2-flag'),
+    hardTimeoutT2Flag: path.join(markerDir, 'hard-timeout-t2-flag'),
+    resetLogs() {
+      fx.resetMarkers();
+      rmSync(this.passFastLog, { force: true });
+      rmSync(this.timeoutALog, { force: true });
+    },
+    commitTouch(relPaths, tag) {
+      for (const rel of relPaths) {
+        const abs = path.join(repoDir, rel);
+        writeFileSync(abs, `${readFileSync(abs, 'utf8')}// ${tag}\n`, 'utf8');
+      }
+      fx.git(['add', ...relPaths]);
+      fx.git(['commit', '-m', tag]);
+      return {
+        head: fx.git(['rev-parse', 'HEAD']).trim(),
+        tree: fx.git(['rev-parse', 'HEAD^{tree}']).trim(),
+      };
+    },
+  };
+  writeFile(
+    repoDir,
+    'src/playground/wp-version.js',
+    `export async function resolveWordPressVersion() { return { resolved: '6.8.1' }; }
+export function findAnyCachedWordPressVersion() { return '6.8.1'; }
+`,
+  );
+  writeFile(
+    repoDir,
+    'src/config/index.js',
+    `export function isValidExactWordPressVersion(v) { return /^\\d+\\.\\d+(?:\\.\\d+)?$/.test(String(v)); }
+`,
+  );
+  writeFile(
+    repoDir,
+    'tests/installer/pass-fast.test.js',
+    `import { appendFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+test('pass-fast', () => {
+  const m = process.env.GD_FX_MARKERS_DIR;
+  if (m) appendFileSync(path.join(m, 'pass-fast.log'), 'ran\\n');
+});
+`,
+  );
+  writeFile(
+    repoDir,
+    'tests/cli/timeout-a.test.js',
+    `import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+test('timeout-a', { timeout: 120 }, async () => {
+  const m = process.env.GD_FX_MARKERS_DIR;
+  if (m) appendFileSync(path.join(m, 'timeout-a.log'), 'ran\\n');
+  if (m && existsSync(path.join(m, 'assert-then-timeout-a-flag'))) {
+    const cntPath = path.join(m, 'assert-then-timeout-count');
+    const n = existsSync(cntPath) ? Number(readFileSync(cntPath, 'utf8')) : 0;
+    writeFileSync(cntPath, String(n + 1), 'utf8');
+    if (n === 0) throw new Error('attempt-1 assertion before attempt-2 timeout');
+    await new Promise(() => {});
+  }
+  if (m && existsSync(path.join(m, 'assert-a-flag'))) throw new Error('real assertion error in timeout-a');
+  if (m && existsSync(path.join(m, 'timeout-a-flag'))) await new Promise(() => {});
+});
+`,
+  );
+  writeFile(
+    repoDir,
+    'tests/build/e2e.test.js',
+    `import { appendFileSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+test('tier2-hangable', async () => {
+  const m = process.env.GD_FX_MARKERS_DIR;
+  if (m) appendFileSync(path.join(m, 'tier2.log'), 'ran\\n');
+  if (m && existsSync(path.join(m, 'hard-timeout-t2-flag'))) {
+    const iv = setInterval(() => { process.stdout.write('still-working\\n'); }, 80);
+    await new Promise(() => { void iv; });
+  }
+  if (m && existsSync(path.join(m, 'hang-t2-flag'))) await new Promise(() => {});
+  if (m && existsSync(path.join(m, 'fail-t2'))) throw new Error('tier2 assertion failure');
+});
+`,
+  );
+  fx.git(['add', '.']);
+  fx.git(['commit', '-m', 'seed timeout recovery fixture']);
+  return paths;
+}
+
+test('check-cache E2E groups run independently (repeat, dirty->commit, cross-worktree merge/deploy, guards, failing --force invalidation, timeout-only recovery)', { skip: !hasInternalBinScripts }, async () => {
   const groups = [
     async () => {
       const fx = await cloneFixtureRepo({ preChecked: true, prefix: 'gd-cc-basic-' });
@@ -288,8 +390,27 @@ test('check-cache E2E groups run independently (repeat, dirty->commit, cross-wor
         assert.equal(fx.countLines(fx.tier1Marker), 0, 'second bin/deploy on same unedited tree must skip tests');
 
         fx.git(['checkout', '--', 'AGENTS.md'], env);
+      } finally {
+        fx.cleanup();
+      }
+    },
 
-        // 3. Same tree under a shifted origin/main base widens required scope -> cache runs newly required Tier 2
+    async () => {
+      const fx = await cloneFixtureRepo({ preChecked: true, prefix: 'gd-cc-merge-' });
+      try {
+        const { repoDir: mainWt, publicDir, parent } = fx;
+        const env = { ...fx.env, GUTENDOCS_PUBLIC_REMOTE: publicDir };
+
+        // 1. Same tree under a shifted origin/main base widens required scope -> cache runs newly required Tier 2
+        const wtSeed = path.join(parent, 'wt-seed');
+        fx.git(['worktree', 'add', '-b', 'feat-seed', wtSeed, 'main'], env);
+        seedNodeModulesStamp(wtSeed);
+        writeFile(wtSeed, 'src/content/sample.js', 'export const v = 2;\n');
+        fx.git(['add', 'src/content/sample.js'], env, wtSeed);
+        fx.git(['commit', '-m', 'seed src change on main'], env, wtSeed);
+        assert.equal((await fx.runCmdAsync('bash', ['bin/merge'], { cwd: wtSeed, env })).status, 0);
+        const mergedSha = fx.git(['rev-parse', 'HEAD'], env).trim();
+
         fx.git(['checkout', '-b', 'feat-shifted-base'], env);
         writeFile(mainWt, 'AGENTS.md', '# Agents shifted base\n');
         fx.git(['add', 'AGENTS.md'], env);
@@ -309,7 +430,7 @@ test('check-cache E2E groups run independently (repeat, dirty->commit, cross-wor
         fx.git(['update-ref', 'refs/remotes/origin/main', mergedSha], env);
         fx.git(['checkout', 'main'], env);
 
-        // 4. Divergent 2-sided non-internal merge produces a new tree -> runs full suite and rolls back on failure
+        // 2. Divergent 2-sided non-internal merge produces a new tree -> runs full suite and rolls back on failure
         const wtDiv = path.join(parent, 'wt-div');
         fx.git(['worktree', 'add', '-b', 'feat-div', wtDiv, 'main'], env);
         seedNodeModulesStamp(wtDiv);
@@ -344,7 +465,7 @@ test('check-cache E2E groups run independently (repeat, dirty->commit, cross-wor
         assert.equal(readFileSync(path.join(mainWt, '.git', 'check-passed'), 'utf8').trim(), divMergedSha);
         assert.equal(fx.git(['show', 'main:README.md'], env, publicDir), '# Fixture updated on main\n');
 
-        // 5. bin/merge --force re-runs tests (both Tier 1 and Tier 2) even when merged tree matches already-checked branch tree
+        // 3. bin/merge --force re-runs tests (both Tier 1 and Tier 2) even when merged tree matches already-checked branch tree
         const wtForce = path.join(parent, 'wt-force');
         fx.git(['worktree', 'add', '-b', 'feat-force', wtForce, 'main'], env);
         seedNodeModulesStamp(wtForce);
@@ -677,9 +798,202 @@ test('tier3', () => {
         fx.cleanup();
       }
     },
+
+    async () => {
+      // Timeout-only failures (test timeout, hang timeout, hard wall-clock timeout) preserve passed files across retries,
+      // integrate partial recoveries into file-cache + tree-cache, and stamp HEAD once all pass.
+      const fx = await cloneFixtureRepo({ preChecked: false, prefix: 'gd-cc-to-rec-' });
+      try {
+        const { repoDir, env, cacheDir } = fx;
+        const t = seedTimeoutFixture(fx);
+        const head1 = fx.git(['rev-parse', 'HEAD']).trim();
+        const tree1 = fx.git(['rev-parse', 'HEAD^{tree}']).trim();
+        const envKey = computeProjectState(repoDir, env).envKey;
+
+        // Run 1: baseline + pass-fast pass; timeout-a hits test timeout, build/e2e hits hang timeout (each retried once)
+        writeFileSync(t.timeoutAFlag, '1', 'utf8');
+        writeFileSync(t.hangT2Flag, '1', 'utf8');
+        t.resetLogs();
+        const run1 = await fx.runCmdAsync('bash', ['bin/check', '--full', '--hang-timeout-ms', '450']);
+        assert.notEqual(run1.status, 0);
+        assert.match(run1.stdout, /Timeout-only failure on tree/);
+        assert.equal(fx.countLines(fx.tier1Marker), 1);
+        assert.equal(fx.countLines(t.passFastLog), 1);
+        assert.equal(fx.countLines(t.timeoutALog), 2);
+        assert.equal(fx.countLines(fx.tier2Marker), 2);
+        assert.equal(existsSync(t.stampPath), false, 'timeout-only failure must never stamp HEAD');
+        assert.notEqual(fx.runPrePush(head1).status, 0);
+
+        const fc1 = readFileCache(cacheDir);
+        assert.equal(fc1.entries['tests/installer/pass-fast.test.js']?.length, 1);
+        assert.equal(fc1.entries['tests/cli/timeout-a.test.js'], undefined);
+        assert.equal(fc1.entries['tests/build/e2e.test.js'], undefined);
+
+        const entry1 = JSON.parse(readFileSync(path.join(cacheDir, `${tree1}.json`), 'utf8')).entries[envKey];
+        assert.equal(entry1.fullPassed, false);
+        assert.deepEqual(entry1.verifications, []);
+        assert.deepEqual(entry1.passedTests, ['tests/baseline.test.js', 'tests/installer/pass-fast.test.js']);
+        assert.deepEqual(entry1.timedOutTests, ['tests/build/e2e.test.js', 'tests/cli/timeout-a.test.js']);
+
+        const explain1 = await fx.runCmdAsync('bash', ['bin/check', '--full', '--explain']);
+        assert.equal(explain1.status, 0);
+        assert.match(explain1.stdout, /Check cache: PARTIAL/);
+        assert.match(explain1.stdout, /2 previously timed out/);
+
+        // Run 2: timeout-a passes while build/e2e still hangs -> only the 2 timed-out files run; timeout-a integrates
+        rmSync(t.timeoutAFlag, { force: true });
+        t.resetLogs();
+        const run2 = await fx.runCmdAsync('bash', ['bin/check', '--full', '--hang-timeout-ms', '450']);
+        assert.notEqual(run2.status, 0);
+        assert.equal(fx.countLines(fx.tier1Marker), 0);
+        assert.equal(fx.countLines(t.passFastLog), 0);
+        assert.equal(fx.countLines(t.timeoutALog), 1);
+        assert.equal(fx.countLines(fx.tier2Marker), 2);
+        assert.equal(existsSync(t.stampPath), false);
+        assert.equal(readFileCache(cacheDir).entries['tests/cli/timeout-a.test.js']?.length, 1);
+        const entry2 = JSON.parse(readFileSync(path.join(cacheDir, `${tree1}.json`), 'utf8')).entries[envKey];
+        assert.deepEqual(entry2.passedTests, ['tests/baseline.test.js', 'tests/cli/timeout-a.test.js', 'tests/installer/pass-fast.test.js']);
+        assert.deepEqual(entry2.timedOutTests, ['tests/build/e2e.test.js']);
+
+        // Run 3: build/e2e passes -> ONLY build/e2e runs; gate releases cleanly and stamps HEAD
+        rmSync(t.hangT2Flag, { force: true });
+        t.resetLogs();
+        const run3 = await fx.runCmdAsync('bash', ['bin/check', '--full']);
+        assert.equal(run3.status, 0, run3.stderr + run3.stdout);
+        assert.equal(fx.countLines(fx.tier1Marker), 0);
+        assert.equal(fx.countLines(t.passFastLog), 0);
+        assert.equal(fx.countLines(t.timeoutALog), 0);
+        assert.equal(fx.countLines(fx.tier2Marker), 1);
+        assert.equal(readFileSync(t.stampPath, 'utf8').trim(), head1);
+        assert.equal(fx.runPrePush(head1).status, 0);
+        assert.equal(readFileCache(cacheDir).entries['tests/build/e2e.test.js']?.length, 1);
+        const entry3 = JSON.parse(readFileSync(path.join(cacheDir, `${tree1}.json`), 'utf8')).entries[envKey];
+        assert.equal(entry3.fullPassed, true);
+        assert.equal(entry3.timedOutTests, undefined);
+
+        // Run 4: repeat check skips everything cleanly
+        t.resetLogs();
+        assert.equal((await fx.runCmdAsync('bash', ['bin/check', '--full'])).status, 0);
+        assert.equal(fx.countLines(fx.tier1Marker) + fx.countLines(t.passFastLog) + fx.countLines(t.timeoutALog) + fx.countLines(fx.tier2Marker), 0);
+
+        // Hard wall-clock timeout (--hard-timeout-ms) preserves passed files and recovers cleanly on retry
+        const { head: head2, tree: tree2 } = t.commitTouch(['tests/build/e2e.test.js'], 'hard-timeout');
+        writeFileSync(t.hardTimeoutT2Flag, '1', 'utf8');
+        t.resetLogs();
+        const hardFail = await fx.runCmdAsync('bash', ['bin/check', '--full', '--hang-timeout-ms', '2000', '--hard-timeout-ms', '450']);
+        assert.notEqual(hardFail.status, 0);
+        assert.match(hardFail.stdout, /Timeout-only failure on tree/);
+        assert.equal(existsSync(t.stampPath), false);
+        assert.deepEqual(
+          JSON.parse(readFileSync(path.join(cacheDir, `${tree2}.json`), 'utf8')).entries[envKey].timedOutTests,
+          ['tests/build/e2e.test.js'],
+        );
+
+        rmSync(t.hardTimeoutT2Flag, { force: true });
+        t.resetLogs();
+        const hardRecover = await fx.runCmdAsync('bash', ['bin/check', '--full']);
+        assert.equal(hardRecover.status, 0, hardRecover.stderr + hardRecover.stdout);
+        assert.equal(fx.countLines(fx.tier1Marker) + fx.countLines(t.passFastLog) + fx.countLines(t.timeoutALog), 0);
+        assert.equal(fx.countLines(fx.tier2Marker), 1);
+        assert.equal(readFileSync(t.stampPath, 'utf8').trim(), head2);
+      } finally {
+        fx.cleanup();
+      }
+    },
+
+    async () => {
+      // Non-timeout failures (assertion after timeout, mixed timeout + assertion, attempt-1 assertion -> attempt-2 timeout)
+      // must always invalidate tree cache and refuse to stamp.
+      const fx = await cloneFixtureRepo({ preChecked: false, prefix: 'gd-cc-to-neg-' });
+      try {
+        const { cacheDir } = fx;
+        const t = seedTimeoutFixture(fx);
+
+        // 1. Timeout-only run followed by real assertion error clears tree cache and forces baseline re-run
+        const tree1Path = path.join(cacheDir, `${fx.git(['rev-parse', 'HEAD^{tree}']).trim()}.json`);
+        writeFileSync(t.timeoutAFlag, '1', 'utf8');
+        assert.notEqual((await fx.runCmdAsync('bash', ['bin/check', '--full'])).status, 0);
+        assert.equal(existsSync(tree1Path), true);
+        assert.equal(existsSync(t.stampPath), false);
+
+        rmSync(t.timeoutAFlag, { force: true });
+        writeFileSync(t.assertAFlag, '1', 'utf8');
+        assert.notEqual((await fx.runCmdAsync('bash', ['bin/check', '--full'])).status, 0);
+        assert.equal(existsSync(tree1Path), false, 'real non-timeout assertion failure must delete tree cache entry');
+        assert.equal(existsSync(t.stampPath), false);
+
+        rmSync(t.assertAFlag, { force: true });
+        t.resetLogs();
+        assert.equal((await fx.runCmdAsync('bash', ['bin/check', '--full'])).status, 0);
+        assert.equal(fx.countLines(fx.tier1Marker), 1, 'baseline must re-run after non-timeout failure invalidated tree cache');
+        assert.equal(fx.countLines(t.timeoutALog), 1);
+
+        // 2. Mixed timeout + real assertion failure in the same run must NOT preserve tree cache or stamp
+        const { tree: tree2 } = t.commitTouch(['tests/cli/timeout-a.test.js', 'tests/build/e2e.test.js'], 'mixed-check');
+        writeFileSync(t.assertAFlag, '1', 'utf8');
+        writeFileSync(t.hangT2Flag, '1', 'utf8');
+        assert.notEqual((await fx.runCmdAsync('bash', ['bin/check', '--full', '--hang-timeout-ms', '450'])).status, 0);
+        assert.equal(existsSync(path.join(cacheDir, `${tree2}.json`)), false);
+        assert.equal(existsSync(t.stampPath), false);
+        rmSync(t.assertAFlag, { force: true });
+        rmSync(t.hangT2Flag, { force: true });
+
+        // 3. Attempt-1 assertion followed by attempt-2 timeout on auto-retry must NOT preserve tree cache
+        const { tree: tree3 } = t.commitTouch(['tests/cli/timeout-a.test.js'], 'assert-then-timeout');
+        rmSync(t.assertThenTimeoutCount, { force: true });
+        writeFileSync(t.assertThenTimeoutAFlag, '1', 'utf8');
+        assert.notEqual((await fx.runCmdAsync('bash', ['bin/check', '--full'])).status, 0);
+        assert.equal(readFileSync(t.assertThenTimeoutCount, 'utf8'), '2');
+        assert.equal(existsSync(path.join(cacheDir, `${tree3}.json`)), false);
+        assert.equal(existsSync(t.stampPath), false);
+      } finally {
+        fx.cleanup();
+      }
+    },
+
+    async () => {
+      // bin/merge timeout-only retry across worktrees: second merge re-runs ONLY the timed-out test and pushes
+      const fx = await cloneFixtureRepo({ preChecked: false, prefix: 'gd-cc-to-merge-' });
+      try {
+        const t = seedTimeoutFixture(fx);
+        const mergeEnv = { ...fx.env, GUTENDOCS_PUBLIC_REMOTE: fx.publicDir };
+        assert.equal((await fx.runCmdAsync('bash', ['bin/check', '--full'])).status, 0);
+        fx.git(['push', '-u', 'origin', 'main']);
+        const wtDir = path.join(fx.parent, 'wt-merge-timeout');
+        fx.git(['worktree', 'add', '-b', 'feat-merge-timeout', wtDir, 'main'], mergeEnv);
+        seedNodeModulesStamp(wtDir);
+        writeFile(wtDir, 'src/content/sample.js', 'export const v = 99;\n');
+        fx.git(['add', 'src/content/sample.js'], mergeEnv, wtDir);
+        fx.git(['commit', '-m', 'touch content for merge timeout retry'], mergeEnv, wtDir);
+
+        // First bin/merge hits test timeout in timeout-a; rolls back main without pushing
+        writeFileSync(t.timeoutAFlag, '1', 'utf8');
+        t.resetLogs();
+        assert.notEqual((await fx.runCmdAsync('bash', ['bin/merge'], { cwd: wtDir, env: mergeEnv })).status, 0);
+        assert.equal(fx.countLines(fx.tier1Marker), 1);
+        assert.equal(fx.countLines(t.passFastLog), 1);
+        assert.equal(fx.countLines(fx.tier2Marker), 1);
+        assert.equal(fx.countLines(t.timeoutALog), 2);
+
+        // Second bin/merge on unchanged branch re-runs ONLY timeout-a, stamps, and pushes origin main
+        rmSync(t.timeoutAFlag, { force: true });
+        t.resetLogs();
+        const mergeOk = await fx.runCmdAsync('bash', ['bin/merge'], { cwd: wtDir, env: mergeEnv });
+        assert.equal(mergeOk.status, 0, mergeOk.stderr + mergeOk.stdout);
+        assert.equal(fx.countLines(fx.tier1Marker), 0);
+        assert.equal(fx.countLines(t.passFastLog), 0);
+        assert.equal(fx.countLines(fx.tier2Marker), 0);
+        assert.equal(fx.countLines(t.timeoutALog), 1);
+        const mergedSha = fx.git(['rev-parse', 'HEAD'], mergeEnv).trim();
+        assert.equal(fx.git(['rev-parse', 'origin/main'], mergeEnv).trim(), mergedSha);
+        assert.equal(readFileSync(t.stampPath, 'utf8').trim(), mergedSha);
+      } finally {
+        fx.cleanup();
+      }
+    },
   ];
 
-  await runPoolSettled(groups, 3, async (fn) => fn());
+  await runPoolSettled(groups, 4, async (fn) => fn());
 });
 
 test('computeProjectState fails closed on non-git dir, unborn repo, and unmerged conflicts', async () => {
@@ -910,4 +1224,91 @@ assert.ok(plan2.reusedFiles.includes('tests/build/e2e.test.js'));
       fx.cleanup();
     }
   });
+});
+
+test('isTimeoutOnlyFailureReport and narrow timeout-only preservation handle all timeout and non-timeout cases fail-closed', async () => {
+  const mkRes = (file, status, extra = {}) => ({
+    file,
+    passed: false,
+    terminateReason: null,
+    hadNonTimeoutFailure: false,
+    failures: status ? [{ file, status }] : [],
+    ...extra,
+  });
+  const mkReport = (resList, overrides = {}) => ({
+    exitCode: 1,
+    cancelledFiles: [],
+    unrunFiles: [],
+    tier1: { results: [{ file: 'tests/baseline.test.js', passed: true }] },
+    tier2: { results: resList },
+    tier3: { results: [] },
+    failures: resList.flatMap((r) => r.failures),
+    ...overrides,
+  });
+
+  for (const [label, report] of [
+    ['hang timeout', mkReport([mkRes('tests/build/e2e.test.js', 'hung', { terminateReason: 'HANG' })])],
+    ['hard timeout', mkReport([mkRes('tests/build/e2e.test.js', 'timeout', { terminateReason: 'TIMEOUT' })])],
+    ['node:test testTimeoutFailure', mkReport([mkRes('tests/cli/slow.test.js', 'timeout')])],
+  ]) {
+    assert.equal(isTimeoutOnlyFailureReport(report), true, `${label} must classify as timeout-only`);
+  }
+
+  const hangRes = mkRes('tests/a.test.js', 'hung', { terminateReason: 'HANG' });
+  for (const [label, report] of [
+    ['null report', null],
+    ['missing exitCode', mkReport([hangRes], { exitCode: undefined })],
+    ['passing exitCode 0', mkReport([hangRes], { exitCode: 0 })],
+    ['empty failures', mkReport([], { failures: [] })],
+    ['empty failing tier results', mkReport([], { failures: [{ file: 'tests/a.test.js', status: 'timeout' }] })],
+    ['failure entry missing file', mkReport([hangRes], { failures: [{ file: '', status: 'hung' }] })],
+    ['failing tier result with empty failures and null terminateReason', mkReport([mkRes('tests/a.test.js', null)], { failures: [{ file: 'tests/a.test.js', status: 'timeout' }] })],
+    ['assertion failure', mkReport([mkRes('tests/a.test.js', 'failed')])],
+    ['crash failure', mkReport([mkRes('tests/a.test.js', 'crashed')])],
+    ['stale failure', mkReport([mkRes('tests/a.test.js', 'stale')])],
+    ['mixed timeout + assertion failure', mkReport([hangRes, mkRes('tests/b.test.js', 'failed')])],
+    ['attempt-1 assertion then attempt-2 timeout', mkReport([mkRes('tests/build/e2e.test.js', 'hung', { terminateReason: 'HANG', hadNonTimeoutFailure: true })])],
+    ['cancelled run', mkReport([hangRes], { cancelledFiles: ['tests/b.test.js'] })],
+    ['fail-fast unrun files', mkReport([hangRes], { unrunFiles: ['tests/b.test.js'] })],
+  ]) {
+    assert.equal(isTimeoutOnlyFailureReport(report), false, `${label} must not classify as timeout-only`);
+  }
+
+  // Narrower timeout-only failure preserves prior wider passedTests and timedOutTests for the same tree
+  const fx = await cloneFixtureRepo({ preChecked: false, prefix: 'gd-cc-narrow-to-' });
+  try {
+    const { repoDir, env, cacheDir } = fx;
+    const plan = await evaluateCheckCache({ repoRoot: repoDir, requestedMode: 'full', force: true, env });
+    const { treeSha, envKey } = plan.stateBefore;
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(
+      path.join(cacheDir, `${treeSha}.json`),
+      `${JSON.stringify({
+        version: 1,
+        treeSha,
+        entries: {
+          [envKey]: {
+            passedTests: ['tests/baseline.test.js', 'tests/installer/pass-fast.test.js', 'tests/runner/meta.test.js'],
+            fullPassed: false,
+            timedOutTests: ['tests/build/e2e.test.js', 'tests/cli/timeout-a.test.js'],
+            verifications: [],
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      }, null, 2)}\n`,
+      'utf8',
+    );
+    const inv = invalidateCheckCache({
+      repoRoot: repoDir,
+      plan: { ...plan, force: false, reusedFiles: ['tests/baseline.test.js'], remainingFiles: ['tests/cli/timeout-a.test.js'] },
+      timingReport: { runId: 'narrow-timeout', ...mkReport([mkRes('tests/cli/timeout-a.test.js', 'timeout')]) },
+      env,
+    });
+    assert.equal(inv.timeoutOnly, true);
+    const preserved = JSON.parse(readFileSync(path.join(cacheDir, `${treeSha}.json`), 'utf8')).entries[envKey];
+    assert.deepEqual(preserved.passedTests, ['tests/baseline.test.js', 'tests/installer/pass-fast.test.js', 'tests/runner/meta.test.js']);
+    assert.deepEqual(preserved.timedOutTests, ['tests/build/e2e.test.js', 'tests/cli/timeout-a.test.js']);
+  } finally {
+    fx.cleanup();
+  }
 });

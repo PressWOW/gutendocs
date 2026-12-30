@@ -38,7 +38,7 @@ Reference it on its own line with descriptive alt text and the relative path:
 
 [Open full-size Image upload screenshot](image-upload-editor.png)
 
-Uploading writes the image to `./assets/<filename>` beside the Markdown file and saves a relative `./assets/...` reference in the page. Commit that file with your Markdown change; replacing an image on disk updates in Gutenberg without restarting `gutendocs edit`.
+Uploading writes the image to `./assets/<filename>` beside the Markdown file and saves a relative `./assets/...` reference in the page. Commit that file with your Markdown change. If you replace an image with a new file of the same name, Gutenberg shows the new image without restarting `gutendocs edit`.
 
 ## What `gutendocs build` writes
 
@@ -60,7 +60,7 @@ Set `featuredImage` (via **Featured Image** in the **Page** sidebar or frontmatt
 
 ## References that fail check and build
 
-- A relative path with no matching file on disk.
+- A relative path that does not point to a file in the project.
 - An external `http://` or `https://` image URL (save the image locally under `docs/` instead).
 - An absolute filesystem path, symlink outside `docs/`, or local editor session URL.
 

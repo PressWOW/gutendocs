@@ -8,7 +8,7 @@ seo:
   description: Export static HTML to dist/ with gutendocs build, inspect the built site locally, upload safely with rsync, or choose a custom output folder.
 ---
 
-Saving in Gutenberg updates the Markdown file on disk; it does not update static output. Run `gutendocs build` to validate your project and export a static site ready for any host.
+Saving in Gutenberg updates the Markdown file. It does not update static output. Run `gutendocs build` to validate your project and export a static site ready for any host.
 
 ## 1. Build `dist/`
 

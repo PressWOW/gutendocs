@@ -11,7 +11,7 @@ seo:
 Fix a specific error or see what changed in Gutendocs.
 
 - [Troubleshooting](troubleshooting.md): direct causes and fixes by symptom:
-  - [The file changed while editing](troubleshooting.md#the-file-changed-while-editing)
+  - [The file changed while you were typing in Gutenberg](troubleshooting.md#the-file-changed-while-you-were-typing-in-gutenberg)
   - [Install fails or `gutendocs` is not found](troubleshooting.md#install-fails-or-gutendocs-is-not-found)
   - [`gutendocs check` reports a broken link or anchor](troubleshooting.md#gutendocs-check-reports-a-broken-link-or-anchor)
   - [`gutendocs build` fails on an image](troubleshooting.md#gutendocs-build-fails-on-an-image)

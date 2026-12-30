@@ -2,7 +2,7 @@
 
 Gutendocs is a static documentation generator built on Markdown, WordPress, and Gutenberg.
 
-Edit pages visually in Gutenberg or edit the same local Markdown files directly with your editor and coding agents. When you save in Gutenberg, Gutendocs updates the Markdown file on disk without publishing. Run `gutendocs build` to export a searchable static site for any static host, with no WordPress server, PHP, or database in production.
+Edit pages visually in Gutenberg or edit the same local Markdown files directly with your editor or an agent. When you save in Gutenberg, Gutendocs updates the Markdown file without publishing. Run `gutendocs build` to export a searchable static site for any static host, with no WordPress server, PHP, or database in production.
 
 - Website: [gutendocs.com](https://gutendocs.com)
 - Documentation: [docs.gutendocs.com](https://docs.gutendocs.com)
@@ -41,7 +41,7 @@ gutendocs edit
 
 `gutendocs edit` starts the local WordPress server, prints a `Local:` link to the list of pages (**Pages** in the WordPress sidebar) signed in automatically, and tries to open your browser. Keep this terminal running while you edit.
 
-Click the page title **My Docs**, change the `Next steps` note title to `Before you begin` and its text to `Create a project folder.`, and click **Save** (`Ctrl+S` or `Cmd+S`). `docs/pages/index.md` updates on disk:
+Click the page title **My Docs**, change the `Next steps` note title to `Before you begin` and its text to `Create a project folder.`, and click **Save** (`Ctrl+S` or `Cmd+S`). The file `docs/pages/index.md` now reads:
 
 ```md
 :::note[Before you begin]
@@ -59,7 +59,7 @@ gutendocs preview
 
 `gutendocs preview` reuses the running local server and prints a `Local:` link for `/`. When you are done, return to the terminal running `gutendocs edit` and press `Ctrl+C` to stop the server.
 
-To install the coding agent skill once for your user account (outside any project), run:
+To install the agent skill once for your user account (outside any project), run:
 
 ```sh
 gutendocs skill install --global
@@ -84,14 +84,14 @@ That writes `SKILL.md` and `references/` (`blocks.md`, `project.md`, and `custom
 
 - `src/cli/` - CLI binary, commands, lifecycle, and diagnostics.
 - `src/config/` - Project configuration validation and path resolution.
-- `src/content/` - Markdown-to-Gutenberg converter and byte-preserving diff engine.
+- `src/content/` - Markdown-to-Gutenberg converter that changes only the parts you edited when it saves.
 - `src/playground/` - Subprocess runner, shared WordPress core cache, project database, and document sync.
 - `src/blocks/` - Custom block discovery, Markdown mappings, and built-in documentation blocks.
 - `src/build/` - Static HTML rendering, responsive images, portable HTML redirects, and Pagefind search.
 - `src/theme/` - Minimal pure-block WordPress theme (zero PHP).
 - `src/wp-bridge/` - Isolated PHP must-use plugin and WordPress hooks.
 - `tests/` - Test suites.
-- `skills/gutendocs/` - Bundled coding-agent skill.
+- `skills/gutendocs/` - Bundled agent skill.
 - `public-docs/marketing/` - `gutendocs.com` site, built with Gutendocs.
 - `public-docs/docs/` - `docs.gutendocs.com` site, built with Gutendocs.
 

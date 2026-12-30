@@ -14,7 +14,7 @@ Use **Quote** (`core/quote`) for quoted text or highlighted remarks. For structu
 
 ## Example
 
-> Saving a page in Gutenberg updates its Markdown file on disk. Publishing to your website is a separate step.
+> Saving a page in Gutenberg updates its Markdown file. Publishing to your website is a separate step.
 
 ## In Gutenberg
 
@@ -27,7 +27,7 @@ Click `+` to insert **Quote** (or type `> ` on an empty line). Press `Enter` ins
 ## In Markdown
 
 ```md title="quote.md"
-> Saving a page in Gutenberg updates its Markdown file on disk. Publishing to your website is a separate step.
+> Saving a page in Gutenberg updates its Markdown file. Publishing to your website is a separate step.
 ```
 
 ## Options

@@ -1,5 +1,5 @@
 ---
-# docs-goal: Edit Markdown files directly, resolve disk conflicts, switch safely with Gutenberg and Git, write tooltips and comments, import an existing file, and rename pages.
+# docs-goal: Edit Markdown files directly, resolve file conflicts, switch safely with Gutenberg and Git, write tooltips and comments, import an existing file, and rename pages.
 # docs-audience: Single reader
 # docs-proficiency: Intermediate
 title: Authoring in Markdown
@@ -8,35 +8,72 @@ aliases:
   - /try-gutendocs/bring-existing-markdown/
   - /run-your-site/work-as-a-team/
 seo:
-  description: Edit Gutendocs Markdown files directly, resolve disk-change conflicts, switch safely with Gutenberg, write tooltips and internal comments, import existing Markdown, and rename pages.
+  description: Edit Gutendocs Markdown files directly, resolve file conflicts, switch safely with Gutenberg, write tooltips and internal comments, import existing Markdown, and rename pages.
 ---
 
-Edit any file under `docs/` in your text editor or with a coding agent, and switch back to Gutenberg whenever you want visual controls.
+Edit any file under `docs/` in your text editor or with an agent, and switch back to Gutenberg whenever you want visual controls.
+
+A page is a short text file. The lines between the two `---` lines at the top are the page settings. The rest is the text of the page:
+
+```md title="docs/pages/guide.md"
+---
+title: Guide
+order: 10
+---
+
+## Start here
+
+Write the text of your page here.
+
+- Use a list when you have points to scan.
+- Link to [another page](other-page.md) with a relative path.
+```
+
+You edit those lines. Change the title, fix a sentence, or add a heading, then save the file in your editor.
 
 ## Make a Markdown edit and check it
 
-1. Click **Save** in Gutenberg first if the same page is open there.
-2. Edit a file under `docs/`, such as `docs/pages/index.md`, and save it.
-3. Run `gutendocs check` to validate links, frontmatter, and assets offline, or `gutendocs build` to check and export `dist/`.
-4. Run `gutendocs preview` to inspect the rendered page on the local WordPress site.
+1. Edit a file under `docs/`, such as `docs/pages/index.md`, and save it in your editor.
+2. Run `gutendocs check` to validate links, frontmatter, and assets offline, or `gutendocs build` to check and export `dist/`.
+3. Run `gutendocs preview` to inspect the rendered page on the local WordPress site.
 
-## When the file changes on disk
+If the same page is open in Gutenberg, click **Save** there before you edit the file in another editor. That way Gutenberg and your editor take turns on the same file instead of working on it at the same time.
 
-You do not need to restart `gutendocs edit` after editing a Markdown file or image on disk. Opening a page loads the latest valid file, an open editor with no unsaved changes refreshes automatically, and idle admin lists update in place.
+## If you change a file while Gutenberg is open
 
-If a file changes on disk while you have **unsaved edits** in Gutenberg, Gutendocs stops silent overwrites and shows a warning with two actions:
+You do not need to restart `gutendocs edit` when you change a Markdown file or an image in another editor. When you open a page, Gutenberg shows the newest saved version. If the page is already open and you have not typed anything you have yet to save, Gutenberg shows the new version on its own. The list of pages also shows new and changed pages on its own.
 
-1. Click **Save my copy** to write your unsaved Gutenberg edits as a recovery draft under `.gutendocs/recovery/<page-key>-<YYYYMMDD-HHMMSSZ>-<hex>.md` (outside `docs/` and build output) and load the disk version into Gutenberg. Gutenberg shows the exact path in a notice; sort `.gutendocs/recovery/` by modification time (`ls -lt .gutendocs/recovery/`) if you need to find the newest copy later, then merge any lines you want to keep.
-2. Click **Reload from disk** to discard your unsaved Gutenberg edits and load the file from disk.
+### You have changes in Gutenberg that you have not saved yet
 
-If an external edit leaves **invalid Markdown or YAML**, Gutenberg locks saving and names the file and line in an error banner. Fix the error on disk to unlock saving (click **Save my copy** first if you have unsaved edits). If the open file is **deleted or moved** on disk, Gutenberg locks saving so you can rescue unsaved edits with **Save my copy** without recreating the deleted file.
+If the file changes in another editor while you have typed in Gutenberg and not yet saved, Gutenberg keeps both versions apart and shows a warning at the top of the editor. Nothing is overwritten.
+
+![Gutenberg editor showing a warning that the file changed while you have changes you have not saved yet, with Save my copy and Reload from disk buttons.](../../help/conflict-warning-editor.png)
+
+[Open full-size conflict warning screenshot](../../help/conflict-warning-editor.png)
+
+The warning gives you two buttons:
+
+1. Click **Save my copy** to save the version you typed in Gutenberg as a separate file under `.gutendocs/recovery/<page-key>-<YYYYMMDD-HHMMSSZ>-<hex>.md`, outside `docs/` and the build output. Gutenberg then shows the version from the file, and a notice tells you the exact path of your copy. If you miss the notice, sort `.gutendocs/recovery/` by modification time (`ls -lt .gutendocs/recovery/`) to find the newest copy, then copy back any lines you want to keep.
+2. Click **Reload from disk** if you want the version from the file and you are sure you do not need the text you typed in Gutenberg. Gutenberg throws that unsaved text away and shows the file version.
+
+### The file has a mistake in it
+
+If you save a file with broken Markdown or a mistake in the settings at the top, Gutenberg shows a red error banner at the top of the editor. The banner names the file and the line with the mistake, and you cannot click **Save** in Gutenberg until you fix it.
+
+![Gutenberg editor showing a red error banner that names the file and line with the mistake, with Save locked and a Save my copy button.](invalid-markdown-banner-editor.png)
+
+[Open full-size invalid file screenshot](invalid-markdown-banner-editor.png)
+
+Fix the mistake in the file, in your text editor. As soon as the file is correct again, the banner goes away and **Save** works again. If you have typed text in Gutenberg that you have not saved yet, click **Save my copy** first. That saves your Gutenberg text as the separate copy described above, so you keep it while you fix the file.
+
+If you delete or move the open file, Gutenberg also locks **Save**. Click **Save my copy** to keep the text you typed, without bringing the deleted file back.
 
 ## Switch safely and track files in Git
 
 Gutendocs is turn-based and does not merge simultaneous edits:
 
-1. Click **Save** in Gutenberg before editing that file in a text editor or with a coding agent.
-2. Save complete valid files on disk and run `gutendocs check`.
+1. Click **Save** in Gutenberg before editing that file in a text editor or with an agent.
+2. Finish the file in your editor, save it, and run `gutendocs check`.
 3. Return to Gutenberg without restarting `gutendocs edit`.
 
 Keep source files in Git and leave generated folders ignored (`.gitignore` excludes `dist/` and `.gutendocs/`):
@@ -169,7 +206,7 @@ Link between pages with relative `.md` paths (`./` or `../`). `gutendocs check` 
 
 ## Rename or move a page
 
-Changing a page's slug in Gutenberg renames its `.md` file on disk within the same folder. Changing page order in WordPress admin sorts siblings within the same folder only; it does not move the file or change its parent. To change a page's parent, move its file into the other section's folder on disk. Gutendocs does not edit other files automatically.
+Changing a page's slug in Gutenberg renames its `.md` file in the same folder. Changing page order in WordPress admin sorts siblings within the same folder only; it does not move the file or change its parent. To change a page's parent, move its file into the other section's folder. Gutendocs does not edit other files automatically.
 
 After renaming or moving a published page:
 

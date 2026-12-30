@@ -43,7 +43,7 @@ Click any block on the page to show two control areas:
 
 [Open full-size block controls screenshot](editor-block-controls.png)
 
-Click **Save** in the top right (or press `Ctrl+S` on Linux and Windows, `Cmd+S` on macOS) to write your changes to the page's `.md` file on disk. Saving updates only what changed and leaves the rest of the Markdown and frontmatter untouched.
+Click **Save** in the top right (or press `Ctrl+S` on Linux and Windows, `Cmd+S` on macOS) to write your changes to the page's `.md` file. Saving changes only what you edited and leaves the rest of the Markdown and the settings at the top of the file as they were.
 
 ## Use custom blocks in Gutenberg
 
@@ -60,7 +60,7 @@ For Markdown syntax, escaping, and build behavior, see [Inline tooltips](authori
 
 ## Save, preview, and publish states
 
-Clicking **Save** updates the Markdown file on disk; it does not publish the site or update `dist/`.
+Clicking **Save** updates the Markdown file. It does not publish the site or update `dist/`.
 
 To preview your changes on the local WordPress site, click **View Page** in the top bar, click **Preview** in Gutenberg, or run `gutendocs preview` in another terminal in your project folder. All three show published pages and saved unpublished pages (such as drafts and private pages) immediately without running a build.
 
@@ -79,8 +79,8 @@ Two database-backed WordPress block forms cannot be saved to a Markdown file:
 - Synced patterns (`core/block` with a `ref`)
 - Navigation blocks with a database reference (`core/navigation` with a `ref`)
 
-If a page contains either block, clicking **Save** stops with `Detach synced patterns and database references before saving` so no broken ID is written to disk. For a synced pattern, select the block, open the three-dot **Options** menu in its block toolbar, and click **Detach** to turn it into regular blocks. For a referenced navigation block, replace it with regular links or another block, then click **Save** again.
+If a page contains either block, clicking **Save** stops with `Detach synced patterns and database references before saving` so no broken ID is written to the file. For a synced pattern, select the block, open the three-dot **Options** menu in its block toolbar, and click **Detach** to turn it into regular blocks. For a referenced navigation block, replace it with regular links or another block, then click **Save** again.
 
-## Switching to Markdown or a coding agent
+## Switching to Markdown or an agent
 
-Click **Save** in Gutenberg before editing the same file in a text editor or with a coding agent. You do not need to restart `gutendocs edit`: open pages with no unsaved edits refresh automatically when a file changes on disk, and unsaved edits show **Save my copy** and **Reload from disk** instead of overwriting either version. See [When the file changes on disk](authoring/index.md#when-the-file-changes-on-disk) and [Agent skill](agent-skill/index.md).
+Click **Save** in Gutenberg before editing the same file in a text editor or with an agent. You do not need to restart `gutendocs edit`. If the page is open and you have not typed anything you have yet to save, Gutenberg shows the new version on its own. If you have typed and not saved, Gutenberg shows **Save my copy** and **Reload from disk** so neither version overwrites the other. See [If you change a file while Gutenberg is open](authoring/index.md#if-you-change-a-file-while-gutenberg-is-open) and [Agent skill](agent-skill/index.md).

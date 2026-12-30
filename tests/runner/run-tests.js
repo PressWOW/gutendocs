@@ -22,6 +22,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { NON_WP_BROWSER_FILES } from './file-cache.js';
 import {
   buildRetryPlan,
   formatRetryCaseCommand,
@@ -55,7 +56,13 @@ const DEFAULT_MAX_RETRIES = 1;
 const KILL_GRACE_MS = 600;
 const WATCHDOG_INTERVAL_MS = 80;
 const MIN_SHM_FREE_BYTES = 1.5 * 1024 ** 3;
-const CODE_COPY_BROWSER_FILE = 'tests/blocks/code-copy-browser.test.js';
+const TIMEOUT_FAILURE_STATUSES = new Set(['timeout', 'hung']);
+
+function isTimeoutFailureList(failures, terminateReason) {
+  if (terminateReason === 'CANCELLED') return false;
+  if (!Array.isArray(failures) || failures.length === 0) return false;
+  return failures.every((f) => f && typeof f === 'object' && TIMEOUT_FAILURE_STATUSES.has(f.status));
+}
 
 const activeTempDirs = new Set();
 
@@ -1587,6 +1594,7 @@ async function executeTaskRecord({
   let combinedOutput = res.output ?? '';
   let flaky = [];
   let retryAttempts = 0;
+  let hadNonTimeoutFailure = !passed && !isTimeoutFailureList(failures, res.terminateReason);
   if (!passed && res.terminateReason !== 'CANCELLED' && !cancelState?.cancelled && maxRetries > 0) {
     const firstFailures = failures.length > 0 ? failures : [{
       scope: 'file', status: res.terminateReason === 'HANG' ? 'hung' : res.terminateReason === 'TIMEOUT' ? 'timeout' : 'failed',
@@ -1610,6 +1618,9 @@ async function executeTaskRecord({
       if (retryRes.output) combinedOutput = combinedOutput ? (combinedOutput + '\n' + retryRes.output) : retryRes.output;
       if (Array.isArray(retryRes.cases) && retryRes.cases.length > 0) mergedCases = [...mergedCases, ...retryRes.cases];
       res = retryRes; failures = retryFailures; passed = retryPassed;
+      if (!passed && !isTimeoutFailureList(failures, res.terminateReason)) {
+        hadNonTimeoutFailure = true;
+      }
       if (retryRes.terminateReason === 'CANCELLED') break;
       if (passed) {
         flaky = firstFailures.map((f) => ({
@@ -1623,7 +1634,7 @@ async function executeTaskRecord({
   const record = {
     file, order: idx + 1, durationMs: totalDurationMs, caseDurationMs: totalCaseDurationMs, sharedSetupTeardownMs: totalSharedSetupTeardownMs, suiteHookMs: totalSuiteHookMs,
     cases: mergedCases, exitCode: passed ? 0 : res.exitCode, signal: passed ? null : (res.signal ?? null), terminateReason: passed ? null : (res.terminateReason ?? null),
-    passed, failures: passed ? [] : failures, flaky, retryAttempts, output: combinedOutput,
+    passed, hadNonTimeoutFailure: passed ? false : hadNonTimeoutFailure, failures: passed ? [] : failures, flaky, retryAttempts, output: combinedOutput,
   };
   if (record.terminateReason === 'CANCELLED') {
     stdout.write('    [' + tierLabel + ' ' + (idx + 1) + '/' + total + '] CANCELLED ' + file + ' (' + formatMs(record.durationMs) + ')\n');
@@ -2336,7 +2347,7 @@ export async function runTestsCli(
 
   // Single-resolve latest WordPress version once per run when heavy Playground tiers need it.
   const needsWpResolve =
-    [...tier2Tasks, ...tier3Tasks].some((t) => t.file !== CODE_COPY_BROWSER_FILE) &&
+    [...tier2Tasks, ...tier3Tasks].some((t) => !NON_WP_BROWSER_FILES.has(t.file)) &&
     !env?.GUTENDOCS_TEST_RESOLVED_LATEST_WP &&
     !sharedExtraEnv.GUTENDOCS_TEST_RESOLVED_LATEST_WP &&
     !env?.GUTENDOCS_SKIP_LIVE_PLAYGROUND;

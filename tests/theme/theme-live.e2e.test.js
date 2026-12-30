@@ -224,6 +224,17 @@ test(
           );
         }
 
+        if (route.name === 'page' || route.name === 'single') {
+          const tocToggle = findElements(
+            doc,
+            (n) => n.tagName === 'button' && getAttr(n, 'data-gutendocs-toggle') === 'toc',
+          )[0];
+          assert.ok(tocToggle, `${route.name}: missing inline mobile ToC icon button`);
+          assert.equal(getAttr(tocToggle, 'aria-label'), 'On this page', `${route.name}: ToC toggle aria-label`);
+          assert.equal(getAttr(tocToggle, 'aria-expanded'), 'false', `${route.name}: ToC toggle initial aria-expanded`);
+          assert.equal(getAttr(tocToggle, 'aria-controls'), 'gd-toc', `${route.name}: ToC toggle aria-controls`);
+        }
+
         // Expected data-gutendocs slots present in DOM
         for (const slot of route.slots) {
           assert.equal(
@@ -262,7 +273,7 @@ test(
             );
           }
           assert.ok(
-            globalCss.includes('.gd-site-header'),
+            globalCss.includes('.gd-site-header') && globalCss.includes('.gd-toc-toggle'),
             'Live WordPress global-styles-inline-css must compile styles.css from src/theme/theme.json',
           );
           // Build-mode WP renders the zero-PHP theme CSS/tokens (static builds inject the <head> no-flash script via src/build/head.js; edit mode via local-frontend.php)

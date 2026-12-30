@@ -728,7 +728,7 @@ test(
             .filter((r) => /\/pagefind\//i.test(r.url));
           assert.equal(pagefindReqs.length, 0, `local search must not request Pagefind assets: ${JSON.stringify(pagefindReqs)}`);
 
-          // Phone 375x812: search trigger + ToC jump visible; mobile sidebar drawer opens with unpublished pages & closes cleanly
+          // Phone 375x812: search trigger + ToC icon button visible; mobile sidebar drawer opens with unpublished pages & closes cleanly
           await targetViewPage.raw.send('Emulation.setDeviceMetricsOverride', {
             width: 375,
             height: 812,
@@ -737,10 +737,10 @@ test(
           });
           await targetViewPage.navigate(`${env.origin}/`);
           await targetViewPage.waitFor(
-            'phone header search trigger and ToC jump visible',
+            'phone header search trigger and ToC icon button visible',
             `(() => {
               const s = document.querySelector('[data-gutendocs-search-trigger]');
-              const j = document.querySelector('.gd-toc-jump');
+              const j = document.querySelector('button[data-gutendocs-toggle="toc"]');
               return Boolean(s && s.getBoundingClientRect().width > 0 && j && j.getBoundingClientRect().width > 0);
             })()`,
             20_000,

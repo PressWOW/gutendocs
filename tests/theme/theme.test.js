@@ -196,6 +196,14 @@ test('style.css defines valid WordPress headers, zero-specificity prose fallback
   assert.match(submenuRule, /\boverflow:\s*visible;/);
   assert.match(css, /\.gd-sidebar-nav \.wp-block-navigation-item\.has-child\s*\{[^}]*\bflex-direction:\s*column;/);
   assert.match(css, /\.gd-sidebar-nav \.wp-block-navigation-submenu__toggle,[\s\S]*?\.gd-sidebar-nav \.wp-block-navigation__submenu-icon\s*\{[^}]*\bdisplay:\s*none;/);
+  assert.match(css, /#gd-sidebar \.gd-sidebar-nav \.wp-block-navigation__container,[\s\S]*?#gd-sidebar \.gd-sidebar-nav \.wp-block-page-list\s*\{[^}]*--navigation-layout-align:\s*stretch;[^}]*\bwidth:\s*100%;[^}]*\balign-items:\s*stretch;/);
+
+  // Mobile ToC hidden by default below 72rem, generous footer clearance, single-row search controls, bordered prose images
+  assert.match(css, /@media\s*\(max-width:\s*71\.9375rem\)\s*\{[\s\S]*?\.gd-toc:not\(\[data-open="true"\]\)\s*\{[^}]*\bdisplay:\s*none;/);
+  assert.match(css, /\.gd-main\s*\{[^}]*\bpadding:\s*1\.5rem\s+0\s+4\.5rem;/);
+  assert.match(css, /@media\s*\(min-width:\s*72rem\)\s*\{[\s\S]*?\.gd-main\s*\{[^}]*\bpadding:\s*2\.25rem\s+0\s+6rem;/);
+  assert.match(css, /\.gd-search-controls\s*\{[^}]*\bflex-wrap:\s*nowrap;/);
+  assert.match(css, /:where\(\.gd-prose img,\s*\.editor-styles-wrapper \.wp-block-image img\)\s*\{[^}]*\bborder:\s*1px solid var\(--wp--preset--color--border\);[^}]*\bborder-radius:\s*var\(--wp--custom--radius--md\);/);
 
   const bodyRule = css.match(/\nbody\s*\{([^}]*)\}/)?.[1] ?? '';
   assert.doesNotMatch(bodyRule, /background-color|font-family|font-size|\bcolor:/);
@@ -575,7 +583,7 @@ test('rendered documentation templates provide semantic landmarks, single skip l
       );
     }
 
-    // Opt-in heading anchors on post-content, #gd-toc landmark target, and pre-article ToC jump link
+    // Opt-in heading anchors on post-content, #gd-toc landmark target, and inline icon ToC toggle beside <h1>
     const postContent = findElements(
       doc,
       (n) => (getAttr(n, 'class') ?? '').includes('wp-block-post-content'),
@@ -591,17 +599,42 @@ test('rendered documentation templates provide semantic landmarks, single skip l
     assert.ok(tocAside, `${templateName}: <aside id="gd-toc"> rendered`);
     assert.equal(getAttr(tocAside, 'tabindex'), '-1', `${templateName}: #gd-toc must carry tabindex="-1"`);
 
-    const tocJumpLinks = findElements(
+    const articleHeader = findElements(
       doc,
-      (n) => n.tagName === 'a' && getAttr(n, 'href') === '#gd-toc',
+      (n) => (getAttr(n, 'class') ?? '').split(/\s+/).includes('gd-article-header'),
+    )[0];
+    assert.ok(articleHeader, `${templateName}: .gd-article-header wraps <h1> and ToC toggle`);
+    assert.equal(
+      findElements(articleHeader, (n) => n.tagName === 'h1').length,
+      1,
+      `${templateName}: .gd-article-header must contain the page <h1>`,
     );
-    for (const link of tocJumpLinks) {
-      assert.equal(
-        hasAttr(link, 'data-pagefind-ignore') || hasAttr(link.parentNode, 'data-pagefind-ignore'),
-        true,
-        `${templateName}: #gd-toc jump link must be excluded from Pagefind`,
-      );
-    }
+    const tocToggles = findElements(
+      articleHeader,
+      (n) => n.tagName === 'button' && getAttr(n, 'data-gutendocs-toggle') === 'toc',
+    );
+    assert.equal(tocToggles.length, 1, `${templateName}: expected one inline ToC icon button inside .gd-article-header`);
+    const tocToggle = tocToggles[0];
+    assert.equal(getAttr(tocToggle, 'aria-label'), 'On this page', `${templateName}: ToC toggle aria-label`);
+    assert.equal(getAttr(tocToggle, 'aria-expanded'), 'false', `${templateName}: ToC toggle initial aria-expanded`);
+    assert.equal(getAttr(tocToggle, 'aria-controls'), 'gd-toc', `${templateName}: ToC toggle aria-controls`);
+    assert.equal(hasAttr(tocToggle, 'data-pagefind-ignore'), true, `${templateName}: ToC toggle must be excluded from Pagefind`);
+    assert.equal(
+      findElements(tocToggle, (n) => n.tagName === 'svg' && getAttr(n, 'aria-hidden') === 'true').length,
+      1,
+      `${templateName}: ToC toggle must render an aria-hidden SVG icon`,
+    );
+    const tocToggleText = (tocToggle.childNodes ?? [])
+      .filter((n) => n.nodeName === '#text')
+      .map((n) => n.value ?? '')
+      .join('')
+      .trim();
+    assert.equal(tocToggleText, '', `${templateName}: ToC toggle icon button must have no visible text label`);
+    assert.equal(
+      findElements(doc, (n) => n.tagName === 'a' && getAttr(n, 'href') === '#gd-toc').length,
+      0,
+      `${templateName}: legacy #gd-toc jump link must be replaced by the inline icon button`,
+    );
 
     // Pagefind body on <article>, Pagefind ignore on surrounding chrome landmarks
     const bodyNodes = findElements(doc, (n) => hasAttr(n, 'data-pagefind-body'));

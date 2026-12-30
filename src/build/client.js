@@ -598,17 +598,42 @@ ${localFlagDecl}
   let sidebarOpenedModally = false;
   let sidebarRestoreOnClose = true;
 
+  function isSlotEmpty(container, slotName) {
+    if (!container) return true;
+    const slotEl = container.querySelector?.('[data-gutendocs="' + slotName + '"]') ?? null;
+    if (!slotEl) return false;
+    return Boolean(slotEl.hasAttribute?.('hidden')) || !(slotEl.children?.length > 0 || String(slotEl.textContent || '').trim());
+  }
+
+  function findLinkInside(container, target) {
+    let link = target?.closest?.('a[href]') ?? null;
+    if (!link) {
+      for (let cursor = target; cursor && cursor !== container; cursor = cursor.parentNode) {
+        if (String(cursor.tagName || '').toUpperCase() === 'A' && (cursor.href || cursor.hasAttribute?.('href'))) {
+          link = cursor;
+          break;
+        }
+      }
+    }
+    return link && isNodeInside(container, link) ? link : null;
+  }
+
+  function insertNode(parent, node, ref) {
+    if (!parent) return;
+    if (typeof parent.insertBefore === 'function') parent.insertBefore(node, ref ?? null);
+    else parent.appendChild?.(node);
+  }
+
+  function onMediaChange(mql, handler) {
+    if (!mql) return;
+    if (typeof mql.addEventListener === 'function') mql.addEventListener('change', handler);
+    else mql.addListener?.(handler);
+  }
+
   const isDesktopViewport = () => Boolean(desktopMql?.matches);
   const isSidebarDrawerOpen = () =>
     Boolean((sidebarDialog && sidebarWrapped && isOpen(sidebarDialog)) || sidebarEl?.getAttribute('data-open') === 'true');
-
-  function isSidebarEmpty() {
-    if (!sidebarEl) return true;
-    const slotEl = sidebarEl.querySelector?.('[data-gutendocs="sidebar"]') ?? null;
-    if (!slotEl) return false;
-    if (slotEl.hasAttribute?.('hidden')) return true;
-    return !(slotEl.children?.length > 0 || String(slotEl.textContent || '').trim());
-  }
+  const isSidebarEmpty = () => isSlotEmpty(sidebarEl, 'sidebar');
 
   function syncSidebarClosedState() {
     sidebarEl?.setAttribute('data-open', 'false');
@@ -679,8 +704,7 @@ ${localFlagDecl}
       const parent = sidebarEl.parentNode;
       if (parent && parent !== sidebarDialog) {
         sidebarOriginalParent = parent;
-        if (typeof parent.insertBefore === 'function') parent.insertBefore(sidebarDialog, sidebarEl);
-        else parent.appendChild?.(sidebarDialog);
+        insertNode(parent, sidebarDialog, sidebarEl);
       }
       sidebarDialog.appendChild(sidebarEl);
       sidebarWrapped = true;
@@ -734,17 +758,9 @@ ${localFlagDecl}
     });
 
     sidebarEl.addEventListener('click', (event) => {
-      if (!isSidebarDrawerOpen()) return;
-      let link = event.target?.closest?.('a[href]') ?? null;
-      if (!link) {
-        for (let cursor = event.target; cursor && cursor !== sidebarEl; cursor = cursor.parentNode) {
-          if (String(cursor.tagName || '').toUpperCase() === 'A' && (cursor.href || cursor.hasAttribute?.('href'))) {
-            link = cursor;
-            break;
-          }
-        }
+      if (isSidebarDrawerOpen() && findLinkInside(sidebarEl, event.target)) {
+        closeSidebarDrawer({ restoreFocus: false });
       }
-      if (link && isNodeInside(sidebarEl, link)) closeSidebarDrawer({ restoreFocus: false });
     });
 
     document.addEventListener('keydown', (event) => {
@@ -755,12 +771,65 @@ ${localFlagDecl}
     });
 
     syncSidebarViewport();
-    if (desktopMql) {
-      if (typeof desktopMql.addEventListener === 'function') desktopMql.addEventListener('change', syncSidebarViewport);
-      else desktopMql.addListener?.(syncSidebarViewport);
-    }
+    onMediaChange(desktopMql, syncSidebarViewport);
   }
 ${localEnhancer}
+  // Mobile/tablet inline ToC disclosure (< 72rem directly after article headline)
+  const tocToggle = document.querySelector?.('[data-gutendocs-toggle="toc"]') ?? null;
+  const tocEl = document.getElementById?.('gd-toc') ?? null;
+  if (tocToggle && tocEl) {
+    const tocDesktopMql = typeof window !== 'undefined' ? window.matchMedia?.('(min-width: 72rem)') ?? null : null;
+    const tocOriginalParent = tocEl.parentNode;
+    const tocOriginalNext = tocEl.nextSibling;
+    const tocAnchor = tocToggle.closest?.('.gd-article-header') || tocToggle.parentNode;
+    let tocRelocated = false;
+
+    const isTocDesktop = () => Boolean(tocDesktopMql?.matches);
+    const isTocOpen = () => tocEl.getAttribute?.('data-open') === 'true';
+    const setTocOpen = (open) => {
+      const next = Boolean(open) && !isTocDesktop() && !isSlotEmpty(tocEl, 'toc');
+      tocEl.setAttribute('data-open', String(next));
+      tocToggle.setAttribute('aria-expanded', String(next));
+    };
+
+    function moveToc(inline) {
+      if (inline === tocRelocated) return;
+      if (inline) {
+        if (!tocAnchor?.parentNode) return;
+        insertNode(tocAnchor.parentNode, tocEl, tocAnchor.nextSibling || null);
+      } else {
+        if (!tocOriginalParent) return;
+        insertNode(tocOriginalParent, tocEl, tocOriginalNext?.parentNode === tocOriginalParent ? tocOriginalNext : null);
+      }
+      tocRelocated = inline;
+    }
+
+    function syncTocViewport() {
+      setTocOpen(false);
+      moveToc(!isTocDesktop());
+    }
+
+    tocToggle.addEventListener('click', () => {
+      if (isTocDesktop() || isSlotEmpty(tocEl, 'toc')) return;
+      moveToc(true);
+      setTocOpen(!isTocOpen());
+    });
+    tocEl.addEventListener('click', (event) => {
+      if (!isTocDesktop() && isTocOpen() && findLinkInside(tocEl, event.target)) setTocOpen(false);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && isTocOpen() && !isOpen(dialog) && !isSidebarDrawerOpen()) {
+        event.preventDefault();
+        const focusInsideToc = isNodeInside(tocEl, document.activeElement);
+        setTocOpen(false);
+        if (focusInsideToc) tocToggle.focus?.();
+      }
+    });
+
+    syncTocViewport();
+    onMediaChange(tocDesktopMql, syncTocViewport);
+  }
+
   // On-demand Pagefind search modal
 ${dialogGuard}
 

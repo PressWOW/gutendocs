@@ -33,7 +33,7 @@ gutendocs scaffold theme guide-block --type=block
 3. Change a color in the Site Editor and verify it in the build:
    - Run `gutendocs edit`, open **Appearance -> Editor** in the WordPress sidebar, and go to **Styles -> Colors -> Edit palette**.
    - Select **Accent**, pick a new color (such as `#b91c1c`), click **Review 1 change…**, and click **Save**.
-   - Gutendocs writes the updated palette entry to `themes/guide-block/theme.json` on disk (commit `themes/` in Git to keep theme changes).
+   - Gutendocs writes the updated palette entry to `themes/guide-block/theme.json` (commit `themes/` in Git to keep theme changes).
    - Run `gutendocs build` in another terminal and [inspect `dist/` locally](../run-your-site/publish-your-site.md#2-inspect-dist-locally) to see links rendered in the new accent color.
 
 You can also select a stock WordPress theme (such as `"twentytwentyfive"`) directly without scaffolding, though unmodified stock `single.html` templates often emit author or comment links that fail static builds once posts exist (override `single.html` in a project copy or child theme). See [Themes in Extending Gutendocs](extending/index.md#themes) and [Scaffold a block or theme](../look-it-up/cli-reference.md#scaffold-a-block-or-theme).

@@ -41,6 +41,50 @@ const STALE_TMP_AGE_MS = 60_000;
 const UNMERGED_STATUS_RE = /^(?:DD|AU|UD|UA|DU|AA|UU) /m;
 const FILE_CACHE_FILENAME = 'file-cache.json';
 const EXACT_WP_VERSION_RE = /^\d+\.\d+(?:\.\d+)?$/;
+const TIMEOUT_FAILURE_STATUSES = new Set(['timeout', 'hung']);
+
+function getTierResults(timingReport) {
+  return [
+    ...(Array.isArray(timingReport?.tier1?.results) ? timingReport.tier1.results : []),
+    ...(Array.isArray(timingReport?.tier2?.results) ? timingReport.tier2.results : []),
+    ...(Array.isArray(timingReport?.tier3?.results) ? timingReport.tier3.results : []),
+  ];
+}
+
+function isTimeoutFailureEntry(entry, requireFile = false) {
+  return Boolean(
+    entry &&
+    typeof entry === 'object' &&
+    (!requireFile || (typeof entry.file === 'string' && entry.file.length > 0)) &&
+    TIMEOUT_FAILURE_STATUSES.has(entry.status),
+  );
+}
+
+/**
+ * Return true iff `timingReport` represents a completed failing run whose ONLY failures
+ * were timeouts (hang timeout, hard wall-clock timeout, or node:test testTimeoutFailure),
+ * with zero non-timeout assertion/crash/stale failures, zero cancellations, and zero unrun files.
+ */
+export function isTimeoutOnlyFailureReport(timingReport) {
+  if (!timingReport || typeof timingReport !== 'object') return false;
+  if (typeof timingReport.exitCode !== 'number' || timingReport.exitCode === 0) return false;
+  if (timingReport.cancelledFiles?.length > 0 || timingReport.unrunFiles?.length > 0) return false;
+  const failures = Array.isArray(timingReport.failures) ? timingReport.failures : [];
+  if (failures.length === 0 || !failures.every((f) => isTimeoutFailureEntry(f, true))) return false;
+
+  let failedResultsCount = 0;
+  for (const res of getTierResults(timingReport)) {
+    if (!res || typeof res !== 'object' || res.passed === true) continue;
+    failedResultsCount += 1;
+    if (res.terminateReason === 'CANCELLED' || res.hadNonTimeoutFailure === true) return false;
+    const resFailures = Array.isArray(res.failures) ? res.failures : [];
+    const ok = resFailures.length > 0
+      ? resFailures.every((f) => isTimeoutFailureEntry(f))
+      : res.terminateReason === 'HANG' || res.terminateReason === 'TIMEOUT';
+    if (!ok) return false;
+  }
+  return failedResultsCount > 0;
+}
 
 function chromeIdentitiesEqual(a, b) {
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
@@ -89,13 +133,11 @@ async function loadChromiumIdentity() {
 
 async function resolveLatestWpOnce({ env = process.env, readOnly = false } = {}) {
   if (env?.GUTENDOCS_SKIP_LIVE_PLAYGROUND) return null;
+  const envWp = getExplicitEnvWpVersion(env);
+  if (envWp) return envWp;
+
   const helpers = await loadWpVersionHelpers();
   if (!helpers) return null;
-
-  const envWp = env?.GUTENDOCS_TEST_RESOLVED_LATEST_WP;
-  if (typeof envWp === 'string' && helpers.isValidExactWordPressVersion(envWp)) {
-    return envWp;
-  }
   if (readOnly) {
     return null;
   }
@@ -434,6 +476,7 @@ export async function evaluateCheckCache({
     chromeIdentity: null,
     fileHashes: {},
     reusedFromFileCache: [],
+    timedOutTests: [],
   };
 
   async function enrichRemainingWithRuntime(
@@ -590,6 +633,10 @@ export async function evaluateCheckCache({
   const reusedFiles = requiredTests.filter((t) => reusedSet.has(t));
   const reusedFromFileCache = requiredTests.filter((t) => fileHitSet.has(t));
   const remainingFiles = requiredTests.filter((t) => !reusedSet.has(t));
+  const remainingSet = new Set(remainingFiles);
+  const timedOutTests = Array.isArray(entry?.timedOutTests)
+    ? entry.timedOutTests.filter((t) => typeof t === 'string' && remainingSet.has(t))
+    : [];
 
   if (remainingFiles.length === 0 && requiredTests.length > 0) {
     return {
@@ -610,7 +657,10 @@ export async function evaluateCheckCache({
     return {
       ...basePlan,
       status: 'partial',
-      reason: `${reusedFiles.length} of ${requiredTests.length} required test file(s) already passed (tree + per-file cache)`,
+      reason:
+        timedOutTests.length > 0 && timedOutTests.length === remainingFiles.length
+          ? `${reusedFiles.length} of ${requiredTests.length} required test file(s) already passed; ${timedOutTests.length} timed-out file(s) pending retry`
+          : `${reusedFiles.length} of ${requiredTests.length} required test file(s) already passed (tree + per-file cache)`,
       matchedRunId,
       resolvedWpVersion,
       chromeIdentity,
@@ -618,15 +668,19 @@ export async function evaluateCheckCache({
       reusedFromFileCache,
       reusedFiles,
       remainingFiles,
+      timedOutTests,
     };
   }
 
   return {
     ...basePlan,
     status: 'miss',
-    reason: entry
-      ? 'required tests not yet verified for this tree'
-      : 'no cached check record for this tree and environment',
+    reason:
+      timedOutTests.length > 0
+        ? `${timedOutTests.length} required test file(s) previously timed out and must re-run`
+        : entry
+          ? 'required tests not yet verified for this tree'
+          : 'no cached check record for this tree and environment',
     matchedRunId,
     resolvedWpVersion,
     chromeIdentity,
@@ -634,6 +688,7 @@ export async function evaluateCheckCache({
     reusedFromFileCache: [],
     reusedFiles: [],
     remainingFiles: requiredTests,
+    timedOutTests,
   };
 }
 
@@ -687,6 +742,44 @@ function buildCachedTimingReport(plan) {
   };
 }
 
+function verifyMutableCacheState(repoRoot, plan, env, action) {
+  if (!plan || !plan.stateBefore?.cacheable || !plan.cacheDir) {
+    return { ok: false, reason: 'plan is not cacheable' };
+  }
+  const stateAfter = computeProjectState(repoRoot, env, { readOnly: false });
+  if (!stateAfter.cacheable) {
+    return { ok: false, reason: `project state became uncacheable: ${stateAfter.reason}` };
+  }
+  if (stateAfter.treeSha !== plan.stateBefore.treeSha) {
+    return {
+      ok: false,
+      reason: `project tree mutated during check (${plan.stateBefore.treeSha.slice(0, 7)} -> ${stateAfter.treeSha.slice(0, 7)}); skipping cache ${action}`,
+    };
+  }
+  if (stateAfter.envKey !== plan.stateBefore.envKey) {
+    return { ok: false, reason: `test environment changed during check; skipping cache ${action}` };
+  }
+  return { ok: true, stateAfter };
+}
+
+function resolveNextRuntimeMeta(plan, existingEntry, verifiedNow, preserveExisting = true) {
+  const tier2Set = new Set(Array.isArray(plan.selection?.tier2) ? plan.selection.tier2 : []);
+  const tier3Set = new Set(Array.isArray(plan.selection?.tier3) ? plan.selection.tier3 : []);
+  const classifiedTiers = { tier2Set, tier3Set };
+  const verifiedTier3Now = verifiedNow.some((f) => tier3Set.has(f));
+  const verifiedWpNow = verifiedNow.some((f) => needsResolvedWpVersion(f, classifiedTiers));
+  return {
+    chromeIdentity:
+      verifiedTier3Now && Object.hasOwn(plan, 'chromeIdentity')
+        ? (plan.chromeIdentity ?? null)
+        : (preserveExisting ? (existingEntry?.chromeIdentity ?? null) : null),
+    resolvedWpVersion:
+      verifiedWpNow && Object.hasOwn(plan, 'resolvedWpVersion')
+        ? (plan.resolvedWpVersion ?? null)
+        : (preserveExisting ? (existingEntry?.resolvedWpVersion ?? null) : null),
+  };
+}
+
 /**
  * Record verified passing test results (or a verified reuse alias for a merge/push commit)
  * into `<cacheDir>/<treeSha>.json`. Refuses to record if the tree or environment mutated
@@ -700,29 +793,14 @@ export function recordCheckResult({
   writeCachedTimingPath = null,
   env = process.env,
 } = {}) {
-  if (!plan || !plan.stateBefore?.cacheable || !plan.cacheDir) {
-    if (reused && writeCachedTimingPath) {
+  const check = verifyMutableCacheState(repoRoot, plan, env, 'write');
+  if (!check.ok) {
+    if (reused && writeCachedTimingPath && (!plan || !plan.stateBefore?.cacheable || !plan.cacheDir)) {
       writeJsonAtomic(path.resolve(writeCachedTimingPath), buildCachedTimingReport(plan));
     }
-    return { recorded: false, reason: 'plan is not cacheable' };
+    return { recorded: false, reason: check.reason };
   }
-
-  const stateAfter = computeProjectState(repoRoot, env, { readOnly: false });
-  if (!stateAfter.cacheable) {
-    return { recorded: false, reason: `project state became uncacheable: ${stateAfter.reason}` };
-  }
-  if (stateAfter.treeSha !== plan.stateBefore.treeSha) {
-    return {
-      recorded: false,
-      reason: `project tree mutated during check (${plan.stateBefore.treeSha.slice(0, 7)} -> ${stateAfter.treeSha.slice(0, 7)}); skipping cache write`,
-    };
-  }
-  if (stateAfter.envKey !== plan.stateBefore.envKey) {
-    return {
-      recorded: false,
-      reason: 'test environment changed during check; skipping cache write',
-    };
-  }
+  const { stateAfter } = check;
 
   const treeSha = plan.stateBefore.treeSha;
   const envKey = plan.stateBefore.envKey;
@@ -776,28 +854,20 @@ export function recordCheckResult({
     }
 
     verificationRunId = timingReport.runId ?? verificationRunId;
-    const allResults = [
-      ...(Array.isArray(timingReport.tier1?.results) ? timingReport.tier1.results : []),
-      ...(Array.isArray(timingReport.tier2?.results) ? timingReport.tier2.results : []),
-      ...(Array.isArray(timingReport.tier3?.results) ? timingReport.tier3.results : []),
-    ];
     for (const file of Array.isArray(plan.reusedFiles) ? plan.reusedFiles : []) {
       if (typeof file === 'string' && file) passedSet.add(file);
     }
-    for (const res of allResults) {
+    for (const res of getTierResults(timingReport)) {
       if (res && res.passed === true && typeof res.file === 'string' && res.file) {
         passedSet.add(res.file);
         freshlyPassed.push(res.file);
       }
     }
 
-    const allRequiredPassed = requiredTests.every((t) => passedSet.has(t));
-    if (!allRequiredPassed) {
+    if (!requiredTests.every((t) => passedSet.has(t))) {
       return { recorded: false, reason: 'not all required tests were recorded as passed; skipping cache write' };
     }
-    if (plan.selection?.mode === 'full') {
-      newFullPassed = true;
-    }
+    if (plan.selection?.mode === 'full') newFullPassed = true;
     if (plan.fileHashes && Object.keys(plan.fileHashes).length > 0 && freshlyPassed.length > 0) {
       recordFileCachePasses(plan.cacheDir, plan.fileHashes, freshlyPassed, {
         runId: verificationRunId,
@@ -806,21 +876,12 @@ export function recordCheckResult({
     }
   }
 
-  const tier2Set = new Set(Array.isArray(plan.selection?.tier2) ? plan.selection.tier2 : []);
-  const tier3Set = new Set(Array.isArray(plan.selection?.tier3) ? plan.selection.tier3 : []);
-  const classifiedTiers = { tier2Set, tier3Set };
   const reusedFromFile = Array.isArray(plan.reusedFromFileCache) ? plan.reusedFromFileCache : [];
-  const verifiedNow = reused ? reusedFromFile : [...freshlyPassed, ...reusedFromFile];
-  const verifiedTier3Now = verifiedNow.some((f) => tier3Set.has(f));
-  const verifiedWpNow = verifiedNow.some((f) => needsResolvedWpVersion(f, classifiedTiers));
-  const nextChromeIdentity =
-    verifiedTier3Now && Object.hasOwn(plan, 'chromeIdentity')
-      ? (plan.chromeIdentity ?? null)
-      : (existingEntry.chromeIdentity ?? null);
-  const nextResolvedWpVersion =
-    verifiedWpNow && Object.hasOwn(plan, 'resolvedWpVersion')
-      ? (plan.resolvedWpVersion ?? null)
-      : (existingEntry.resolvedWpVersion ?? null);
+  const runtimeMeta = resolveNextRuntimeMeta(
+    plan,
+    existingEntry,
+    reused ? reusedFromFile : [...freshlyPassed, ...reusedFromFile],
+  );
 
   const nowIso = new Date().toISOString();
   const verifications = Array.isArray(existingEntry.verifications)
@@ -841,14 +902,24 @@ export function recordCheckResult({
     verifiedAt: nowIso,
   });
 
-  existingDoc.entries[envKey] = {
+  const remainingTimedOut = (Array.isArray(existingEntry.timedOutTests) ? existingEntry.timedOutTests : [])
+    .filter((t) => typeof t === 'string' && t && !passedSet.has(t))
+    .sort(codepointCompare);
+
+  const nextEntry = {
     passedTests: [...passedSet].sort(codepointCompare),
     fullPassed: newFullPassed,
-    chromeIdentity: nextChromeIdentity,
-    resolvedWpVersion: nextResolvedWpVersion,
+    ...runtimeMeta,
     verifications: verifications.slice(-MAX_VERIFICATIONS_PER_ENV),
     updatedAt: nowIso,
   };
+  if (remainingTimedOut.length > 0) {
+    nextEntry.timedOutTests = remainingTimedOut;
+    if (existingEntry.timeoutOnlyRunId) {
+      nextEntry.timeoutOnlyRunId = existingEntry.timeoutOnlyRunId;
+    }
+  }
+  existingDoc.entries[envKey] = nextEntry;
 
   writeJsonAtomic(targetPath, existingDoc);
   pruneCheckCache(plan.cacheDir, { preserveFiles: [`${treeSha}.json`] });
@@ -856,9 +927,15 @@ export function recordCheckResult({
 }
 
 /**
- * Invalidate the tree-level cache entry for the checked tree/environment, record freshly passed
- * cacheable per-file hashes when a failing file was identified, and remove matching per-file hashes
- * for failed, cancelled, or unrun files. Fails safe if the tree or env mutated.
+ * Handle a failing check run:
+ * - Always removes failed, cancelled, or unrun file hashes from `file-cache.json`.
+ * - Records freshly passed cacheable per-file hashes when a failing file was identified.
+ * - If EVERY failure in the run was strictly a timeout (hang, hard cap, or test timeout),
+ *   preserves already-passed tests for this exact tree (without stamping or marking fullPassed)
+ *   and records `timedOutTests`, so the next `./bin/check` or `./bin/merge` on an unchanged tree
+ *   re-runs ONLY the timed-out file(s).
+ * - On any non-timeout failure, removes the tree-level cache entry completely.
+ * Fails safe if the tree or environment mutated.
  */
 export function invalidateCheckCache({
   repoRoot = DEFAULT_REPO_ROOT,
@@ -866,32 +943,110 @@ export function invalidateCheckCache({
   timingReport = null,
   env = process.env,
 } = {}) {
-  if (!plan || !plan.stateBefore?.cacheable || !plan.cacheDir) {
-    return { invalidated: false, reason: 'plan is not cacheable' };
-  }
-
-  const stateAfter = computeProjectState(repoRoot, env, { readOnly: false });
-  if (!stateAfter.cacheable) {
-    return { invalidated: false, reason: `project state became uncacheable: ${stateAfter.reason}` };
-  }
-  if (stateAfter.treeSha !== plan.stateBefore.treeSha) {
-    return {
-      invalidated: false,
-      reason: `project tree mutated during check (${plan.stateBefore.treeSha.slice(0, 7)} -> ${stateAfter.treeSha.slice(0, 7)}); skipping cache invalidation`,
-    };
-  }
-  if (stateAfter.envKey !== plan.stateBefore.envKey) {
-    return {
-      invalidated: false,
-      reason: 'test environment changed during check; skipping cache invalidation',
-    };
-  }
+  const check = verifyMutableCacheState(repoRoot, plan, env, 'invalidation');
+  if (!check.ok) return { invalidated: false, reason: check.reason };
 
   const treeSha = plan.stateBefore.treeSha;
   const envKey = plan.stateBefore.envKey;
   const targetPath = path.join(plan.cacheDir, `${treeSha}.json`);
-  let treeRemoved = false;
   const existingDoc = readCacheEntryFile(plan.cacheDir, treeSha);
+  const existingEntry = existingDoc?.entries?.[envKey] ?? null;
+
+  const failedFiles = new Set();
+  const passedFiles = new Set();
+  if (timingReport && typeof timingReport === 'object') {
+    for (const res of getTierResults(timingReport)) {
+      if (!res || typeof res.file !== 'string' || !res.file) continue;
+      (res.passed === true ? passedFiles : failedFiles).add(res.file);
+    }
+    for (const f of Array.isArray(timingReport.failures) ? timingReport.failures : []) {
+      if (f && typeof f.file === 'string' && f.file) failedFiles.add(f.file);
+    }
+    for (const list of [timingReport.cancelledFiles, timingReport.unrunFiles]) {
+      for (const f of Array.isArray(list) ? list : []) {
+        if (typeof f === 'string' && f) failedFiles.add(f);
+      }
+    }
+  }
+  if (failedFiles.size === 0) {
+    passedFiles.clear();
+    for (const f of Array.isArray(plan.remainingFiles) ? plan.remainingFiles : []) {
+      if (typeof f === 'string' && f) failedFiles.add(f);
+    }
+  }
+  for (const f of failedFiles) passedFiles.delete(f);
+
+  const recordedPassedFiles =
+    passedFiles.size > 0 && plan.fileHashes && Object.keys(plan.fileHashes).length > 0
+      ? (recordFileCachePasses(plan.cacheDir, plan.fileHashes, [...passedFiles], {
+          runId: timingReport?.runId ?? null,
+          env,
+        })?.recordedCount ?? 0)
+      : 0;
+
+  const { removedCount } = invalidateFileCacheEntries(
+    plan.cacheDir,
+    plan.fileHashes ?? {},
+    [...failedFiles],
+  );
+
+  if (failedFiles.size > 0 && isTimeoutOnlyFailureReport(timingReport)) {
+    const remainingSet = new Set(Array.isArray(plan.remainingFiles) ? plan.remainingFiles : []);
+    const nextPassedSet = new Set();
+    if (!plan.force) {
+      for (const f of Array.isArray(existingEntry?.passedTests) ? existingEntry.passedTests : []) {
+        if (typeof f === 'string' && f && !remainingSet.has(f)) nextPassedSet.add(f);
+      }
+      for (const f of Array.isArray(plan.reusedFiles) ? plan.reusedFiles : []) {
+        if (typeof f === 'string' && f) nextPassedSet.add(f);
+      }
+    }
+    for (const f of passedFiles) nextPassedSet.add(f);
+    for (const f of failedFiles) nextPassedSet.delete(f);
+
+    const reusedFromFile = Array.isArray(plan.reusedFromFileCache) ? plan.reusedFromFileCache : [];
+    const runtimeMeta = resolveNextRuntimeMeta(
+      plan,
+      existingEntry,
+      [...passedFiles, ...reusedFromFile],
+      !plan.force,
+    );
+
+    const nextTimedOutSet = new Set(failedFiles);
+    if (!plan.force) {
+      for (const f of Array.isArray(existingEntry?.timedOutTests) ? existingEntry.timedOutTests : []) {
+        if (typeof f === 'string' && f && !nextPassedSet.has(f)) nextTimedOutSet.add(f);
+      }
+    }
+    const timedOutTests = [...nextTimedOutSet].sort(codepointCompare);
+    const nextDoc = existingDoc ?? {
+      version: CACHE_SCHEMA_VERSION,
+      treeSha,
+      entries: {},
+    };
+    nextDoc.entries[envKey] = {
+      passedTests: [...nextPassedSet].sort(codepointCompare),
+      fullPassed: false,
+      timedOutTests,
+      timeoutOnlyRunId: timingReport?.runId ?? null,
+      ...runtimeMeta,
+      verifications: [],
+      updatedAt: new Date().toISOString(),
+    };
+    writeJsonAtomic(targetPath, nextDoc);
+    pruneCheckCache(plan.cacheDir, { preserveFiles: [`${treeSha}.json`] });
+    return {
+      invalidated: true,
+      treeRemoved: false,
+      timeoutOnly: true,
+      preservedPassedCount: nextPassedSet.size,
+      timedOutFiles: timedOutTests,
+      removedFileEntries: removedCount,
+      recordedPassedFiles,
+    };
+  }
+
+  let treeRemoved = false;
   if (existingDoc && Object.hasOwn(existingDoc.entries, envKey)) {
     delete existingDoc.entries[envKey];
     treeRemoved = true;
@@ -902,56 +1057,12 @@ export function invalidateCheckCache({
     }
   }
 
-  const failedFiles = new Set();
-  const passedFiles = new Set();
-  if (timingReport && typeof timingReport === 'object') {
-    for (const tier of [timingReport.tier1, timingReport.tier2, timingReport.tier3]) {
-      for (const res of Array.isArray(tier?.results) ? tier.results : []) {
-        if (!res || typeof res.file !== 'string' || !res.file) continue;
-        if (res.passed === true) {
-          passedFiles.add(res.file);
-        } else {
-          failedFiles.add(res.file);
-        }
-      }
-    }
-    for (const f of Array.isArray(timingReport.failures) ? timingReport.failures : []) {
-      if (f && typeof f.file === 'string' && f.file) failedFiles.add(f.file);
-    }
-    for (const f of Array.isArray(timingReport.cancelledFiles) ? timingReport.cancelledFiles : []) {
-      if (typeof f === 'string' && f) failedFiles.add(f);
-    }
-    for (const f of Array.isArray(timingReport.unrunFiles) ? timingReport.unrunFiles : []) {
-      if (typeof f === 'string' && f) failedFiles.add(f);
-    }
-  }
-  if (failedFiles.size === 0) {
-    passedFiles.clear();
-    for (const f of Array.isArray(plan.remainingFiles) ? plan.remainingFiles : []) {
-      if (typeof f === 'string' && f) failedFiles.add(f);
-    }
-  }
-  for (const f of failedFiles) {
-    passedFiles.delete(f);
-  }
-
-  let recordedPassedFiles = 0;
-  if (passedFiles.size > 0 && plan.fileHashes && Object.keys(plan.fileHashes).length > 0) {
-    const rec = recordFileCachePasses(plan.cacheDir, plan.fileHashes, [...passedFiles], {
-      runId: timingReport?.runId ?? null,
-      env,
-    });
-    recordedPassedFiles = rec?.recordedCount ?? 0;
-  }
-
-  const { removedCount } = invalidateFileCacheEntries(
-    plan.cacheDir,
-    plan.fileHashes ?? {},
-    [...failedFiles],
-  );
   return {
     invalidated: treeRemoved || removedCount > 0,
     treeRemoved,
+    timeoutOnly: false,
+    preservedPassedCount: 0,
+    timedOutFiles: [],
     removedFileEntries: removedCount,
     recordedPassedFiles,
   };
@@ -1052,8 +1163,14 @@ async function runCli(argv = process.argv.slice(2)) {
         `==> Reusing verified test results for tree ${shortTree} (${plan.reusedFiles.length} file(s) already passed${formatRunTag(plan.matchedRunId)}); skipping duplicate test run (use --force to re-run)\n`,
       );
     } else if (plan.status === 'partial') {
+      const onlyTimedOut =
+        Array.isArray(plan.timedOutTests) &&
+        plan.timedOutTests.length > 0 &&
+        plan.timedOutTests.length === plan.remainingFiles.length;
       process.stdout.write(
-        `==> Reusing ${plan.reusedFiles.length} already-verified test file(s) for tree ${shortTree}; running ${plan.remainingFiles.length} remaining file(s) (use --force to re-run all)\n`,
+        onlyTimedOut
+          ? `==> Reusing ${plan.reusedFiles.length} already-verified test file(s) for tree ${shortTree}; re-running ${plan.remainingFiles.length} previously timed-out file(s) (use --force to re-run all)\n`
+          : `==> Reusing ${plan.reusedFiles.length} already-verified test file(s) for tree ${shortTree}; running ${plan.remainingFiles.length} remaining file(s) (use --force to re-run all)\n`,
       );
     }
     return 0;
@@ -1101,7 +1218,12 @@ async function runCli(argv = process.argv.slice(2)) {
       timingReport,
       env: process.env,
     });
-    if (!res.invalidated && res.reason && /mutated|changed/.test(res.reason)) {
+    if (res.timeoutOnly) {
+      const shortTree = plan.stateBefore?.treeSha ? plan.stateBefore.treeSha.slice(0, 7) : 'unknown';
+      process.stdout.write(
+        `==> Timeout-only failure on tree ${shortTree}: preserved ${res.preservedPassedCount} passing test file(s); next ./bin/check will re-run only the ${res.timedOutFiles.length} timed-out file(s)\n`,
+      );
+    } else if (!res.invalidated && res.reason && /mutated|changed/.test(res.reason)) {
       process.stderr.write(`check-cache: warning: ${res.reason}\n`);
     }
     return 0;
@@ -1124,8 +1246,12 @@ async function runCli(argv = process.argv.slice(2)) {
       `==> Check cache: HIT for tree ${shortTree} (${plan.reusedFiles.length} file(s) already passed${formatRunTag(plan.matchedRunId)}; tests would be skipped)\n`,
     );
   } else if (plan.status === 'partial') {
+    const timedOutNote =
+      Array.isArray(plan.timedOutTests) && plan.timedOutTests.length > 0
+        ? `; ${plan.timedOutTests.length} previously timed out`
+        : '';
     process.stdout.write(
-      `==> Check cache: PARTIAL for tree ${shortTree} (${plan.reusedFiles.length} cached, ${plan.remainingFiles.length} would run)\n`,
+      `==> Check cache: PARTIAL for tree ${shortTree} (${plan.reusedFiles.length} cached, ${plan.remainingFiles.length} would run${timedOutNote})\n`,
     );
   } else if (plan.status === 'uncacheable') {
     process.stdout.write(`==> Check cache: uncacheable (${plan.reason})\n`);

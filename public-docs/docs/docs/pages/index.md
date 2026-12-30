@@ -20,7 +20,7 @@ Start a project, edit pages in Gutenberg or Markdown, and publish a searchable s
 Install Gutendocs, create a starter project, make your first edit, check, build, and preview locally.
 :::
 :::card {"title":"Write pages","href":"write-pages/index.md"}
-Edit in Gutenberg or Markdown, use content blocks, manage images, and work with a coding agent.
+Edit in Gutenberg or Markdown, use content blocks, manage images, and work with an agent.
 :::
 :::card {"title":"Run your site","href":"run-your-site/index.md"}
 Organize sections, build and inspect static HTML, host the output, and configure SEO, sitemaps, and feeds.

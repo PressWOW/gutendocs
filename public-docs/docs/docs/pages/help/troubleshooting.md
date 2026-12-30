@@ -10,23 +10,32 @@ seo:
 
 Find your symptom below for the cause, the direct fix, and the full procedure.
 
-## The file changed while editing
+## The file changed while you were typing in Gutenberg
 
-This conflict warning appears when a Markdown file changes on disk (from a text editor or coding agent) while you have unsaved edits in Gutenberg.
+This is the warning to look for: you typed in Gutenberg and have not saved yet, and the same file changed in another editor, for example because you or an agent saved it there. Gutenberg keeps both versions apart. Nothing is overwritten.
 
-- Click **Save my copy** to write your unsaved Gutenberg edits to `.gutendocs/recovery/` and reload the disk version so you keep both copies. Gutenberg shows a notice with the exact path (`.gutendocs/recovery/<page-key>-<YYYYMMDD-HHMMSSZ>-<hex>.md`); if you miss it, sort `.gutendocs/recovery/` by modification time (`ls -lt .gutendocs/recovery/`) to open the newest copy.
-- Click **Reload from disk** to discard your unsaved Gutenberg edits and load the disk version.
+![Gutenberg editor showing a warning that the file changed while you have changes you have not saved yet, with Save my copy and Reload from disk buttons.](conflict-warning-editor.png)
 
-Full conflict recovery procedure (including invalid or deleted files): [When the file changes on disk](../write-pages/authoring/index.md#when-the-file-changes-on-disk).
+[Open full-size conflict warning screenshot](conflict-warning-editor.png)
 
-## Editor says the file on disk is invalid or deleted
+- Click **Save my copy** to save the text you typed in Gutenberg as a separate file in `.gutendocs/recovery/`, then see the version from the file. You keep both. Gutenberg shows a notice with the exact path (`.gutendocs/recovery/<page-key>-<YYYYMMDD-HHMMSSZ>-<hex>.md`); if you miss it, sort `.gutendocs/recovery/` by modification time (`ls -lt .gutendocs/recovery/`) to open the newest copy.
+- Click **Reload from disk** only if you do not need the text you typed in Gutenberg. Gutenberg throws that text away and shows the version from the file.
 
-An external edit introduced invalid Markdown or YAML, or deleted or moved the open file on disk. Saving locks to prevent data loss.
+Full procedure: [If you change a file while Gutenberg is open](../write-pages/authoring/index.md#if-you-change-a-file-while-gutenberg-is-open).
 
-- Click **Save my copy** if you have unsaved edits in Gutenberg to rescue them to `.gutendocs/recovery/`.
-- For an invalid file, fix the file and line reported in the error banner so saving unlocks.
+## Gutenberg says the file has a mistake, or the file is gone
 
-See [When the file changes on disk](../write-pages/authoring/index.md#when-the-file-changes-on-disk).
+If you save a file with broken Markdown or a mistake in the settings at the top, Gutenberg shows a red error banner. The banner names the file and the line with the mistake. You cannot save in Gutenberg until you fix that line in your text editor.
+
+![Gutenberg editor showing a red error banner that names the file and line with the mistake, with Save locked and a Save my copy button.](../write-pages/authoring/invalid-markdown-banner-editor.png)
+
+[Open full-size invalid file screenshot](../write-pages/authoring/invalid-markdown-banner-editor.png)
+
+- Click **Save my copy** first if you have typed text in Gutenberg that you have not saved yet. That keeps your Gutenberg text as a separate copy in `.gutendocs/recovery/` while you fix the file.
+- Fix the file and line named in the banner. When the file is correct again, the banner goes away and **Save** works again.
+- If you deleted or moved the open file, **Save** also stays locked. Click **Save my copy** to keep the text you typed, without bringing the deleted file back.
+
+See [The file has a mistake in it](../write-pages/authoring/index.md#the-file-has-a-mistake-in-it).
 
 ## Install fails or `gutendocs` is not found
 
@@ -50,13 +59,13 @@ See [Rename or move a page](../write-pages/authoring/index.md#rename-or-move-a-p
 
 - **Missing local file**: Save the image beside the page (or in `./assets/` beside it) and match the relative path.
 - **External `http://` or `https://` image URL**: Download the image into `docs/` and use a relative path instead.
-- **Local editor URL**: Replace any temporary session URL with the relative path on disk.
+- **Local editor URL**: Replace any temporary session URL with the relative path to the file.
 
 See [Images and assets](../write-pages/authoring/images.md#references-that-fail-check-and-build).
 
 ## Local preview looks outdated
 
-WordPress **View Page**, Gutenberg **Preview**, and `gutendocs preview` read saved files from disk directly with no build step.
+WordPress **View Page**, Gutenberg **Preview**, and `gutendocs preview` show your saved files directly, with no build step.
 
 - Click **Save** in Gutenberg first, then reload the preview page.
 

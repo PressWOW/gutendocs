@@ -48,7 +48,7 @@ The former `parent` field was removed: a `parent` key fails validation, because 
 
 Duplicate keys, YAML tags, YAML anchors/aliases (`&name` / `*name`), database IDs, and `null` values fail validation.
 
-## Omitted defaults and byte-preserving saves
+## Omitted defaults and saves that change only what you edited
 
 SEO and feed fields inherit independently (`built-in fallback -> defaults -> entry frontmatter`); omitting a field inherits, and `false` overrides `true`.
 
@@ -67,4 +67,4 @@ Switch the right sidebar to the **Page** tab for the **Gutendocs** panel and **F
 - **Feed**: choose **Inherit**, **On**, or **Off**.
 - **Featured Image**: sets `featuredImage` as a relative path; clearing it removes the field without deleting the file.
 
-Clicking **Save** writes body edits, **Gutendocs** panel fields, and **Featured Image** together to disk. See [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md) and [Configuration](configuration/index.md).
+Clicking **Save** writes body edits, **Gutendocs** panel fields, and **Featured Image** together to the file. See [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md) and [Configuration](configuration/index.md).

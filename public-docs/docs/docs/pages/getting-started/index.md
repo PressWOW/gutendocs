@@ -75,7 +75,7 @@ Create a project folder.
 :::
 ```
 
-If you or a coding agent edit `docs/pages/index.md` directly later, click **Save** in Gutenberg first.
+If you or an agent edit `docs/pages/index.md` directly later, click **Save** in Gutenberg first.
 
 ## Check, build, and preview
 
@@ -97,7 +97,7 @@ gutendocs build
 
 `gutendocs build` prints a normal `No siteUrl configured...` notice (sitemap and RSS stay skipped until you set `siteUrl` in `gutendocs.json`), followed by `Built 1 page, 1 asset, indexed 1 page -> dist/`. To inspect the exported `dist/` folder over local HTTP before uploading, see [Inspect `dist/` locally](../run-your-site/publish-your-site.md#2-inspect-dist-locally).
 
-Preview the live local WordPress site (this shows saved files from disk directly, not `dist/`):
+Preview the live local WordPress site (this shows your saved files directly, not `dist/`):
 
 ```sh title="Open local WordPress preview"
 gutendocs preview
@@ -116,5 +116,5 @@ When you are done, return to the terminal running `gutendocs edit` and press `Ct
 - Insert and edit blocks in [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md).
 - Edit Markdown files directly or bring an existing file in [Authoring in Markdown](../write-pages/authoring/index.md).
 - Upload `dist/` to a static host in [Publish your site](../run-your-site/publish-your-site.md).
-- Install the global coding agent skill in [Agent skill](../write-pages/agent-skill/index.md).
+- Install the global agent skill in [Agent skill](../write-pages/agent-skill/index.md).
 - Add an optional `gutendocs.json` in [Configuration](../look-it-up/configuration/index.md) or look up all flags in [CLI reference](../look-it-up/cli-reference.md).

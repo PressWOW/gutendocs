@@ -68,7 +68,7 @@ Open the printed `Local:` link to the list of pages (**Pages** in the WordPress 
 
 [Open full-size custom block editor screenshot](custom-block-editor.png)
 
-Open `docs/pages/index.md` on disk. The directive updates cleanly with no HTML entity drift:
+Open `docs/pages/index.md`. The directive updates cleanly with no HTML entity drift:
 
 ```md title="docs/pages/index.md"
 :::hint[Media & files]
@@ -134,6 +134,6 @@ $title = isset( $attributes['title'] ) ? (string) $attributes['title'] : '';
 })();
 ```
 
-Edit `blocks/hint/style.css` to adjust spacing, borders, or colors. With the global agent skill installed (`gutendocs skill install --global`), you can also ask your coding agent to run `gutendocs scaffold block <slug>` and customize the four files.
+Edit `blocks/hint/style.css` to adjust spacing, borders, or colors. With the global agent skill installed (`gutendocs skill install --global`), you can also ask your agent to run `gutendocs scaffold block <slug>` and customize the four files.
 
 For the full `block.json` auto-discovery table, `aliases`, `aliasAttribute`, `required`, and static `save()` blocks without `render.php`, see [Extending Gutendocs](extending/index.md#custom-blocks).

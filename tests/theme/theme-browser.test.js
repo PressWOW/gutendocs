@@ -40,10 +40,11 @@ process.on('exit', () => {
   }
 });
 
-// Mirrors real WordPress core/navigation + core/page-list output including 3-level nesting
-// and Interactivity API submenu toggles/icons so client.js cleanup and WAI disclosure enhancement are exercised.
+// Mirrors real WordPress core/navigation (is-vertical + wp-block-navigation__container) + core/page-list output
+// including 3-level nesting and Interactivity API submenu toggles/icons so full-width sidebar styling and WAI disclosure are exercised.
 const NESTED_SIDEBAR_NAV_HTML = [
-  '<nav class="wp-block-navigation gd-sidebar-nav" aria-label="Documentation pages">',
+  '<nav class="is-vertical is-layout-flex wp-container-core-navigation-is-layout-1 wp-block-navigation gd-sidebar-nav wp-block-navigation-is-layout-flex" aria-label="Documentation pages">',
+  '<ul class="wp-block-navigation__container is-vertical is-layout-flex wp-container-core-navigation-is-layout-1 wp-block-navigation">',
   '<ul class="wp-block-page-list">',
   '<li class="wp-block-pages-list__item wp-block-navigation-item"><a class="wp-block-navigation-item__content" href="/">Overview</a></li>',
   '<li class="wp-block-pages-list__item wp-block-navigation-item has-child open-on-hover-click" data-wp-interactive="core/navigation" data-test-branch="active">',
@@ -70,11 +71,17 @@ const NESTED_SIDEBAR_NAV_HTML = [
   '</ul>',
   '</li>',
   '</ul>',
+  '</ul>',
   '</nav>',
 ].join('\n');
 
+const SAMPLE_IMAGE_DATA_URI =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="#e2e8f0"/></svg>');
+
 const SAMPLE_CONTENT_HTML = [
   '<p>Configure the default Gutendocs theme and see the <a href="/guides/install/">installation guide</a> for desktop and mobile readers.</p>',
+  `<figure class="wp-block-image"><img class="gd-test-article-img" src="${SAMPLE_IMAGE_DATA_URI}" width="400" height="200" alt="Architecture diagram"></figure>`,
   '<h2 id="getting-started">Getting started</h2>',
   '<p>Commands and configuration tables stay scrollable inside the reading column on narrow viewports.</p>',
   '<pre class="wp-block-code"><code>npx @presswow/gutendocs build --config ./projects/documentation/gutendocs.json --output ./dist/production --include-drafts --strict-validation</code></pre>',
@@ -88,6 +95,14 @@ const SAMPLE_CONTENT_HTML = [
   '</tbody>',
   '</table>',
   '</figure>',
+  '<p>Longer page body copy ensures the document extends past the viewport height so footer clearance below main content is exercised on both desktop and mobile viewports.</p>',
+  '<p>Second paragraph of extended documentation content to push the footer cleanly below the initial fold and verify spacing beneath the previous and next page navigation links.</p>',
+].join('\n');
+
+const WP_NAV_CORE_CSS = [
+  '.wp-block-navigation.is-vertical { --navigation-layout-direction: column; --navigation-layout-align: flex-start; }',
+  '.wp-block-navigation.wp-container-core-navigation-is-layout-1, .wp-block-navigation.wp-block-navigation__container.wp-container-core-navigation-is-layout-1 { display: flex; flex-direction: column; align-items: flex-start; }',
+  '.wp-block-navigation .wp-block-page-list { display: flex; flex-direction: var(--navigation-layout-direction, initial); align-items: var(--navigation-layout-align, initial); }',
 ].join('\n');
 
 async function buildRenderedThemePage(stagingDir) {
@@ -100,7 +115,7 @@ async function buildRenderedThemePage(stagingDir) {
     contentHtml: SAMPLE_CONTENT_HTML,
   });
 
-  const wpBaseCss = buildThemeJsonGlobalStylesCss(themeJson, { headerHtml });
+  const wpBaseCss = `${buildThemeJsonGlobalStylesCss(themeJson, { headerHtml })}\n${WP_NAV_CORE_CSS}`;
   const withWpStyles = rawHtml
     .replace(
       /<style id="gutendocs-theme-css">[\s\S]*?<\/style>/,
@@ -177,6 +192,71 @@ const INSPECT_BRANCH_FN = `
     };
   }
 `;
+
+async function assertSidebarFullWidth(page, label) {
+  const m = await page.evaluate(`
+    const sidebar = document.getElementById('gd-sidebar');
+    const style = getComputedStyle(sidebar);
+    const rect = sidebar.getBoundingClientRect();
+    const contentWidth = rect.width - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+    return { contentWidth, linkWidth: sidebar.querySelector('a[href="/"]')?.getBoundingClientRect().width ?? 0 };
+  `);
+  assert.ok(
+    m.linkWidth >= m.contentWidth - 2,
+    `${label} sidebar links must span 100% of sidebar content width, got link=${m.linkWidth.toFixed(1)} vs content=${m.contentWidth.toFixed(1)}`,
+  );
+}
+
+async function assertArticlePolish(page, label, minFooterClearance) {
+  const m = await page.evaluate(`
+    const prevNext = document.querySelector('.gd-prev-next');
+    const footer = document.querySelector('.gd-site-footer');
+    const imgStyle = getComputedStyle(document.querySelector('.gd-prose img.gd-test-article-img'));
+    const headerSvg = document.querySelector('.gd-site-header svg');
+    return {
+      footerClearance: footer.getBoundingClientRect().top - prevNext.getBoundingClientRect().bottom,
+      imgBorderStyle: imgStyle.borderTopStyle,
+      imgBorderWidth: imgStyle.borderTopWidth,
+      imgBorderRadius: imgStyle.borderTopLeftRadius,
+      headerSvgBorderWidth: headerSvg ? getComputedStyle(headerSvg).borderTopWidth : null,
+    };
+  `);
+  assert.ok(
+    m.footerClearance >= minFooterClearance,
+    `${label}: expected footer clearance >= ${minFooterClearance}px, got ${m.footerClearance.toFixed(1)}px`,
+  );
+  assert.equal(m.imgBorderStyle, 'solid', `${label}: article image must have a solid border`);
+  assert.equal(m.imgBorderWidth, '1px', `${label}: article image must have a 1px border`);
+  assert.equal(m.imgBorderRadius, '6px', `${label}: article image must use md border-radius (6px)`);
+  assert.equal(m.headerSvgBorderWidth, '0px', `${label}: header icons must remain unbordered`);
+}
+
+async function assertSearchDialogAligned(page, label, { minInputWidth = 0, checkOverflow = false } = {}) {
+  await page.evaluate(`document.querySelector('[data-gutendocs-search-trigger]').click();`);
+  const box = await page.evaluate(`
+    const dialog = document.getElementById('gd-search-dialog');
+    const dRect = dialog.getBoundingClientRect();
+    const iRect = dialog.querySelector('.gd-search-input').getBoundingClientRect();
+    const cRect = dialog.querySelector('.gd-search-close').getBoundingClientRect();
+    return {
+      open: Boolean(dialog.open),
+      sameRow: Math.abs((iRect.top + iRect.height / 2) - (cRect.top + cRect.height / 2)) <= 2,
+      closeRightOfInput: cRect.left >= iRect.right - 0.5,
+      closeInsideDialog: cRect.right <= dRect.right + 0.5 && cRect.top >= dRect.top - 0.5 && cRect.bottom <= dRect.bottom + 0.5,
+      inputWidth: iRect.width,
+      heightDiff: Math.abs(iRect.height - cRect.height),
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  `);
+  assert.equal(box.open, true, `${label}: search dialog must open`);
+  assert.equal(box.sameRow, true, `${label}: search close button must align on the same row as input`);
+  assert.equal(box.closeRightOfInput, true, `${label}: search close button must sit right of input`);
+  assert.equal(box.closeInsideDialog, true, `${label}: search close button must stay inside dialog`);
+  assert.ok(box.heightDiff <= 1, `${label}: search input/close heights must match, diff=${box.heightDiff}`);
+  if (minInputWidth > 0) assert.ok(box.inputWidth >= minInputWidth, `${label}: search input width >= ${minInputWidth}, got ${box.inputWidth}`);
+  if (checkOverflow) assert.equal(box.overflow, false, `${label}: search dialog must not cause horizontal overflow`);
+  await pressThemeKey(page, { key: 'Escape', code: 'Escape', keyCode: 27 });
+}
 
 async function setColorScheme(page, scheme) {
   await page.send('Emulation.setEmulatedMedia', {
@@ -615,6 +695,28 @@ describe(
           await pressThemeKey(page, { key: ' ', code: 'Space', keyCode: 32, text: ' ' });
           assertBranchExpanded((await readSidebarState()).inactive, false, 'Space-collapsed inactive');
 
+          // Desktop polish checks: full-width sidebar items, visible right-hand ToC rail with hidden toggle,
+          // generous footer clearance, bordered rounded article image, and aligned single-row search dialog controls
+          await assertSidebarFullWidth(page, 'desktop');
+          const desktopToc = await page.evaluate(`
+            const toc = document.getElementById('gd-toc');
+            const tocRect = toc.getBoundingClientRect();
+            const mainRect = document.querySelector('.gd-main').getBoundingClientRect();
+            const tocToggle = document.querySelector('[data-gutendocs-toggle="toc"]');
+            return {
+              tocVisible: getComputedStyle(toc).display !== 'none' && tocRect.width > 0 && tocRect.height > 0,
+              tocRightOfMain: tocRect.left >= mainRect.right - 1,
+              tocInArticle: Boolean(toc.closest('article')),
+              tocToggleDisplay: tocToggle ? getComputedStyle(tocToggle).display : null,
+            };
+          `);
+          assert.equal(desktopToc.tocVisible, true, 'desktop ToC rail must remain visible');
+          assert.equal(desktopToc.tocRightOfMain, true, 'desktop ToC rail must sit to the right of main content');
+          assert.equal(desktopToc.tocInArticle, false, 'desktop ToC rail must stay outside <article>');
+          assert.equal(desktopToc.tocToggleDisplay, 'none', 'desktop ToC icon toggle must be hidden >=72rem');
+          await assertArticlePolish(page, 'desktop', 80);
+          await assertSearchDialogAligned(page, 'desktop');
+
           assertNoBrowserErrors(page);
         } finally {
           await ctx.close();
@@ -802,6 +904,9 @@ describe(
           assert.equal(opened.sidebarVisible, true, '#gd-sidebar must be visible inside open drawer');
           assert.ok(opened.docScrollWidth <= layout.vw, 'open drawer must not introduce horizontal overflow');
 
+          // Mobile drawer sidebar links must also span 100% of drawer sidebar content width
+          await assertSidebarFullWidth(page, 'mobile drawer');
+
           // Toggle a nested sidebar branch inside the open mobile drawer
           const readDrawerInactiveBranch = () =>
             page.evaluate(`
@@ -836,6 +941,96 @@ describe(
           assert.equal(closedByEscape.ariaExpanded, 'false');
           assert.equal(closedByEscape.sidebarVisible, false);
           assert.equal(closedByEscape.activeIsToggle, true, 'Escape close must restore focus to menu toggle');
+
+          // Mobile inline ToC icon button beside <h1> + hidden-by-default ToC directly below <h1>
+          const readMobileToc = () =>
+            page.evaluate(`
+              const header = document.querySelector('.gd-article-header');
+              const h1 = header?.querySelector('h1');
+              const btn = header?.querySelector('button[data-gutendocs-toggle="toc"]');
+              const toc = document.getElementById('gd-toc');
+              const prose = document.querySelector('.gd-prose');
+              const h1Rect = h1?.getBoundingClientRect();
+              const btnRect = btn?.getBoundingClientRect();
+              const tocRect = toc?.getBoundingClientRect();
+              const proseRect = prose?.getBoundingClientRect();
+              const configLink = toc?.querySelector('a[href="#configuration"]');
+              const linkRect = configLink?.getBoundingClientRect();
+              return {
+                btnVisible: Boolean(btn && getComputedStyle(btn).display !== 'none' && btnRect.width > 0 && btnRect.height > 0),
+                btnCompact: Boolean(btnRect && btnRect.width <= 44 && btnRect.height <= 44),
+                btnInlineWithH1: Boolean(h1Rect && btnRect && btnRect.left >= h1Rect.right - 0.5 && Math.abs(btnRect.top - h1Rect.top) <= 12),
+                ariaExpanded: btn?.getAttribute('aria-expanded') ?? null,
+                tocDataOpen: toc?.getAttribute('data-open') ?? null,
+                tocVisible: Boolean(toc && getComputedStyle(toc).display !== 'none' && tocRect.height > 0),
+                tocDirectlyAfterHeader: Boolean(header && toc && header.nextElementSibling === toc),
+                tocAboveProse: Boolean(tocRect && proseRect && tocRect.height > 0 && tocRect.bottom <= proseRect.top + 1),
+                tocBelowHeader: Boolean(tocRect && h1Rect && tocRect.height > 0 && tocRect.top >= h1Rect.bottom - 1),
+                btnCenter: btnRect ? { x: btnRect.left + btnRect.width / 2, y: btnRect.top + btnRect.height / 2 } : null,
+                configLinkCenter: linkRect ? { x: linkRect.left + linkRect.width / 2, y: linkRect.top + linkRect.height / 2 } : null,
+                hash: window.location.hash,
+                docScrollWidth: document.documentElement.scrollWidth,
+              };
+            `);
+
+          const tocInitial = await readMobileToc();
+          assert.equal(tocInitial.btnVisible, true, 'mobile ToC icon button must be visible');
+          assert.equal(tocInitial.btnCompact, true, 'mobile ToC icon button must be compact (<=44px)');
+          assert.equal(tocInitial.btnInlineWithH1, true, 'mobile ToC icon button must sit inline beside <h1>');
+          assert.equal(tocInitial.ariaExpanded, 'false', 'mobile ToC toggle must start collapsed');
+          assert.equal(tocInitial.tocDirectlyAfterHeader, true, 'mobile #gd-toc must be placed directly after .gd-article-header');
+          assert.equal(tocInitial.tocVisible, false, 'mobile #gd-toc must stay hidden by default');
+
+          // Click icon button to open mobile ToC directly below <h1> and above prose
+          await page.mouseClick(tocInitial.btnCenter.x, tocInitial.btnCenter.y);
+          const tocOpened = await readMobileToc();
+          assert.equal(tocOpened.ariaExpanded, 'true', 'clicking ToC icon must set aria-expanded="true"');
+          assert.equal(tocOpened.tocDataOpen, 'true');
+          assert.equal(tocOpened.tocVisible, true, 'clicking ToC icon must reveal #gd-toc');
+          assert.equal(tocOpened.tocBelowHeader, true, 'opened mobile #gd-toc must sit below <h1>');
+          assert.equal(tocOpened.tocAboveProse, true, 'opened mobile #gd-toc must sit above article prose (not page bottom)');
+          assert.ok(tocOpened.docScrollWidth <= layout.vw, 'opening mobile ToC must not cause horizontal overflow');
+
+          // Clicking a heading link inside mobile ToC jumps to heading and collapses mobile ToC
+          await page.mouseClick(tocOpened.configLinkCenter.x, tocOpened.configLinkCenter.y);
+          const tocAfterJump = await readMobileToc();
+          assert.equal(tocAfterJump.hash, '#configuration', 'clicking ToC link must navigate to target heading');
+          assert.equal(tocAfterJump.ariaExpanded, 'false', 'clicking ToC link must collapse mobile ToC toggle');
+          assert.equal(tocAfterJump.tocVisible, false, 'clicking ToC link must hide mobile #gd-toc');
+
+          // Scroll back to top, verify mobile footer clearance & article image border/radius
+          await page.evaluate(`window.scrollTo(0, 0);`);
+          await assertArticlePolish(page, 'mobile', 64);
+
+          // Verify search dialog close button alignment across mobile widths (320px, 375px, 390px)
+          for (const width of [320, 375, 390]) {
+            await page.send('Emulation.setDeviceMetricsOverride', {
+              width,
+              height: 812,
+              deviceScaleFactor: 1,
+              mobile: true,
+            });
+            await assertSearchDialogAligned(page, `${width}px`, { minInputWidth: 140, checkOverflow: true });
+          }
+
+          // Restore 375px and verify empty ToC hides the mobile icon button cleanly
+          await page.send('Emulation.setDeviceMetricsOverride', {
+            width: 375,
+            height: 812,
+            deviceScaleFactor: 1,
+            mobile: true,
+          });
+          const hiddenWhenEmpty = await page.evaluate(`
+            const slot = document.querySelector('[data-gutendocs="toc"]');
+            const prevHtml = slot.innerHTML;
+            slot.innerHTML = '';
+            slot.setAttribute('hidden', '');
+            const display = getComputedStyle(document.querySelector('[data-gutendocs-toggle="toc"]')).display;
+            slot.innerHTML = prevHtml;
+            slot.removeAttribute('hidden');
+            return display;
+          `);
+          assert.equal(hiddenWhenEmpty, 'none', 'mobile ToC icon button must hide when page has no ToC headings');
 
           // Switch to dark mode on mobile and verify dark polarity + zero horizontal overflow
           await selectThemeModeViaKeyboard(page, 'dark');

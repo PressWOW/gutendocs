@@ -49,6 +49,11 @@ const THEME_COMPAT_TESTS = Object.freeze([
   'tests/theme/theme-compat-classic.e2e.test.js',
 ]);
 
+const THEME_COMPAT_SET = new Set([
+  ...THEME_COMPAT_TESTS,
+  'tests/theme/theme-compat.e2e.test.js',
+]);
+
 const GD29_REFRESH_BROWSER_TESTS = Object.freeze([
   'tests/playground/gd29-admin-network-browser.test.js',
   'tests/playground/gd29-dirty-guards-browser.test.js',
@@ -109,7 +114,6 @@ for (const pair of SPLIT_E2E_PAIRS) {
 const SKIP_DIRS = new Set(['node_modules', '.gutendocs', '.git']);
 
 const INFRA_FULL_FILES = new Set([
-  'bin/check',
   'bin/merge',
   'bin/sync-public',
   'package.json',
@@ -160,8 +164,6 @@ const BUILTIN_BLOCK_SLUGS = new Set([
 
 const BUILTIN_BLOCK_ASSET_RE =
   /^src\/blocks\/([a-z0-9]+(?:-[a-z0-9]+)*)\/(view\.js|style\.css|editor\.js|block\.json)$/;
-
-const THEME_TEMPLATE_OR_PART_RE = /^src\/theme\/(?:templates|parts)\/[a-z0-9-]+\.html$/;
 
 const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/site-editor-browser.test.js': 'editor-browser',
@@ -1058,20 +1060,43 @@ function addProgressCliTests(selected, allTestsSet) {
   }
 }
 
+function addDirTests(selected, classified, prefix, excludeSet = null) {
+  for (const f of classified.all) {
+    if (f.startsWith(prefix) && f.endsWith('.test.js') && !excludeSet?.has(f)) {
+      selected.add(f);
+    }
+  }
+}
+
 /**
  * Determine whether a changed path matches an explicit domain/manifest rule.
  * Returns `{ kind: 'full'|'ruled'|'unruled', reason, apply?(selected, classified) }`.
  */
 function matchManifestRule(file) {
-  // 1. Infra/harness -> FULL
-  if (
-    INFRA_FULL_FILES.has(file) ||
-    file.startsWith('.githooks/') ||
-    file.startsWith('tests/runner/')
-  ) {
+  // 1. Infra/harness -> FULL; test-runner scripts & bin/check -> runner tests only
+  if (INFRA_FULL_FILES.has(file) || file.startsWith('.githooks/')) {
     return {
       kind: 'full',
-      reason: `Test/repository infrastructure changed (${file})`,
+      reason: `Repository infrastructure changed (${file})`,
+    };
+  }
+  if (file === 'bin/check') {
+    return {
+      kind: 'ruled',
+      reason: 'Check runner entrypoint (bin/check)',
+      apply(selected, classified) {
+        addDirTests(selected, classified, 'tests/runner/');
+        addFastTarget(selected, classified, 'tests/installer/delivery.test.js');
+      },
+    };
+  }
+  if (file.startsWith('tests/runner/')) {
+    return {
+      kind: 'ruled',
+      reason: `Test runner script changed (${file})`,
+      apply(selected, classified) {
+        addDirTests(selected, classified, 'tests/runner/');
+      },
     };
   }
 
@@ -1277,45 +1302,15 @@ function matchManifestRule(file) {
     };
   }
 
-  // 7. Theme (bundled docs theme only; marketing uses its own standalone `landing` theme)
+  // 7. Theme (bundled docs theme only; stays scoped to bundled theme tests and never escalates to FULL)
   if (file.startsWith('src/theme/')) {
-    const isStyleCss = file === 'src/theme/style.css';
-    const isThemeJson = file === 'src/theme/theme.json';
-    const isTemplateOrPart = THEME_TEMPLATE_OR_PART_RE.test(file);
-    if (isStyleCss || isThemeJson || isTemplateOrPart) {
-      const reason = isStyleCss
-        ? `Bundled theme presentation stylesheet (${file})`
-        : isThemeJson
-          ? `Bundled theme settings and global styles (${file})`
-          : `Bundled theme template/part (${file})`;
-      return {
-        kind: 'ruled',
-        reason,
-        apply(selected, classified) {
-          addFastTarget(selected, classified, 'tests/theme/theme.test.js');
-          addResolved(selected, classified.allSet, [
-            'tests/build/unit.test.js',
-            'tests/build/redirects.test.js',
-            'tests/playground/live-integration.test.js',
-            'tests/playground/editor-browser.test.js',
-            'tests/theme/theme-live.e2e.test.js',
-            'tests/blocks/editor-blocks-browser.test.js',
-            'tests/blocks/code-copy-browser.test.js',
-            'tests/theme/theme-browser.test.js',
-          ]);
-          if (
-            file === 'src/theme/templates/page.html' ||
-            file === 'src/theme/templates/front-page.html' ||
-            file === 'src/theme/parts/sidebar.html'
-          ) {
-            addResolved(selected, classified.allSet, ['tests/build/hierarchy-order.e2e.test.js']);
-          }
-        },
-      };
-    }
     return {
-      kind: 'full',
-      reason: `Unclassified bundled theme file changed (${file})`,
+      kind: 'ruled',
+      reason: `Bundled theme file (${file})`,
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        addDirTests(selected, classified, 'tests/theme/', THEME_COMPAT_SET);
+      },
     };
   }
 
@@ -1440,16 +1435,13 @@ function matchManifestRule(file) {
       isolatedFromRevs: true,
       apply(selected, classified) {
         addFastTarget(selected, classified, 'tests/build/unit.test.js');
-        addFastTarget(selected, classified, 'tests/build/redirects.test.js');
         addFastTarget(selected, classified, 'tests/theme/theme.test.js');
         addResolved(selected, classified.allSet, [
-          'tests/build/e2e.test.js',
           'tests/playground/live-integration.test.js',
           'tests/playground/editor-browser.test.js',
           'tests/blocks/code-copy-browser.test.js',
           'tests/theme/theme-browser.test.js',
           'tests/playground/core-blocks-browser.test.js',
-          ...THEME_COMPAT_TESTS,
         ]);
       },
     };
@@ -1732,7 +1724,10 @@ function matchManifestRule(file) {
 function shouldStopRevEdgeForRuledFile(changedFile, edgeTarget) {
   if (BARREL_FILES.has(edgeTarget)) return true;
   if (changedFile === 'src/cli/help.js' && edgeTarget.startsWith('src/cli/commands/')) return true;
-  if (PLAYGROUND_NARROW_FILES.has(changedFile) && edgeTarget === 'src/playground/runner.js') {
+  if (
+    (PLAYGROUND_NARROW_FILES.has(changedFile) || changedFile === 'src/build/client.js') &&
+    edgeTarget === 'src/playground/runner.js'
+  ) {
     return true;
   }
   return false;
@@ -1996,12 +1991,8 @@ export function selectTests({
     }
 
     for (const file of allChanged) {
-      // Changed test file always runs itself.
-      if (
-        file.startsWith('tests/') &&
-        !file.startsWith('tests/runner/') &&
-        file.endsWith('.test.js')
-      ) {
+      // Changed test file (including tests/runner/*.test.js) always runs only itself.
+      if (file.startsWith('tests/') && file.endsWith('.test.js')) {
         if (classified.allSet.has(file)) {
           selected.add(file);
           reasons.push(`Changed test runs itself (${file})`);

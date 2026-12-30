@@ -451,19 +451,15 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.ok(buildStaging.tier1.includes('tests/installer/delivery.test.js'));
   assert.ok(buildStaging.tier2.includes('tests/build/e2e.test.js'));
 
-  // Theme (code-copy-browser and theme-browser run in Tier 3)
+  // Theme (bundled docs theme stays strictly scoped to bundled tests/theme/*)
   const theme = sel(['src/theme/theme.json']);
-  assert.ok(theme.tier1.includes('tests/theme/theme.test.js'));
-  assert.deepEqual(theme.tier2, [
-    'tests/playground/live-integration.test.js',
-    'tests/theme/theme-live.e2e.test.js',
+  assert.deepEqual(theme.tier1, [
+    'tests/baseline.test.js',
+    'tests/hygiene.test.js',
+    'tests/theme/theme.test.js',
   ]);
-  assert.deepEqual(theme.tier3, [
-    'tests/blocks/editor-blocks-browser.test.js',
-    'tests/playground/editor-browser.test.js',
-    'tests/blocks/code-copy-browser.test.js',
-    'tests/theme/theme-browser.test.js',
-  ]);
+  assert.deepEqual(theme.tier2, ['tests/theme/theme-live.e2e.test.js']);
+  assert.deepEqual(theme.tier3, ['tests/theme/theme-browser.test.js']);
 
   // Blocks (editor-browser moved to Tier 3)
   const blocks = sel(['src/blocks/callout/editor.js']);
@@ -762,19 +758,69 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(realScaffoldSel.tier2, ['tests/cli/scaffold.e2e.test.js']);
   assert.deepEqual(realScaffoldSel.tier3, ['tests/cli/scaffold-browser.e2e.test.js']);
 
-  // Infra files trigger FULL
+  // Real repo graph check: tests/runner/* and bin/check stay strictly Tier 1 and never leak E2E tiers
+  const realRunnerTests = realTests.filter((f) => f.startsWith('tests/runner/') && f.endsWith('.test.js'));
+  for (const [changed, extraTier1] of [
+    ['tests/runner/select-tests.js', []],
+    ['bin/check', ['tests/installer/delivery.test.js']],
+  ]) {
+    const r = sel([changed], realTests, realGraph);
+    assert.equal(r.mode, 'select', changed);
+    assert.equal(r.escalated, false, changed);
+    for (const expected of [...realRunnerTests, ...extraTier1]) {
+      assert.ok(r.tier1.includes(expected), `${changed} must select ${expected}`);
+    }
+    assert.deepEqual(r.tier2, [], changed);
+    assert.deepEqual(r.tier3, [], changed);
+  }
+  for (const args of [[realTests, realGraph], []]) {
+    const single = sel(['tests/runner/select-tests.test.js'], ...args);
+    assert.equal(single.mode, 'select');
+    assert.deepEqual(single.tier1, [
+      'tests/runner/select-tests.test.js',
+      'tests/baseline.test.js',
+      'tests/hygiene.test.js',
+    ]);
+    assert.deepEqual(single.tier2, []);
+    assert.deepEqual(single.tier3, []);
+  }
+
+  // Infra files trigger FULL; bin/check and tests/runner/* stay scoped to runner tests
   for (const infra of [
-    'bin/check',
     'bin/merge',
     'bin/sync-public',
     '.githooks/pre-push',
     'package.json',
     'package-lock.json',
-    'tests/runner/select-tests.js',
   ]) {
     const r = sel([infra]);
     assert.equal(r.mode, 'full', infra);
     assert.equal(r.escalated, true, infra);
+  }
+
+  const expectedRunnerTier1 = [
+    'tests/runner/check-cache.test.js',
+    'tests/runner/select-tests.test.js',
+    'tests/runner/continue-retry.test.js',
+    'tests/baseline.test.js',
+    'tests/hygiene.test.js',
+    'tests/runner/file-cache.test.js',
+  ];
+  for (const [changed, expectedTier1] of [
+    ['tests/runner/select-tests.js', expectedRunnerTier1],
+    ['tests/runner/run-tests.js', expectedRunnerTier1],
+    ['tests/runner/check-cache.js', expectedRunnerTier1],
+    ['tests/runner/file-cache.js', expectedRunnerTier1],
+    ['tests/runner/fixture-helpers.js', expectedRunnerTier1],
+    ['tests/runner/case-filter.mjs', expectedRunnerTier1],
+    ['bin/check', [...expectedRunnerTier1.slice(0, 3), 'tests/installer/delivery.test.js', ...expectedRunnerTier1.slice(3)]],
+  ]) {
+    const r = sel([changed]);
+    assert.equal(r.mode, 'select', changed);
+    assert.equal(r.escalated, false, changed);
+    assert.deepEqual(r.tier1, expectedTier1, changed);
+    assert.deepEqual(r.tier2, [], changed);
+    assert.deepEqual(r.tier3, [], changed);
   }
 });
 
@@ -1689,13 +1735,9 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   ];
   const gd39 = sel(gd39Files);
   assert.equal(gd39.mode, 'select');
-  assert.deepEqual(gd39.tier2, [
-    'tests/playground/live-integration.test.js',
-    'tests/theme/theme-live.e2e.test.js',
-  ]);
+  assert.deepEqual(gd39.tier2, ['tests/theme/theme-live.e2e.test.js']);
   assert.deepEqual(gd39.tier3, [
     'tests/blocks/editor-blocks-browser.test.js',
-    'tests/playground/editor-browser.test.js',
     'tests/blocks/code-copy-browser.test.js',
     'tests/theme/theme-browser.test.js',
   ]);
@@ -1729,13 +1771,9 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     });
     assert.equal(mergedSel.mode, 'select');
     assert.equal(mergedSel.escalated, false);
-    assert.deepEqual(mergedSel.tier2, [
-      'tests/playground/live-integration.test.js',
-      'tests/theme/theme-live.e2e.test.js',
-    ]);
+    assert.deepEqual(mergedSel.tier2, ['tests/theme/theme-live.e2e.test.js']);
     assert.deepEqual(mergedSel.tier3, [
       'tests/blocks/editor-blocks-browser.test.js',
-      'tests/playground/editor-browser.test.js',
       'tests/blocks/code-copy-browser.test.js',
       'tests/theme/theme-browser.test.js',
     ]);
@@ -1744,12 +1782,15 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   // 3. Public-docs non-static content/themes/blocks select no site/code tests
   for (const pdPath of [
     'public-docs/marketing/themes/marketing/style.css',
+    'public-docs/docs/themes/gutendocs-docs/style.css',
+    'public-docs/docs/themes/gutendocs-docs/theme.json',
     'public-docs/marketing/docs/pages/index.md',
     'public-docs/marketing/docs/pages/about.md',
     'public-docs/docs/docs/pages/getting-started/index.md',
     'public-docs/README.md',
   ]) {
     const r = sel([pdPath]);
+    assert.equal(r.mode, 'select', pdPath);
     assert.deepEqual(r.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js'], pdPath);
     assert.deepEqual(r.tier2, [], pdPath);
     assert.deepEqual(r.tier3, [], pdPath);
@@ -1779,39 +1820,42 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   assert.deepEqual(calloutStyle.tier2, []);
   assert.deepEqual(calloutStyle.tier3, ['tests/blocks/editor-blocks-browser.test.js']);
 
-  // 6. Theme presentation vs unknown bundled theme file
+  // 6. Bundled theme changes stay strictly scoped to bundled tests/theme/* and never escalate to FULL
   for (const themePath of [
     'src/theme/style.css',
     'src/theme/theme.json',
     'src/theme/templates/page.html',
     'src/theme/parts/header.html',
+    'src/theme/assets/logo.svg',
+    'src/theme/extra.php',
   ]) {
     const r = sel([themePath]);
     assert.equal(r.mode, 'select', themePath);
-    const expectedThemeTier2 =
-      themePath === 'src/theme/templates/page.html'
-        ? [
-          'tests/playground/live-integration.test.js',
-          'tests/build/hierarchy-order.e2e.test.js',
-          'tests/theme/theme-live.e2e.test.js',
-        ]
-        : [
-          'tests/playground/live-integration.test.js',
-          'tests/theme/theme-live.e2e.test.js',
-        ];
-    assert.deepEqual(r.tier2, expectedThemeTier2, themePath);
-    assert.deepEqual(r.tier3, [
-      'tests/blocks/editor-blocks-browser.test.js',
-      'tests/playground/editor-browser.test.js',
-      'tests/blocks/code-copy-browser.test.js',
-      'tests/theme/theme-browser.test.js',
+    assert.equal(r.escalated, false, themePath);
+    assert.deepEqual(r.tier1, [
+      'tests/baseline.test.js',
+      'tests/hygiene.test.js',
+      'tests/theme/theme.test.js',
     ], themePath);
+    assert.deepEqual(r.tier2, ['tests/theme/theme-live.e2e.test.js'], themePath);
+    assert.deepEqual(r.tier3, ['tests/theme/theme-browser.test.js'], themePath);
   }
-  for (const unknownThemePath of ['src/theme/extra.php', 'src/theme/assets/logo.svg']) {
-    const r = sel([unknownThemePath]);
-    assert.equal(r.mode, 'full', unknownThemePath);
-    assert.equal(r.escalated, true, unknownThemePath);
-  }
+  const withNewThemeTest = sel(
+    ['src/theme/style.css'],
+    [...realTests, 'tests/theme/mobile-browser.test.js'],
+  );
+  assert.equal(withNewThemeTest.mode, 'select');
+  assert.ok(withNewThemeTest.tier3.includes('tests/theme/mobile-browser.test.js'));
+
+  const noThemeTests = sel(
+    ['src/theme/style.css'],
+    ['tests/baseline.test.js', 'tests/hygiene.test.js', 'tests/build/e2e.test.js'],
+    emptyGraph(),
+  );
+  assert.equal(noThemeTests.mode, 'select');
+  assert.deepEqual(noThemeTests.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
+  assert.deepEqual(noThemeTests.tier2, []);
+  assert.deepEqual(noThemeTests.tier3, []);
 
   // 7. Editor-only & mixed edits
   const codeEditor = sel(['src/blocks/code/editor.js']);
@@ -1904,12 +1948,13 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   // 9. Shared static/local client runtime (src/build/client.js)
   const clientSel = sel(['src/build/client.js']);
   assert.equal(clientSel.mode, 'select');
-  assert.deepEqual(clientSel.tier2, [
-    'tests/theme/theme-compat-classic.e2e.test.js',
-    'tests/theme/theme-compat-block.e2e.test.js',
-    'tests/playground/live-integration.test.js',
-    'tests/build/e2e.test.js',
+  assert.deepEqual(clientSel.tier1, [
+    'tests/baseline.test.js',
+    'tests/build/unit.test.js',
+    'tests/hygiene.test.js',
+    'tests/theme/theme.test.js',
   ]);
+  assert.deepEqual(clientSel.tier2, ['tests/playground/live-integration.test.js']);
   assert.deepEqual(clientSel.tier3, [
     'tests/playground/core-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
@@ -1941,10 +1986,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
   );
   const renameSel = sel(renameParsed);
   assert.equal(renameSel.mode, 'select');
-  assert.deepEqual(renameSel.tier2, [
-    'tests/playground/live-integration.test.js',
-    'tests/theme/theme-live.e2e.test.js',
-  ]);
+  assert.deepEqual(renameSel.tier2, ['tests/theme/theme-live.e2e.test.js']);
   assert.deepEqual(renameSel.tier3, [
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
@@ -2024,12 +2066,10 @@ test('selectTests classifies tests/installer as Tier 1 and routes installer path
     assert.deepEqual(nr.tier3, [], nonRuntimePath);
   }
   for (const infra of [
-    'bin/check',
     'bin/merge',
     'bin/sync-public',
     'package.json',
     'package-lock.json',
-    'tests/runner/select-tests.js',
   ]) {
     assert.equal(sel([infra]).mode, 'full', infra);
   }
