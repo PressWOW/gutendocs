@@ -389,6 +389,7 @@ JS;
 }
 
 const GUTENDOCS_HIDDEN_ADMIN_MENUS = array(
+	'plugins.php'         => array(),
 	'users.php'           => array(),
 	'tools.php'           => array( 'theme-editor.php', 'plugin-editor.php' ),
 	'edit-comments.php'   => array(),
@@ -426,6 +427,16 @@ function gutendocs_cleanup_admin_menu(): void {
 	}
 }
 
+function gutendocs_cleanup_dashboard(): void {
+	remove_action( 'welcome_panel', 'wp_welcome_panel' );
+	remove_action( 'admin_print_scripts-index.php', 'wp_localize_community_events' );
+	remove_meta_box( 'dashboard_site_health', 'dashboard', 'normal' );
+	remove_meta_box( 'dashboard_activity', 'dashboard', 'normal' );
+	remove_meta_box( 'dashboard_primary', 'dashboard', 'side' );
+	wp_dequeue_script( 'site-health' );
+	wp_dequeue_style( 'site-health' );
+}
+
 gutendocs_register_auth_hooks();
 gutendocs_register_document_metadata_hooks();
 add_action( 'enqueue_block_assets', 'gutendocs_enqueue_inline_assets', 20 );
@@ -433,6 +444,9 @@ add_action( 'enqueue_block_assets', 'gutendocs_enqueue_inline_assets', 20 );
 if ( 'edit' === gutendocs_bridge_mode() ) {
 	add_action( 'admin_menu', 'gutendocs_capture_core_admin_submenus', PHP_INT_MIN );
 	add_action( 'admin_menu', 'gutendocs_cleanup_admin_menu', PHP_INT_MAX );
+	add_action( 'admin_bar_menu', static fn( $bar ) => $bar->remove_node( 'my-account' ), PHP_INT_MAX );
+	add_action( 'admin_init', static fn() => remove_action( 'admin_notices', 'update_nag', 3 ) );
+	add_action( 'wp_dashboard_setup', 'gutendocs_cleanup_dashboard', PHP_INT_MAX );
 
 	// Never let WP cron promote a scheduled (future) Markdown entry automatically.
 	remove_action( 'publish_future_post', 'check_and_publish_future_post' );

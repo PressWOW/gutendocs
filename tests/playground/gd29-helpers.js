@@ -213,27 +213,6 @@ function wrapPage(page) {
         && typeof window.gutendocsEditorSync !== 'undefined'`,
       timeoutMs,
     );
-    // Dismiss Gutenberg's first-run Welcome Guide modal if open on a fresh browser profile
-    await new Promise((r) => setTimeout(r, 400));
-    const hasModal = await page.evaluate(() => Boolean(document.querySelector('.components-modal__screen-overlay')));
-    if (hasModal) {
-      const closeCoords = await page.evaluate(() => {
-        const btn = document.querySelector(
-          '.components-modal__frame .components-modal__header button, .components-modal__frame button[aria-label*="Close"], .components-guide button[aria-label*="Close"]',
-        );
-        if (!btn) return null;
-        const rect = btn.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return null;
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-      });
-      if (closeCoords) {
-        await page.mouseClick(closeCoords.x, closeCoords.y);
-      } else {
-        await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-        await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-      }
-      await waitFor('Welcome Guide modal closed', `!document.querySelector('.components-modal__screen-overlay')`, 8_000);
-    }
   }
 
   return {

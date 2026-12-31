@@ -19,7 +19,6 @@ import { scanProjectDocuments, startPlaygroundSession } from '../../src/playgrou
 import {
   connectSharedOrLaunchChromium,
   createBrowserContext,
-  dismissWelcomeGuide,
   findChromiumBinary,
   pressKey as dispatchKey,
   startStaticServer,
@@ -539,7 +538,6 @@ function wrapBrowserPage(page, initialViewport) {
         ${postCheck}`,
       60_000,
     );
-    await dismissWelcomeGuide(page, { mode: 'store' });
     await waitFor(
       'editor canvas blocks mounted and stylesheets loaded',
       `(() => {

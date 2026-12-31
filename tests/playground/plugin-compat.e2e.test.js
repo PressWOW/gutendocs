@@ -83,6 +83,23 @@ add_action('admin_menu', function () {
   add_comments_page('GD Comments', 'GD Comments', 'manage_options', 'gd-plugin-comments', function () {
     echo '<div class="wrap"><h1>GD_PLUGIN_COMMENTS_SCREEN</h1></div>';
   });
+  if (file_exists(__DIR__ . '/enable-plugins-submenu.flag')) {
+    add_plugins_page('GD Plugins', 'GD Plugins', 'manage_options', 'gd-plugin-plugins', function () {
+      echo '<div class="wrap"><h1>GD_PLUGIN_PLUGINS_SCREEN</h1></div>';
+    });
+  }
+});
+add_action('wp_dashboard_setup', function () {
+  wp_add_dashboard_widget('gd_plugin_dashboard_widget', 'GD Plugin Widget', function () {
+    echo '<p>GD_PLUGIN_DASHBOARD_WIDGET_BODY</p>';
+  });
+});
+add_filter('pre_site_transient_update_core', function () {
+  return (object) array(
+    'last_checked' => time(),
+    'version_checked' => '6.0',
+    'updates' => array((object) array('response' => 'upgrade', 'current' => '99.0.0', 'version' => '99.0.0', 'locale' => 'en_US')),
+  );
 });
 `,
       );
@@ -110,16 +127,13 @@ add_action('admin_menu', function () {
         const optionsAst = parse5.parse(optionsHtml);
         const adminMenu = findElements(optionsAst, (n) => getAttr(n, 'id') === 'adminmenu')[0];
         assert.ok(adminMenu, 'Expected #adminmenu on options screen');
-        const inspectParentMenu = (menuId) => {
-          const item = findElements(adminMenu, (n) => getAttr(n, 'id') === menuId)[0];
+        const inspectParentMenu = (menuRoot, menuId) => {
+          const item = findElements(menuRoot, (n) => getAttr(n, 'id') === menuId)[0];
           assert.ok(item, `Expected #${menuId} to remain visible when plugin registers a submenu`);
           const anchors = findElements(item, (n) => n.tagName === 'a' && Boolean(getAttr(n, 'href')));
           const topAnchor = anchors.find((a) => (getAttr(a, 'class') || '').split(/\s+/).includes('menu-top'));
           assert.ok(topAnchor, `Expected top-level link inside #${menuId}`);
-          const subHrefs = anchors
-            .filter((a) => a !== topAnchor)
-            .map((a) => getAttr(a, 'href'));
-          return { topHref: getAttr(topAnchor, 'href'), subHrefs };
+          return { topHref: getAttr(topAnchor, 'href'), subHrefs: anchors.filter((a) => a !== topAnchor).map((a) => getAttr(a, 'href')) };
         };
         const wpAdminBase = `${edit.session.playgroundOrigin}/wp-admin/`;
         for (const [menuId, pageSlug, marker] of [
@@ -128,7 +142,7 @@ add_action('admin_menu', function () {
           ['menu-users', 'gd-plugin-users', /GD_PLUGIN_USERS_SCREEN/],
           ['menu-comments', 'gd-plugin-comments', /GD_PLUGIN_COMMENTS_SCREEN/],
         ]) {
-          const { topHref, subHrefs } = inspectParentMenu(menuId);
+          const { topHref, subHrefs } = inspectParentMenu(adminMenu, menuId);
           assert.equal(subHrefs.length, 1, `Expected only plugin submenu under #${menuId}, got ${JSON.stringify(subHrefs)}`);
           assert.equal(new URL(topHref, wpAdminBase).searchParams.get('page'), pageSlug, `Unexpected top link for #${menuId}: ${topHref}`);
           assert.equal(new URL(subHrefs[0], wpAdminBase).searchParams.get('page'), pageSlug, `Unexpected submenu link for #${menuId}: ${subHrefs[0]}`);
@@ -139,6 +153,39 @@ add_action('admin_menu', function () {
           }
         }
         assert.equal(findElements(adminMenu, (n) => getAttr(n, 'id') === 'toplevel_page_gd-plugin-screen').length, 1);
+        assert.equal(findElements(adminMenu, (n) => getAttr(n, 'id') === 'menu-plugins').length, 0, 'Expected #menu-plugins hidden by default');
+
+        // GD-70: Dashboard preserves plugin & core authoring widgets while removing welcome/update banners and clutter widgets
+        const dashRes = await fetch(`${edit.session.playgroundOrigin}/wp-admin/index.php`, { redirect: 'manual' });
+        assert.equal(dashRes.status, 200);
+        const dashHtml = await dashRes.text();
+        assert.match(dashHtml, /GD_PLUGIN_DASHBOARD_WIDGET_BODY/);
+        assert.doesNotMatch(dashHtml, /99\.0\.0/, 'Expected simulated core update banner suppressed on Dashboard');
+        const dashAst = parse5.parse(dashHtml);
+        for (const id of ['gd_plugin_dashboard_widget', 'dashboard_right_now', 'dashboard_quick_press', 'wp-admin-bar-site-name']) {
+          assert.equal(findElements(dashAst, (n) => getAttr(n, 'id') === id).length, 1, `Expected #${id} on Dashboard`);
+        }
+        for (const id of ['welcome-panel', 'dashboard_site_health', 'dashboard_activity', 'dashboard_primary', 'wp-admin-bar-my-account']) {
+          assert.equal(findElements(dashAst, (n) => getAttr(n, 'id') === id).length, 0, `Expected #${id} absent on Dashboard`);
+        }
+        assert.equal(findElements(dashAst, (n) => (getAttr(n, 'class') || '').split(/\s+/).includes('update-nag')).length, 0);
+
+        // GD-70: Plugin submenu under Plugins keeps only that plugin screen under #menu-plugins and stays reachable
+        const plugFlag = path.join(dir, 'plugins', 'gd-child', 'enable-plugins-submenu.flag');
+        writeFileSync(plugFlag, '1');
+        try {
+          const plugSubRes = await fetch(`${edit.session.playgroundOrigin}/wp-admin/plugins.php?page=gd-plugin-plugins`, { redirect: 'manual' });
+          assert.equal(plugSubRes.status, 200);
+          const plugSubHtml = await plugSubRes.text();
+          assert.match(plugSubHtml, /GD_PLUGIN_PLUGINS_SCREEN/);
+          const plugSubMenu = findElements(parse5.parse(plugSubHtml), (n) => getAttr(n, 'id') === 'adminmenu')[0];
+          const { topHref, subHrefs } = inspectParentMenu(plugSubMenu, 'menu-plugins');
+          assert.equal(subHrefs.length, 1, `Expected only plugin submenu under #menu-plugins, got ${JSON.stringify(subHrefs)}`);
+          assert.equal(new URL(topHref, wpAdminBase).searchParams.get('page'), 'gd-plugin-plugins');
+          assert.equal(new URL(subHrefs[0], wpAdminBase).searchParams.get('page'), 'gd-plugin-plugins');
+        } finally {
+          rmSync(plugFlag, { force: true });
+        }
 
         const pluginsRes = await fetch(`${edit.session.playgroundOrigin}/wp-admin/plugins.php`, { redirect: 'manual' });
         assert.equal(pluginsRes.status, 200);

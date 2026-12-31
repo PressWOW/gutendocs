@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { runEditCommand } from '../../src/cli/commands/edit.js';
 
@@ -14,7 +15,34 @@ async function openDirectEditorSession(origin, postId) {
   const cookies = (res.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).filter(Boolean).join('; ');
   const nonceMatch = html.match(/wpApiSettings\s*=\s*\{[^}]*"nonce"\s*:\s*"([^"]+)"/) || html.match(/createNonceMiddleware\(\s*"([^"]+)"\s*\)/);
   assert.ok(nonceMatch, 'must extract native WP REST nonce from editor HTML');
-  return { cookie: cookies, nonce: nonceMatch[1] };
+  return { cookie: cookies, nonce: nonceMatch[1], html };
+}
+
+const EXPECTED_WELCOME_GUIDES = {
+  'core/edit-post': { welcomeGuide: false, welcomeGuideTemplate: false },
+  'core/edit-site': { welcomeGuide: false, welcomeGuidePage: false, welcomeGuideStyles: false, welcomeGuideTemplate: false },
+};
+
+async function assertWelcomeGuidesDisabled(origin, auth, keyToPostId, label) {
+  const checkHtml = (html, ctx) => {
+    const match = html.match(/var\s+serverData\s*=\s*(\{[\s\S]*?\});\s*\n?\s*var\s+userId\s*=/);
+    assert.ok(match, `${ctx}: expected preloaded wp.preferencesPersistence serverData`);
+    const prefs = JSON.parse(match[1]);
+    for (const [scope, expected] of Object.entries(EXPECTED_WELCOME_GUIDES)) {
+      for (const [k, v] of Object.entries(expected)) {
+        assert.equal(prefs?.[scope]?.[k], v, `${ctx}: ${scope}.${k} must be ${v}`);
+      }
+    }
+  };
+  checkHtml(auth.html, `${label} page`);
+  for (const [key, kind] of [['posts/default-post', 'post'], ['guides/default-guide', 'CPT guide']]) {
+    const res = await fetch(`${origin}/wp-admin/post.php?post=${keyToPostId[key]}&action=edit`, {
+      redirect: 'manual',
+      headers: { Cookie: auth.cookie },
+    });
+    assert.equal(res.status, 200, `${label} ${kind} editor must return 200`);
+    checkHtml(await res.text(), `${label} ${kind}`);
+  }
 }
 
 test(
@@ -397,6 +425,15 @@ test(
         const auth = await openDirectEditorSession(origin, edit1.session.keyToPostId['pages/index']);
         const client = makeRestClient(origin, auth, edit1.session.keyToPostId);
 
+        // GD-70 (fresh DB): Welcome Guide disabled for page, post, and CPT; Plugins & user menu hidden while CPT menu stays visible
+        await assertWelcomeGuidesDisabled(origin, auth, edit1.session.keyToPostId, 'fresh DB');
+        const listRes = await fetch(`${origin}/wp-admin/edit.php?post_type=page`, { redirect: 'manual', headers: { Cookie: auth.cookie } });
+        assert.equal(listRes.status, 200);
+        const listHtml = await listRes.text();
+        assert.equal(listHtml.includes('id="menu-plugins"'), false, 'menu-plugins must be hidden');
+        assert.equal(listHtml.includes('id="menu-posts-guide"'), true, 'configured CPT menu-posts-guide must remain visible');
+        assert.equal(listHtml.includes('id="wp-admin-bar-my-account"'), false, 'top-bar user menu must be hidden');
+
         const initialStatuses = {
           'pages/index': 'publish',
           'pages/draft-page': 'draft',
@@ -519,6 +556,16 @@ test(
         'utf8',
       );
 
+      // Simulate a reused pre-GD-70 SQLite DB where wp_persisted_preferences is missing before Session 2
+      const db = new DatabaseSync(path.join(projectDir, '.gutendocs', 'wordpress', 'db', 'site.sqlite'));
+      let deletedPrefs = 0;
+      try {
+        deletedPrefs = db.prepare("DELETE FROM wp_usermeta WHERE meta_key LIKE '%persisted_preferences'").run().changes;
+      } finally {
+        db.close();
+      }
+      assert.ok(deletedPrefs >= 1, `Expected persisted_preferences row in wp_usermeta before reuse check, got ${deletedPrefs}`);
+
       // Session 2: reopen reusing project-local WP & SQLite DB
       const edit2 = await runEditCommand({ args: ['--no-open'], cwd: projectDir, stdout: { write() {} }, waitForSignal: false });
       try {
@@ -526,6 +573,9 @@ test(
         const origin = edit2.session.playgroundOrigin;
         const auth = await openDirectEditorSession(origin, edit2.session.keyToPostId['pages/index']);
         const client = makeRestClient(origin, auth, edit2.session.keyToPostId);
+
+        // GD-70 (reused DB): Welcome Guide re-disabled for page, post, and custom post type
+        await assertWelcomeGuidesDisabled(origin, auth, edit2.session.keyToPostId, 'reused DB');
 
         const expectedReopened = {
           'pages/index': 'publish',

@@ -97,7 +97,7 @@ test(
         assert.equal(existsSync(path.join(corePluginsDir, 'hello.php')), false);
         assert.equal(existsSync(path.join(corePluginsDir, 'akismet')), false);
         assert.equal(existsSync(path.join(sharedCacheDir, installedWpVer, 'core', 'wp-content', 'themes', 'twentytwentyfive', 'style.css')), true);
-        for (const id of ['menu-users', 'menu-tools', 'menu-comments', 'menu-settings']) {
+        for (const id of ['menu-users', 'menu-tools', 'menu-comments', 'menu-settings', 'menu-plugins']) {
           assert.equal(pagesHtml.includes(`id="${id}"`), false, `${id} must be hidden by default`);
         }
         await assertCleanExtensions(edit1.session.playgroundOrigin, cookieHeader);

@@ -1796,6 +1796,7 @@ test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears s
       function update_option($k, $v, $a = null) { $GLOBALS['__options'][$k] = $v; return true; }
       function delete_option($k) { unset($GLOBALS['__options'][$k]); return true; }
       function get_user_option($k, $uid = 0) { return $GLOBALS['__user_meta'][(int) $uid][$k] ?? false; }
+      function update_user_option($uid, $k, $v) { $GLOBALS['__user_meta'][(int) $uid][$k] = $v; return true; }
       function update_user_meta($uid, $k, $v) { $GLOBALS['__user_meta'][(int) $uid][$k] = $v; return true; }
       function get_posts($args) { return array(); }
       function home_url($p = '') { return 'http://127.0.0.1:41999' . $p; }
@@ -1848,12 +1849,21 @@ test('GD-33: gutendocs_bootstrap_import restores tagline and site_logo, clears s
     assert.equal(out.run1.name, 'Docs');
     assert.equal(out.run1.desc, 'Tagline v1');
     assert.equal(out.run1.logo, 600);
-    assert.deepEqual(out.run1.perPage, {
+    const { persisted_preferences: bootPrefs, ...bootPerPage } = out.run1.perPage;
+    assert.deepEqual(bootPerPage, {
       upload_per_page: 200,
       plugins_per_page: 200,
       edit_page_per_page: 200,
       edit_post_per_page: 200,
     });
+    assert.deepEqual(bootPrefs['core/edit-post'], { welcomeGuide: false, welcomeGuideTemplate: false });
+    assert.deepEqual(bootPrefs['core/edit-site'], {
+      welcomeGuide: false,
+      welcomeGuidePage: false,
+      welcomeGuideStyles: false,
+      welcomeGuideTemplate: false,
+    });
+    assert.match(bootPrefs._modified, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     assert.equal(out.run1.status.ok, true);
     assert.equal(out.run2.desc, '');
     assert.equal(out.run2.logoExists, false);
@@ -2913,4 +2923,93 @@ test('GD-56: reconcile.php uses gutendocs_retired quarantine, native escaped adm
   assert.equal(out.digestBottom, '');
   assert.equal(out.ipcAfterSkip, 0, 'X-Gutendocs-Skip-Reconcile: 1 must skip reconcile IPC');
   assert.equal(out.ipcAfterLoad, 1);
+});
+
+test('GD-70: wp-admin cleanup hooks hide Plugins menu, admin bar user menu, welcome/update banners, dashboard widgets, and editor welcome guides', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    $GLOBALS['__actions'] = $GLOBALS['__removed_actions'] = $GLOBALS['__removed_menus'] = $GLOBALS['__removed_meta_boxes'] = $GLOBALS['__dequeued'] = array();
+    $GLOBALS['__user_opt'] = array(
+      1 => array(
+        'persisted_preferences' => array(
+          'core/edit-post' => array('welcomeGuide' => true, 'isComplementaryAreaVisible' => true),
+          'custom/plugin' => array('keep' => 'yes'),
+        ),
+      ),
+    );
+    class WP_Mock_Admin_Bar {
+      public $nodes = array('site-name' => true, 'new-content' => true, 'my-account' => true, 'edit' => true);
+      public function remove_node($id) { unset($this->nodes[$id]); }
+    }
+    function add_action($hook, $cb, $prio = 10, $args = 1) { $GLOBALS['__actions'][$hook][] = array($cb, $prio); }
+    function add_filter() {}
+    function remove_action($hook, $cb, $prio = 10) { $GLOBALS['__removed_actions'][] = array($hook, $cb, $prio); }
+    function remove_menu_page($slug) { $GLOBALS['__removed_menus'][] = $slug; }
+    function remove_submenu_page($parent, $slug) {
+      foreach ($GLOBALS['submenu'][$parent] ?? array() as $idx => $item) {
+        if (($item[2] ?? null) === $slug) unset($GLOBALS['submenu'][$parent][$idx]);
+      }
+    }
+    function remove_meta_box($id, $screen, $context) { $GLOBALS['__removed_meta_boxes'][] = array($id, $screen, $context); }
+    function wp_dequeue_script($h) { $GLOBALS['__dequeued'][] = 'js:' . $h; }
+    function wp_dequeue_style($h) { $GLOBALS['__dequeued'][] = 'css:' . $h; }
+    function get_user_option($k, $uid = 0) { return $GLOBALS['__user_opt'][(int) $uid][$k] ?? false; }
+    function update_user_option($uid, $k, $v) { $GLOBALS['__user_opt'][(int) $uid][$k] = $v; return true; }
+
+    $cfgFile = tempnam(sys_get_temp_dir(), 'gd70-cfg-');
+    file_put_contents($cfgFile, json_encode(array('mode' => 'edit')));
+    define('GUTENDOCS_IPC_CONFIG_PATH', $cfgFile);
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'gutendocs-bridge.php'))};
+    @unlink($cfgFile);
+
+    $corePlugins = array(5 => array('Installed Plugins', 'activate_plugins', 'plugins.php'), 10 => array('Add Plugin', 'install_plugins', 'plugin-install.php'));
+    $GLOBALS['submenu'] = array('plugins.php' => $corePlugins);
+    gutendocs_capture_core_admin_submenus();
+    gutendocs_cleanup_admin_menu();
+    $removedWithoutPlugin = $GLOBALS['__removed_menus'];
+
+    $GLOBALS['__removed_menus'] = array();
+    $GLOBALS['submenu'] = array('plugins.php' => $corePlugins);
+    gutendocs_capture_core_admin_submenus();
+    $GLOBALS['submenu']['plugins.php'][] = array('GD Submenu', 'manage_options', 'gd-plugin-sub');
+    gutendocs_cleanup_admin_menu();
+
+    $GLOBALS['__removed_actions'] = array();
+    $bar = new WP_Mock_Admin_Bar();
+    $GLOBALS['__actions']['admin_bar_menu'][0][0]($bar);
+    $GLOBALS['__actions']['admin_init'][0][0]();
+    $GLOBALS['__actions']['wp_dashboard_setup'][0][0]();
+    gutendocs_init_default_editor_preferences(1);
+
+    echo json_encode(array(
+      'removedWithoutPlugin' => $removedWithoutPlugin,
+      'removedWithPlugin' => $GLOBALS['__removed_menus'],
+      'remainingPluginSlugs' => array_values(array_column($GLOBALS['submenu']['plugins.php'], 2)),
+      'barNodes' => array_keys($bar->nodes),
+      'removedActions' => $GLOBALS['__removed_actions'],
+      'removedMetaBoxes' => $GLOBALS['__removed_meta_boxes'],
+      'dequeued' => $GLOBALS['__dequeued'],
+      'prefs' => $GLOBALS['__user_opt'][1]['persisted_preferences'],
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.ok(out.removedWithoutPlugin.includes('plugins.php'));
+  assert.equal(out.removedWithPlugin.includes('plugins.php'), false);
+  assert.deepEqual(out.remainingPluginSlugs, ['gd-plugin-sub']);
+  assert.deepEqual(out.barNodes, ['site-name', 'new-content', 'edit']);
+  assert.deepEqual(out.removedActions, [
+    ['admin_notices', 'update_nag', 3],
+    ['welcome_panel', 'wp_welcome_panel', 10],
+    ['admin_print_scripts-index.php', 'wp_localize_community_events', 10],
+  ]);
+  assert.deepEqual(out.removedMetaBoxes, [
+    ['dashboard_site_health', 'dashboard', 'normal'],
+    ['dashboard_activity', 'dashboard', 'normal'],
+    ['dashboard_primary', 'dashboard', 'side'],
+  ]);
+  assert.deepEqual(out.dequeued, ['js:site-health', 'css:site-health']);
+  assert.deepEqual(out.prefs['core/edit-post'], { welcomeGuide: false, welcomeGuideTemplate: false, isComplementaryAreaVisible: true });
+  assert.deepEqual(out.prefs['core/edit-site'], { welcomeGuide: false, welcomeGuidePage: false, welcomeGuideStyles: false, welcomeGuideTemplate: false });
+  assert.deepEqual(out.prefs['custom/plugin'], { keep: 'yes' });
+  assert.match(out.prefs._modified, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 });

@@ -49,6 +49,34 @@ const touchTap = async (p, x, y) => {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const assertAdminBarClean = async (p, expectedSelectors) => {
+  const state = await p.evaluate(
+    (sels) => ({
+      hasAdminBar: Boolean(document.querySelector('#wpadminbar')),
+      hasUserMenu: Boolean(document.querySelector('#wp-admin-bar-my-account')),
+      missingBar: sels.filter((sel) => {
+        const r = document.querySelector(sel)?.getBoundingClientRect();
+        return !r || r.width <= 0 || r.height <= 0;
+      }),
+    }),
+    { args: [expectedSelectors] },
+  );
+  assert.deepEqual(state, { hasAdminBar: true, hasUserMenu: false, missingBar: [] });
+};
+
+const assertNoWelcomeGuide = async (p, expectedPostType) => {
+  const state = await p.evaluate(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return {
+      postType: window.wp?.data?.select?.('core/editor')?.getCurrentPost()?.type,
+      hasGuideModal: Boolean(document.querySelector('.edit-post-welcome-guide, .components-guide, .components-modal__screen-overlay')),
+      prefWelcomeGuide: window.wp?.data?.select?.('core/preferences')?.get?.('core/edit-post', 'welcomeGuide'),
+      editPostWelcomeGuide: Boolean(window.wp?.data?.select?.('core/edit-post')?.isFeatureActive?.('welcomeGuide')),
+    };
+  });
+  assert.deepEqual(state, { postType: expectedPostType, hasGuideModal: false, prefWelcomeGuide: false, editPostWelcomeGuide: false });
+};
+
 test(
   'Browser journey: empty-folder edit opens direct Pages without login, types and saves via real UI buttons to Markdown, and opens native View',
   { skip: GD29_SKIP_REASON, timeout: 300_000 },
@@ -135,19 +163,45 @@ test(
         const currentUrl = await page.evaluate(() => window.location.href);
         assert.ok(!currentUrl.includes('wp-login.php'), 'must not redirect to wp-login.php');
 
-        // GD-54: Hidden default admin menus absent, authoring menus visible, and Screen Options defaults to 200 and persists 25
+        // GD-54 & GD-70: Hidden default admin menus (including Plugins) and top-bar user menu absent, authoring menus & admin bar navigation visible
         const menuState = await page.evaluate(() => {
           const menu = document.querySelector('#adminmenu');
-          const hidden = ['#menu-users', '#menu-tools', '#menu-comments', '#menu-settings'].filter((sel) =>
-            Boolean(menu?.querySelector(sel)),
-          );
-          const missing = ['#menu-dashboard', '#menu-pages', '#menu-posts', '#menu-media', '#menu-appearance', '#menu-plugins'].filter((sel) => {
-            const el = menu?.querySelector(sel);
-            return !el || el.getBoundingClientRect().height <= 0;
-          });
-          return { hidden, missing };
+          return {
+            hidden: ['#menu-users', '#menu-tools', '#menu-comments', '#menu-settings', '#menu-plugins'].filter((sel) => Boolean(menu?.querySelector(sel))),
+            missing: ['#menu-dashboard', '#menu-pages', '#menu-posts', '#menu-media', '#menu-appearance'].filter((sel) => {
+              const el = menu?.querySelector(sel);
+              return !el || el.getBoundingClientRect().height <= 0;
+            }),
+          };
         });
         assert.deepEqual(menuState, { hidden: [], missing: [] });
+        await assertAdminBarClean(page, ['#wp-admin-bar-site-name', '#wp-admin-bar-new-content']);
+
+        // GD-70: Dashboard omits welcome/update banners and clutter widgets while keeping At a Glance, Quick Draft, and admin bar nav
+        await clickVisibleElement(page, '#menu-dashboard > a', { label: 'Dashboard menu link' });
+        await page.waitFor(
+          'Dashboard widgets ready',
+          `document.readyState === 'complete' && window.location.pathname.endsWith('/wp-admin/index.php') && Boolean(document.querySelector('#dashboard-widgets'))`,
+          30_000,
+        );
+        const dashboardState = await page.evaluate(() => ({
+          unwanted: ['#welcome-panel', '.update-nag', '#dashboard_site_health', '#dashboard_activity', '#dashboard_primary'].filter((sel) =>
+            Boolean(document.querySelector(sel)),
+          ),
+          missing: ['#dashboard_right_now', '#dashboard_quick_press'].filter((sel) => {
+            const r = document.querySelector(sel)?.getBoundingClientRect();
+            return !r || r.width <= 0 || r.height <= 0;
+          }),
+        }));
+        assert.deepEqual(dashboardState, { unwanted: [], missing: [] });
+        await assertAdminBarClean(page, ['#wp-admin-bar-site-name', '#wp-admin-bar-new-content']);
+
+        await clickVisibleElement(page, '#menu-pages > a', { label: 'Pages menu link' });
+        await page.waitFor(
+          'Pages table restored after Dashboard check',
+          `document.readyState === 'complete' && window.location.pathname.endsWith('/wp-admin/edit.php') && Boolean(document.querySelector('#the-list a.row-title')) && Boolean(window.screenMeta?.toggles?.length)`,
+          30_000,
+        );
 
         await clickVisibleElement(page, '#show-settings-link', { label: 'Screen Options toggle' });
         await page.waitFor(
@@ -181,9 +235,10 @@ test(
           45_000,
         );
 
-        // 2. Click the real starter page row link on Pages list to open Gutenberg
+        // 2. Click the real starter page row link on Pages list to open Gutenberg without Welcome Guide
         await clickVisibleElement(page, '#the-list a.row-title', { label: 'starter page row link' });
         await page.waitForEditorReady();
+        await assertNoWelcomeGuide(page, 'page');
         const hashBeforeSave = await page.evaluate(() => window.gutendocsEditorSync.getState().baseHash);
 
         // 3. Real typing into first paragraph block (no wp.data.dispatch shortcut)
@@ -384,6 +439,7 @@ test(
           assert.equal(desktopHome.hasAdminBar, true);
           assert.equal(desktopHome.overlapPx, 0, 'scrolled desktop sticky header must not overlap #wpadminbar');
           assert.equal(desktopHome.coveredByAdminBar, false);
+          await assertAdminBarClean(targetViewPage, ['#wp-admin-bar-site-name', '#wp-admin-bar-edit', '#wp-admin-bar-new-content']);
 
           // Navigate to Draft Guide via a real click in #gd-sidebar (not direct goto)
           await targetViewPage.evaluate(() => window.scrollTo(0, 0));
@@ -617,6 +673,17 @@ test(
           }
 
           await openViewPageFromEditor(targetViewPage, 'BrowserPrivateSave55', 'private-guide');
+
+          // GD-70: Opening a Post in Gutenberg via local View Edit link starts without Welcome Guide modal
+          await targetViewPage.navigate(`${env.origin}/posts/pub-note/`);
+          await targetViewPage.waitFor(
+            'Edit Post admin bar link on pub-note',
+            `location.pathname === '/posts/pub-note/' && document.readyState === 'complete' && Boolean(document.querySelector('#wp-admin-bar-edit a'))`,
+            20_000,
+          );
+          await clickVisibleElement(targetViewPage, '#wp-admin-bar-edit a', { label: 'Edit Post admin bar link on pub-note' });
+          await targetViewPage.waitForEditorReady();
+          await assertNoWelcomeGuide(targetViewPage, 'post');
 
           // Open published home page in Gutenberg; WP Core Preview autosaves to /autosaves rather than saving directly to the post row
           await targetViewPage.navigate(`${env.origin}/`);
@@ -1289,6 +1356,7 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
         assert.equal(preview.reused, true);
         await page.navigate(preview.links.localUrl);
         await page.waitFor('preview comment + tooltip', `document.querySelectorAll('span.gd-comment[aria-describedby]').length >= 2 && document.querySelectorAll('button.gd-tooltip[aria-describedby]').length >= 7`, 20_000);
+        await assertAdminBarClean(page, ['#wp-admin-bar-site-name', '#wp-admin-bar-edit', '#wp-admin-bar-new-content']);
         await verifyCommentReveal(page, { note: COMMENT_EDITED, label: 'Preview' });
 
         await page.navigate(`${preview.links.localUrl}comment-only/`);

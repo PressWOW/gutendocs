@@ -391,38 +391,6 @@ async function waitForClickableSelector(page, selector, { label = selector, time
   assert.fail(`Expected ${label} (${selector}) to stabilize in viewport before clicking`);
 }
 
-async function dismissModalIfPresent(page) {
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  const hasModal = await page.evaluate(() => Boolean(document.querySelector('.components-modal__screen-overlay')));
-  if (!hasModal) return;
-  const closeCoords = await page.evaluate(() => {
-    const btn = document.querySelector(
-      '.components-modal__frame .components-modal__header button, .components-modal__frame button[aria-label*="Close"], .components-guide button[aria-label*="Close"]',
-    );
-    if (!btn) return null;
-    const rect = btn.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-  });
-  if (closeCoords) {
-    await page.raw.mouseClick(closeCoords.x, closeCoords.y);
-  } else {
-    await page.raw.send('Input.dispatchKeyEvent', {
-      type: 'keyDown',
-      key: 'Escape',
-      code: 'Escape',
-      windowsVirtualKeyCode: 27,
-    });
-    await page.raw.send('Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: 'Escape',
-      code: 'Escape',
-      windowsVirtualKeyCode: 27,
-    });
-  }
-  await page.waitFor('modal closed', `!document.querySelector('.components-modal__screen-overlay')`, 8_000);
-}
-
 async function sendKey(page, key, code, virtualKeyCode, text = undefined) {
   const down = {
     type: 'keyDown',
@@ -454,7 +422,6 @@ async function waitForPostEditorReady(page, label = 'Gutenberg editor') {
       && typeof window.gutendocsEditorSync !== 'undefined'`,
     60_000,
   );
-  await dismissModalIfPresent(page);
 }
 
 async function waitForSiteEditorReady(page) {
@@ -467,7 +434,6 @@ async function waitForSiteEditorReady(page) {
       && typeof window.wp?.data?.resolveSelect === 'function'`,
     60_000,
   );
-  await dismissModalIfPresent(page);
 }
 
 async function uploadMediaViaEditorRest(page, { filePath, filename, mimeType, postId = null }) {

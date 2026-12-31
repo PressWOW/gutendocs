@@ -239,28 +239,6 @@ async function waitForClickableSelector(page, selector, { label = selector, time
   assert.fail(`Expected ${label} (${selector}) to stabilize in viewport before clicking`);
 }
 
-async function dismissModalIfPresent(page) {
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  const hasModal = await page.evaluate(() => Boolean(document.querySelector('.components-modal__screen-overlay')));
-  if (!hasModal) return;
-  const closeCoords = await page.evaluate(() => {
-    const btn = document.querySelector(
-      '.components-modal__frame .components-modal__header button, .components-modal__frame button[aria-label*="Close"], .components-guide button[aria-label*="Close"]',
-    );
-    if (!btn) return null;
-    const rect = btn.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-  });
-  if (closeCoords) {
-    await page.raw.mouseClick(closeCoords.x, closeCoords.y);
-  } else {
-    await page.raw.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await page.raw.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  }
-  await page.waitFor('Site Editor modal closed', `!document.querySelector('.components-modal__screen-overlay')`, 8_000);
-}
-
 async function assertRenderedThemeCustomizations(
   page,
   {
@@ -412,6 +390,11 @@ test(
           () => (document.querySelector('#menu-appearance a[href="site-editor.php"]')?.textContent || '').trim(),
         );
         assert.equal(editorMenuText, 'Editor', 'expected Appearance -> Editor submenu item for block theme');
+        assert.equal(
+          await editorPage.evaluate(() => Boolean(document.querySelector('#wp-admin-bar-my-account'))),
+          false,
+          'Appearance screen must hide #wp-admin-bar-my-account',
+        );
 
         await waitForClickableSelector(editorPage, '#menu-appearance a[href="site-editor.php"]', {
           label: 'Appearance -> Editor link',
@@ -428,7 +411,25 @@ test(
             && typeof window.wp?.data?.resolveSelect === 'function'`,
           60_000,
         );
-        await dismissModalIfPresent(editorPage);
+        // GD-70: Site Editor starts directly without Welcome Guide modal (verified without any dismiss helper)
+        const siteEditorWelcomeState = await editorPage.evaluate(async () => {
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const pref = window.wp?.data?.select?.('core/preferences');
+          return {
+            hasGuideModal: Boolean(document.querySelector('.edit-site-welcome-guide, .components-guide, .components-modal__screen-overlay')),
+            welcomeGuide: pref?.get?.('core/edit-site', 'welcomeGuide'),
+            welcomeGuidePage: pref?.get?.('core/edit-site', 'welcomeGuidePage'),
+            welcomeGuideStyles: pref?.get?.('core/edit-site', 'welcomeGuideStyles'),
+            welcomeGuideTemplate: pref?.get?.('core/edit-site', 'welcomeGuideTemplate'),
+          };
+        });
+        assert.deepEqual(siteEditorWelcomeState, {
+          hasGuideModal: false,
+          welcomeGuide: false,
+          welcomeGuidePage: false,
+          welcomeGuideStyles: false,
+          welcomeGuideTemplate: false,
+        });
 
         // Stage edits across header, page template, wp_navigation, and globalStyles without saving yet
         const bundledBaseCss = JSON.parse(readFileSync(path.join(BUNDLED_THEME_DIR, 'theme.json'), 'utf8')).styles?.css || '';

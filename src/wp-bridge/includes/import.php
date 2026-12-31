@@ -562,6 +562,23 @@ function gutendocs_init_default_admin_per_page( int $admin_id ): void {
 	}
 }
 
+function gutendocs_init_default_editor_preferences( int $admin_id ): void {
+	if ( $admin_id <= 0 || ! function_exists( 'get_user_option' ) || ! function_exists( 'update_user_option' ) ) {
+		return;
+	}
+	$existing = get_user_option( 'persisted_preferences', $admin_id );
+	$prefs    = array_replace_recursive(
+		is_array( $existing ) ? $existing : array(),
+		array(
+			'core/edit-post' => array_fill_keys( array( 'welcomeGuide', 'welcomeGuideTemplate' ), false ),
+			'core/edit-site' => array_fill_keys( array( 'welcomeGuide', 'welcomeGuidePage', 'welcomeGuideStyles', 'welcomeGuideTemplate' ), false ),
+		)
+	);
+	// Stamp _modified so preloaded serverData wins over stale browser localStorage on remembered ports.
+	$prefs['_modified'] = ( new DateTimeImmutable( 'now', new DateTimeZone( 'UTC' ) ) )->format( 'Y-m-d\TH:i:s.v\Z' );
+	update_user_option( $admin_id, 'persisted_preferences', $prefs );
+}
+
 function gutendocs_folder_for_post_type( string $post_type ): ?string {
 	$config = gutendocs_bridge_config();
 	foreach ( (array) ( $config['contentTypes'] ?? array() ) as $ct ) {
@@ -1501,6 +1518,7 @@ function gutendocs_bootstrap_import(): void {
 
 		if ( 'edit' === gutendocs_bridge_mode() ) {
 			gutendocs_init_default_admin_per_page( $admin_id );
+			gutendocs_init_default_editor_preferences( $admin_id );
 		}
 
 		$rewrite_sig = hash(

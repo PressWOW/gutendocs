@@ -20,7 +20,6 @@ import { startPlaygroundSession } from '../../src/playground/index.js';
 import {
   connectSharedOrLaunchChromium,
   createBrowserContext,
-  dismissWelcomeGuide,
   findChromiumBinary,
   startStaticServer,
 } from '../helpers/cdp-browser.js';
@@ -65,7 +64,6 @@ async function openBrowserPage(cdp) {
         && Boolean(window.wp.data.select('core/block-editor'))`,
       60_000,
     );
-    await dismissWelcomeGuide(page, { mode: 'store' });
     await waitFor(
       'editor canvas blocks mounted and stylesheets loaded',
       `(() => {

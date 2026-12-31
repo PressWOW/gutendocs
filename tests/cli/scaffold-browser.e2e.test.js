@@ -11,7 +11,6 @@ import { startPlaygroundSession } from '../../src/playground/index.js';
 import {
   connectSharedOrLaunchChromium,
   createBrowserContext,
-  dismissWelcomeGuide,
   findChromiumBinary,
 } from '../helpers/cdp-browser.js';
 
@@ -149,7 +148,6 @@ test(
               && Boolean(window.wp.data.select('core/block-editor'))`,
             { label: 'Gutenberg editor ready', timeoutMs: 60_000 },
           );
-          await dismissWelcomeGuide(page, { mode: 'store' });
           await page.waitFor(
             `(() => {
               const blocks = window.wp.data.select('core/block-editor').getBlocks();
