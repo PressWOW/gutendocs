@@ -1,7 +1,9 @@
 ---
-# docs-goal: Publish the legal imprint for docs.gutendocs.com.
-# docs-audience: Single reader
-# docs-proficiency: New to Gutendocs
+# docs-prior-knowledge: Any visitor looking for site operator details.
+# docs-task: Read the legal imprint for docs.gutendocs.com.
+# docs-goal: Find operator contact details and legal notices.
+# docs-scope: Legal imprint matching gutendocs.com/imprint/, placed at the bottom of the sidebar and linked from the site footer.
+# docs-out-of-scope: Product documentation or support instructions.
 title: Imprint
 order: 100
 seo:

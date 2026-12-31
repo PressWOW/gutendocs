@@ -1,120 +1,129 @@
 ---
-# docs-goal: Take a new reader from an empty folder to a visible edit in Gutenberg, saved Markdown, static build, and local preview without guessing.
-# docs-audience: Single reader, first run
-# docs-proficiency: Terminal and file basics; new to Gutendocs
+# docs-prior-knowledge: None about Gutendocs.
+# docs-task: Install Gutendocs, create a starter project, make a first edit in Gutenberg, preview the site, and run a static build.
+# docs-goal: Have a working local starter project in my-docs/, see a Gutenberg edit reflected in docs/pages/index.md, view the local preview, and produce static output in dist/.
+# docs-scope: Node.js and npm prerequisites, the macOS/Linux installer command (with a link to the CLI reference for Windows and manual install), gutendocs init my-docs, opening and editing the starter page in Gutenberg with screenshots, running gutendocs check, gutendocs build, and gutendocs preview, and next-step links.
+# docs-out-of-scope: Optional gutendocs.json configuration, agent skill installation, alternative install methods, hosting details, or explaining internal file-derivation mechanics.
 title: Getting started
 order: 10
-aliases:
-  - /getting-started/first-build/
 seo:
-  description: Install Gutendocs, create a starter project, edit the My Docs home page in Gutenberg, inspect the saved Markdown, check, build, and preview locally.
+  description: Install Gutendocs, create a starter project, make a first edit in Gutenberg, preview the site, and build static HTML.
 ---
+
+Gutendocs is a static site generator that stores pages as local Markdown files and lets you edit them visually in Gutenberg.
+
+## Before you begin
+
+You need Node.js and npm as a compatible pair:
+
+- Node.js `>=24.18.0`
+- npm `>=11.16.0`
+
+Run these commands to check the versions on your system:
+
+```sh
+node --version
+npm --version
+```
+
+If a version is missing or too old, install a supported Node.js release from [the Node.js downloads page](https://nodejs.org/en/download), which includes npm. You do not need Git, PHP, a database, or a WordPress installation, because Gutendocs runs a local WordPress session for editing and exports static files for publishing.
 
 ## Install Gutendocs
 
-You need Node.js `>=24.18.0` and npm `>=11.16.0`. No Git, PHP, database, or WordPress install is required. For Windows setup or a direct npm install, see [CLI reference](../look-it-up/cli-reference.md#install-update-and-uninstall).
+On macOS and Linux, in `bash` or `zsh`, run the installer:
 
-On macOS and Linux (in `bash` or `zsh`), run:
-
-```sh title="Install Gutendocs"
+```sh
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-Open a fresh terminal and check the install:
+The command downloads and runs the installer script, which checks the prerequisites and installs Gutendocs with npm. Check the install with this command:
 
-```sh title="Check installed version"
+```sh
 gutendocs --version
 ```
 
-The command prints `0.0.0 (github PressWOW/gutendocs#<sha>)`, where `<sha>` is the installed commit.
+The command prints the installed Gutendocs version. For Windows and manual install methods, see the [CLI reference](../reference/cli.md).
 
 ## Create a starter project
 
-From the folder where you want to keep your project, run both commands. The first creates `my-docs` and the second opens it in your terminal (do not create the folder first):
+From the folder where you want to keep your project, create a starter project and enter it:
 
-```sh title="Create starter project"
-gutendocs init my-docs && cd my-docs
+```sh
+gutendocs init my-docs
+cd my-docs
 ```
 
-`gutendocs init` prints `Created: docs/pages/index.md, .gitignore` and sets up an empty `docs/posts/` folder. The folder name `my-docs` sets the starter home page title to **My Docs** (`title: "My Docs"` in `docs/pages/index.md`).
+`gutendocs init my-docs` creates a starter project in `my-docs/`. The command creates a starter home page at `docs/pages/index.md`. Run all remaining commands on this page from inside `my-docs/`.
 
-## Open the editor and edit My Docs
+## Edit the starter page in Gutenberg
 
-From inside `my-docs`, start the local WordPress server:
+Start the local editor from inside `my-docs/`:
 
-```sh title="Start the local editor"
+```sh
 gutendocs edit
 ```
 
-`gutendocs edit` starts the local server, prints a `Local:` link in your terminal (with a port chosen at startup), and tries to open your browser. If no tab opens, open the `Local:` link printed in your terminal. Keep this terminal running while you edit.
+`gutendocs edit` starts a local WordPress session and opens the **Pages** list in your browser. If your browser does not open, copy the local URL printed in your terminal. Keep this terminal running while you edit.
 
-That `Local:` link opens the list of pages (**Pages** in the WordPress sidebar), already signed in. Your starter home page appears as **My Docs — Front Page**.
+![WordPress Pages list for the starter project, showing the My Docs front page](pages-list-my-docs.png)
 
-![WordPress Pages list showing a single row titled My Docs — Front Page.](pages-list-my-docs.png)
+The Pages list shows one page, My Docs, which is the starter home page. Select the page title **My Docs** to open the page in Gutenberg.
 
-[Open full-size Pages screenshot](pages-list-my-docs.png)
+In the editor, change the starter note:
 
-1. Click the page title **My Docs** to open it in Gutenberg.
-2. Below the opening paragraph, click the blue **Callout** note block titled `Next steps`.
-3. Change its title to `Before you begin` and its text to `Create a project folder.`
-4. Click **Save** in the top right (or press `Ctrl+S` on Linux and Windows, `Cmd+S` on macOS).
+1. Select the note block titled `Next steps`.
+2. Enter `Before you begin` as the note title.
+3. Enter `Create a project folder.` as the note text.
+4. Select **Save**, or press `Ctrl+S` on Windows and Linux or `Cmd+S` on macOS.
 
-Gutenberg shows `Page updated.` at the bottom and writes your change to `docs/pages/index.md` without publishing.
+![Gutenberg editor for the starter home page after changing the note to Before you begin, with the Page updated confirmation](editor-note-before-you-begin.png)
 
-![Gutenberg editor with My Docs open, the Callout block showing Before you begin and Create a project folder, and the Page updated notice at the bottom.](editor-note-before-you-begin.png)
+Saving in Gutenberg updates the Markdown file. Open `docs/pages/index.md` in a text editor to confirm that the note reads:
 
-[Open full-size Gutenberg editor screenshot](editor-note-before-you-begin.png)
-
-## Inspect the saved Markdown
-
-Open `docs/pages/index.md` in your editor. The updated note reads:
-
-```md title="docs/pages/index.md"
+```md
 :::note[Before you begin]
 Create a project folder.
 :::
 ```
 
-If you or an agent edit `docs/pages/index.md` directly later, click **Save** in Gutenberg first.
+For a fuller tour of the editor, see [Edit in Gutenberg](../guides/edit-in-gutenberg.md). To edit the same files as text instead, see [Write in Markdown](../guides/write-in-markdown.md).
 
-## Check, build, and preview
+## Check and build the site
 
-Open a second terminal in `my-docs` while `gutendocs edit` keeps running in the first.
+Open a second terminal in `my-docs/` and validate the project:
 
-Validate the project offline:
-
-```sh title="Validate project offline"
+```sh
 gutendocs check
 ```
 
-A passing run prints `Checked 1 document. 0 errors, 0 warnings.`
+`gutendocs check` validates the configuration, frontmatter, links, heading anchors, and assets offline. Fix any errors the command reports and run it again until it passes.
 
 Export the static site to `dist/`:
 
-```sh title="Build static site"
+```sh
 gutendocs build
 ```
 
-`gutendocs build` prints a normal `No siteUrl configured...` notice (sitemap and RSS stay skipped until you set `siteUrl` in `gutendocs.json`), followed by `Built 1 page, 1 asset, indexed 1 page -> dist/`. To inspect the exported `dist/` folder over local HTTP before uploading, see [Inspect `dist/` locally](../run-your-site/publish-your-site.md#2-inspect-dist-locally).
+`gutendocs build` runs `gutendocs check` once and exports static HTML and assets to `dist/`. The files in `dist/` run on any static host without WordPress or PHP.
 
-Preview the live local WordPress site (this shows your saved files directly, not `dist/`):
+## Preview the site
 
-```sh title="Open local WordPress preview"
+In the second terminal, start the local preview:
+
+```sh
 gutendocs preview
 ```
 
-`gutendocs preview` reuses the running server and prints a `Local:` link for `/` in your terminal. Open that printed link if your browser does not open it. You see **My Docs** with `Before you begin` and `Create a project folder.`
+`gutendocs preview` opens the local site in your browser and reuses the running WordPress session from `gutendocs edit`. If your browser does not open, copy the local URL printed in your terminal.
 
-![Local WordPress frontend showing the My Docs home page with the Before you begin callout and Create a project folder.](preview-before-you-begin.png)
+![Local preview of the starter home page, showing the My Docs heading and the Before you begin note](preview-before-you-begin.png)
 
-[Open full-size preview screenshot](preview-before-you-begin.png)
-
-When you are done, return to the terminal running `gutendocs edit` and press `Ctrl+C` to stop the local server.
+The preview shows the edit you saved in Gutenberg. When you finish, return to the terminal that runs `gutendocs edit` and press `Ctrl+C` to stop the local session.
 
 ## Next steps
 
-- Insert and edit blocks in [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md).
-- Edit Markdown files directly or bring an existing file in [Authoring in Markdown](../write-pages/authoring/index.md).
-- Upload `dist/` to a static host in [Publish your site](../run-your-site/publish-your-site.md).
-- Install the global agent skill in [Agent skill](../write-pages/agent-skill/index.md).
-- Add an optional `gutendocs.json` in [Configuration](../look-it-up/configuration/index.md) or look up all flags in [CLI reference](../look-it-up/cli-reference.md).
+Use these guides to continue working with your site:
+
+- Edit pages visually with [Edit in Gutenberg](../guides/edit-in-gutenberg.md) or as text with [Write in Markdown](../guides/write-in-markdown.md).
+- Publish the output in `dist/` with [Build and host](../guides/build-and-host.md).
+- Look up exact commands and options in the [CLI reference](../reference/cli.md).

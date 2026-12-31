@@ -42,5 +42,5 @@ This page takes about five minutes.
 		</div>
 	</div>
 	<p class="gd-explorer__core" hidden>Every standard WordPress core block works out of the box and saves cleanly inside your <code>.md</code> file alongside Gutendocs directives.</p>
-	<a class="gd-explorer__custom" hidden href="https://docs.gutendocs.com/customize/create-a-custom-block/">Create a custom block</a>
+	<a class="gd-explorer__custom" hidden href="https://docs.gutendocs.com/guides/custom-blocks-and-plugins/">Create a custom block</a>
 </div>

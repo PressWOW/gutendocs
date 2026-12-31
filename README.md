@@ -1,47 +1,66 @@
 # Gutendocs
 
-Gutendocs is a static documentation generator built on Markdown, WordPress, and Gutenberg.
+Gutendocs is a static site generator that stores pages as local Markdown files and lets you edit them visually in Gutenberg.
 
-Edit pages visually in Gutenberg or edit the same local Markdown files directly with your editor or an agent. When you save in Gutenberg, Gutendocs updates the Markdown file without publishing. Run `gutendocs build` to export a searchable static site for any static host, with no WordPress server, PHP, or database in production.
+Gutendocs keeps your documentation in local Markdown files that you and your agents can edit directly. When you want a visual editor, Gutendocs runs a local WordPress session so you can edit the same files in Gutenberg without importing or exporting. When you are ready to publish, Gutendocs exports static HTML and assets that run on any static host without WordPress or PHP.
 
 - Website: [gutendocs.com](https://gutendocs.com)
 - Documentation: [docs.gutendocs.com](https://docs.gutendocs.com)
-- [Changelog](https://docs.gutendocs.com/help/changelog/)
+- Changelog: [docs.gutendocs.com/help/changelog/](https://docs.gutendocs.com/help/changelog/)
 - Source: [github.com/PressWOW/gutendocs](https://github.com/PressWOW/gutendocs)
 
 ## Install
 
-Gutendocs is not published as a stable npm package yet. You need Node.js `>=24.18.0` and npm `>=11.16.0` as a compatible pair. You do not need Git, PHP, a database, or a WordPress installation.
+You need Node.js and npm as a compatible pair:
 
-On macOS and Linux (in `bash` or `zsh`), run:
+- Node.js `>=24.18.0`
+- npm `>=11.16.0`
+
+Run these commands to check the versions on your system:
+
+```sh
+node --version
+npm --version
+```
+
+If a version is missing or too old, install a supported Node.js release from [the Node.js downloads page](https://nodejs.org/en/download), which includes npm. You do not need Git, PHP, a database, or a WordPress installation, because Gutendocs runs a local WordPress session for editing and exports static files for publishing.
+
+On macOS and Linux, in `bash` or `zsh`, run the installer:
 
 ```sh
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-The installer checks prerequisites and runs npm directly to install the current public GitHub `main` snapshot. Check the install with `gutendocs --version`, which prints `0.0.0 (github PressWOW/gutendocs#<sha>)`.
+The command downloads and runs the installer script, which checks the prerequisites and installs Gutendocs with npm. Check the install with this command:
 
-For Windows setup, direct npm install (`npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main`), updates, uninstall steps (`npm uninstall -g @presswow/gutendocs`), and contributor checkout installs, see [Getting started](https://docs.gutendocs.com/getting-started/) and the [CLI reference](https://docs.gutendocs.com/look-it-up/cli-reference/#install-update-and-uninstall).
+```sh
+gutendocs --version
+```
+
+The command prints the installed Gutendocs version. For Windows and manual install methods, see the [CLI reference](https://docs.gutendocs.com/reference/cli/).
 
 ## Quick start
 
-From the folder where you want to keep your project, create a starter project and enter it:
+Create a starter project and enter it:
 
 ```sh
-gutendocs init my-docs && cd my-docs
+gutendocs init my-docs
+cd my-docs
 ```
 
-`gutendocs init` creates `docs/pages/index.md` (with the title **My Docs** derived from `my-docs`), `docs/posts/`, and `.gitignore`. Add `gutendocs.json` only when overriding defaults.
+`gutendocs init my-docs` creates a starter project in `my-docs/`. The command creates a starter home page at `docs/pages/index.md`. Run all remaining commands in this section from inside `my-docs/`.
 
-Start the local editor from inside `my-docs`:
+Start the local editor:
 
 ```sh
 gutendocs edit
 ```
 
-`gutendocs edit` starts the local WordPress server, prints a `Local:` link to the list of pages (**Pages** in the WordPress sidebar) signed in automatically, and tries to open your browser. Keep this terminal running while you edit.
+`gutendocs edit` starts a local WordPress session and opens the **Pages** list in your browser. If your browser does not open, copy the local URL printed in your terminal. Keep this terminal running while you edit.
 
-Click the page title **My Docs**, change the `Next steps` note title to `Before you begin` and its text to `Create a project folder.`, and click **Save** (`Ctrl+S` or `Cmd+S`). The file `docs/pages/index.md` now reads:
+Select the page title **My Docs** to open the starter home page in Gutenberg. Change the note titled `Next steps` so that the title reads `Before you begin` and the text reads `Create a project folder.`. Select **Save**, or press `Ctrl+S` on Windows and Linux or `Cmd+S` on macOS.
+
+Saving in Gutenberg updates the Markdown file. Open `docs/pages/index.md` in a text editor to confirm that the note reads:
 
 ```md
 :::note[Before you begin]
@@ -49,52 +68,66 @@ Create a project folder.
 :::
 ```
 
-Open a second terminal in `my-docs` to validate offline, build static HTML to `dist/`, and preview the local WordPress site:
+Open a second terminal in `my-docs/` and validate the project:
 
 ```sh
 gutendocs check
+```
+
+`gutendocs check` validates the configuration, frontmatter, links, heading anchors, and assets offline. Fix any errors that the command reports and run it again until it passes.
+
+Export the static site to `dist/`:
+
+```sh
 gutendocs build
+```
+
+`gutendocs build` runs `gutendocs check` once and exports static HTML and assets to `dist/`. The files in `dist/` run on any static host without WordPress or PHP.
+
+Start the local preview in the second terminal:
+
+```sh
 gutendocs preview
 ```
 
-`gutendocs preview` reuses the running local server and prints a `Local:` link for `/`. When you are done, return to the terminal running `gutendocs edit` and press `Ctrl+C` to stop the server.
+`gutendocs preview` opens the local site in your browser and reuses the running WordPress session from `gutendocs edit`. If your browser does not open, copy the local URL printed in your terminal. The preview shows the edit that you saved in Gutenberg. When you finish, return to the terminal that runs `gutendocs edit` and press `Ctrl+C` to stop the local session.
 
-To install the agent skill once for your user account (outside any project), run:
-
-```sh
-gutendocs skill install --global
-```
-
-That writes `SKILL.md` and `references/` (`blocks.md`, `project.md`, and `custom-blocks.md`) to `~/.agents/skills/gutendocs/` and keeps any custom files you add there on updates.
+For the full first-run walkthrough, see [Getting started](https://docs.gutendocs.com/getting-started/).
 
 ## Commands
 
+For complete syntax and options, see the [CLI reference](https://docs.gutendocs.com/reference/cli/).
+
 | Command | What it does |
 | --- | --- |
-| `gutendocs init [directory]` | Creates a starter project (uses the current folder when omitted). |
-| `gutendocs edit` | Opens the list of pages in WordPress admin for the local site, starting or reusing the local session. |
-| `gutendocs check` | Validates config, frontmatter, links, heading anchors, and assets offline. |
-| `gutendocs build` | Runs `check` once and exports static HTML to `--output <folder>`, `paths.output`, or `dist/`. |
-| `gutendocs preview` | Opens `/` on the same local WordPress site, starting or reusing the local session. |
-| `gutendocs scaffold block <slug>` | Creates a native block starter (4 files) under `paths.blocks/<slug>/`. |
-| `gutendocs scaffold theme <slug> --type=classic\|block` | Creates a theme starter under `paths.themes/<slug>/` (3 files for `classic`, 6 for `block`). |
-| `gutendocs skill install --global` | Installs the agent skill to `~/.agents/skills/gutendocs/`. |
+| `gutendocs init [directory]` | Creates a starter project. If you omit the directory, Gutendocs uses the current folder. |
+| `gutendocs edit` | Starts or reuses the local WordPress session and opens the **Pages** list. |
+| `gutendocs check` | Validates the configuration, frontmatter, links, heading anchors, and assets offline. |
+| `gutendocs build` | Runs `gutendocs check` once and exports static HTML and assets to `dist/` by default. |
+| `gutendocs preview` | Starts or reuses the local WordPress session and opens the local site. |
+| `gutendocs scaffold block <slug>` | Creates a starter for a native WordPress block. |
+| `gutendocs scaffold theme <slug> --type=TYPE` | Creates a starter for a classic or block theme. Replace `TYPE` with `classic` or `block`. |
+| `gutendocs skill install --global` | Installs the Gutendocs skill for your agent in `~/.agents/skills/gutendocs/`. |
+
+To work on the same files with an agent, see [Work with agents](https://docs.gutendocs.com/guides/work-with-agents/).
 
 ## Repository layout
 
+The repository contains the following public directories:
+
 - `src/cli/` - CLI binary, commands, lifecycle, and diagnostics.
-- `src/config/` - Project configuration validation and path resolution.
-- `src/content/` - Markdown-to-Gutenberg converter that changes only the parts you edited when it saves.
-- `src/playground/` - Subprocess runner, shared WordPress core cache, project database, and document sync.
-- `src/blocks/` - Custom block discovery, Markdown mappings, and built-in documentation blocks.
-- `src/build/` - Static HTML rendering, responsive images, portable HTML redirects, and Pagefind search.
-- `src/theme/` - Minimal pure-block WordPress theme (zero PHP).
-- `src/wp-bridge/` - Isolated PHP must-use plugin and WordPress hooks.
-- `tests/` - Test suites.
-- `skills/gutendocs/` - Bundled agent skill.
-- `public-docs/marketing/` - `gutendocs.com` site, built with Gutendocs.
-- `public-docs/docs/` - `docs.gutendocs.com` site, built with Gutendocs.
+- `src/config/` - Project configuration validation, discovery, and path resolution.
+- `src/content/` - Markdown-to-Gutenberg converter and diff engine that updates only the parts that you edited.
+- `src/playground/` - Local WordPress session runner and document sync.
+- `src/blocks/` - Native WordPress block discovery, Markdown mappings, and built-in documentation blocks.
+- `src/build/` - Static HTML rendering, responsive images, redirects, and search indexing.
+- `src/theme/` - Bundled minimal block theme.
+- `src/wp-bridge/` - PHP must-use plugin and WordPress hooks that communicate with Node.js through files.
+- `tests/` - Test suites for Gutendocs product code.
+- `skills/gutendocs/` - Bundled skill that teaches agents how to author documents and run Gutendocs.
+- `public-docs/marketing/` - Source for `gutendocs.com`, built with Gutendocs.
+- `public-docs/docs/` - Source for `docs.gutendocs.com`, built with Gutendocs.
 
 ## License
 
-Gutendocs is licensed under the [MIT License](LICENSE) ([license details](https://docs.gutendocs.com/help/license/)). Third-party dependencies, WordPress Core, and `@wp-playground/cli` remain under their own licenses (including GPL-2.0-or-later for WordPress and WordPress Playground).
+Gutendocs is licensed under the MIT License. See [LICENSE](LICENSE) and the [license page](https://docs.gutendocs.com/help/license/) for the full text and third-party license notices. WordPress Core, `@wp-playground/cli`, and other dependencies remain under their own licenses.

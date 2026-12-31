@@ -1,83 +1,148 @@
 ---
-# docs-goal: Diagnose and fix common installation, link, image, conflict, and preview symptoms.
-# docs-audience: Single reader
-# docs-proficiency: New to Gutendocs
+# docs-prior-knowledge: Hit an error or unexpected behavior while installing, editing, previewing, or building.
+# docs-task: Diagnose and fix a concrete problem.
+# docs-goal: Match the symptom, understand the cause, apply the fix, and confirm the fix works.
+# docs-scope: Plain-language symptom headings covering installation, port/browser issues, file changed while editing (recovery copies), validation errors, and static build errors.
+# docs-out-of-scope: Complete CLI flag tables or feature tutorials.
 title: Troubleshooting
 order: 10
 seo:
-  description: Diagnose and fix common Gutendocs errors by symptom, including editor file conflicts, install failures, broken links, image build errors, and outdated previews.
+  description: Fix Gutendocs install, browser, editor conflict, validation, and static build problems by matching the symptom to its cause and confirming the fix.
 ---
 
-Find your symptom below for the cause, the direct fix, and the full procedure.
+Find the heading that matches what you see, then follow its fix. Most validation and build problems also appear when you run `gutendocs check`, which names the file, line, and change that fixes the error.
 
-## The file changed while you were typing in Gutenberg
+## Gutendocs will not install, or Node.js or npm is the wrong version
 
-This is the warning to look for: you typed in Gutenberg and have not saved yet, and the same file changed in another editor, for example because you or an agent saved it there. Gutenberg keeps both versions apart. Nothing is overwritten.
+**Cause:** Gutendocs needs Node.js 24.18.0 or later and npm 11.16.0 or later. An earlier version, or a second Node.js install that your terminal finds first, blocks the install.
 
-![Gutenberg editor showing a warning that the file changed while you have changes you have not saved yet, with Save my copy and Reload from disk buttons.](conflict-warning-editor.png)
+**Fix:**
 
-[Open full-size conflict warning screenshot](conflict-warning-editor.png)
+1. Run `node --version` and `npm --version`.
+2. Install or update Node.js until both commands report versions at or past the minimums.
+3. Run the install command again. For every install method, see [CLI](../reference/cli.md).
 
-- Click **Save my copy** to save the text you typed in Gutenberg as a separate file in `.gutendocs/recovery/`, then see the version from the file. You keep both. Gutenberg shows a notice with the exact path (`.gutendocs/recovery/<page-key>-<YYYYMMDD-HHMMSSZ>-<hex>.md`); if you miss it, sort `.gutendocs/recovery/` by modification time (`ls -lt .gutendocs/recovery/`) to open the newest copy.
-- Click **Reload from disk** only if you do not need the text you typed in Gutenberg. Gutenberg throws that text away and shows the version from the file.
+**Confirm:** `gutendocs --version` prints a version, and `gutendocs check` runs in your project without a version error.
 
-Full procedure: [If you change a file while Gutenberg is open](../write-pages/authoring/index.md#if-you-change-a-file-while-gutenberg-is-open).
+## The browser does not open
 
-## Gutenberg says the file has a mistake, or the file is gone
+**Cause:** Your browser, operating system, or a headless terminal blocked the automatic open. The local WordPress session itself is usually running.
 
-If you save a file with broken Markdown or a mistake in the settings at the top, Gutenberg shows a red error banner. The banner names the file and the line with the mistake. You cannot save in Gutenberg until you fix that line in your text editor.
+**Fix:**
 
-![Gutenberg editor showing a red error banner that names the file and line with the mistake, with Save locked and a Save my copy button.](../write-pages/authoring/invalid-markdown-banner-editor.png)
+1. In your terminal, look for the local address that `gutendocs edit` or `gutendocs preview` printed, and open that address in your browser.
+2. If you start the session again, add `--no-open` and open the printed address yourself.
 
-[Open full-size invalid file screenshot](../write-pages/authoring/invalid-markdown-banner-editor.png)
+For a guided first edit, see [Edit in Gutenberg](../guides/edit-in-gutenberg.md).
 
-- Click **Save my copy** first if you have typed text in Gutenberg that you have not saved yet. That keeps your Gutenberg text as a separate copy in `.gutendocs/recovery/` while you fix the file.
-- Fix the file and line named in the banner. When the file is correct again, the banner goes away and **Save** works again.
-- If you deleted or moved the open file, **Save** also stays locked. Click **Save my copy** to keep the text you typed, without bringing the deleted file back.
+**Confirm:** The **Pages** list opens for `gutendocs edit`, or your site home page opens for `gutendocs preview`.
 
-See [The file has a mistake in it](../write-pages/authoring/index.md#the-file-has-a-mistake-in-it).
+## The port is already in use, or the session will not start
 
-## Install fails or `gutendocs` is not found
+**Cause:** Another program, often an earlier Gutendocs session, already uses the remembered port.
 
-- **Incompatible Node.js and npm**: Gutendocs needs Node.js `>=24.18.0` and a compatible npm `>=11.16.0` (npm 12.2.x excludes Node.js 25). Check `node -v` and `npm -v`. On Bun-only machines, install Node.js first.
-- **npm `EALLOWREMOTE` error**: Pass `--allow-remote=root` on the direct npm install command (`npm install -g --allow-remote=root https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main`). Never weaken global npm `allow-remote` or `allow-scripts` settings.
-- **Global npm prefix not writable or missing from `PATH`**: Do not use `sudo`. Follow the user-local prefix steps printed by the installer, open a fresh terminal, and check `gutendocs --version`.
+**Fix:**
 
-Full install, Windows, update, and uninstall steps: [CLI reference](../look-it-up/cli-reference.md#install-update-and-uninstall).
+1. If you own the other session or program, stop it.
+2. Or start Gutendocs on a free port, for example `gutendocs edit --port 8899`.
+3. If you passed `--port` yourself, change it. Without an explicit `--port`, Gutendocs retries on a free port when the remembered port is busy.
+
+**Confirm:** The command stays running and prints a local address that opens in your browser.
+
+## Gutenberg warns that the file changed while you were editing
+
+**Cause:** You, a text editor, or an agent saved the same Markdown file after you opened it in Gutenberg, and you have unsaved edits in the editor. Gutenberg shows: “This file changed on disk while you have unsaved edits. Save your copy to keep both versions, or reload from disk.”
+
+![Gutenberg editor showing the warning that the file changed while unsaved edits exist, with Save my copy and Reload from disk buttons under the message.](./conflict-warning-editor.png)
+
+**Fix:** Choose one button in the warning:
+
+- Select **Save my copy** to keep both versions. Gutendocs saves your unsaved edits as a recovery copy under `.gutendocs/recovery/` and loads the saved file version into the editor. Compare the recovery copy with the Markdown file. Merge what you want to keep. Save again.
+- Select **Reload from disk** only if the saved file already has the version you want. This drops your unsaved edits.
+
+After this, edit in only one place at a time. Save in Gutenberg before you or an agent edits the same file elsewhere. See [Edit in Gutenberg](../guides/edit-in-gutenberg.md).
+
+**Confirm:** The warning disappears, the editor shows the merged content, and **Save** writes it without a new warning.
+
+## Gutenberg shows that the Markdown file is invalid
+
+**Cause:** An edit outside Gutenberg broke the frontmatter, a directive, or Gutenberg block markup, so Gutendocs pauses saving. The red banner starts with “Markdown file on disk is invalid” and names the file and line.
+
+**Fix:**
+
+1. If you have unsaved edits you want to keep, in the banner, select **Save my copy** first. Gutendocs saves the recovery copy under `.gutendocs/recovery/`.
+2. In your text editor, fix the named file and line. For valid forms, see [Frontmatter](../reference/frontmatter.md).
+3. Return to Gutenberg. Saving resumes once the file parses again.
+
+**Confirm:** The banner disappears, and **Save** succeeds.
+
+## The file was deleted or moved while you were editing
+
+**Cause:** The Markdown file behind the open editor page was deleted, renamed, or moved. Gutenberg shows: “File deleted or moved on disk. Save your copy to rescue your unsaved edits.”
+
+**Fix:**
+
+1. If you have unsaved edits, select **Save my copy**. Gutendocs writes them under `.gutendocs/recovery/`.
+2. Restore the Markdown file to its place under `docs/`, or copy the text from the recovery copy into the file at its new place. Then update inbound links to the restored file.
+3. From the **Pages** list, reopen the page.
+
+**Confirm:** The page opens from the list, and `gutendocs check` reports no broken link for the restored file.
 
 ## `gutendocs check` reports a broken link or anchor
 
-`gutendocs check` prints the file, line, column, code (`[broken-link]`, `[broken-anchor]`, `[draft-link]`), and fix hint.
+**Cause:** A relative `.md` link, site route, or `#anchor` points to a file, page, or heading that does not exist, or to a draft that a published page must not link to. The error codes include `broken-link`, `broken-anchor`, and `draft-link`.
 
-- Update the relative `.md` path or `#heading-id` fragment to match an existing file or heading.
-- After renaming a page, remember `aliases` only redirect published URLs; update relative `.md` links manually.
-- If a published page links to an unpublished entry, remove the link or publish the target.
+**Fix:** Update the link to an existing published page and heading, publish the target, or remove the link. `gutendocs check` names the file and line.
 
-See [Rename or move a page](../write-pages/authoring/index.md#rename-or-move-a-page) and [CLI reference](../look-it-up/cli-reference.md#exit-codes-and-running-gutendocs-check-in-ci).
+**Confirm:** Run `gutendocs check` again. It reports no error for that file.
 
-## `gutendocs build` fails on an image
+## `gutendocs check` rejects remote media or a missing file
 
-- **Missing local file**: Save the image beside the page (or in `./assets/` beside it) and match the relative path.
-- **External `http://` or `https://` image URL**: Download the image into `docs/` and use a relative path instead.
-- **Local editor URL**: Replace any temporary session URL with the relative path to the file.
+**Cause:** Images, audio, video, and downloads must be local files under `docs/` next to your pages. A remote `http://` or `https://` media URL, a missing file, or a wrong relative path fails with codes such as `missing-asset` or `unsafe-asset`.
 
-See [Images and assets](../write-pages/authoring/images.md#references-that-fail-check-and-build).
+**Fix:** Download the file into your project under `docs/`, link it with a relative path, and add alt text for images. Move hidden files and files outside `docs/` into `docs/` as regular files.
 
-## Local preview looks outdated
+**Confirm:** `gutendocs check` passes, and the media appears in the editor and in preview.
 
-WordPress **View Page**, Gutenberg **Preview**, and `gutendocs preview` show your saved files directly, with no build step.
+## `gutendocs check` rejects `parent:` in frontmatter
 
-- Click **Save** in Gutenberg first, then reload the preview page.
+**Cause:** Gutendocs no longer accepts `parent:`. Folders define the parent of a page. The error code is `parent-invalid`.
 
-See [Edit in Gutenberg](../write-pages/edit-in-gutenberg.md#save-preview-and-publish-states) and [Getting started](../getting-started/index.md#check-build-and-preview).
+**Fix:** Remove the `parent:` line, and move the file into the folder of its parent page instead. For the full rules, see [Frontmatter](../reference/frontmatter.md).
 
-## `dist/` is missing, outdated, or links break over `file://`
+**Confirm:** `gutendocs check` passes, and the sidebar shows the page under the intended parent.
 
-- Run `gutendocs build` after editing Markdown, images, or `gutendocs.json` to regenerate `dist/`.
-- Serve `dist/` over HTTP (for example `python3 -m http.server 8000 --bind 127.0.0.1 --directory dist`) instead of opening `dist/index.html` via `file://`, because routes and Pagefind search require an HTTP root. (`gutendocs preview` opens the local WordPress site rather than `dist/`.)
+## `gutendocs check` rejects an unknown key in `gutendocs.json`
 
-See [Host the built site](../run-your-site/host-the-built-site.md).
+**Cause:** The configuration file contains a key that Gutendocs does not accept, often the old `title` or `tagline` keys. The error names the unknown key.
 
-## Cannot reach `gutendocs edit` from another device
+**Fix:** Rename `title` to `siteTitle` and `tagline` to `siteTagline`, or remove the unknown key. For every accepted key, see [Configuration](../reference/configuration.md).
 
-By default, `gutendocs edit` binds `127.0.0.1`. Stop the session with `Ctrl+C` and restart with `--host <private-ip>` or `--host 0.0.0.0` so Gutendocs prints a `Network:` link reachable on your private network. See [CLI reference](../look-it-up/cli-reference.md#editor-and-preview-options).
+**Confirm:** `gutendocs check` passes with your edited `gutendocs.json`.
+
+## `gutendocs check` rejects a file type or a linked pattern or navigation block
+
+**Cause:** Static output and synced content have limits that validation enforces before build:
+
+- Download links must not point to forbidden types such as `.php`, `.md`, `.pem`, or `.key` files, or to hidden files.
+- Block markup must not use `core/block` or `core/navigation` with a `ref` attribute, because a synced pattern or navigation menu stored elsewhere cannot be exported as one static page.
+
+**Fix:** Link a permitted local file instead, or remove the download. Replace a `ref` block with the pattern content inlined on the page, or build the navigation from your folder structure and frontmatter.
+
+**Confirm:** `gutendocs check` passes, and `gutendocs build` exports the page.
+
+## The static build rejects a WordPress-only link
+
+**Cause:** `dist/` has no WordPress or PHP at runtime. A link or form that targets `/wp-admin/`, `/wp-json/`, `admin-ajax.php`, `wp-login.php`, or a similar live endpoint cannot work on a static host, so `gutendocs build` fails.
+
+**Fix:** Replace the live target with a static page, a local file, or an external service that accepts the form or link. For the full publish path, see [Build and host](../guides/build-and-host.md).
+
+**Confirm:** `gutendocs build` finishes and writes `dist/`.
+
+## The built site looks broken when you open the files directly
+
+**Cause:** Opening `dist/index.html` as a `file://` page blocks the absolute paths, scripts, and search index that a static site needs. The build itself is usually fine.
+
+**Fix:** Serve `dist/` over local HTTP instead, for example with `gutendocs preview` for the local site, or upload `dist/` to your static host and open the hosted address. See [Build and host](../guides/build-and-host.md).
+
+**Confirm:** The page loads with styles, images, and working links at an `http://` or `https://` address.

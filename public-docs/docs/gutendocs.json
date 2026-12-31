@@ -12,7 +12,7 @@
   "defaults": {
     "seo": {
       "description": "Guides for installing, writing, building, and extending Gutendocs documentation sites with Gutenberg and Markdown.",
-      "image": "pages/write-pages/authoring/editor-session.png"
+      "image": "assets/social.png"
     },
     "feed": true
   }

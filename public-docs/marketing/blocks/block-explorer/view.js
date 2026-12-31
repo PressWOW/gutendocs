@@ -34,7 +34,7 @@
     ],
     Cards: [
       '::::cards\n:::card {"title":"First steps","href":"start.md"}\nSet up your project.\n:::\n:::card {"title":"Agent skill","href":"agent.md"}\nConnect your editor.\n:::\n::::',
-      '<div class="gd-explorer__cards"><a href="https://docs.gutendocs.com/getting-started/"><strong>First steps</strong>Set up your project.</a><a href="https://docs.gutendocs.com/write-pages/agent-skill/"><strong>Agent skill</strong>Connect your editor.</a></div>',
+      '<div class="gd-explorer__cards"><a href="https://docs.gutendocs.com/getting-started/"><strong>First steps</strong>Set up your project.</a><a href="https://docs.gutendocs.com/guides/work-with-agents/"><strong>Agent skill</strong>Connect your editor.</a></div>',
     ],
     'Custom block': [
       ':::hint[Keep media nearby]\nSave images beside your page.\n:::',

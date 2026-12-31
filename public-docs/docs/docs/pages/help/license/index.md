@@ -1,11 +1,11 @@
 ---
-# docs-goal: State the MIT License for Gutendocs, what it covers, and third-party license notices.
-# docs-audience: Single reader
-# docs-proficiency: New to Gutendocs
+# docs-prior-knowledge: Any reader checking legal terms.
+# docs-task: Verify the software license and third-party license notices.
+# docs-goal: Confirm that Gutendocs uses the MIT License and see that third-party components have their own licenses.
+# docs-scope: License summary, scope, verbatim MIT License text, and third-party notices.
+# docs-out-of-scope: Legal advice or contributor workflow guides.
 title: License
-order: 70
-aliases:
-  - /licence/
+order: 30
 seo:
   description: MIT License for Gutendocs, copyright notice, scope, and third-party software notices.
 feed: false
