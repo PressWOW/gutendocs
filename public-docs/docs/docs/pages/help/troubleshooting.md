@@ -2,7 +2,7 @@
 # docs-prior-knowledge: Hit an error or unexpected behavior while installing, editing, previewing, or building.
 # docs-task: Diagnose and fix a concrete problem.
 # docs-goal: Match the symptom, understand the cause, apply the fix, and confirm the fix works.
-# docs-scope: Plain-language symptom headings covering installation, port/browser issues, file changed while editing (recovery copies), validation errors, and static build errors.
+# docs-scope: Plain-language symptom headings covering installation, port/browser issues, file changed while editing (recovery copies), Media Library delete protection and missing unreferenced files, validation errors, and static build errors.
 # docs-out-of-scope: Complete CLI flag tables or feature tutorials.
 title: Troubleshooting
 order: 10
@@ -104,6 +104,26 @@ After this, edit in only one place at a time. Before you or an agent edits the s
 **Fix:** Download the file into your project under `docs/`, link it with a relative path, and add alt text for images. Move hidden files and files outside `docs/` into `docs/` as regular files.
 
 **Confirm:** `gutendocs check` passes, and the media appears in the editor and in preview.
+
+## Deleting a media item is blocked in Media > Library
+
+**Cause:** The item is still referenced in your project, so WordPress shows: "Cannot delete this media item because it is referenced in your project files (Markdown or gutendocs.json). Remove its references from your content or configuration instead." Your Markdown files and `gutendocs.json` contain the references that matter, and deleting the item in WordPress would leave those references pointing to a file that is no longer listed.
+
+**Fix:**
+
+1. Find and remove every reference to the file in your Markdown content, in any `featuredImage` or `seo.image` value in frontmatter, and in `gutendocs.json` if you set the file there.
+2. Save the files that you changed.
+3. If you no longer need the file, delete the local file itself. For how references and the Media Library fit together, see [Images and media](../guides/images-and-media.md).
+
+**Confirm:** Open **Media** > **Library** again. The item is gone, and `gutendocs check` passes.
+
+## A local file does not appear in Media > Library
+
+**Cause:** The Media Library lists only valid local assets that your project references, in Markdown content, in a `featuredImage` or `seo.image` value, or in `gutendocs.json`, plus files that you uploaded during the current edit session. A file under `docs/` without a reference does not appear, and neither does a forbidden file type or a dotfile.
+
+**Fix:** Reference the file from a page or from `gutendocs.json`, or upload it in Gutenberg instead. Use a permitted local file under `docs/`, save the page or configuration, and keep the path relative. See [Images and media](../guides/images-and-media.md) for the forms each reference takes.
+
+**Confirm:** The file appears in **Media** > **Library**, and `gutendocs check` passes.
 
 ## `gutendocs check` rejects `parent:` in frontmatter
 

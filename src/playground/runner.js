@@ -413,6 +413,12 @@ function createEditIpcHandler(store, config) {
     delete: (env) => store.delete({ key: env.key, baseHash: env.baseHash ?? null }),
     media: (env, p) =>
       store.stageMedia({ ownerKey: env.key ?? null, filename: p.filename ?? '', base64Data: p.base64Data ?? '' }),
+    'sync-media': (_env, p) =>
+      store.syncMedia({
+        knownHash: typeof p.knownHash === 'string' ? p.knownHash : null,
+        sessionUploads: Array.isArray(p.sessionUploads) ? p.sessionUploads : [],
+        checkRelPath: typeof p.checkRelPath === 'string' ? p.checkRelPath : null,
+      }),
     recover: (env, p) =>
       store.saveRecoveryCopy({
         key: env.key,

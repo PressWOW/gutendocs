@@ -752,3 +752,248 @@ test('PHP bridge syncs customMeta bidirectionally with wp_postmeta and filters s
   assert.equal(out.trackedAfterSave.includes('_edit_lock'), false);
   assert.equal(out.trackedAfterSave.includes('_unregistered_noise'), false);
 });
+
+test('GD-78 PHP bridge: media-library sync creates non-image attachments, reassigns parents, prunes stale items while keeping session uploads, and blocks referenced deletes', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    define('WPMU_PLUGIN_URL', 'http://127.0.0.1:4321/wp-content/mu-plugins');
+
+    $GLOBALS['__gd_cfg'] = array(
+      'mode' => 'edit', 'sessionId' => 'sess-active-1', 'mediaBasePath' => '/wp-content/gutendocs-media',
+      'contentTypes' => array(array('folder' => 'pages', 'type' => 'page', 'label' => 'Pages', 'hierarchical' => true, 'builtin' => true)),
+    );
+    $GLOBALS['__posts'] = $GLOBALS['__post_meta'] = $GLOBALS['__att_meta'] = $GLOBALS['__deleted'] = $GLOBALS['__del_filters'] = $GLOBALS['__wp_die'] = $GLOBALS['__ipc_replies'] = $GLOBALS['__ipc_sent'] = array();
+    $GLOBALS['__options'] = array('site_logo' => 0);
+    $GLOBALS['__last_err'] = null;
+    $GLOBALS['__is_admin'] = $GLOBALS['__doing_ajax'] = false;
+    $GLOBALS['__next_id'] = 700;
+
+    class WP_Post {
+      public $ID; public $post_type; public $post_status; public $post_parent; public $post_mime_type; public $post_title;
+      public function __construct($args) { foreach ($args as $k => $v) { $this->$k = $v; } }
+    }
+    class WP_Error {
+      public $code; public $message; public $data;
+      public function __construct($c, $m, $d = array()) { $this->code = $c; $this->message = $m; $this->data = $d; }
+    }
+
+    function gutendocs_bridge_config() { return $GLOBALS['__gd_cfg']; }
+    function gutendocs_bridge_mode() { return 'edit'; }
+    function gutendocs_is_importing() { return !empty($GLOBALS['gutendocs_importing']); }
+    function gutendocs_managed_post_types() { return array('page'); }
+    function add_action() {}
+    function add_filter($tag, $fn) { if ($tag === 'wp_delete_file') { $GLOBALS['__del_filters'][] = $fn; } }
+    function remove_filter($tag, $fn) { if ($tag === 'wp_delete_file') { $GLOBALS['__del_filters'] = array_values(array_filter($GLOBALS['__del_filters'], static fn($f) => $f !== $fn)); } }
+    function home_url($p = '') { return 'http://127.0.0.1:4321' . $p; }
+    function esc_html($s) { return (string) $s; }
+    function sanitize_text_field($s) { return trim((string) $s); }
+    function wp_slash($v) { return $v; }
+    function is_wp_error($v) { return $v instanceof WP_Error; }
+    function get_option($k, $d = false) { return $GLOBALS['__options'][$k] ?? $d; }
+    function gutendocs_update_option_if_changed($k, $v) { $GLOBALS['__options'][$k] = $v; }
+    function is_admin() { return !empty($GLOBALS['__is_admin']); }
+    function wp_doing_ajax() { return !empty($GLOBALS['__doing_ajax']); }
+    function current_user_can() { return true; }
+    function get_current_user_id() { return 1; }
+    function get_post($id) { return $GLOBALS['__posts'][$id] ?? null; }
+    function get_post_meta($id, $k) { return $GLOBALS['__post_meta'][$id][$k] ?? ''; }
+    function update_post_meta($id, $k, $v) { $GLOBALS['__post_meta'][$id][$k] = $v; return true; }
+    function delete_post_meta($id, $k) { unset($GLOBALS['__post_meta'][$id][$k]); return true; }
+    function wp_get_attachment_metadata($id) { return $GLOBALS['__att_meta'][$id] ?? false; }
+    function wp_update_attachment_metadata($id, $m) { $GLOBALS['__att_meta'][$id] = $m; return true; }
+    function wp_get_mime_types() {
+      return array('pdf' => 'application/pdf', 'mp3' => 'audio/mpeg', 'mp4' => 'video/mp4', 'zip' => 'application/zip');
+    }
+    function wp_check_filetype($name, $mimes = null) {
+      $ext = strtolower((string) pathinfo($name, PATHINFO_EXTENSION));
+      $map = is_array($mimes) ? $mimes : wp_get_mime_types();
+      return array('ext' => isset($map[$ext]) ? $ext : false, 'type' => $map[$ext] ?? false);
+    }
+    function get_posts($args) {
+      $out = array();
+      foreach ($GLOBALS['__posts'] as $p) {
+        if (($args['post_type'] ?? '') === 'attachment' && $p->post_type !== 'attachment') continue;
+        if (!empty($args['meta_key'])) {
+          $val = $GLOBALS['__post_meta'][$p->ID][$args['meta_key']] ?? null;
+          if ($val === null || (isset($args['meta_value']) && (string) $val !== (string) $args['meta_value'])) continue;
+        }
+        $out[] = (($args['fields'] ?? '') === 'ids') ? $p->ID : $p;
+      }
+      return $out;
+    }
+    function wp_insert_attachment($arr, $file, $parent = 0) {
+      $id = $GLOBALS['__next_id']++;
+      $GLOBALS['__posts'][$id] = new WP_Post(array('ID' => $id, 'post_type' => 'attachment', 'post_status' => 'inherit', 'post_parent' => (int) $parent, 'post_mime_type' => (string) ($arr['post_mime_type'] ?? ''), 'post_title' => (string) ($arr['post_title'] ?? '')));
+      $GLOBALS['__post_meta'][$id]['_wp_attached_file'] = $file;
+      return $id;
+    }
+    function wp_update_post($arr) {
+      $id = (int) $arr['ID'];
+      foreach ($arr as $k => $v) { if ($k !== 'ID') { $GLOBALS['__posts'][$id]->$k = $v; } }
+      return $id;
+    }
+    function wp_delete_attachment($id, $force = false) {
+      $filtered = !empty($GLOBALS['__del_filters']) ? ($GLOBALS['__del_filters'][0])('/fake/path') : '/fake/path';
+      $GLOBALS['__deleted'][] = array('id' => $id, 'force' => $force, 'fileAfterFilter' => $filtered);
+      unset($GLOBALS['__posts'][$id], $GLOBALS['__post_meta'][$id], $GLOBALS['__att_meta'][$id]);
+      return true;
+    }
+    function wp_die($msg, $title = '', $args = array()) { $GLOBALS['__wp_die'][] = array('msg' => $msg, 'response' => $args['response'] ?? 0); }
+    function gutendocs_sync_error($c, $m, $s, $e = array()) { return new WP_Error($c, $m, array_merge(array('status' => $s), $e)); }
+    function gutendocs_record_sync_error($err) { $GLOBALS['__last_err'] = $err; }
+    function gutendocs_ipc_request($op, $key, $hash, $payload = array()) {
+      $GLOBALS['__ipc_sent'][] = $payload;
+      return array_shift($GLOBALS['__ipc_replies']) ?? array('status' => 'error');
+    }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'media-library.php'))};
+
+    $seedAtt = static function ($mime, $rel, $parent = 0, $sess = null) {
+      $id = wp_insert_attachment(array('post_mime_type' => $mime, 'post_title' => basename($rel)), $rel, $parent);
+      update_post_meta($id, '_gutendocs_media_relpath', $rel);
+      if ($sess !== null) { update_post_meta($id, '_gutendocs_upload_session', $sess); }
+      return $id;
+    };
+
+    // 1. Non-image MIME support (native wp_check_filetype + svg fallback) + require_image + attachment_link
+    $pdfId = gutendocs_ensure_media_attachment('pages/assets/manual.pdf', 10, array('filesize' => 2048));
+    $pdfRejectedAsImage = gutendocs_ensure_media_attachment('pages/assets/manual.pdf', 10, array('require_image' => true));
+    $svgId = gutendocs_ensure_media_attachment('assets/logo.svg', 0);
+    $mp3Id = gutendocs_ensure_media_attachment('pages/assets/clip.mp3', 10);
+    $mp4Id = gutendocs_ensure_media_attachment('pages/assets/demo.mp4', 10);
+    $zipId = gutendocs_ensure_media_attachment('pages/assets/bundle.zip', 10);
+    $createdMimes = array(
+      'pdf' => $GLOBALS['__posts'][$pdfId]->post_mime_type ?? '',
+      'svg' => $GLOBALS['__posts'][$svgId]->post_mime_type ?? '',
+      'mp3' => $GLOBALS['__posts'][$mp3Id]->post_mime_type ?? '',
+      'mp4' => $GLOBALS['__posts'][$mp4Id]->post_mime_type ?? '',
+      'zip' => $GLOBALS['__posts'][$zipId]->post_mime_type ?? '',
+    );
+    $pdfLink = gutendocs_filter_staged_attachment_url('http://127.0.0.1:4321/?attachment_id=' . $pdfId, $pdfId);
+
+    $activeSessId = $seedAtt('image/png', 'pages/assets/new-upload.png', 0, 'sess-active-1');
+    $missingSessId = $seedAtt('image/png', 'pages/assets/vanished-upload.png', 10, 'sess-active-1');
+    $oldSessId = $seedAtt('image/png', 'pages/assets/old-upload.png', 10, 'sess-previous-0');
+    $unmanagedId = wp_insert_attachment(array('post_mime_type' => 'image/png', 'post_title' => 'unmanaged'), '2026/12/manual.png', 0);
+    $dupLogoId = $seedAtt('image/svg+xml', 'assets/logo.svg', 0);
+    $GLOBALS['__options']['site_logo'] = $dupLogoId;
+
+    // 2. Sync manifest: reassigns pdf, keeps site_logo duplicate, prunes stale/old/missing-session items without disk delete
+    $sync1 = gutendocs_sync_media_library_from_manifest(
+      array(
+        'manifestHash' => 'hash-1',
+        'items' => array(
+          array('relPath' => 'pages/assets/manual.pdf', 'parentKey' => 'pages/guide', 'filesize' => 4096),
+          array('relPath' => 'assets/logo.svg', 'parentKey' => null, 'filesize' => 128),
+          array('relPath' => 'pages/assets/demo.mp4', 'parentKey' => 'pages/home', 'filesize' => 8192),
+          array('relPath' => 'pages/assets/bundle.zip', 'parentKey' => 'pages/home', 'filesize' => 512),
+        ),
+      ),
+      array('pages/home' => 10, 'pages/guide' => 20),
+      array('pages/assets/vanished-upload.png')
+    );
+
+    $afterSync1 = array(
+      'pdfParent' => $GLOBALS['__posts'][$pdfId]->post_parent ?? null,
+      'pdfSize' => $GLOBALS['__att_meta'][$pdfId]['filesize'] ?? null,
+      'logoKeptSiteLogoId' => isset($GLOBALS['__posts'][$dupLogoId]) && !isset($GLOBALS['__posts'][$svgId]),
+      'mp3Pruned' => !isset($GLOBALS['__posts'][$mp3Id]),
+      'oldSessionPruned' => !isset($GLOBALS['__posts'][$oldSessId]),
+      'missingSessionPruned' => !isset($GLOBALS['__posts'][$missingSessId]),
+      'activeSessionKept' => isset($GLOBALS['__posts'][$activeSessId]),
+      'unmanagedKept' => isset($GLOBALS['__posts'][$unmanagedId]),
+      'deletedRecords' => $GLOBALS['__deleted'],
+      'expectedDeletedIds' => array($svgId, $mp3Id, $missingSessId, $oldSessId),
+      'remainingDeleteFileFilters' => count($GLOBALS['__del_filters']),
+    );
+
+    // 3. Session-scoped hash in sync_media_library_from_disk: same session passes knownHash, new session resets knownHash to null
+    $GLOBALS['__ipc_replies'][] = array('status' => 'ok', 'unchanged' => true, 'manifestHash' => 'hash-1', 'missingSessionUploads' => array());
+    $diskSameSess = gutendocs_sync_media_library_from_disk(true);
+    $sentSameSess = end($GLOBALS['__ipc_sent']);
+    $GLOBALS['__gd_cfg']['sessionId'] = 'sess-active-2';
+    unset($GLOBALS['gutendocs_request_pinned']);
+    $GLOBALS['__ipc_replies'][] = array('status' => 'ok', 'unchanged' => true, 'manifestHash' => 'hash-1', 'missingSessionUploads' => array());
+    gutendocs_sync_media_library_from_disk();
+    $sentNewSess = end($GLOBALS['__ipc_sent']);
+    $GLOBALS['__gd_cfg']['sessionId'] = 'sess-active-1';
+
+    // 4. Active session upload becomes referenced -> session meta cleared and parent reassigned 0 -> 20
+    gutendocs_sync_media_library_from_manifest(
+      array('manifestHash' => 'hash-2', 'items' => array(array('relPath' => 'pages/assets/new-upload.png', 'parentKey' => 'pages/guide', 'filesize' => 300), array('relPath' => 'assets/logo.svg', 'parentKey' => null, 'filesize' => 128))),
+      array('pages/home' => 10, 'pages/guide' => 20)
+    );
+
+    // 5. Delete guard: REST 409, upload.php wp_die 409, IPC error fail-closed, unreferenced allowed, importing bypassed
+    $attPost = $GLOBALS['__posts'][$activeSessId];
+    $GLOBALS['__ipc_replies'] = array(
+      array('status' => 'ok', 'referenced' => true),
+      array('status' => 'ok', 'referenced' => true),
+      array('status' => 'error'),
+      array('status' => 'ok', 'referenced' => false),
+    );
+    $delBlockedRest = gutendocs_on_pre_delete_attachment(null, $attPost, true);
+    $restErr = $GLOBALS['__last_err'];
+    $GLOBALS['__is_admin'] = true; $GLOBALS['pagenow'] = 'upload.php';
+    $delBlockedAdmin = gutendocs_on_pre_delete_attachment(null, $attPost, true);
+    $GLOBALS['__is_admin'] = false;
+    $delBlockedIpcErr = gutendocs_on_pre_delete_attachment(null, $attPost, true);
+    $delAllowedUnref = gutendocs_on_pre_delete_attachment(null, $attPost, true);
+    $GLOBALS['gutendocs_importing'] = true;
+    $delBypassedImport = gutendocs_on_pre_delete_attachment(null, $attPost, true);
+    $GLOBALS['gutendocs_importing'] = false;
+
+    echo json_encode(array(
+      'createdMimes' => $createdMimes,
+      'pdfRejectedAsImage' => $pdfRejectedAsImage,
+      'pdfLink' => $pdfLink,
+      'sync1' => $sync1,
+      'afterSync1' => $afterSync1,
+      'diskSameSess' => $diskSameSess,
+      'sentSameSess' => $sentSameSess,
+      'sentNewSess' => $sentNewSess,
+      'afterSessionRef' => array('parent' => $GLOBALS['__posts'][$activeSessId]->post_parent ?? null, 'sessionMeta' => get_post_meta($activeSessId, '_gutendocs_upload_session', true)),
+      'delBlockedRest' => $delBlockedRest, 'restErrCode' => $restErr->code ?? null, 'restErrStatus' => $restErr->data['status'] ?? null, 'restErrMsg' => $restErr->message ?? '',
+      'delBlockedAdmin' => $delBlockedAdmin, 'wpDieCalls' => $GLOBALS['__wp_die'],
+      'delBlockedIpcErr' => $delBlockedIpcErr, 'delAllowedUnref' => $delAllowedUnref, 'delBypassedImport' => $delBypassedImport,
+      'errorDeletingString' => gutendocs_filter_media_view_strings(array('errorDeleting' => 'Error in deleting the attachment.'))['errorDeleting'],
+    ));
+  `;
+
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.deepEqual(out.createdMimes, { pdf: 'application/pdf', svg: 'image/svg+xml', mp3: 'audio/mpeg', mp4: 'video/mp4', zip: 'application/zip' });
+  assert.equal(out.pdfRejectedAsImage, 0);
+  assert.equal(out.pdfLink, 'http://127.0.0.1:4321/wp-content/gutendocs-media/pages/assets/manual.pdf');
+  assert.equal(out.sync1.status, 'ok');
+  assert.equal(out.afterSync1.pdfParent, 20);
+  assert.equal(out.afterSync1.pdfSize, 4096);
+  assert.equal(out.afterSync1.logoKeptSiteLogoId, true);
+  assert.equal(out.afterSync1.mp3Pruned, true);
+  assert.equal(out.afterSync1.oldSessionPruned, true);
+  assert.equal(out.afterSync1.missingSessionPruned, true);
+  assert.equal(out.afterSync1.activeSessionKept, true);
+  assert.equal(out.afterSync1.unmanagedKept, true);
+  assert.equal(out.afterSync1.remainingDeleteFileFilters, 0);
+  assert.deepEqual(out.afterSync1.deletedRecords.map((r) => r.id).sort((a, b) => a - b), out.afterSync1.expectedDeletedIds.sort((a, b) => a - b));
+  for (const rec of out.afterSync1.deletedRecords) {
+    assert.equal(rec.force, true);
+    assert.equal(rec.fileAfterFilter, '');
+  }
+  assert.equal(out.diskSameSess.unchanged, true);
+  assert.deepEqual(out.sentSameSess.sessionUploads, ['pages/assets/new-upload.png']);
+  assert.equal(out.sentNewSess.knownHash, null, 'new session must ignore previous session manifest hash');
+  assert.equal(out.afterSessionRef.parent, 20);
+  assert.equal(out.afterSessionRef.sessionMeta, '');
+  assert.equal(out.delBlockedRest, false);
+  assert.equal(out.restErrCode, 'gutendocs_media_referenced');
+  assert.equal(out.restErrStatus, 409);
+  assert.ok(out.restErrMsg.length > 0);
+  assert.equal(out.delBlockedAdmin, false);
+  assert.equal(out.wpDieCalls.length, 1);
+  assert.equal(out.wpDieCalls[0].response, 409);
+  assert.equal(out.delBlockedIpcErr, false);
+  assert.equal(out.delAllowedUnref, null);
+  assert.equal(out.delBypassedImport, null);
+  assert.ok(out.errorDeletingString.length > 0 && out.errorDeletingString !== 'Error in deleting the attachment.');
+});

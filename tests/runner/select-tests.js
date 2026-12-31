@@ -34,6 +34,7 @@ export const TIER3_LPT_ORDER = Object.freeze([
   'tests/playground/core-blocks-browser.test.js',
   'tests/blocks/editor-blocks-browser.test.js',
   'tests/playground/editor-browser.test.js',
+  'tests/playground/media-library-browser.test.js',
   'tests/playground/page-ordering-browser.test.js',
   'tests/playground/gd29-refresh-handoff-browser.test.js',
   'tests/playground/gd29-admin-network-browser.test.js',
@@ -131,6 +132,7 @@ const WP_BRIDGE_NARROW_PHP = new Set([
   'src/wp-bridge/includes/document-metadata.php',
   'src/wp-bridge/includes/ipc.php',
   'src/wp-bridge/includes/local-frontend.php',
+  'src/wp-bridge/includes/media-library.php',
   'src/wp-bridge/includes/page-ordering.php',
   'src/wp-bridge/includes/reconcile.php',
   'src/wp-bridge/includes/site-editor.php',
@@ -168,6 +170,7 @@ const BUILTIN_BLOCK_ASSET_RE =
 const DOMAIN_GROUPS = Object.freeze({
   'tests/playground/site-editor-browser.test.js': 'editor-browser',
   'tests/playground/core-blocks-browser.test.js': 'editor-browser',
+  'tests/playground/media-library-browser.test.js': 'editor-browser',
   'tests/playground/gd29-refresh-handoff-browser.test.js': 'editor-browser',
   'tests/playground/gd29-admin-network-browser.test.js': 'editor-browser',
   'tests/playground/gd29-dirty-guards-browser.test.js': 'editor-browser',
@@ -1613,6 +1616,7 @@ function matchManifestRule(file) {
             file === 'src/playground/ipc.js' ||
             file === 'src/wp-bridge/includes/site-editor.php' ||
             file === 'src/wp-bridge/includes/document-metadata.php' ||
+            file === 'src/wp-bridge/includes/media-library.php' ||
             file === 'src/wp-bridge/includes/sync.php' ||
             file === 'src/wp-bridge/includes/reconcile.php' ||
             file === 'src/wp-bridge/includes/ipc.php' ||
@@ -1620,6 +1624,7 @@ function matchManifestRule(file) {
           ) {
             addResolved(selected, classified.allSet, [
               'tests/playground/core-blocks-browser.test.js',
+              'tests/playground/media-library-browser.test.js',
             ]);
           }
           if (file === 'src/wp-bridge/includes/document-metadata.php') {

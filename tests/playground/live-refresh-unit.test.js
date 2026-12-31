@@ -943,3 +943,162 @@ test('date, modifiedGmt, and customMeta round-trip through DocumentStore.save(),
     assert.match(created.document.modifiedGmt, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   });
 });
+
+test('GD-78: collectMediaManifest and syncMedia discover all referenced assets, assign deterministic primary pages, and track updates/deletes', async () => {
+  await withTempProject(async (dir, cfg) => {
+    const docsDir = cfg.paths.docs;
+    const filesToSeed = [
+      'assets/logo.svg', 'assets/default-og.png', 'assets/shared-order.png',
+      'pages/assets/home-img.png', 'pages/assets/home-og.png', 'pages/assets/clip.mp3',
+      'pages/assets/demo.mp4', 'pages/assets/manual.pdf', 'pages/assets/bundle.zip',
+      'pages/assets/gallery-1.png', 'pages/assets/cover-bg.jpg', 'pages/assets/side.png',
+      'pages/assets/retina-2x.png', 'pages/assets/track.wav',
+      'pages/assets/orphan-unreferenced.png', 'pages/assets/in-code-only.png',
+      'pages/assets/unsafe.php', 'pages/assets/page-link.html',
+      'pages/guide/assets/shared-featured.png', 'pages/guide/assets/shared-folder.png',
+    ];
+    for (const rel of filesToSeed) {
+      const full = path.join(docsDir, rel);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, Buffer.from(`bytes:${rel}`));
+    }
+
+    const configPath = path.join(dir, 'gutendocs.json');
+    const rawConfig = {
+      version: 1,
+      siteTitle: 'Media Manifest Test',
+      logo: './assets/logo.svg',
+      defaults: { seo: { image: './assets/default-og.png' } },
+    };
+    writeFileSync(configPath, JSON.stringify(rawConfig, null, 2), 'utf8');
+    const liveCfg = validateConfig(rawConfig, { projectRoot: dir, configPath });
+
+    // Alpha sorts before Guide and references all asset types + shared/excluded candidates
+    writeFileSync(
+      path.join(docsDir, 'pages', 'alpha.md'),
+      [
+        '---',
+        'title: Alpha',
+        'order: 1',
+        'seo:',
+        '  image: ./assets/home-og.png',
+        '---',
+        '',
+        '![Home](./assets/home-img.png)',
+        '![Shared Featured](./guide/assets/shared-featured.png)',
+        '![Shared Folder](./guide/assets/shared-folder.png)',
+        '![Shared Order](../assets/shared-order.png)',
+        '![External](https://example.com/remote.png)',
+        '![Missing](./assets/does-not-exist.png)',
+        '',
+        '```html\n<img src="./assets/in-code-only.png" alt="Code only" />\n```',
+        '',
+        '<a href="./assets/unsafe.php">Bad</a> <a href="./assets/page-link.html">HTML</a> <a href="./guide/index.md">MD</a> [Escape](../../../gutendocs.json)',
+        'Download [Archive](./assets/bundle.zip?dl=1).',
+        '<figure><img src="./assets/home-img.png" srcset="./assets/home-img.png 1x, ./assets/retina-2x.png 2x" alt="Retina" /></figure>',
+        '<!-- wp:gallery {"linkTo":"none"} --><figure class="wp-block-gallery has-nested-images"><!-- wp:image --><figure class="wp-block-image"><img src="./assets/gallery-1.png" alt="G1"/></figure><!-- /wp:image --></figure><!-- /wp:gallery -->',
+        '<!-- wp:audio --><figure class="wp-block-audio"><audio controls src="./assets/clip.mp3"></audio></figure><!-- /wp:audio -->',
+        '<!-- wp:video --><figure class="wp-block-video"><video controls src="./assets/demo.mp4"></video></figure><!-- /wp:video -->',
+        '<!-- wp:file {"href":"./assets/manual.pdf#page=2"} --><div class="wp-block-file"><a href="./assets/manual.pdf#page=2">Manual</a></div><!-- /wp:file -->',
+        '<!-- wp:cover {"url":"./assets/cover-bg.jpg"} --><div class="wp-block-cover" style="background-image:url(./assets/cover-bg.jpg)"><div class="wp-block-cover__inner-container"><!-- wp:paragraph --><p>Cover</p><!-- /wp:paragraph --></div></div><!-- /wp:cover -->',
+        '<!-- wp:media-text {"mediaUrl":"./assets/side.png","mediaLink":"./assets/side.png"} --><div class="wp-block-media-text"><figure class="wp-block-media-text__media"><img src="./assets/side.png" alt="Side"/></figure></div><!-- /wp:media-text -->',
+        '<!-- wp:playlist-track {"src":"./assets/track.wav"} /-->',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(docsDir, 'pages', 'guide', 'index.md'),
+      '---\ntitle: Guide\norder: 2\nfeaturedImage: ./assets/shared-featured.png\n---\n\n![Folder](./assets/shared-folder.png)\n![Order](../../assets/shared-order.png)\n',
+      'utf8',
+    );
+
+    const store = new DocumentStore({ config: liveCfg });
+    store.initialize();
+
+    const manifest = store.collectMediaManifest();
+    const byRel = new Map(manifest.items.map((item) => [item.relPath, item]));
+    assert.equal(manifest.items.length, byRel.size);
+
+    const expectedParents = {
+      'assets/logo.svg': null,
+      'assets/default-og.png': null,
+      'pages/assets/home-img.png': 'pages/alpha',
+      'pages/assets/home-og.png': 'pages/alpha',
+      'pages/assets/clip.mp3': 'pages/alpha',
+      'pages/assets/demo.mp4': 'pages/alpha',
+      'pages/assets/manual.pdf': 'pages/alpha',
+      'pages/assets/bundle.zip': 'pages/alpha',
+      'pages/assets/gallery-1.png': 'pages/alpha',
+      'pages/assets/cover-bg.jpg': 'pages/alpha',
+      'pages/assets/side.png': 'pages/alpha',
+      'pages/assets/retina-2x.png': 'pages/alpha',
+      'pages/assets/track.wav': 'pages/alpha',
+      'pages/guide/assets/shared-featured.png': 'pages/guide/index',
+      'pages/guide/assets/shared-folder.png': 'pages/guide/index',
+      'assets/shared-order.png': 'pages/alpha',
+    };
+    for (const [rel, parentKey] of Object.entries(expectedParents)) {
+      assert.equal(byRel.get(rel)?.parentKey, parentKey, `parent mismatch for ${rel}`);
+    }
+    assert.equal(byRel.get('pages/assets/manual.pdf')?.filesize, Buffer.byteLength('bytes:pages/assets/manual.pdf'));
+
+    for (const excluded of [
+      'pages/assets/orphan-unreferenced.png', 'pages/assets/in-code-only.png',
+      'pages/assets/does-not-exist.png', 'pages/assets/unsafe.php',
+      'pages/assets/page-link.html', 'pages/guide/index.md',
+    ]) {
+      assert.equal(byRel.has(excluded), false, `expected ${excluded} excluded`);
+    }
+
+    // syncMedia: unchanged short-circuit, checkRelPath, and sessionUploads presence check
+    assert.equal((await store.syncMedia({ knownHash: manifest.manifestHash })).unchanged, true);
+    assert.equal((await store.syncMedia({ checkRelPath: 'pages/assets/manual.pdf' })).referenced, true);
+    assert.equal((await store.syncMedia({ checkRelPath: 'pages/assets/orphan-unreferenced.png' })).referenced, false);
+
+    const staged = await store.stageMedia({
+      ownerKey: 'pages/alpha',
+      filename: 'session-draft.png',
+      base64Data: Buffer.from('SESSION_IMG').toString('base64'),
+    });
+    assert.equal(staged.status, 'ok');
+    const sessionCheck = await store.syncMedia({
+      knownHash: manifest.manifestHash,
+      sessionUploads: [staged.docsRelativePath, 'pages/assets/deleted-session.png'],
+    });
+    assert.equal(sessionCheck.unchanged, false);
+    assert.deepEqual(sessionCheck.missingSessionUploads, ['pages/assets/deleted-session.png']);
+
+    // Saving a page that references logo.svg & clears featuredImage updates primary owners on next syncMedia
+    const guideDoc = store.byKey.get('pages/guide/index');
+    const guideSave = await store.save({
+      key: 'pages/guide/index',
+      baseHash: guideDoc.baseHash,
+      metadata: guideDoc.metadata,
+      hasFeaturedImage: true,
+      featuredImage: null,
+      postContent:
+        '<!-- wp:image --><figure class="wp-block-image"><img src="/wp-content/gutendocs-media/assets/logo.svg" alt="Logo"/></figure><!-- /wp:image -->',
+    });
+    assert.equal(guideSave.status, 'ok');
+    const syncedAfterSave = await store.syncMedia({ knownHash: manifest.manifestHash });
+    assert.equal(syncedAfterSave.unchanged, false);
+    const afterSaveMap = new Map(syncedAfterSave.items.map((i) => [i.relPath, i]));
+    assert.equal(afterSaveMap.get('assets/logo.svg')?.parentKey, 'pages/guide/index');
+    assert.equal(afterSaveMap.get('pages/guide/assets/shared-featured.png')?.parentKey, 'pages/alpha');
+
+    // Editing gutendocs.json on disk to remove defaults.seo.image updates manifest without restart
+    const nextCfg = { ...rawConfig };
+    delete nextCfg.defaults;
+    writeFileSync(configPath, JSON.stringify(nextCfg, null, 2), 'utf8');
+    const afterCfgEdit = await store.syncMedia({ knownHash: syncedAfterSave.manifestHash });
+    assert.equal(afterCfgEdit.unchanged, false);
+    assert.equal(afterCfgEdit.items.some((i) => i.relPath === 'assets/default-og.png'), false);
+
+    // Deleting Guide reverts logo.svg to unattached
+    const delRes = await store.delete({ key: 'pages/guide/index', baseHash: guideSave.currentHash });
+    assert.equal(delRes.status, 'ok');
+    const afterDel = new Map((await store.syncMedia({ knownHash: afterCfgEdit.manifestHash })).items.map((i) => [i.relPath, i]));
+    assert.equal(afterDel.get('assets/logo.svg')?.parentKey, null);
+  });
+});

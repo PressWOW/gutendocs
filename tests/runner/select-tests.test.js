@@ -94,6 +94,7 @@ const POST_SPLIT_TESTS = [
   'tests/playground/ids-plugins-ipc.test.js',
   'tests/playground/live-integration.test.js',
   'tests/playground/live-refresh-unit.test.js',
+  'tests/playground/media-library-browser.test.js',
   'tests/playground/page-ordering-browser.test.js',
   'tests/playground/page-ordering-live.e2e.test.js',
   'tests/playground/page-ordering-unit.test.js',
@@ -123,6 +124,7 @@ const PRE_SPLIT_TESTS = POST_SPLIT_TESTS.filter(
     t !== 'tests/theme/theme-browser.test.js' &&
     t !== 'tests/blocks/editor-blocks-browser.test.js' &&
     t !== 'tests/playground/core-blocks-browser.test.js' &&
+    t !== 'tests/playground/media-library-browser.test.js' &&
     t !== 'tests/playground/site-editor-browser.test.js' &&
     t !== 'tests/cli/help.test.js' &&
     t !== 'tests/cli/progress.test.js' &&
@@ -158,10 +160,10 @@ function makeBufStream() {
 
 test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
-  assert.equal(post.all.length, 70);
+  assert.equal(post.all.length, 71);
   assert.equal(post.tier1.length, 43);
   assert.equal(post.tier2.length, 15);
-  assert.equal(post.tier3.length, 12);
+  assert.equal(post.tier3.length, 13);
   assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
   assert.deepEqual(post.tier2, [...TIER2_LPT_ORDER]);
   assert.deepEqual(post.tier3, [...TIER3_LPT_ORDER]);
@@ -221,8 +223,8 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   assert.deepEqual(tier2.tier3, []);
   assert.deepEqual(tier3.tier1, []);
   assert.deepEqual(tier3.tier2, []);
-  assert.equal(tier3.tier3.length, 12);
-  assert.equal(full.selected.length, 70);
+  assert.equal(tier3.tier3.length, 13);
+  assert.equal(full.selected.length, 71);
   assert.equal(sel.mode, 'select');
   assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
   assert.deepEqual(sel.tier2, []);
@@ -582,11 +584,20 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/playground/site-editor-browser.test.js',
     'tests/playground/core-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
+    'tests/playground/media-library-browser.test.js',
     'tests/playground/page-ordering-browser.test.js',
     'tests/playground/gd29-refresh-handoff-browser.test.js',
     'tests/playground/gd29-admin-network-browser.test.js',
     'tests/playground/gd29-dirty-guards-browser.test.js',
   ]);
+
+  const mediaLibSel = sel(['src/wp-bridge/includes/media-library.php']);
+  assert.equal(mediaLibSel.mode, 'select');
+  assert.ok(mediaLibSel.tier1.includes('tests/wp-bridge/document-metadata.test.js'));
+  assert.ok(mediaLibSel.tier3.includes('tests/playground/media-library-browser.test.js'));
+  const mediaLibSelf = sel(['tests/playground/media-library-browser.test.js']);
+  assert.deepEqual(mediaLibSelf.tier2, []);
+  assert.deepEqual(mediaLibSelf.tier3, ['tests/playground/media-library-browser.test.js']);
 
   assert.equal(
     sel(['src/wp-bridge/includes/site-editor.php']).tier3.includes('tests/playground/site-editor-browser.test.js'),
@@ -666,6 +677,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.deepEqual(docMeta.tier3, [
     'tests/playground/core-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
+    'tests/playground/media-library-browser.test.js',
     'tests/playground/page-ordering-browser.test.js',
     'tests/playground/gd29-refresh-handoff-browser.test.js',
     'tests/playground/gd29-admin-network-browser.test.js',
@@ -1921,6 +1933,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/playground/core-blocks-browser.test.js',
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
+    'tests/playground/media-library-browser.test.js',
     'tests/playground/page-ordering-browser.test.js',
     'tests/playground/gd29-refresh-handoff-browser.test.js',
     'tests/playground/gd29-admin-network-browser.test.js',

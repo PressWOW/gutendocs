@@ -1429,7 +1429,7 @@ function gutendocs_bootstrap_import(): void {
 					}
 					foreach ( $featured_items as $item ) {
 						$pid      = (int) $item['post_id'];
-						$thumb_id = gutendocs_ensure_media_attachment( (string) $item['doc']['featuredImage'], $pid );
+						$thumb_id = gutendocs_ensure_media_attachment( (string) $item['doc']['featuredImage'], $pid, array( 'require_image' => true ) );
 						$cur      = (int) get_post_thumbnail_id( $pid );
 						if ( $thumb_id > 0 && $cur !== $thumb_id ) {
 							set_post_thumbnail( $pid, $thumb_id );
@@ -1501,7 +1501,7 @@ function gutendocs_bootstrap_import(): void {
 
 		$logo_rel = isset( $config['logo'] ) && is_string( $config['logo'] ) ? trim( $config['logo'] ) : '';
 		if ( '' !== $logo_rel ) {
-			$logo_att_id = gutendocs_ensure_media_attachment( $logo_rel, 0 );
+			$logo_att_id = gutendocs_ensure_media_attachment( $logo_rel, 0, array( 'require_image' => true ) );
 			if ( $logo_att_id <= 0 ) {
 				gutendocs_fail_bootstrap(
 					'import',

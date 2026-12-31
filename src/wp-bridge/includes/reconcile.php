@@ -564,11 +564,24 @@ function gutendocs_on_rest_dispatch_request( $dispatch_result, WP_REST_Request $
 	if ( null !== $dispatch_result || ! empty( $GLOBALS['gutendocs_in_internal_prepare'] ) || gutendocs_is_importing() ) {
 		return $dispatch_result;
 	}
-	if ( 'GET' !== strtoupper( (string) $request->get_method() ) || 'edit' !== $request->get_param( 'context' ) ) {
+	if ( 'GET' !== strtoupper( (string) $request->get_method() ) ) {
 		return $dispatch_result;
 	}
 
 	$req_route = rtrim( (string) $request->get_route(), '/' );
+	if (
+		preg_match( '#^/wp/v2/media(?:/\d+)?$#', $req_route ) &&
+		current_user_can( 'upload_files' ) &&
+		function_exists( 'gutendocs_sync_media_library_from_disk' )
+	) {
+		gutendocs_sync_media_library_from_disk();
+		return null;
+	}
+
+	if ( 'edit' !== $request->get_param( 'context' ) ) {
+		return $dispatch_result;
+	}
+
 	foreach ( gutendocs_managed_post_types() as $post_type ) {
 		$base = gutendocs_get_post_type_rest_route_base( $post_type );
 		if ( null === $base ) {

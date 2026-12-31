@@ -173,7 +173,7 @@ export async function clickVisibleElement(page, selectorOrTextRe, { label = 'ele
   return coords;
 }
 
-function wrapPage(page) {
+export function wrapPage(page) {
   async function waitFor(label, predicate, timeoutMs = 20_000, pollMs = 150) {
     return page.waitFor(predicate, {
       label,

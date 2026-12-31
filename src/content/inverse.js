@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { parseFragment } from 'parse5';
-import { markup, opening, stable } from './blocks.js';
+import { attribute, markup, opening, stable } from './blocks.js';
 import { formatCommentMarkdown, formatTooltipMarkdown, parseCommentElement, parseTooltipElement } from './inline.js';
 
 function attr(el, key) {
@@ -152,6 +152,28 @@ export function propose(node, children, old, fencedCode) {
         })
         .join('\n');
   }
+}
+
+export function normalizePlainMediaImage(node) {
+  if (node.name !== 'core/image' || node.children.length) return null;
+  const { id, sizeSlug, linkDestination, ...rest } = node.attrs ?? {};
+  if (Object.keys(rest).length || (id === undefined && sizeSlug === undefined && linkDestination === undefined)) return null;
+  if (id !== undefined && (!Number.isInteger(id) || id <= 0)) return null;
+  if (sizeSlug !== undefined && sizeSlug !== 'full' && sizeSlug !== 'large') return null;
+  if (linkDestination !== undefined && linkDestination !== 'none') return null;
+
+  const visible = (nodes) => nodes.filter((n) => n.tagName || (n.nodeName === '#text' && n.value.trim()));
+  const [fig, ...extraTop] = visible(parseFragment(node.parts.join('')).childNodes);
+  if (!fig || extraTop.length || fig.tagName !== 'figure') return null;
+  if (fig.attrs.some((a) => a.name !== 'class') || !/^wp-block-image(?:\s+size-(?:full|large))?$/.test((attr(fig, 'class') ?? '').trim())) return null;
+
+  const [img, ...extraKids] = visible(fig.childNodes);
+  const src = img?.tagName === 'img' && !extraKids.length ? attr(img, 'src') : null;
+  if (!src || img.attrs.some((a) => !['src', 'alt', 'title'].includes(a.name) && !(a.name === 'class' && /^wp-image-\d+$/.test(a.value.trim())))) return null;
+
+  const title = attr(img, 'title');
+  const cleanImg = `<img src="${attribute(src)}" alt="${attribute(attr(img, 'alt') ?? '')}"${title ? ` title="${attribute(title)}"` : ''}/>`;
+  return { ...node, attrs: {}, parts: [`<figure class="wp-block-image">${cleanImg}</figure>`] };
 }
 
 export function proposeButton(node) {

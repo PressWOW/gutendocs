@@ -23,8 +23,10 @@ import {
 import path from 'node:path';
 import * as parse5 from 'parse5';
 import {
+  findForbiddenArtifactReason,
   getContentTypes,
   getReservedOutputPaths,
+  loadConfig,
   saveConfigOverrides,
 } from '../config/index.js';
 import { scanCssReferences } from '../content/css.js';
@@ -45,7 +47,11 @@ import {
   stemToSlug,
   validateStem,
 } from '../content/index.js';
-import { isPlainObject, parseFrontmatterDateToMysqlGmt } from '../content/registry.js';
+import {
+  computeDocsRelativeAssetPath,
+  isPlainObject,
+  parseFrontmatterDateToMysqlGmt,
+} from '../content/registry.js';
 import { inferDirectoryParentStem, planReorder } from './page-ordering.js';
 
 export { DocumentStoreError, scanProjectDocuments, sha256Hex };
@@ -65,12 +71,14 @@ function isStrictlyInside(rootDir, targetPath) {
   return normTarget === normRoot || normTarget.startsWith(normRoot + path.sep);
 }
 
-function checkNoSymlinkPath(rootDir, targetAbsPath) {
-  let realRoot;
-  try {
-    realRoot = realpathSync(rootDir);
-  } catch {
-    return { ok: false, reason: 'Root directory is inaccessible.' };
+function checkNoSymlinkPath(rootDir, targetAbsPath, preResolvedRoot = null) {
+  let realRoot = preResolvedRoot;
+  if (!realRoot) {
+    try {
+      realRoot = realpathSync(rootDir);
+    } catch {
+      return { ok: false, reason: 'Root directory is inaccessible.' };
+    }
   }
   const resolved = path.resolve(targetAbsPath);
   if (!isStrictlyInside(realRoot, resolved)) {
@@ -101,8 +109,8 @@ function finalizeContainedRegularFile(check) {
   return { status: 'ok', realPath: realFile, stat: check.stat };
 }
 
-function checkContainedRegularFile(rootDir, targetAbsPath) {
-  return finalizeContainedRegularFile(checkNoSymlinkPath(rootDir, targetAbsPath));
+function checkContainedRegularFile(rootDir, targetAbsPath, preResolvedRoot = null) {
+  return finalizeContainedRegularFile(checkNoSymlinkPath(rootDir, targetAbsPath, preResolvedRoot));
 }
 
 /**
@@ -213,24 +221,25 @@ function isLocalRelativeUrl(url) {
   return !/^(?:[a-z][a-z0-9+.-]*:|\/\/|[/?#])/i.test(url.trim());
 }
 
-function resolveLocalDocAsset(rawUrl, docsDir, srcDir) {
-  if (!isLocalRelativeUrl(rawUrl)) {
+function resolveLocalDocAsset(rawUrl, docsDir, srcDir, { allowRootRelative = false } = {}) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /^(?:[a-z][a-z0-9+.-]*:|\/\/|[?#])/i.test(trimmed)) return null;
+  if (trimmed.startsWith('/') && (!allowRootRelative || /^\/(?:wp-content|wp-includes)(?:\/|$)/i.test(trimmed))) {
     return null;
   }
-  const { base, suffix } = splitUrlSuffix(rawUrl.trim());
+  const { base, suffix } = splitUrlSuffix(trimmed);
   let decoded;
   try {
     decoded = decodeURIComponent(base);
   } catch {
     return null;
   }
-  if (!decoded || decoded.toLowerCase().endsWith('.md')) {
+  if (!decoded || decoded.includes('\0') || decoded.includes('\\') || decoded.toLowerCase().endsWith('.md')) {
     return null;
   }
-  const abs = path.resolve(srcDir, decoded);
-  if (!isStrictlyInside(docsDir, abs)) {
-    return null;
-  }
+  const abs = decoded.startsWith('/') ? path.resolve(docsDir, decoded.slice(1)) : path.resolve(srcDir, decoded);
+  if (!isStrictlyInside(docsDir, abs)) return null;
   const relFromDocs = path.relative(docsDir, abs).split(path.sep).join('/');
   if (!relFromDocs || relFromDocs.startsWith('..') || relFromDocs.split('/').some((s) => s.startsWith('.'))) {
     return null;
@@ -305,8 +314,74 @@ function rebaseRelativeAssetUrl(rawUrl, { docsDir, srcDir, dstDir }) {
 const BLOCK_COMMENT_EXTRA_URL_KEYS = Object.freeze({
   file: ['href'],
   'playlist-track': ['image'],
-  'media-text': ['mediaLink'],
+  'media-text': ['mediaLink', 'mediaUrl'],
 });
+
+const MEDIA_MANIFEST_DISALLOWED_EXTS = new Set([
+  '.md', '.markdown', '.php', '.phtml', '.phar', '.htaccess', '.html', '.htm',
+]);
+const MEDIA_SKIP_HTML_TAGS = new Set(['pre', 'code', 'script', 'style', 'textarea']);
+const MEDIA_SKIP_CODE_BLOCKS = new Set(['code', 'preformatted', 'verse', 'gutendocs/code']);
+const MEDIA_JSON_URL_KEYS = new Set([
+  'url', 'src', 'poster', 'href', 'image', 'mediaUrl', 'mediaLink', 'imageUrl', 'backgroundImage', 'iconUrl',
+]);
+
+function resolveMediaCandidate(rawUrl, docsDir, baseDir, { allowRootRelative = true } = {}) {
+  const asset = resolveLocalDocAsset(rawUrl, docsDir, baseDir, { allowRootRelative });
+  if (!asset) return null;
+  const ext = path.posix.extname(asset.relFromDocs).toLowerCase();
+  if (!ext || MEDIA_MANIFEST_DISALLOWED_EXTS.has(ext) || findForbiddenArtifactReason(asset.relFromDocs)) {
+    return null;
+  }
+  return { relPath: asset.relFromDocs, absPath: asset.abs };
+}
+
+function isSameAssetFolder(docDir, relPath) {
+  const assetDir = path.posix.dirname(relPath);
+  if (assetDir === '.') return false;
+  if (docDir === assetDir) return true;
+  const parts = assetDir.split('/');
+  const idx = parts.lastIndexOf('assets');
+  return idx > 0 && docDir === parts.slice(0, idx).join('/');
+}
+
+function collectDocMediaCandidates(doc, docsDir) {
+  if (!doc || doc.synthetic || !docsDir) return [];
+  if (Array.isArray(doc._mediaCandidates)) return doc._mediaCandidates;
+
+  const byRel = new Map();
+  const record = (rawUrl, baseDir, { isFeatured = false, allowRootRelative = true } = {}) => {
+    const resolved = resolveMediaCandidate(rawUrl, docsDir, baseDir, { allowRootRelative });
+    if (!resolved) return;
+    const prev = byRel.get(resolved.relPath);
+    if (prev) prev.isFeatured ||= isFeatured;
+    else byRel.set(resolved.relPath, { ...resolved, isFeatured });
+  };
+
+  if (typeof doc.featuredImage === 'string' && doc.featuredImage.trim()) {
+    record(doc.featuredImage.replace(/^\/+/, ''), docsDir, { isFeatured: true, allowRootRelative: false });
+  }
+  const authoredSeoImg = doc.authored?.seo?.image ?? doc.overrides?.seo?.image ?? null;
+  if (typeof authoredSeoImg === 'string' && authoredSeoImg.trim()) {
+    const computed = computeDocsRelativeAssetPath(authoredSeoImg, doc.relPath, 'seo.image');
+    if (computed.ok) record(computed.docsRelativePath, docsDir, { allowRootRelative: false });
+  }
+
+  if (doc.postContent && doc.absPath) {
+    const srcDir = path.dirname(doc.absPath);
+    rewriteHtmlUrls(
+      doc.postContent,
+      (url) => {
+        record(url, srcDir);
+        return url;
+      },
+      { scanOnly: true },
+    );
+  }
+
+  doc._mediaCandidates = [...byRel.values()];
+  return doc._mediaCandidates;
+}
 
 function detectAttrQuote(rawAttr) {
   const eqIdx = rawAttr.indexOf('=');
@@ -382,16 +457,33 @@ function failUnresolvedComment(docPath) {
   );
 }
 
-function rewriteHtmlUrls(html, urlMapper, { stripComments = false, docPath = null } = {}) {
+function rewriteHtmlUrls(html, urlMapper, { stripComments = false, docPath = null, rewriteAllAnchors = false, scanOnly = false } = {}) {
   if (!html || typeof html !== 'string') return html;
   const checkComments = stripComments && (html.includes('gd-comment') || html.includes('\\u') || html.includes('&#'));
-  if (!checkComments && !/(?:\b(?:src|poster|srcset|style)\s*=|wp-block-file|wp:(?:core\/)?file\b|<!--\s*wp:[a-z0-9/-]+\s+\{)/i.test(html)) {
+  const allLinks = rewriteAllAnchors || scanOnly;
+  if (
+    !checkComments &&
+    !/(?:\b(?:src|poster|srcset|style)\s*=|wp-block-file|wp:(?:core\/)?file\b|<!--\s*wp:[a-z0-9/-]+\s+\{)/i.test(html) &&
+    !(allLinks && /\b(?:href|data)\s*=/i.test(html))
+  ) {
     return html;
   }
-  const fragment = parse5.parseFragment(html, { sourceCodeLocationInfo: true });
+  const fragment = parse5.parseFragment(html, scanOnly ? undefined : { sourceCodeLocationInfo: true });
   const edits = [];
+  const visitMediaJson = (val) => {
+    if (Array.isArray(val)) {
+      for (const item of val) visitMediaJson(item);
+    } else if (val && typeof val === 'object') {
+      for (const [k, v] of Object.entries(val)) {
+        if (typeof v === 'string' && MEDIA_JSON_URL_KEYS.has(k)) urlMapper(v);
+        else if (v && typeof v === 'object') visitMediaJson(v);
+      }
+    }
+  };
 
   function walk(node, ancestorInFile = false, inComment = false) {
+    const tag = (node.tagName || '').toLowerCase();
+    if (scanOnly && tag && MEDIA_SKIP_HTML_TAGS.has(tag)) return;
     let nextInComment = inComment;
     if (checkComments && isCommentNode(node)) {
       const loc = node.sourceCodeLocation;
@@ -404,13 +496,30 @@ function rewriteHtmlUrls(html, urlMapper, { stripComments = false, docPath = nul
       );
       nextInComment = true;
     }
-    const inFile = ancestorInFile || (Boolean(node.tagName) && hasElementClass(node, 'wp-block-file'));
-    if (node.attrs && node.sourceCodeLocation?.attrs) {
-      const tag = (node.tagName || '').toLowerCase();
+    const inFile = !scanOnly && (ancestorInFile || (Boolean(node.tagName) && hasElementClass(node, 'wp-block-file')));
+    if (node.attrs && (scanOnly || node.sourceCodeLocation?.attrs)) {
       for (const attr of node.attrs) {
         const name = attr.name.toLowerCase();
-        const isDirectUrl = name === 'src' || name === 'poster' || (inFile && ((tag === 'a' && name === 'href') || (tag === 'object' && name === 'data')));
+        const isDirectUrl =
+          name === 'src' ||
+          name === 'poster' ||
+          (name === 'href' && ((tag === 'a' && (inFile || allLinks)) || (scanOnly && tag === 'link'))) ||
+          (tag === 'object' && name === 'data' && (inFile || scanOnly));
         if (!isDirectUrl && name !== 'srcset' && name !== 'style') continue;
+        if (scanOnly) {
+          if (name === 'srcset') {
+            for (const c of parseSrcsetCandidates(attr.value)) urlMapper(c.url);
+          } else if (name === 'style') {
+            if (/url\s*\(/i.test(attr.value)) {
+              for (const ref of scanCssReferences(attr.value)) {
+                if (ref.kind === 'url' && ref.rawUrl) urlMapper(ref.rawUrl);
+              }
+            }
+          } else {
+            urlMapper(attr.value);
+          }
+          continue;
+        }
         const loc = node.sourceCodeLocation.attrs[name];
         if (!loc) continue;
         const nextVal =
@@ -427,33 +536,38 @@ function rewriteHtmlUrls(html, urlMapper, { stripComments = false, docPath = nul
         }
       }
     }
-    if (node.nodeName === '#comment' && node.sourceCodeLocation && /^\s*wp:[a-z0-9/-]+\s+\{/.test(node.data || '')) {
+    if (node.nodeName === '#comment' && (scanOnly || node.sourceCodeLocation) && /^\s*wp:[a-z0-9/-]+\s+\{/.test(node.data || '')) {
       const m = /^(\s*wp:([a-z0-9/-]+)\s+)(\{[\s\S]*?\})(\s*\/?\s*)$/.exec(node.data);
       if (m) {
         try {
           const blockName = m[2].replace(/^core\//, '');
+          if (scanOnly && MEDIA_SKIP_CODE_BLOCKS.has(blockName)) return;
           const obj = JSON.parse(m[3]);
-          if (checkComments && (m[3].includes('gd-comment') || m[3].includes('\\u')) && hasLiveCommentInBlockAttrs(obj, blockName)) {
-            failUnresolvedComment(docPath);
-          }
-          let touched = false;
-          const keys = ['url', 'src', 'poster', ...(BLOCK_COMMENT_EXTRA_URL_KEYS[blockName] ?? [])];
-          for (const key of keys) {
-            if (typeof obj[key] === 'string') {
-              const next = urlMapper(obj[key]);
-              if (next !== obj[key]) {
-                obj[key] = next;
-                touched = true;
+          if (scanOnly) {
+            visitMediaJson(obj);
+          } else {
+            if (checkComments && (m[3].includes('gd-comment') || m[3].includes('\\u')) && hasLiveCommentInBlockAttrs(obj, blockName)) {
+              failUnresolvedComment(docPath);
+            }
+            let touched = false;
+            const keys = ['url', 'src', 'poster', ...(BLOCK_COMMENT_EXTRA_URL_KEYS[blockName] ?? [])];
+            for (const key of keys) {
+              if (typeof obj[key] === 'string') {
+                const next = urlMapper(obj[key]);
+                if (next !== obj[key]) {
+                  obj[key] = next;
+                  touched = true;
+                }
               }
             }
-          }
-          if (touched) {
-            const json = JSON.stringify(obj)
-              .replace(/--/g, '\\u002d\\u002d')
-              .replace(/</g, '\\u003c')
-              .replace(/>/g, '\\u003e')
-              .replace(/&/g, '\\u0026');
-            edits.push({ start: node.sourceCodeLocation.startOffset, end: node.sourceCodeLocation.endOffset, text: `<!--${m[1]}${json}${m[4]}-->` });
+            if (touched) {
+              const json = JSON.stringify(obj)
+                .replace(/--/g, '\\u002d\\u002d')
+                .replace(/</g, '\\u003c')
+                .replace(/>/g, '\\u003e')
+                .replace(/&/g, '\\u0026');
+              edits.push({ start: node.sourceCodeLocation.startOffset, end: node.sourceCodeLocation.endOffset, text: `<!--${m[1]}${json}${m[4]}-->` });
+            }
           }
         } catch (err) {
           if (err instanceof DocumentStoreError) throw err;
@@ -463,7 +577,7 @@ function rewriteHtmlUrls(html, urlMapper, { stripComments = false, docPath = nul
     }
     let fileCommentDepth = 0;
     for (const child of node.childNodes ?? []) {
-      if (child.nodeName === '#comment') {
+      if (!scanOnly && child.nodeName === '#comment') {
         const data = child.data || '';
         if (/^\s*wp:(?:core\/)?file(?:\s|\s*$)/.test(data) && !/\/\s*$/.test(data)) {
           fileCommentDepth += 1;
@@ -476,7 +590,7 @@ function rewriteHtmlUrls(html, urlMapper, { stripComments = false, docPath = nul
   }
 
   walk(fragment, false, false);
-  if (edits.length === 0) return html;
+  if (scanOnly || edits.length === 0) return html;
   edits.sort((a, b) => b.start - a.start);
   let out = html;
   for (const e of edits) {
@@ -654,6 +768,7 @@ export class DocumentStore {
     this._initialDocuments = Array.isArray(initialDocuments) ? initialDocuments : null;
     this._lastDiagnostics = [];
     this._folderStats = new Map();
+    this._configStatSig = this._fileStatSig(config.configPath);
     this._queue = Promise.resolve();
   }
 
@@ -827,27 +942,9 @@ export class DocumentStore {
 
   _computeMediaStamp(doc) {
     if (!doc) return '';
-    let assetPaths = doc._localAssetPaths;
-    if (!Array.isArray(assetPaths)) {
-      const paths = new Set();
-      if (doc.featuredImage) {
-        paths.add(path.resolve(this.config.paths.docs, doc.featuredImage.replace(/^\/+/, '')));
-      }
-      if (
-        doc.postContent &&
-        /(?:src|poster|srcset|href|data|style)\s*=|wp:(?:core\/)?(?:file|playlist-track|media-text)\b/i.test(doc.postContent)
-      ) {
-        const srcDir = path.dirname(doc.absPath);
-        rewriteHtmlUrls(doc.postContent, (url) => {
-          const asset = resolveLocalDocAsset(url, this.config.paths.docs, srcDir);
-          if (asset) paths.add(asset.abs);
-          return url;
-        });
-      }
-      assetPaths = [...paths].sort();
-      doc._localAssetPaths = assetPaths;
-    }
-    if (assetPaths.length === 0) return '';
+    const candidates = collectDocMediaCandidates(doc, this.config.paths.docs);
+    if (candidates.length === 0) return '';
+    const assetPaths = candidates.map((c) => c.absPath).sort();
     const entries = assetPaths.map((absPath) => {
       try {
         const st = statSync(absPath, { bigint: true });
@@ -857,6 +954,125 @@ export class DocumentStore {
       }
     }).filter(Boolean);
     return entries.length > 0 ? sha256Hex(Buffer.from(entries.join('\n'), 'utf8')).slice(0, 16) : '';
+  }
+
+  _refreshConfigIfChanged() {
+    const configPath = this.config?.configPath;
+    if (!configPath) return;
+    const nextSig = this._fileStatSig(configPath);
+    if (nextSig === this._configStatSig) return;
+    this._configStatSig = nextSig;
+    try {
+      this.config = loadConfig(this.config.projectRoot);
+    } catch {
+      // Keep last valid config while gutendocs.json is temporarily invalid on disk
+    }
+  }
+
+  _configMediaCandidates(docsDir) {
+    const raw = [];
+    if (typeof this.config.logo === 'string' && this.config.logo.trim()) {
+      raw.push(this.config.logo.replace(/^\/+/, ''));
+    }
+    if (typeof this.config.defaults?.seo?.image === 'string' && this.config.defaults.seo.image.trim()) {
+      const computed = computeDocsRelativeAssetPath(this.config.defaults.seo.image, null, 'defaults.seo.image');
+      if (computed.ok) raw.push(computed.docsRelativePath);
+    }
+    return raw.map((r) => resolveMediaCandidate(r, docsDir, docsDir, { allowRootRelative: false })).filter(Boolean);
+  }
+
+  collectMediaManifest() {
+    this._refreshConfigIfChanged();
+    const docsDir = this.config?.paths?.docs;
+    let realDocsRoot = null;
+    if (docsDir) {
+      try { realDocsRoot = realpathSync(docsDir); } catch { realDocsRoot = null; }
+    }
+    if (!realDocsRoot) {
+      return { manifestHash: sha256Hex(Buffer.from('[]', 'utf8')).slice(0, 24), items: [] };
+    }
+
+    const byRel = new Map();
+    const invalidRels = new Set();
+    const touchEntry = (relPath, absPath) => {
+      if (invalidRels.has(relPath)) return null;
+      let entry = byRel.get(relPath);
+      if (entry) return entry;
+      const checked = checkContainedRegularFile(docsDir, absPath, realDocsRoot);
+      if (checked.status !== 'ok') {
+        invalidRels.add(relPath);
+        return null;
+      }
+      entry = { relPath, filesize: Number(checked.stat.size), parentKey: null, bestScore: -1 };
+      byRel.set(relPath, entry);
+      return entry;
+    };
+
+    for (const doc of this.documents) {
+      if (!doc || doc.synthetic) continue;
+      const docDir = path.posix.dirname(doc.relPath);
+      for (const cand of collectDocMediaCandidates(doc, docsDir)) {
+        const entry = touchEntry(cand.relPath, cand.absPath);
+        if (!entry) continue;
+        const score = (cand.isFeatured ? 2 : 0) + (isSameAssetFolder(docDir, cand.relPath) ? 1 : 0);
+        if (score > entry.bestScore) {
+          entry.bestScore = score;
+          entry.parentKey = doc.key;
+        }
+      }
+    }
+
+    for (const cand of this._configMediaCandidates(docsDir)) {
+      touchEntry(cand.relPath, cand.absPath);
+    }
+
+    const items = [...byRel.keys()].sort().map((relPath) => {
+      const { parentKey, filesize } = byRel.get(relPath);
+      return { relPath, parentKey, filesize };
+    });
+    return { manifestHash: sha256Hex(Buffer.from(JSON.stringify(items), 'utf8')).slice(0, 24), items };
+  }
+
+  async syncMedia({ knownHash = null, sessionUploads = [], checkRelPath = null } = {}) {
+    return this.enqueue(() => {
+      if (!this._folderStatsMatch([...this.typeByFolder.keys()])) {
+        this.rescan({ collectErrors: true });
+      }
+
+      if (typeof checkRelPath === 'string' && checkRelPath.trim()) {
+        this._refreshConfigIfChanged();
+        const docsDir = this.config?.paths?.docs;
+        const norm = checkRelPath.replace(/\\/g, '/').replace(/^\/+/, '');
+        const isListed =
+          Boolean(docsDir) &&
+          (this._configMediaCandidates(docsDir).some((c) => c.relPath === norm) ||
+            this.documents.some((doc) => collectDocMediaCandidates(doc, docsDir).some((c) => c.relPath === norm)));
+        const referenced = isListed && checkContainedRegularFile(docsDir, path.resolve(docsDir, norm)).status === 'ok';
+        return { status: 'ok', referenced };
+      }
+
+      const manifest = this.collectMediaManifest();
+      const docsDir = this.config?.paths?.docs;
+      const inManifest = new Set(manifest.items.map((i) => i.relPath));
+      const missingSessionUploads = [];
+      for (const raw of Array.isArray(sessionUploads) ? sessionUploads : []) {
+        if (!docsDir || typeof raw !== 'string') continue;
+        const rel = raw.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!rel || inManifest.has(rel)) continue;
+        if (checkContainedRegularFile(docsDir, path.resolve(docsDir, rel)).status !== 'ok' || findForbiddenArtifactReason(rel)) {
+          missingSessionUploads.push(rel);
+        }
+      }
+
+      const unchanged = Boolean(knownHash && knownHash === manifest.manifestHash && missingSessionUploads.length === 0);
+      return {
+        status: 'ok',
+        unchanged,
+        manifestHash: manifest.manifestHash,
+        ...(unchanged ? null : { items: manifest.items }),
+        missingSessionUploads,
+      };
+    });
   }
 
   _freshByKey(folder) {
@@ -1377,8 +1593,10 @@ export class DocumentStore {
           if (ovErr) return { status: 'invalid', currentHash: null, message: ovErr };
         }
 
-        const cleanContent = rewriteHtmlUrls(postContent, (url) =>
-          fromMediaEditorUrl(url, { docsDir: this.config.paths.docs, dstDir: path.dirname(src.absPath) }),
+        const cleanContent = rewriteHtmlUrls(
+          postContent,
+          (url) => fromMediaEditorUrl(url, { docsDir: this.config.paths.docs, dstDir: path.dirname(src.absPath) }),
+          { rewriteAllAnchors: true },
         );
         const derivedTitle = content.deriveFilenameTitle(src.absPath);
         const title = (typeof metadata.title === 'string' && metadata.title.trim()) ? metadata.title : derivedTitle;
@@ -1469,12 +1687,15 @@ export class DocumentStore {
           docsDir: this.config.paths.docs,
           srcDir,
         });
-        cleanContent = rewriteHtmlUrls(postContent, (url) =>
-          fromMediaEditorUrl(url, {
-            docsDir: this.config.paths.docs,
-            dstDir: isMove ? srcDir : dstDir,
-            existingSpellings: originalSpellings,
-          }),
+        cleanContent = rewriteHtmlUrls(
+          postContent,
+          (url) =>
+            fromMediaEditorUrl(url, {
+              docsDir: this.config.paths.docs,
+              dstDir: isMove ? srcDir : dstDir,
+              existingSpellings: originalSpellings,
+            }),
+          { rewriteAllAnchors: true },
         );
       }
 
@@ -1683,8 +1904,10 @@ export class DocumentStore {
       const cached = key ? this.byKey.get(key) : null;
       const baseDoc = cached && (!baseHash || cached.baseHash === baseHash) ? cached : null;
       const srcDir = baseDoc ? path.dirname(baseDoc.absPath) : path.join(this.config.paths.docs, 'pages');
-      const cleanContent = rewriteHtmlUrls(postContent, (url) =>
-        fromMediaEditorUrl(url, { docsDir: this.config.paths.docs, dstDir: srcDir }),
+      const cleanContent = rewriteHtmlUrls(
+        postContent,
+        (url) => fromMediaEditorUrl(url, { docsDir: this.config.paths.docs, dstDir: srcDir }),
+        { rewriteAllAnchors: true },
       );
 
       const title = String(metadata.title || baseDoc?.metadata?.title || 'Recovered draft').trim();
@@ -1795,6 +2018,7 @@ export class DocumentStore {
         try {
           const updatedConfig = saveConfigOverrides(this.config.projectRoot, patch);
           this.config = updatedConfig;
+          this._configStatSig = this._fileStatSig(updatedConfig.configPath);
           return {
             status: 'ok',
             ok: true,

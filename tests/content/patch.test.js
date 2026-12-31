@@ -200,3 +200,83 @@ test('bare Classic block (core/freeform) saves, no-ops, edits, reverses preview 
     assert.throws(() => save(base, invalid), SyntaxError, `Expected rejection for ${JSON.stringify(invalid)}`);
   }
 });
+
+test('GD-78: plain Media Library core/image simplifies to clean Markdown while preserving styled, linked, captioned, gallery, and raw blocks', () => {
+  const base = parse('Intro.\n');
+  const [intro] = blocks(base);
+
+  // 1. Plain Media Library insertion (disposable id + sizeSlug + linkDestination + wp-image-*) -> clean Markdown
+  const plainFull =
+    '<!-- wp:image {"id":42,"sizeSlug":"full","linkDestination":"none"} -->\n' +
+    '<figure class="wp-block-image size-full"><img src="./assets/diagram.png" alt="Architecture" class="wp-image-42"/></figure>\n' +
+    '<!-- /wp:image -->';
+  assert.equal(
+    save(base, [intro, plainFull].join('\n\n')),
+    header + 'Intro.\n\n![Architecture](./assets/diagram.png)\n',
+  );
+
+  // Large sizeSlug + title attribute and empty alt also simplify cleanly
+  const plainLargeTitle =
+    '<!-- wp:image {"id":99,"sizeSlug":"large","linkDestination":"none"} -->\n' +
+    '<figure class="wp-block-image size-large"><img src="./assets/chart.svg" alt="Chart" title="Q4" class="wp-image-99"/></figure>\n' +
+    '<!-- /wp:image -->';
+  assert.equal(
+    save(base, [intro, plainLargeTitle].join('\n\n')),
+    header + 'Intro.\n\n![Chart](./assets/chart.svg "Q4")\n',
+  );
+  const plainEmptyAlt =
+    '<!-- wp:image {"id":100,"sizeSlug":"full","linkDestination":"none"} -->\n' +
+    '<figure class="wp-block-image size-full"><img src="./assets/icon.png" alt="" class="wp-image-100"/></figure>\n' +
+    '<!-- /wp:image -->';
+  assert.equal(
+    save(base, [intro, plainEmptyAlt].join('\n\n')),
+    header + 'Intro.\n\n![](./assets/icon.png)\n',
+  );
+
+  // 2. Non-plain images (lightbox, caption, width, align, className, linked) must preserve exact block attributes & markup
+  const preservedCases = [
+    '<!-- wp:image {"id":42,"sizeSlug":"full","linkDestination":"none","lightbox":{"enabled":true}} -->\n' +
+      '<figure class="wp-block-image size-full"><img src="./assets/diagram.png" alt="Zoom" class="wp-image-42"/></figure>\n' +
+      '<!-- /wp:image -->',
+    '<!-- wp:image {"id":42,"sizeSlug":"full","linkDestination":"none"} -->\n' +
+      '<figure class="wp-block-image size-full"><img src="./assets/diagram.png" alt="Cap" class="wp-image-42"/><figcaption class="wp-element-caption">Figure 1</figcaption></figure>\n' +
+      '<!-- /wp:image -->',
+    '<!-- wp:image {"id":42,"width":"300px","sizeSlug":"full","linkDestination":"none"} -->\n' +
+      '<figure class="wp-block-image size-full is-resized"><img src="./assets/diagram.png" alt="Sized" class="wp-image-42" style="width:300px"/></figure>\n' +
+      '<!-- /wp:image -->',
+    '<!-- wp:image {"id":42,"sizeSlug":"full","linkDestination":"none","align":"wide","className":"custom-frame"} -->\n' +
+      '<figure class="wp-block-image alignwide size-full custom-frame"><img src="./assets/diagram.png" alt="Wide" class="wp-image-42"/></figure>\n' +
+      '<!-- /wp:image -->',
+    '<!-- wp:image {"id":42,"sizeSlug":"full","linkDestination":"custom"} -->\n' +
+      '<figure class="wp-block-image size-full"><a href="https://example.com"><img src="./assets/diagram.png" alt="Link" class="wp-image-42"/></a></figure>\n' +
+      '<!-- /wp:image -->',
+    '<!-- wp:image {"id":42,"sizeSlug":"full","linkDestination":"media"} -->\n' +
+      '<figure class="wp-block-image size-full"><a href="./assets/diagram.png"><img src="./assets/diagram.png" alt="MediaLink" class="wp-image-42"/></a></figure>\n' +
+      '<!-- /wp:image -->',
+  ];
+  for (const rawBlock of preservedCases) {
+    assert.equal(save(base, [intro, rawBlock].join('\n\n')), header + 'Intro.\n\n' + rawBlock + '\n');
+  }
+
+  // 3. Images inside core/gallery stay Gutenberg inner blocks (never flattened to Markdown)
+  const gallery =
+    '<!-- wp:gallery {"linkTo":"none"} -->\n' +
+    '<figure class="wp-block-gallery has-nested-images columns-default is-cropped">\n\n' +
+    '<!-- wp:image {"id":42,"sizeSlug":"large","linkDestination":"none"} -->\n' +
+    '<figure class="wp-block-image size-large"><img src="./assets/diagram.png" alt="G1" class="wp-image-42"/></figure>\n' +
+    '<!-- /wp:image -->\n\n</figure>\n' +
+    '<!-- /wp:gallery -->';
+  assert.equal(save(base, [intro, gallery].join('\n\n')), header + 'Intro.\n\n' + gallery + '\n');
+
+  // 4. Pre-existing raw <!-- wp:image --> block in Markdown stays raw when edited
+  const rawExistingSource =
+    header +
+    '<!-- wp:image {"id":7,"sizeSlug":"full","linkDestination":"none"} -->\n' +
+    '<figure class="wp-block-image size-full"><img src="./assets/old.png" alt="Old" class="wp-image-7"/></figure>\n' +
+    '<!-- /wp:image -->\n';
+  const rawDoc = parseDocument(Buffer.from(rawExistingSource));
+  assert.equal(
+    save(rawDoc, rawDoc.postContent.replace('alt="Old"', 'alt="Edited"')),
+    rawExistingSource.replace('alt="Old"', 'alt="Edited"'),
+  );
+});

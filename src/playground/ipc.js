@@ -21,6 +21,7 @@ const ALLOWED_OPERATIONS = new Set([
   'save',
   'delete',
   'media',
+  'sync-media',
   'recover',
   'save-theme',
 ]);

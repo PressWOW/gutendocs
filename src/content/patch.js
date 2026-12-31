@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { equivalent, markup, opening, shape } from './blocks.js';
 import { projectInlineMarkers, stripInlineMarkers } from './inline.js';
-import { directiveOpening, propose, proposeButton } from './inverse.js';
+import { directiveOpening, normalizePlainMediaImage, propose, proposeButton } from './inverse.js';
 import { parseTree } from './mixed.js';
 
 // Intern structural fingerprints so identical siblings can be matched in linear time.
@@ -295,6 +295,14 @@ export function patchBody(doc, submitted) {
     const clean = propose(node, children, old, doc.fencedCode);
     if (node.name === 'core/list-item' && clean !== undefined) return clean;
     if (clean !== undefined && verifies(clean, node, parent)) return newline(clean);
+    if (clean !== undefined && old?.kind !== 'block' && parent?.name !== 'core/gallery') {
+      const plainImage = normalizePlainMediaImage(node);
+      if (plainImage && verifies(clean, plainImage, parent)) {
+        node.attrs = plainImage.attrs;
+        node.parts = plainImage.parts;
+        return newline(clean);
+      }
+    }
     if (children.length) {
       const mixed = mixedMarkup(node, children);
       if (verifies(mixed, node, parent)) return newline(mixed);

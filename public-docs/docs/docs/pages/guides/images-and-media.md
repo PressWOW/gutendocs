@@ -1,8 +1,8 @@
 ---
 # docs-prior-knowledge: Knows how to edit a page in Gutenberg or Markdown.
 # docs-task: Add local images, audio, video, and downloadable files that validate and build cleanly.
-# docs-goal: Store media next to Markdown files under docs/, upload media through Gutenberg or link it from Markdown, understand how Gutendocs generates responsive images on build, and write accessible alt text and captions.
-# docs-scope: Local-media placement rule (no remote media URLs), uploading in Gutenberg with screenshots, adding images, audio, video, and files in Markdown, responsive image generation (srcset), featured images, and practical accessibility basics.
+# docs-goal: Store media next to Markdown files under docs/, upload media or reuse referenced local assets through the WordPress Media Library in Gutenberg, link media from Markdown, understand how Gutendocs generates responsive images on build, and write accessible alt text and captions.
+# docs-scope: Local-media placement rule (no remote media URLs), uploading in Gutenberg with screenshots, using WordPress Media Library and Gutenberg's Media Library picker (referenced assets, page assignment, shared/config-only assets, automatic sync, session uploads, delete protection, clean saves), adding images, audio, video, and files in Markdown, responsive image generation (srcset), featured images, and practical accessibility basics.
 # docs-out-of-scope: Block attribute tables for Image, Gallery, Audio, Video, Cover, or File (link to Reference > Blocks).
 title: Images and media
 order: 30
@@ -44,11 +44,51 @@ Uploading in Gutenberg copies the file into your project for you. You do not nee
 6. Enter the alt text, caption, or download label that the block asks for.
 7. In the upper right, select **Save**. The saved Markdown file references the uploaded file with a relative path.
 
-If that `assets/` folder already contains a file with the same name, Gutendocs keeps both files and gives the new one a numbered name. If you already saved the file under `docs/`, reference it directly by its relative path in Markdown instead of uploading a duplicate copy through Gutenberg. If the file is outside `docs/`, move or copy it next to the page under `docs/`, or upload it in Gutenberg.
+If that `assets/` folder already contains a file with the same name, Gutendocs keeps both files and gives the new one a numbered name. To reuse a file that another page or `gutendocs.json` already references, select it from **Media Library** instead of uploading a duplicate copy. See [Use the WordPress Media Library](#use-the-wordpress-media-library) for which files appear there. If you placed an unreferenced file under `docs/`, link it by its relative path in Markdown first. If the file is outside `docs/`, move or copy it next to the page under `docs/`, or upload it in Gutenberg.
 
 ![Gutenberg editor with an Image block selected showing an oak tree in a sunny meadow. The Block tab shows tree.jpg under Media and Oak tree in a sunny meadow under Alternative Text, with the Mark as decorative checkbox below. Replace is on the block toolbar and Save is in the upper right.](./assets/image-upload-editor.png)
 
 The screenshot shows the **Block** tab for a selected **Image** block with an oak tree in a sunny meadow. Under **Media**, `tree.jpg` is the stored file name. Under **Alternative Text**, "Oak tree in a sunny meadow" is the description that screen readers read aloud. Leave **Mark as decorative** clear for a meaningful image. When you want a different file for the same block, on the floating toolbar, select **Replace**.
+
+## Use the WordPress Media Library
+
+While you edit with `gutendocs edit`, Gutendocs mirrors the local files that your content already references in the WordPress Media Library. You can browse those files in **Media** > **Library**, or select them from the **Media Library** picker while you edit a block in Gutenberg. The library shows the existing local file, so reusing a file does not create a duplicate copy in your project.
+
+### What appears in the library
+
+The library includes every valid local asset that your project references in one of these places:
+
+- Media in page or post content, including images, SVG files, audio, video, and downloadable files such as PDF files. References in galleries, covers, and media-and-text blocks count, as do `featuredImage` and `seo.image` on a page.
+- The `logo` and `defaults.seo.image` values in `gutendocs.json`.
+
+Each referenced file appears once, with a working preview or link. A file under `docs/` that nothing references does not appear. Add a reference in Markdown or in `gutendocs.json` first, and Gutendocs adds the file to the library the next time it syncs.
+
+### Reuse a file from the library
+
+You can insert a file that another page already uses, or that the current page already references, without uploading it again:
+
+1. Insert or select the block that matches the file, such as **Image**, **Audio**, **Video**, or **File**.
+2. In the block, select **Media Library** and choose the file.
+3. Add the alt text, caption, or label that the block asks for.
+4. In the upper right, select **Save**.
+
+Gutendocs saves a clean relative path for the file, so the saved page passes validation and builds like a page that linked the file in Markdown. A plain image saves as plain Markdown. An image with a caption, a display size, alignment, or a link, and other media blocks such as audio, video, or a downloadable file, save as Gutenberg block markup. In both cases the media path stays relative and local.
+
+### Which page a file belongs to
+
+WordPress assigns each library item to one page, and Gutendocs picks that page from your references:
+
+- A file that only one page references shows that page under **Uploaded to** in **Media** > **Library**. While you edit that page, the same file also appears under **Uploaded to this page** in the **Media Library** picker.
+- A file that several pages reference still appears once. Gutendocs assigns it to one primary page: a page that uses the file as its `featuredImage` comes first, then a page in the same folder as the file, then the first page that references it. You can still select the file while you edit any page.
+- A file that only `gutendocs.json` references, through `logo` or `defaults.seo.image`, appears unattached. If a page also references that file, Gutendocs assigns it to that page instead.
+
+### How the library stays current
+
+Your Markdown files and `gutendocs.json` stay the source of truth, and the library follows them:
+
+- When you add, move, or remove a reference in Markdown or in `gutendocs.json`, or reassign a file to another page, Gutendocs updates the library to match. Gutendocs removes an item that nothing references any more from the library.
+- A file that you upload in WordPress during an edit session stays in the library for that session, so you can insert it and save the page. Once the saved page references the file, Gutendocs assigns the file to that page.
+- You cannot permanently delete a referenced file in **Media** > **Library**. WordPress blocks the delete and shows an error, and the local file and its references stay unchanged. To remove the file from the library, remove its references from your Markdown files or from `gutendocs.json` instead.
 
 ## Add media in Markdown
 
@@ -68,7 +108,7 @@ Audio, video, downloadable files, and galleries have no plain Markdown syntax in
 <!-- /wp:audio -->
 ```
 
-For video, a download, a gallery, or a cover image, follow the same pattern with the block for that job. [Blocks](../reference/blocks/index.md) gives the exact markup and every option for the Image, Gallery, Audio, Video, Cover, and File blocks.
+For video, a download, a gallery, or a cover image, follow the same pattern with the block for that job. See [Blocks](../reference/blocks/index.md) for the exact markup and every option for the Image, Gallery, Audio, Video, Cover, and File blocks.
 
 ## Responsive images
 
