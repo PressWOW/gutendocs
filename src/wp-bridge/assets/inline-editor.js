@@ -5,7 +5,7 @@
 (() => {
   'use strict';
 
-  const { registerFormatType, insertObject, applyFormat, removeFormat, remove, getActiveFormat, useAnchor } = wp.richText;
+  const { registerFormatType, insertObject, applyFormat, removeFormat, remove, useAnchor } = wp.richText;
   const { RichTextToolbarButton } = wp.blockEditor;
   const { Popover, TextControl, SelectControl, Button } = wp.components;
   const { createElement: el, Fragment, useEffect, useRef, useState } = wp.element;
@@ -25,12 +25,16 @@
       return singleLine(raw || '');
     }
   };
-  const insideBlocked = (value) =>
-    ['core/link', 'core/code'].some((name) => {
-      if (getActiveFormat(value, name)) return true;
-      const i = value.end;
-      return typeof i === 'number' && Boolean(value.formats?.[i - 1]?.some((f) => f.type === name) && value.formats?.[i]?.some((f) => f.type === name));
-    });
+  const BLOCKED_FORMATS = new Set(['core/link', 'core/code']);
+  const sameBlocked = (a, b) =>
+    a.type === b.type && (a.type !== 'core/link' || a.attributes?.url === b.attributes?.url);
+  const isInsideBlocked = (formats, i) => {
+    const before = typeof i === 'number' && formats?.[i - 1];
+    const after = before && formats[i];
+    return Boolean(after && before.some((f) => BLOCKED_FORMATS.has(f.type) && after.some((g) => sameBlocked(f, g))));
+  };
+  const insideBlocked = ({ formats, start, end }) =>
+    isInsideBlocked(formats, start) || (end !== start && isInsideBlocked(formats, end));
 
   function InlineControl({
     icon, title, label, placeholder, value, onChange, extra, preview,
@@ -70,7 +74,7 @@
             el(
               'div',
               { className: 'gd-tooltip-popover__actions' },
-              el(Button, { type: 'submit', variant: 'primary', size: 'compact', disabled: !singleLine(value).trim() }, __('Apply', 'gutendocs')),
+              el(Button, { type: 'submit', variant: 'primary', size: 'compact', disabled: !value.trim() }, __('Apply', 'gutendocs')),
               isActive &&
                 el(Button, { type: 'button', variant: 'tertiary', isDestructive: true, size: 'compact', onClick: () => { onRemove(); close(); } }, __('Remove', 'gutendocs')),
             ),
@@ -100,14 +104,14 @@
       setOpen(true);
     };
 
-    // Unwrap any link format applied across a tooltip marker.
+    // Unwrap any blocked format (link or inline code) applied across a tooltip marker.
     useEffect(() => {
       if (!value.text?.includes('\uFFFC')) return;
       let next = null;
       for (let i = value.text.indexOf('\uFFFC'); i !== -1; i = value.text.indexOf('\uFFFC', i + 1)) {
-        if (value.replacements[i]?.type === FORMAT && value.formats[i]?.some((f) => f.type === 'core/link')) {
+        if (value.replacements[i]?.type === FORMAT && value.formats[i]?.some((f) => BLOCKED_FORMATS.has(f.type))) {
           next ??= value.formats.slice();
-          const kept = value.formats[i].filter((f) => f.type !== 'core/link');
+          const kept = value.formats[i].filter((f) => !BLOCKED_FORMATS.has(f.type));
           next[i] = kept.length ? kept : undefined;
         }
       }

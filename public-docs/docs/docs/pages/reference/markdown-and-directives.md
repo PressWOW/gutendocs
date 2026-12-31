@@ -140,11 +140,27 @@ Escape a literal `]` inside a bracket title as `\]`. Core layout directives are 
 
 A tooltip attaches a short explanation to the word or phrase before it. Readers see an icon and read the explanation when they select the icon.
 
+The following Markdown shows the default `info` icon and the `help`, `warning`, and `tip` icons:
+
 ```markdown
 Run `gutendocs check`:tooltip[Validates configuration, links, anchors, and assets.] before you build.
 
 Keep media nearby:tooltip[Relative paths work in edit and build.]{icon=help}.
+
+Check links to a page:tooltip[Deleting or moving a page breaks links that point to it.]{icon=warning} before you delete or move it.
+
+Start with a starter project:tooltip[The starter project includes a home page that you can edit right away.]{icon=tip} when you create a new site.
 ```
+
+The same lines render with a working icon after the word or code span. Select an icon to read the tooltip:
+
+Run `gutendocs check`:tooltip[Validates configuration, links, anchors, and assets.] before you build.
+
+Keep media nearby:tooltip[Relative paths work in edit and build.]{icon=help}.
+
+Check links to a page:tooltip[Deleting or moving a page breaks links that point to it.]{icon=warning} before you delete or move it.
+
+Start with a starter project:tooltip[The starter project includes a home page that you can edit right away.]{icon=tip} when you create a new site.
 
 - Write `:tooltip[Text]` with single-line, nonblank, plain text. Markup inside the brackets stays literal.
 - The icon defaults to `info`. Add `{icon=<name>}` directly after the closing bracket, with no space, to use `help`, `warning`, or `tip` instead.
@@ -158,6 +174,10 @@ A tooltip works in paragraphs, body headings, list items, blockquotes, and table
 ```markdown
 See the [CLI reference](./cli.md):tooltip[Lists every command and flag.] for the full flag list.
 ```
+
+The same line renders with a working icon after the link. Select the icon to read the tooltip:
+
+See the [CLI reference](./cli.md):tooltip[Lists every command and flag.] for the full flag list.
 
 ### Escape a tooltip
 

@@ -31,9 +31,10 @@ test('canonical tooltip syntax, icons, escaping, literal text, contexts, and UTF
   const mdPunct = '**bold** *em* `code` [link](a.md) {icon=tip}';
   const doc = parse([
     'Plain :tooltip[Plain text] term:tooltip[Attached] :tooltip[One]:tooltip[Two]{icon=tip} **b :tooltip[B]**.',
+    'Run `gutendocs check`:tooltip[Validates files.] and see [CLI](./cli.md):tooltip[All flags.]{icon=help}.',
     'Icons: :tooltip[I]{icon=info} :tooltip[H]{icon=help} :tooltip[W]{icon=warning} :tooltip[T]{icon=tip}.',
     'Esc: :tooltip[a\\]b] :tooltip[C:\\\\docs\\\\] :tooltip[a\\\\\\]] :tooltip[ pad ] :tooltip[X] {icon=help}',
-    `Lit: :tooltip[${xss}] | :tooltip[&amp; &lt;] | :tooltip[${mdPunctRaw}] | :tooltip[Ümlaut 😃]`,
+    `Lit: :tooltip[${xss}] | :tooltip[&amp; &lt;] | :tooltip[${mdPunctRaw}] | :tooltip[A | B] | :tooltip[Ümlaut 😃]`,
     '## Section :tooltip[H2]{icon=help}',
     '- UL :tooltip[UL]\n  1. OL :tooltip[OL]{icon=tip}',
     '> Quote :tooltip[BQ]{icon=help}',
@@ -45,9 +46,10 @@ test('canonical tooltip syntax, icons, escaping, literal text, contexts, and UTF
   const html = doc.postContent;
   for (const s of [
     `<p>Plain ${tip('Plain text')} term${tip('Attached')} ${tip('One')}${tip('Two', 'tip')} <strong>b ${tip('B')}</strong>.</p>`,
+    `<p>Run <code>gutendocs check</code>${tip('Validates files.')} and see <a href="./cli.md">CLI</a>${tip('All flags.', 'help')}.</p>`,
     `<p>Icons: ${tip('I')} ${tip('H', 'help')} ${tip('W', 'warning')} ${tip('T', 'tip')}.</p>`,
     `<p>Esc: ${tip('a]b')} ${tip('C:\\docs\\')} ${tip('a\\]')} ${tip(' pad ')} ${tip('X')} {icon=help}</p>`,
-    `<p>Lit: ${tip(xss)} | ${tip('&amp; &lt;')} | ${tip(mdPunct)} | ${tip('Ümlaut 😃')}</p>`,
+    `<p>Lit: ${tip(xss)} | ${tip('&amp; &lt;')} | ${tip(mdPunct)} | ${tip('A | B')} | ${tip('Ümlaut 😃')}</p>`,
     `<h2 class="wp-block-heading">Section ${tip('H2', 'help')}</h2>`,
     `<li>UL ${tip('UL')}<!-- wp:list`,
     `<li>OL ${tip('OL', 'tip')}</li>`,
@@ -110,10 +112,15 @@ test('inverse conversion omits default icon, handles URI edges, re-escapes, and 
   const uri = '<!-- wp:paragraph -->\n<p><span data-gd-tip="a%2520b%2Bc%20%C3%BC%20%7Bicon%3Dtip%7D" data-gd-icon="info" class="gd-tooltip"></span></p>\n<!-- /wp:paragraph -->';
   assert.equal(save(empty, uri), HEADER + ':tooltip[a%20b+c ü {icon=tip}]\n');
 
-  const esc = `<!-- wp:paragraph -->\n<p>${tip('C:\\d [x] <script>1</script>', 'warning')}</p>\n<!-- /wp:paragraph -->`;
+  const esc = `<!-- wp:paragraph -->\n<p>${tip('C:\\d | [x] <script>1</script>', 'warning')}</p>\n<!-- /wp:paragraph -->`;
   const escMd = save(empty, esc);
-  assert.equal(escMd, HEADER + ':tooltip[C:\\\\d [x\\] <script>1</script>]{icon=warning}\n');
+  assert.equal(escMd, HEADER + ':tooltip[C:\\\\d | [x\\] <script>1</script>]{icon=warning}\n');
   assert.equal(parseRaw(escMd).postContent, esc);
+
+  const adj = `<!-- wp:paragraph -->\n<p>Run <code>gutendocs check</code>${tip('Validates files.')} and <a href="./cli.md">CLI</a>${tip('All flags.', 'help')}.</p>\n<!-- /wp:paragraph -->`;
+  const adjMd = save(empty, adj);
+  assert.equal(adjMd, HEADER + 'Run `gutendocs check`:tooltip[Validates files.] and [CLI](./cli.md):tooltip[All flags.]{icon=help}.\n');
+  assert.equal(parseRaw(adjMd).postContent, adj);
 
   const tbl = `<!-- wp:table -->\n<figure class="wp-block-table"><table class="has-fixed-layout"><thead><tr><th>H</th></tr></thead><tbody><tr><td>${tip('x | y \\ z]', 'help')}</td></tr></tbody></table></figure>\n<!-- /wp:table -->`;
   const tblMd = save(empty, tbl);
@@ -137,6 +144,7 @@ test('patch, round-trip, headings, TOC, and H1 title preserve untouched Markdown
   const source = [
     '\uFEFF---', 'title: Round Trip', '---', '',
     '__Intro__ _text_ :tooltip[Default] and :tooltip[Warn]{icon=warning} :tooltip[Tip]{icon=tip}.', '',
+    'Run `gutendocs check`:tooltip[Validates files.] or see [CLI](./cli.md):tooltip[All flags.]{icon=help}.', '',
     'First :tooltip[Same] and __mid__ :tooltip[Same] end.', '',
     '## Architecture :tooltip[Hidden]{icon=help}', '',
     '+  List __bold__ :tooltip[Item tip]', '',
@@ -161,6 +169,10 @@ test('patch, round-trip, headings, TOC, and H1 title preserve untouched Markdown
   assert.equal(save(doc, doc.postContent.slice(0, last) + doc.postContent.slice(last + tip('Same').length)), source.replace('__mid__ :tooltip[Same]', '__mid__ '));
   assert.ok(edit(doc, tip('Default'), tip('Default', 'warning')).includes(':tooltip[Default]{icon=warning}'));
   assert.ok(edit(doc, tip('Warn', 'warning'), tip('Warn')).includes(':tooltip[Warn] :tooltip[Tip]{icon=tip}.'));
+  const adjEdit = edit(doc, tip('Validates files.'), tip('Validates all files.', 'tip'));
+  assert.equal(adjEdit, source.replace('`gutendocs check`:tooltip[Validates files.]', '`gutendocs check`:tooltip[Validates all files.]{icon=tip}'));
+  const linkEdit = edit(doc, tip('All flags.', 'help'), tip('Every flag.'));
+  assert.equal(linkEdit, source.replace('[CLI](./cli.md):tooltip[All flags.]{icon=help}', '[CLI](./cli.md):tooltip[Every flag.]'));
 
   const listIns = edit(doc, 'List ', `List ${tip('New')} `);
   assert.ok(listIns.includes('+  List :tooltip[New] __bold__') && !listIns.includes('<!-- wp:list'));

@@ -1,8 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import { fromMarkdown } from 'mdast-util-from-markdown';
-import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
-import { gfmTable } from 'micromark-extension-gfm-table';
 import * as parse5 from 'parse5';
 import { discoverBlocks, parseBlockRegistryError } from '../blocks/index.js';
 import {
@@ -20,10 +17,10 @@ import { scanProjectDocuments } from './discovery.js';
 import { extractHeadingsFromMarkdown } from './headings.js';
 import { compareUtf8Bytes } from './ids.js';
 import { extractMetadataAssets, metadataLocation } from './metadata.js';
+import { parseMarkdown } from './markdown.js';
 import { validateLocalImagePathSyntax } from './registry.js';
 import { parseDocument, serializeDocument } from './index.js';
 
-const GFM_SYNTAX = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const EXTERNAL_SCHEMES = new Set(['http:', 'https:', 'mailto:', 'tel:', 'sms:']);
 const SKIP_HTML_TAGS = new Set(['pre', 'code', 'script', 'style', 'textarea']);
@@ -271,7 +268,7 @@ function extractMarkdownRegion(source, regionStart, regionEnd, addRef, mdNodes =
       root = { type: 'root', children: mdNodes.map((n) => n.ast) };
     }
   }
-  root ??= fromMarkdown(region, GFM_SYNTAX);
+  root ??= parseMarkdown(region);
 
   const defs = new Map();
   if (hasDefs) {
@@ -307,7 +304,8 @@ function extractMarkdownRegion(source, regionStart, regionEnd, addRef, mdNodes =
     if (node.type === 'link' || node.type === 'image') {
       const startOff = node.position.start.offset;
       const slice = source.slice(base + startOff, base + node.position.end.offset);
-      const searchFrom = slice.indexOf('](') >= 0 ? slice.indexOf('](') + 2 : 0;
+      const closeIdx = slice.indexOf('](');
+      const searchFrom = closeIdx >= 0 ? closeIdx + 2 : 0;
       const urlIdx = node.url ? slice.indexOf(node.url, searchFrom) : -1;
       addRef({
         rawTarget: node.url ?? '',

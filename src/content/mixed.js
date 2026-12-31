@@ -1,7 +1,6 @@
 import { parseFragment } from 'parse5';
 import { block, escape, literalHTML, rewrite, surround } from './blocks.js';
-import { markdown, markdownSyntax, renderButtonLink, tableSyntax } from './markdown.js';
-import { fromMarkdown } from 'mdast-util-from-markdown';
+import { markdown, parseMarkdown, renderButtonLink } from './markdown.js';
 
 const namePattern = /^[a-z][a-z0-9_-]*(?:\/[a-z][a-z0-9_-]*)?$/;
 
@@ -85,7 +84,7 @@ function codeRanges(source, start) {
   const raw = source.slice(start);
   const ranges = [];
   const body = raw.replace(/^[ \t]*<\/?[a-z][^<>\r\n]*>[ \t]*$/gim, (line) => ' '.repeat(line.length));
-  const ast = fromMarkdown(body, /:(?:tooltip|comment)\[/.test(body) ? markdownSyntax : tableSyntax);
+  const ast = parseMarkdown(body);
   function collect(n) {
     if (n.type === 'code' || n.type === 'inlineCode' || n.type === 'gdTooltip' || n.type === 'gdCommentOpen') {
       const from = start + n.position.start.offset;

@@ -4,15 +4,18 @@ import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
 import { attribute, block, escape, literalHTML, rewrite, surround } from './blocks.js';
 import { inlineFromMarkdown, inlineSyntax, renderCommentHtml, renderTooltipHtml } from './inline.js';
 
-export const tableSyntax = {
+const tableSyntax = {
   extensions: [gfmTable()],
   mdastExtensions: [gfmTableFromMarkdown()],
 };
 
-export const markdownSyntax = {
+const markdownSyntax = {
   extensions: [gfmTable(), inlineSyntax()],
   mdastExtensions: [gfmTableFromMarkdown(), inlineFromMarkdown()],
 };
+
+export const parseMarkdown = (source) =>
+  fromMarkdown(source, /:(?:tooltip|comment)\[/.test(source) ? markdownSyntax : tableSyntax);
 
 const PLAIN_BUTTON_LINK_RE = /^\[([^\[\]\\`*_<>&\r\n:]+)\]\(([A-Za-z0-9._~:/?#@-]+)\)$/;
 
@@ -82,7 +85,7 @@ export function markdown(ctx, start, end, preParsedRoot = null) {
 }
 
 function renderMarkdown(ctx, source, start, preParsedRoot) {
-  const root = preParsedRoot ?? fromMarkdown(source, /:(?:tooltip|comment)\[/.test(source) ? markdownSyntax : tableSyntax);
+  const root = preParsedRoot ?? parseMarkdown(source);
   const refs = new Map();
   if (source.includes(']:')) {
     function collect(node) {

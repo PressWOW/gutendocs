@@ -97,13 +97,45 @@ For the full list of directives, their options, and their limits, see [Markdown,
 
 Two inline forms work inside paragraphs, headings, list items, quotes, and table cells. You write both directly in Markdown, and both also appear in Gutenberg.
 
-A tooltip attaches a short explanation to the word or command before it. Readers see an icon on the published page and read the explanation when they select it:
+A tooltip attaches a short explanation to the word or command before it. Readers see an icon on the published page and read the explanation when they select the icon. Without an icon option, the tooltip uses the `info` icon:
 
 ```markdown
 Run `gutendocs check`:tooltip[Validates configuration, links, anchors, and local files.] before you build.
 ```
 
-Keep the tooltip text to one line of plain text. The default icon value is `info`. To choose another icon, add `{icon=help}` directly after the closing bracket, with `help`, `warning`, or `tip` as the other values. Do not place a tooltip inside a link or inside code. To write a literal `]` or `\` inside the text, escape it as `\]` or `\\`. When you need the literal text `:tooltip[...]` in a paragraph, write `\:` before `tooltip`.
+Try the icon in the live sentence:
+
+Run `gutendocs check`:tooltip[Validates configuration, links, anchors, and local files.] before you build.
+
+To choose another icon, add `{icon=help}`, `{icon=warning}`, or `{icon=tip}` directly after the closing bracket:
+
+```markdown
+Keep each image beside its page:tooltip[Store the image next to the page that uses it and link to it with a relative path.]{icon=help}
+
+Keep draft builds local:tooltip[Never publish output that you built with --include-drafts.]{icon=warning}
+
+Preview the site locally:tooltip[The preview shows saved changes without a build.]{icon=tip}
+```
+
+All three icons are live in these sentences:
+
+Keep each image beside its page:tooltip[Store the image next to the page that uses it and link to it with a relative path.]{icon=help}
+
+Keep draft builds local:tooltip[Never publish output that you built with --include-drafts.]{icon=warning}
+
+Preview the site locally:tooltip[The preview shows saved changes without a build.]{icon=tip}
+
+You can also place a tooltip directly after a link, outside the link text:
+
+```markdown
+Edit the same page visually with [Edit in Gutenberg](./edit-in-gutenberg.md):tooltip[Shows how to edit this page in Gutenberg.] when you prefer a visual editor.
+```
+
+Select the icon after the link to try that placement:
+
+Edit the same page visually with [Edit in Gutenberg](./edit-in-gutenberg.md):tooltip[Shows how to edit this page in Gutenberg.] when you prefer a visual editor.
+
+Keep the tooltip text to one line of plain text. Place the tooltip directly after the word, command, or link that it explains, and never inside a link or inside code. For the full syntax and escaping rules, see [Markdown, directives, and markup](../reference/markdown-and-directives.md#inline-tooltip-tooltip).
 
 A review comment attaches an internal note to a span of text:
 

@@ -890,7 +890,7 @@ test(
 const XSS_TIP = '<img src=x onerror="window.__gd52Xss=1"> <script>alert(1)</script>';
 const EDGE_TIP = 'Long left-edge tooltip text that clamps cleanly inside the mobile viewport';
 
-async function setEditorSelection(page, { matchText, selectMatch = false, insideSelector = null, atEnd = false }) {
+async function setEditorSelection(page, { matchText, selectMatch = false, insideSelector = null, atEnd = false, atStart = false, endMatchText = null }) {
   await page.waitFor(
     `paragraph containing "${matchText}" mounted in editor canvas`,
     `(() => {
@@ -925,28 +925,39 @@ async function setEditorSelection(page, { matchText, selectMatch = false, inside
   }, { args: [{ needle: matchText, childSel: insideSelector }] });
   assert.ok(pt, `Expected paragraph containing "${matchText}"`);
   await page.raw.mouseClick(pt.x, pt.y);
-  const ok = await page.evaluate(({ clientId, needle, shouldSelect, childSel, collapseEnd }) => {
+  const ok = await page.evaluate(({ clientId, needle, shouldSelect, childSel, collapseEnd, collapseStart, endNeedle }) => {
     const doc = document.querySelector('iframe[name="editor-canvas"]')?.contentDocument || document;
     const el = doc.querySelector(`[data-block="${clientId}"]`);
     const ed = el.matches('[contenteditable="true"]') ? el : el.querySelector('[contenteditable="true"]') || el;
     ed.focus();
+    const findTextNode = (root, text) => {
+      const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n; (n = walker.nextNode()); ) {
+        const i = (n.nodeValue || '').indexOf(text);
+        if (i !== -1) return { node: n, index: i };
+      }
+      return null;
+    };
     const root = childSel ? Array.from(el.querySelectorAll(childSel)).find((n) => n.textContent.includes(needle)) : ed;
-    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let n; (n = walker.nextNode()); ) {
-      const i = (n.nodeValue || '').indexOf(needle);
-      if (i === -1) continue;
-      const range = doc.createRange();
-      const pos = collapseEnd ? i + needle.length : i + Math.min(1, needle.length);
-      range.setStart(n, shouldSelect ? i : pos);
-      range.setEnd(n, shouldSelect ? i + needle.length : pos);
-      const sel = doc.defaultView.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(range);
-      doc.dispatchEvent(new Event('selectionchange'));
-      return true;
+    const startHit = root ? findTextNode(root, needle) : null;
+    if (!startHit) return false;
+    const range = doc.createRange();
+    if (endNeedle) {
+      const endHit = findTextNode(ed, endNeedle);
+      if (!endHit) return false;
+      range.setStart(startHit.node, startHit.index);
+      range.setEnd(endHit.node, endHit.index + Math.min(2, endNeedle.length));
+    } else {
+      const pos = collapseStart ? startHit.index : collapseEnd ? startHit.index + needle.length : startHit.index + Math.min(1, needle.length);
+      range.setStart(startHit.node, shouldSelect ? startHit.index : pos);
+      range.setEnd(startHit.node, shouldSelect ? startHit.index + needle.length : pos);
     }
-    return false;
-  }, { args: [{ clientId: pt.clientId, needle: matchText, shouldSelect: selectMatch, childSel: insideSelector, collapseEnd: atEnd }] });
+    const sel = doc.defaultView.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    doc.dispatchEvent(new Event('selectionchange'));
+    return true;
+  }, { args: [{ clientId: pt.clientId, needle: matchText, shouldSelect: selectMatch, childSel: insideSelector, collapseEnd: atEnd, collapseStart: atStart, endNeedle: endMatchText }] });
   assert.equal(ok, true, `Failed to place selection on "${matchText}"`);
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
@@ -1081,8 +1092,131 @@ const getPopoverState = (page) => page.evaluate(() => {
 });
 
 const bubbleVis = (id) => `Boolean(document.getElementById(${JSON.stringify(id)}) && !document.getElementById(${JSON.stringify(id)}).hidden)`;
+const EXPECTED_TIPS = 12;
 
-async function verifySurfaceSmoke(page, { origin, label, expectToc, checkToggle = false }) {
+function parseCssRgba(cssColor) {
+  const srgb = String(cssColor || '').match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)/i);
+  if (srgb) return { r: Number(srgb[1]), g: Number(srgb[2]), b: Number(srgb[3]), a: srgb[4] === undefined ? 1 : Number(srgb[4]) };
+  const rgb = String(cssColor || '').match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+  assert.ok(rgb, `Expected rgb()/rgba()/color(srgb) string, got "${cssColor}"`);
+  return { r: Number(rgb[1]) / 255, g: Number(rgb[2]) / 255, b: Number(rgb[3]) / 255, a: rgb[4] === undefined ? 1 : Number(rgb[4]) };
+}
+
+function compositeOver(fg, bg) {
+  const a = fg.a;
+  return { r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a), a: 1 };
+}
+
+function linearLuminance({ r, g, b }) {
+  const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatio(c1, c2) {
+  const l1 = linearLuminance(c1);
+  const l2 = linearLuminance(c2);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+async function setPageThemeMode(page, mode) {
+  await page.evaluate((val) => {
+    const sel = document.querySelector('[data-gd-theme-select]');
+    if (!sel) throw new Error('Missing theme switcher select');
+    sel.value = val;
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  }, { args: [mode] });
+}
+
+async function verifyTooltipContrast(page, { label, dark }) {
+  // Measure all 4 icons in their unfocused resting state first (including ::before glyph rendering)
+  const resting = await page.evaluate(() => {
+    document.activeElement?.blur?.();
+    const htmlBg = getComputedStyle(document.documentElement).backgroundColor;
+    const bodyBg = getComputedStyle(document.body).backgroundColor;
+    const icons = ['info', 'help', 'warning', 'tip'].map((name) => {
+      const btn = document.querySelector(`button.gd-tooltip[data-gd-icon="${name}"]`);
+      const r = btn?.getBoundingClientRect();
+      const s = btn ? getComputedStyle(btn) : null;
+      const b = btn ? getComputedStyle(btn, '::before') : null;
+      const mask = b ? (b.maskImage !== 'none' || b.webkitMaskImage !== 'none') : false;
+      return {
+        name,
+        w: r?.width ?? 0,
+        h: r?.height ?? 0,
+        opacity: Number(s?.opacity ?? 0),
+        bg: s?.backgroundColor ?? '',
+        glyphBg: b?.backgroundColor ?? '',
+        glyphOpacity: Number(b?.opacity ?? 0),
+        glyphW: Number.parseFloat(b?.width || '0'),
+        glyphH: Number.parseFloat(b?.height || '0'),
+        hasMask: mask,
+      };
+    });
+    return { htmlBg, bodyBg, icons };
+  });
+
+  const white = { r: 1, g: 1, b: 1, a: 1 };
+  const pageBg = compositeOver(parseCssRgba(resting.bodyBg), compositeOver(parseCssRgba(resting.htmlBg), white));
+  const pageLum = linearLuminance(pageBg);
+  assert.ok(dark ? pageLum < 0.1 : pageLum > 0.7, `${label}: expected ${dark ? 'dark' : 'light'} page bg, got lum=${pageLum.toFixed(3)} (${resting.bodyBg})`);
+
+  for (const ic of resting.icons) {
+    assert.ok(ic.w > 0 && ic.h > 0 && ic.opacity > 0, `${label}: icon ${ic.name} button must be visible`);
+    assert.ok(ic.hasMask && ic.glyphW > 0 && ic.glyphH > 0 && ic.glyphOpacity > 0, `${label}: icon ${ic.name} ::before glyph must render`);
+    const rawBg = parseCssRgba(ic.bg);
+    const badgeBg = compositeOver({ ...rawBg, a: rawBg.a * ic.opacity }, pageBg);
+    const rawFg = parseCssRgba(ic.glyphBg);
+    const effectiveFgAlpha = rawFg.a * ic.opacity * ic.glyphOpacity;
+    const vsBadge = contrastRatio(compositeOver({ ...rawFg, a: effectiveFgAlpha }, badgeBg), badgeBg);
+    const vsPage = contrastRatio(compositeOver({ ...rawFg, a: effectiveFgAlpha }, pageBg), pageBg);
+    assert.ok(vsBadge >= 3.0, `${label}: ${ic.name} icon contrast vs badge must be >= 3:1, got ${vsBadge.toFixed(2)}`);
+    assert.ok(vsPage >= 3.0, `${label}: ${ic.name} icon contrast vs page must be >= 3:1, got ${vsPage.toFixed(2)}`);
+  }
+
+  const warnId = await page.evaluate(() => {
+    const btn = document.querySelector('button.gd-tooltip[data-gd-icon="warning"]');
+    btn?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    btn?.focus();
+    return btn?.getAttribute('aria-describedby') ?? null;
+  });
+  assert.ok(warnId, `${label}: expected warning tooltip trigger`);
+  await page.waitFor(`${label}: bubble open`, bubbleVis(warnId), 5_000);
+  try {
+    const bubble = await page.evaluate((id) => {
+      const el = document.getElementById(id);
+      const bs = el ? getComputedStyle(el) : null;
+      return {
+        opacity: Number(bs?.opacity ?? 0),
+        color: bs?.color ?? '',
+        bg: bs?.backgroundColor ?? '',
+        borderColor: bs?.borderTopColor ?? '',
+        borderWidth: Number.parseFloat(bs?.borderTopWidth || '0'),
+      };
+    }, { args: [warnId] });
+
+    assert.ok(bubble.opacity > 0, `${label}: open bubble must be visible`);
+    const rawBubbleBg = parseCssRgba(bubble.bg);
+    const bubbleBg = compositeOver({ ...rawBubbleBg, a: rawBubbleBg.a * bubble.opacity }, pageBg);
+    const rawBubbleFg = parseCssRgba(bubble.color);
+    const bubbleFg = compositeOver({ ...rawBubbleFg, a: rawBubbleFg.a * bubble.opacity }, bubbleBg);
+    const textContrast = contrastRatio(bubbleFg, bubbleBg);
+    const surfaceContrast = contrastRatio(bubbleBg, pageBg);
+    const rawBorder = parseCssRgba(bubble.borderColor);
+    const borderContrast = bubble.borderWidth >= 1
+      ? contrastRatio(compositeOver({ ...rawBorder, a: rawBorder.a * bubble.opacity }, pageBg), pageBg)
+      : 1;
+    assert.ok(textContrast >= 4.5, `${label}: bubble text contrast must be >= 4.5:1, got ${textContrast.toFixed(2)}`);
+    assert.ok(
+      Math.max(surfaceContrast, borderContrast) >= 3.0,
+      `${label}: bubble separation (surface=${surfaceContrast.toFixed(2)}, border=${borderContrast.toFixed(2)}) must be >= 3:1`,
+    );
+  } finally {
+    await sendKey(page, 'Escape', 'Escape', 27);
+    await page.waitFor(`${label}: bubble closed`, `!${bubbleVis(warnId)}`, 5_000);
+  }
+}
+
+async function verifySurfaceSmoke(page, { origin, label, expectToc, checkToggle = false, checkPlain = true }) {
   const assets = () => page.evaluate(() => {
     const js = Array.from(document.querySelectorAll('script[src]')).find((el) => /(?:^|\/)tooltip-view(?:-[a-f0-9]+)?\.js/i.test(el.getAttribute('src') || ''));
     return {
@@ -1093,18 +1227,22 @@ async function verifySurfaceSmoke(page, { origin, label, expectToc, checkToggle 
       commentLeak: /gd-comment|data-gd-comment|comment-view/i.test(document.documentElement.innerHTML),
     };
   });
-  await page.navigate(`${origin}/plain/`);
-  await page.waitFor(`${label}: plain`, `document.readyState === 'complete' && document.body.innerText.includes('no tooltips')`, 20_000);
-  assert.deepEqual(await assets(), { markers: 0, css: false, js: false, deferred: false, commentLeak: false }, `${label}: plain page assets`);
+  if (checkPlain) {
+    await page.navigate(`${origin}/plain/`);
+    await page.waitFor(`${label}: plain`, `document.readyState === 'complete' && document.body.innerText.includes('no tooltips')`, 20_000);
+    assert.deepEqual(await assets(), { markers: 0, css: false, js: false, deferred: false, commentLeak: false }, `${label}: plain page assets`);
+  }
 
   await page.navigate(`${origin}/`);
-  await page.waitFor(`${label}: triggers`, `document.querySelectorAll('button.gd-tooltip[aria-describedby]').length >= 7`, 20_000);
+  await page.waitFor(`${label}: triggers`, `document.querySelectorAll('button.gd-tooltip[aria-describedby]').length >= ${EXPECTED_TIPS}`, 20_000);
   const { commentLeak: _ignored, ...homeAssets } = await assets();
-  assert.deepEqual(homeAssets, { markers: 7, css: true, js: true, deferred: true }, `${label}: tooltip assets`);
+  assert.deepEqual(homeAssets, { markers: EXPECTED_TIPS, css: true, js: true, deferred: true }, `${label}: tooltip assets`);
   const audit = await page.evaluate(({ xss, checkToc }) => {
     const ids = new Set();
+    const iconsSeen = new Set();
     let bad = 0;
     let xssMatch = false;
+    const byText = new Map();
     for (const btn of document.querySelectorAll('button[type="button"].gd-tooltip')) {
       const id = btn.getAttribute('aria-describedby') || '';
       const tip = id && document.getElementById(id);
@@ -1113,25 +1251,62 @@ async function verifySurfaceSmoke(page, { origin, label, expectToc, checkToggle 
         || btn.textContent !== '' || !(btn.getAttribute('aria-label') || '').trim() || tip.closest('h1,h2,h3,h4,h5,h6');
       if (invalid) bad += 1;
       ids.add(id);
+      iconsSeen.add(btn.getAttribute('data-gd-icon'));
+      if (tip) byText.set(tip.textContent, btn);
       if (tip?.textContent === xss && !tip.querySelector('*')) xssMatch = true;
     }
+    const linkBtn = byText.get('Link tip');
+    const codeBtn = byText.get('Code tip');
+    const linkPrev = linkBtn?.previousSibling;
+    const codePrev = codeBtn?.previousSibling;
+    const linkPath = linkPrev?.nodeType === 1 && linkPrev.tagName === 'A'
+      ? new URL(linkPrev.getAttribute('href') || '', location.href).pathname
+      : '';
     const h2 = document.getElementById('overview');
     const tocA = document.querySelector('[data-gutendocs="toc"] a[href="#overview"]');
+    const bodyText = document.body.innerText;
     return {
       bad,
       xssMatch,
       xssRan: window.__gd52Xss !== undefined,
+      allIconsOk: ['info', 'help', 'warning', 'tip'].every((name) => iconsSeen.has(name)),
       headingOk: Boolean(h2 && !h2.textContent.includes('HiddenHeadingTip')),
       tocOk: !checkToc || Boolean(tocA && !tocA.textContent.includes('HiddenHeadingTip')),
+      escapesOk: Boolean(
+        byText.has('Esc ] \\ | ok')
+        && byText.has('Pipe | cell')
+        && bodyText.includes('Escapes :tooltip[LitTip]')
+        && !bodyText.includes('\\:tooltip[LitTip]'),
+      ),
+      adjacentOk: Boolean(
+        linkBtn && !linkBtn.closest('a, code') && linkPrev?.nodeType === 1 && linkPrev.tagName === 'A' && linkPath.endsWith('/plain/')
+        && codeBtn && !codeBtn.closest('a, code') && codePrev?.nodeType === 1 && codePrev.tagName === 'CODE'
+        && codeBtn.getAttribute('data-gd-icon') === 'warning',
+      ),
     };
   }, { args: [{ xss: XSS_TIP, checkToc: expectToc }] });
-  assert.deepEqual(audit, { bad: 0, xssMatch: true, xssRan: false, headingOk: true, tocOk: true }, `${label}: DOM/XSS/heading audit`);
+  assert.deepEqual(
+    audit,
+    { bad: 0, xssMatch: true, xssRan: false, allIconsOk: true, headingOk: true, tocOk: true, escapesOk: true, adjacentOk: true },
+    `${label}: DOM/XSS/icons/heading/escape/adjacent audit`,
+  );
   if (checkToggle) {
-    const id = await page.evaluate(() => document.querySelector('button.gd-tooltip')?.getAttribute('aria-describedby'));
-    await clickVisibleElement(page, 'button.gd-tooltip', { label: `${label} trigger` });
-    await page.waitFor(`${label}: toggle open`, bubbleVis(id), 5_000);
+    // Click the tooltip directly after the link to confirm it opens without triggering link navigation
+    const linkTip = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('button.gd-tooltip[aria-describedby]')).find(
+        (b) => document.getElementById(b.getAttribute('aria-describedby'))?.textContent === 'Link tip',
+      );
+      if (!btn) return null;
+      btn.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = btn.getBoundingClientRect();
+      return { id: btn.getAttribute('aria-describedby'), x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    assert.ok(linkTip, `${label}: expected Link tip trigger`);
+    await page.raw.mouseClick(linkTip.x, linkTip.y);
+    await page.waitFor(`${label}: link-adjacent toggle open`, bubbleVis(linkTip.id), 5_000);
+    assert.equal(await page.evaluate(() => location.pathname), '/', `${label}: clicking Link tip must not navigate link`);
     await sendKey(page, 'Escape', 'Escape', 27);
-    await page.waitFor(`${label}: toggle close`, `!${bubbleVis(id)}`, 5_000);
+    await page.waitFor(`${label}: link-adjacent toggle close`, `!${bubbleVis(linkTip.id)}`, 5_000);
   }
 }
 
@@ -1152,7 +1327,9 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
       '```md\n:comment[LitFence]Keep:comment[]\n```', '',
       'First :tooltip[Alpha tip] and second :tooltip[Beta tip]{icon=warning} done.', '',
       `Edge :tooltip[${EDGE_TIP}] and XSS :tooltip[${XSS_TIP}]{icon=warning}.`, '',
-      'Visit [Docs Link](https://example.com) or run `codeSpan`.', '', '__KeepBold__', '', '+  KeepItem', '',
+      'Escapes \\:tooltip[LitTip] and :tooltip[Esc \\] \\\\ | ok].', '',
+      '| Col |\n| :--- |\n| :tooltip[Pipe \\| cell]{icon=tip} |', '',
+      'Visit [Plain Page](./plain.md) or run `codeSpan` before build, or see [Docs Link](https://example.com)', '', '__KeepBold__', '', '+  KeepItem', '',
     ].join('\n'),
   };
   const env = await createDirectBrowserEnv({ seedPages });
@@ -1214,8 +1391,44 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
 
         await setEditorSelection(page, { matchText: 'codeSpan', insideSelector: 'code' });
         assert.equal((await useTooltipToolbar(page)).disabled, true);
-        await setEditorSelection(page, { matchText: 'Docs Link', insideSelector: 'a' });
+        await setEditorSelection(page, { matchText: 'Span', selectMatch: true, insideSelector: 'code' });
         assert.equal((await useTooltipToolbar(page)).disabled, true);
+        await setEditorSelection(page, { matchText: 'Plain Page', insideSelector: 'a' });
+        assert.equal((await useTooltipToolbar(page)).disabled, true);
+        await setEditorSelection(page, { matchText: 'Plain', selectMatch: true, insideSelector: 'a' });
+        assert.equal((await useTooltipToolbar(page)).disabled, true);
+        await setEditorSelection(page, { matchText: 'Page', selectMatch: true, insideSelector: 'a' });
+        assert.equal((await useTooltipToolbar(page)).disabled, true);
+        await setEditorSelection(page, { matchText: 'Visit ', endMatchText: 'Plain' });
+        assert.equal((await useTooltipToolbar(page)).disabled, true);
+        await setEditorSelection(page, { matchText: 'Page', insideSelector: 'a', endMatchText: ' or' });
+        assert.equal((await useTooltipToolbar(page)).disabled, true);
+
+        // GD-72: cursor immediately after link or mid-paragraph/end-of-paragraph code/link enables Tooltip and inserts outside <a>/<code>
+        await setEditorSelection(page, { matchText: ' before build', atStart: true });
+        assert.equal((await useTooltipToolbar(page)).disabled, false);
+        await setEditorSelection(page, { matchText: 'Plain Page', insideSelector: 'a', atEnd: true });
+        await useTooltipToolbar(page, { click: true });
+        await useTooltipPopover(page, { text: 'Link tip', action: 'apply' });
+        await setEditorSelection(page, { matchText: 'codeSpan', insideSelector: 'code', atEnd: true });
+        await useTooltipToolbar(page, { click: true });
+        await useTooltipPopover(page, { text: 'Code tip', icon: 'warning', action: 'apply' });
+        await setEditorSelection(page, { matchText: 'Docs Link', insideSelector: 'a', atEnd: true });
+        await useTooltipToolbar(page, { click: true });
+        await useTooltipPopover(page, { text: 'End link tip', action: 'apply' });
+        const afterBoundaryContent = await page.evaluate(() => window.wp.data.select('core/editor').getEditedPostContent());
+        assert.ok(
+          afterBoundaryContent.includes('>Plain Page</a><span data-gd-tip="Link%20tip" data-gd-icon="info" class="gd-tooltip"></span>'),
+          afterBoundaryContent,
+        );
+        assert.ok(
+          afterBoundaryContent.includes('<code>codeSpan</code><span data-gd-tip="Code%20tip" data-gd-icon="warning" class="gd-tooltip"></span> before build'),
+          afterBoundaryContent,
+        );
+        assert.ok(
+          afterBoundaryContent.includes('>Docs Link</a><span data-gd-tip="End%20link%20tip" data-gd-icon="info" class="gd-tooltip"></span>'),
+          afterBoundaryContent,
+        );
 
         // GD-53: collapsed disabled, select-to-add, caret edit/remove, and hover + caret reveal in Gutenberg
         await setEditorSelection(page, { matchText: 'CommentTarget', atEnd: true });
@@ -1260,6 +1473,7 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
         await page.waitFor('saved', `window.gutendocsEditorSync.getState().baseHash !== ${JSON.stringify(baseHash)} && !window.wp.data.select('core/editor').isSavingPost() && !window.wp.data.select('core/editor').isEditedPostDirty()`, 30_000);
         const disk = readFileSync(path.join(env.projectDir, 'docs', 'pages', 'index.md'), 'utf8');
         assert.ok(disk.includes('CursorHere:tooltip[Cursor tip] end. SelectedTerm:tooltip[Term explanation]{icon=help} here. SavedMarker'), disk);
+        assert.ok(disk.includes('Visit [Plain Page](./plain.md):tooltip[Link tip] or run `codeSpan`:tooltip[Code tip]{icon=warning} before build, or see [Docs Link](https://example.com):tooltip[End link tip]'), disk);
         assert.ok(disk.includes(`:comment[${COMMENT_ADDED}]CommentTarget:comment[] :comment[${COMMENT_EDITED}]**StrongMark** [LinkMark](https://example.com/mark) :tooltip[NestedTip]:comment[] and DropWrap.`), disk);
         assert.ok(disk.includes('__KeepBold__') && disk.includes('+  KeepItem') && !disk.includes('<!-- wp:paragraph -->'), disk);
         assert.match(disk, /First :tooltip\[Edited tip\]\{icon=tip\} and second\s+done\./);
@@ -1274,19 +1488,29 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
           'reloaded tooltips and comments mounted',
           `(() => {
             const d = document.querySelector('iframe[name="editor-canvas"]')?.contentDocument || document;
-            return d.querySelectorAll('span.gd-tooltip').length >= 7 && d.querySelectorAll('span.gd-comment').length >= 3;
+            return d.querySelectorAll('span.gd-tooltip').length >= ${EXPECTED_TIPS} && d.querySelectorAll('span.gd-comment').length >= 3;
           })()`,
           20_000,
         );
         const reloadedMarkers = await page.evaluate(() => {
           const doc = document.querySelector('iframe[name="editor-canvas"]')?.contentDocument || document;
+          const tipEls = Array.from(doc.querySelectorAll('span.gd-tooltip'));
           return {
-            tips: Array.from(doc.querySelectorAll('span.gd-tooltip')).map((el) => el.getAttribute('data-gd-tip')),
+            tips: tipEls.map((el) => [el.getAttribute('data-gd-tip'), el.getAttribute('data-gd-icon')]),
+            nestedInBlocked: tipEls.filter((el) => Boolean(el.closest('a, code'))).length,
             comments: Array.from(doc.querySelectorAll('span.gd-comment')).map((el) => el.getAttribute('data-gd-comment')),
           };
         });
-        for (const expected of ['HiddenHeadingTip', 'Cursor tip', 'Term explanation', 'Edited tip', 'NestedTip', EDGE_TIP, XSS_TIP]) {
-          assert.ok(reloadedMarkers.tips.includes(encodeURIComponent(expected)), expected);
+        assert.equal(reloadedMarkers.nestedInBlocked, 0, 'reloaded tooltip markers must not nest inside <a> or <code>');
+        for (const [expected, icon] of [
+          ['HiddenHeadingTip', 'help'], ['Cursor tip', 'info'], ['Term explanation', 'help'], ['Edited tip', 'tip'],
+          ['NestedTip', 'info'], ['Link tip', 'info'], ['Code tip', 'warning'], ['End link tip', 'info'],
+          ['Esc ] \\ | ok', 'info'], ['Pipe | cell', 'tip'], [EDGE_TIP, 'info'], [XSS_TIP, 'warning'],
+        ]) {
+          assert.ok(
+            reloadedMarkers.tips.some(([t, ic]) => t === encodeURIComponent(expected) && ic === icon),
+            `Expected reloaded tooltip "${expected}" with icon="${icon}"`,
+          );
         }
         for (const expected of [COMMENT_ADDED, COMMENT_EDITED, 'GD53_NOTE_SECTION']) {
           assert.ok(reloadedMarkers.comments.includes(encodeURIComponent(expected)), expected);
@@ -1335,6 +1559,11 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
       await t.test('WordPress View & gutendocs preview: conditional assets, tooltips, comments, and inner tooltip priority', async () => {
         page.raw.setAutoAcceptBeforeUnload(true);
         await verifySurfaceSmoke(page, { origin: env.origin, label: 'View', expectToc: true, checkToggle: true });
+        await setPageThemeMode(page, 'light');
+        await verifyTooltipContrast(page, { label: 'View light', dark: false });
+        await setPageThemeMode(page, 'dark');
+        await verifyTooltipContrast(page, { label: 'View dark', dark: true });
+        await setPageThemeMode(page, 'light');
         await verifyCommentReveal(page, { note: COMMENT_ADDED, label: 'View' });
         const nested = await page.evaluate((encoded) => {
           const outer = Array.from(document.querySelectorAll('span.gd-comment[data-gd-comment]')).find((n) => n.getAttribute('data-gd-comment') === encoded);
@@ -1354,8 +1583,8 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
 
         const preview = await runPreviewCommand({ args: ['--no-open'], cwd: env.projectDir, stdout: { write() {} }, waitForSignal: true });
         assert.equal(preview.reused, true);
-        await page.navigate(preview.links.localUrl);
-        await page.waitFor('preview comment + tooltip', `document.querySelectorAll('span.gd-comment[aria-describedby]').length >= 2 && document.querySelectorAll('button.gd-tooltip[aria-describedby]').length >= 7`, 20_000);
+        await verifySurfaceSmoke(page, { origin: preview.links.localUrl.replace(/\/$/, ''), label: 'Preview', expectToc: true, checkToggle: true, checkPlain: false });
+        await page.waitFor('preview comment ready', `document.querySelectorAll('span.gd-comment[aria-describedby]').length >= 2`, 20_000);
         await assertAdminBarClean(page, ['#wp-admin-bar-site-name', '#wp-admin-bar-edit', '#wp-admin-bar-new-content']);
         await verifyCommentReveal(page, { note: COMMENT_EDITED, label: 'Preview' });
 
@@ -1376,7 +1605,21 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
         await runBuild({ config: loadConfig(env.projectDir), stdout: { write() {} } });
         const srv = await serveStaticDirectory(distDir);
         try {
-          await verifySurfaceSmoke(page, { origin: srv.origin, label: 'Bundled dist', expectToc: true });
+          await verifySurfaceSmoke(page, { origin: srv.origin, label: 'Bundled dist', expectToc: true, checkToggle: true });
+
+          // GD-72: light mode, explicit dark mode, and prefers-color-scheme: dark WCAG contrast for all 4 icons + open bubble
+          await setPageThemeMode(page, 'light');
+          await verifyTooltipContrast(page, { label: 'Bundled dist light', dark: false });
+          await setPageThemeMode(page, 'dark');
+          await verifyTooltipContrast(page, { label: 'Bundled dist dark', dark: true });
+          await setPageThemeMode(page, 'system');
+          await page.raw.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+          try {
+            await verifyTooltipContrast(page, { label: 'Bundled dist system dark', dark: true });
+          } finally {
+            await page.raw.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+            await setPageThemeMode(page, 'light');
+          }
           const hov = await page.evaluate(() => {
             const btn = document.querySelector('button.gd-tooltip[data-gd-icon="help"]');
             btn.scrollIntoView({ block: 'center', behavior: 'instant' });

@@ -1380,3 +1380,47 @@ test('GD-66: custom permalinks and titlePatterns apply across pages, posts, and 
     },
   );
 });
+
+test('validateContentGraph ignores literal HTML/links inside inline tooltips and comments even when ]: triggers re-parse, while validating adjacent links', () => {
+  withProject(
+    {
+      'docs/pages/index.md': [
+        '---',
+        'title: Home',
+        '---',
+        '',
+        'See [Guide](./guide.md):tooltip[Explains <img src="missing.png"> and [nope\\](/404/)].',
+        '',
+        ':comment[Check <img src="missing-note.png">]Run `gutendocs check`:tooltip[<img src="also-missing.png">]:comment[]',
+        '',
+        'Also [Ref][g]:tooltip[Ref tip <a href="/ghost/">x</a>]{icon=help}.',
+        '',
+        '[g]: ./ref-target.md',
+        '',
+      ].join('\n'),
+      'docs/pages/guide.md': '---\ntitle: Guide\n---\n\nGuide body.\n',
+      'docs/pages/ref-target.md': '---\ntitle: Ref Target\n---\n\nRef body.\n',
+      'docs/pages/broken-adjacent.md': '---\ntitle: Broken Adjacent\n---\n\nSee [Missing](./missing.md):tooltip[Still checks link].\n',
+    },
+    {},
+    ({ config }) => {
+      const graph = buildContentGraph(config);
+      const res = validateContentGraph(graph, { config });
+      assert.equal(res.warnings.length, 0, JSON.stringify(res.warnings, null, 2));
+      assert.equal(res.errors.length, 1, JSON.stringify(res.errors, null, 2));
+      assert.equal(res.errors[0].file, 'pages/broken-adjacent.md');
+      assert.equal(res.errors[0].code, DIAGNOSTIC_CODES.BROKEN_LINK);
+      assert.equal(res.errors[0].target, './missing.md');
+      assert.ok(
+        graph.references.some(
+          (r) => r.sourceKey === 'pages/index' && r.rawTarget === './guide.md' && r.resolvedTarget === 'pages/guide',
+        ),
+      );
+      assert.ok(
+        graph.references.some(
+          (r) => r.sourceKey === 'pages/index' && r.rawTarget === './ref-target.md' && r.resolvedTarget === 'pages/ref-target',
+        ),
+      );
+    },
+  );
+});

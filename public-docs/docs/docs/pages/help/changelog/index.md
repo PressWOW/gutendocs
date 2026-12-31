@@ -20,6 +20,7 @@ feed: false
 - **Breaking change:** Gutendocs removes `defaults.seo.title` from `gutendocs.json` and rejects blank `seo.title` values in frontmatter. To upgrade, remove `defaults.seo.title` from `gutendocs.json` and set `titlePattern` under `postTypes` instead. In frontmatter, omit `seo.title` instead of setting `seo.title: ""`. You can still set `seo.description: ""` to clear an inherited `defaults.seo.description`.
 - The default theme now places a compact table-of-contents icon button beside the page heading on smaller screens, keeps the mobile table of contents collapsed under the heading until opened, fills the full sidebar menu width, aligns the search overlay close button cleanly, adds bottom clearance above the footer, and frames article images with a border and rounded corners.
 - Rebuilt the documentation site (`docs.gutendocs.com`) and `README.md` from scratch into Getting started, Guides, Reference (including all 25 block pages under Reference > Blocks), and Help, with plain task-oriented prose and updated editor screenshots.
+- In Gutenberg, you can place the cursor immediately after inline code or a link and insert an inline tooltip outside the code or link. **Tooltip** stays disabled when the cursor is inside code or a link. The `info`, `help`, `warning`, and `tip` tooltip icons and open tooltip bubbles also keep clear contrast in dark mode.
 
 ## 0.8.0 - 2026-12-29
 
