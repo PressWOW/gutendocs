@@ -14,7 +14,7 @@ A page's folder sets its place in the site tree, and the `order` value in its fr
 
 ## Before you start
 
-Open a Gutendocs project that already has at least one page, for example from [Getting started](../getting-started/index.md). You edit Markdown files and `gutendocs.json` for most of this guide, so keep [Write in Markdown](./write-in-markdown.md) nearby if you are new to editing files directly. Run `gutendocs check` after each change to catch broken links, duplicate URLs, and invalid settings before you build.
+Open a Gutendocs project that already has at least one page, for example from [Getting started](../getting-started/index.md). You edit Markdown files and `gutendocs.json` for most of this guide, so if you are new to editing files directly, keep [Write in Markdown](./write-in-markdown.md) nearby. After each change, run `gutendocs check` to catch broken links, duplicate URLs, and invalid settings before you build.
 
 ## Build a section with folders
 
@@ -36,7 +36,7 @@ docs/pages/
 - A nested file such as `guides/install.md` uses `guides/index.md` as its parent. If that file is missing, Gutendocs falls back to `guides.md`. If neither file exists, Gutendocs creates an empty placeholder page with a folder-derived title in the editor, the preview, and the build, so the child page still has a parent. When you are ready to give the section its own content and title, add a real `guides/index.md`.
 - The same fallback applies at every level, so `guides/advanced/tuning.md` gets parents from `guides/advanced/index.md` (or `guides/advanced.md`, or a placeholder) and then from `guides/index.md`.
 
-Hierarchy comes from folders only. The `parent:` frontmatter key no longer exists, and `gutendocs check` rejects it. To change a page's parent, move its file into the new folder. Update any relative `.md` links and media paths that pointed to the old location. If you want the old URL to keep working, add an `aliases` entry (see [Redirect a moved page with aliases](#redirect-a-moved-page-with-aliases)).
+Hierarchy comes from folders only. Do not set `parent:` in frontmatter, because `gutendocs check` rejects it. To change a page's parent, move its file into the new folder. Update any relative `.md` links and media paths that pointed to the old location. If you want the old URL to keep working, add an `aliases` entry (see [Redirect a moved page with aliases](#redirect-a-moved-page-with-aliases)).
 
 Do not give two files the same route. `guides.md` and `guides/index.md` both map to `/guides/`, and `gutendocs check` reports the conflict.
 
@@ -76,7 +76,7 @@ You already have both built-in types, with no configuration. Create `docs/posts/
 }
 ```
 
-For a built-in type (`pages` or `posts`), set only `label`, `permalink`, or `titlePattern`. The WordPress `type` and `hierarchical` values are fixed, and changing them fails validation. For a custom type, `type` and `label` are required. `type` is the WordPress post type name: use lowercase letters, digits, `_`, or `-`, up to 20 characters, and avoid reserved WordPress types. The folder key (`tutorials` in this example) is the folder you create under `docs/`. If the type needs folder-based parent pages like `pages`, set `"hierarchical": true`. Leave it out for a flat list like `posts`. The folder keys `page` and `post` are reserved and cannot be used.
+For a built-in type (`pages` or `posts`), set only `label`, `permalink`, or `titlePattern`. The WordPress `type` and `hierarchical` values are fixed, and changing them fails validation. For a custom type, `type` and `label` are required. `type` is the WordPress post type name: use lowercase letters, digits, `_`, or `-`, up to 20 characters, and avoid reserved WordPress types. The folder key (`tutorials` in this example) is the folder you create under `docs/`. If the type needs folder-based parent pages like `pages`, set `"hierarchical": true`. For a flat list like `posts`, leave it out. The folder keys `page` and `post` are reserved and cannot be used.
 
 See [Configuration](../reference/configuration.md) for every accepted key.
 
@@ -148,4 +148,4 @@ aliases: [/guides/site-structure/]
 
 Each alias is a site-root-relative route with a leading and trailing `/`. On build, Gutendocs writes a portable HTML redirect from the old route to the page's current route, with no server configuration. Aliases must be unique across the whole site, must not match a live page route, and must point straight at the final page: chains and cycles fail `gutendocs check`. Only published pages emit redirects, so an alias on a draft takes effect when you publish that page.
 
-Run `gutendocs check` and then `gutendocs build`, and open the old URL in the preview to confirm that it redirects to the new page.
+Run `gutendocs check` and then `gutendocs build`. Serve `dist/` over a local HTTP server as described in [Build and host](./build-and-host.md), and open the old URL there to confirm that it redirects to the new page.

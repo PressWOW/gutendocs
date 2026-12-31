@@ -18,13 +18,13 @@ Use Image for a single image that belongs on its own, such as a screenshot that 
 
 ## Example
 
-The demo poster image is a live example on this page. It shows a dark card that reads "GUTENDOCS DEMO" and "One Markdown file.", with three numbered points about editing in Gutenberg, saving Markdown, and building static HTML.
+The photo of an oak tree in a sunny meadow is a live example on this page.
 
-![Dark card that reads GUTENDOCS DEMO and One Markdown file, with three numbered points about editing in Gutenberg, saving clean Markdown, and building static HTML.](./assets/demo-poster.png)
+![Oak tree in a sunny meadow](./assets/tree.jpg)
 
-The editor screenshot shows an Image block selected in Gutenberg. The block toolbar shows **Replace**, and the **Block** settings sidebar shows the file `preview.png` under **Media** and the alt text under **Alternative text**. The breadcrumb at the bottom reads **Page** and **Image**.
+The editor screenshot shows the same photo in an Image block selected in Gutenberg. The block toolbar shows **Replace**, and **Save** is in the upper right. The **Block** settings sidebar shows `tree.jpg` under **Media**, `Oak tree in a sunny meadow` under **Alternative text**, and the **Mark as decorative** checkbox. The breadcrumb at the bottom shows **Page** and **Image**.
 
-![Gutenberg editor with an Image block selected. The block toolbar shows Replace, and the Block settings sidebar shows preview.png under Media and the alt text under Alternative text.](./assets/image-editor.png)
+![Gutenberg editor with an Image block selected showing an oak tree in a sunny meadow. The block toolbar shows Replace, Save is in the upper right, and the Block settings sidebar shows tree.jpg under Media, Oak tree in a sunny meadow under Alternative text, and the Mark as decorative checkbox. The breadcrumb at the bottom shows Page and Image.](./assets/image-editor.png)
 
 ## In Gutenberg
 
@@ -45,18 +45,18 @@ To swap the image later, select the block, and on the block toolbar, select **Re
 Write the alt text between square brackets and the relative path between parentheses:
 
 ```markdown
-![Dark card that reads GUTENDOCS DEMO and One Markdown file.](./assets/demo-poster.png)
+![Oak tree in a sunny meadow](./assets/tree.jpg)
 ```
 
 When an image is alone in a paragraph, Gutendocs treats that paragraph as one Image block. An image inside a sentence stays inline in a [Paragraph](./paragraph.md) block, and it does not become a separate Image block.
 
-Keep every image path relative and local, such as `./assets/demo-poster.png`, with the file under `docs/` next to the page that uses it. A remote image URL fails `gutendocs check`, and so does a path that points outside `docs/`. A normal link to another website is fine, because the rule covers the image file itself.
+Keep every image path relative and local, such as `./assets/tree.jpg`, with the file under `docs/` next to the page that uses it. A remote image URL fails `gutendocs check`, and so does a path that points outside `docs/`. A normal link to another website is fine, because the rule covers the image file itself.
 
-When the block needs a caption, a display size, alignment, or a link, write Gutenberg block markup instead. The following markup shows an image at large size with a caption:
+When the block needs a caption, a display size, alignment, or a link, write Gutenberg block markup instead:
 
 ```markdown
 <!-- wp:image {"sizeSlug":"large","linkDestination":"none"} -->
-<figure class="wp-block-image size-large"><img src="./assets/demo-poster.png" alt="Dark card that reads GUTENDOCS DEMO and One Markdown file."/><figcaption class="wp-element-caption">One Markdown file, from edit to build.</figcaption></figure>
+<figure class="wp-block-image size-large"><img src="./assets/tree.jpg" alt="Oak tree in a sunny meadow"/><figcaption class="wp-element-caption">An oak tree in summer.</figcaption></figure>
 <!-- /wp:image -->
 ```
 
@@ -70,7 +70,7 @@ You set the file and alt text the same way in both editors. Captions, size, alig
 
 | Option | In Gutenberg | In Markdown | What it does |
 | --- | --- | --- | --- |
-| Image file | **Upload**, **Replace**, or the media library | Path in `![Alt](./path.png)` or `src` on `<img>` in block markup | Sets the image. Use a local file under `docs/` only, such as `./assets/demo-poster.png`. |
+| Image file | **Upload**, **Replace**, or the media library | Path in `![Alt](./path.jpg)` or `src` on `<img>` in block markup | Sets the image. Use a local file under `docs/` only, such as `./assets/tree.jpg`. |
 | Alt text | **Alternative text** field in the **Block** settings sidebar | Text between `[]` or the `alt` attribute on `<img>` | Describes the image for screen readers and search tools. For a decorative image, leave it empty. |
 | Caption | **Add caption** on the block | Block markup only, in `<figcaption class="wp-element-caption">` | Shows a visible note under the image for every reader. A caption switches storage to block markup. |
 | Display size (`sizeSlug`) | Image size control in the **Block** settings sidebar | Block markup only, as `"sizeSlug"` and the matching `size-*` class on `<figure>` | Sets the display size, such as `large`. A non-default size switches storage to block markup. |
@@ -79,10 +79,10 @@ You set the file and alt text the same way in both editors. Captions, size, alig
 
 ## Limits
 
-Keep these limits in mind when you add an image:
+When you add an image, keep these limits in mind:
 
 - Every image file must be local and under `docs/`. A remote image URL fails `gutendocs check`, and a path outside `docs/` does the same.
 - Plain Markdown covers only the file and its alt text. A caption, a display size, alignment, or a link has no Markdown form, so Gutendocs stores that block as Gutenberg block markup.
 - SVG images pass through the build unchanged, with no resized variants, because an SVG file stays sharp at any size. Animated images also pass through unchanged, so the animation keeps playing.
 - The build never enlarges an image. An original that is 480 pixels wide or narrower gets no variants at 480, 960, or 1440 pixels, and a 1000-pixel original gets only the 480 and 960 variants.
-- Alt text is not a caption. Alt text serves readers who cannot see the image, and the caption adds context that every reader sees. Write both when the image needs both.
+- Alt text is not a caption. Alt text serves readers who cannot see the image, and the caption adds context that every reader sees. When the image needs both, write both.

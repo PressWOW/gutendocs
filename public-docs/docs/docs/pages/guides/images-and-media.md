@@ -10,7 +10,7 @@ seo:
   description: Add local images, audio, video, and downloadable files to a Gutendocs page, upload media in Gutenberg, let the build generate responsive images, and write alt text and captions that help every reader.
 ---
 
-Add images, audio, video, and downloadable files to a page so that they validate, build, and stay portable with your project. Gutendocs keeps media as local files inside your project, so the published site does not depend on another host for its images, audio, video, or downloadable files.
+Add images, audio, video, and downloadable files to a page so that they validate, build, and stay portable with your project. Gutendocs keeps media as local files inside your project, so the published site does not depend on another host for its media.
 
 ## Before you start
 
@@ -44,11 +44,11 @@ Uploading in Gutenberg copies the file into your project for you. You do not nee
 6. Enter the alt text, caption, or download label that the block asks for.
 7. In the upper right, select **Save**. The saved Markdown file references the uploaded file with a relative path.
 
-If that `assets/` folder already contains a file with the same name, Gutendocs keeps both files and gives the new one a numbered name. To use a file that already belongs to the project, place it under `docs/` first and link to it instead of uploading a second copy.
+If that `assets/` folder already contains a file with the same name, Gutendocs keeps both files and gives the new one a numbered name. If you already saved the file under `docs/`, reference it directly by its relative path in Markdown instead of uploading a duplicate copy through Gutenberg. If the file is outside `docs/`, move or copy it next to the page under `docs/`, or upload it in Gutenberg.
 
-![Gutenberg editor with an Image block selected. The image appears in the page, the Block tab shows the file name under Media and an Alternative Text field, and Replace and Save sit in the toolbar and upper right.](./assets/image-upload-editor.png)
+![Gutenberg editor with an Image block selected showing an oak tree in a sunny meadow. The Block tab shows tree.jpg under Media and Oak tree in a sunny meadow under Alternative Text, with the Mark as decorative checkbox below. Replace is on the block toolbar and Save is in the upper right.](./assets/image-upload-editor.png)
 
-The screenshot shows the **Block** tab for a selected **Image** block. Under **Media** you see the stored file name, and under **Alternative Text** you enter the description that screen readers read aloud. When you want a different file for the same block, on the floating toolbar, select **Replace**.
+The screenshot shows the **Block** tab for a selected **Image** block with an oak tree in a sunny meadow. Under **Media**, `tree.jpg` is the stored file name. Under **Alternative Text**, "Oak tree in a sunny meadow" is the description that screen readers read aloud. Leave **Mark as decorative** clear for a meaningful image. When you want a different file for the same block, on the floating toolbar, select **Replace**.
 
 ## Add media in Markdown
 
@@ -58,7 +58,7 @@ In Markdown, an image uses the standard image syntax. Put the alt text between t
 ![Editor with an Image block selected and the Alternative Text field visible](./assets/image-upload-editor.png)
 ```
 
-That single line becomes an Image block in Gutenberg. A caption, a specific display size, or alignment turns the image into Gutenberg block markup when you save in the editor, so make those changes in Gutenberg rather than guessing the markup yourself.
+That single line becomes an Image block in Gutenberg. If you add a caption, change the display size, or change the alignment, Gutenberg converts the line to block markup when you save. Make those changes in Gutenberg instead of writing the markup yourself.
 
 Audio, video, downloadable files, and galleries have no plain Markdown syntax in Gutendocs. Write their Gutenberg block markup directly in the Markdown file and keep every media path relative and local. The following example embeds a local audio clip with a player:
 
@@ -72,11 +72,11 @@ For video, a download, a gallery, or a cover image, follow the same pattern with
 
 ## Responsive images
 
-You do not create resized copies yourself. During `gutendocs build`, Gutendocs copies the original image into `dist/` and, for a raster image such as JPEG, PNG, WebP, or AVIF, adds resized variants at 480, 960, and 1440 pixels wide when those widths are smaller than the original. The exported HTML points the browser at the set of files through a `srcset` attribute, adds a matching `sizes` value, and sets the image width and height so the page layout stays stable while the image loads. The browser then picks the smallest file that fits the space on screen.
+You do not create resized copies yourself. During `gutendocs build`, Gutendocs copies the original image into `dist/` and, for a raster image such as JPEG, PNG, WebP, or AVIF, adds resized variants at 480, 960, and 1440 pixels wide when those widths are smaller than the original. The exported HTML lists each file in a `srcset` attribute, adds a matching `sizes` value, and sets the image width and height so the page layout stays stable while the image loads. The browser then picks the smallest file that fits the space on screen.
 
 ![Diagram with three boxes in a row. A Markdown file references a local image, the build copies the original and adds resized variants, and the static HTML carries a srcset that lists each width.](./assets/assets-flow.svg)
 
-Two kinds of image pass through the build unchanged. SVG files stay as SVG, so they stay sharp at any size, and animated images keep their animation. A small image gains no larger variants, because Gutendocs never enlarges an image past its original width. Upload or store the best quality original that you have. The build handles the smaller copies.
+Two kinds of image pass through the build unchanged. SVG files stay as SVG, so they stay sharp at any size, and animated images keep their animation. Gutendocs adds no larger variants for a small image, because it never enlarges an image past its original width. Upload or store the best quality original that you have. The build creates the smaller copies.
 
 ## Set a featured image
 
@@ -95,12 +95,12 @@ Use a local image inside `docs/`, just as you do for an image in the body. In Gu
 
 Good alt text and captions help readers who cannot see an image, hear a clip, or watch a video. They also help anyone who scans the page quickly.
 
-- Write alt text that states what the image shows and why it matters on this page. Keep it to the information a reader needs and skip phrases such as “image of”.
+- Write alt text that states what the image shows and why it matters on this page. Keep it to the information a reader needs and skip phrases such as "image of".
 - Leave the alt text empty for a purely decorative image, so screen readers skip it instead of reading a file name aloud.
-- When readers need context that belongs with the image itself, such as what to notice in a screenshot, add a caption. A caption does not replace alt text, because visible readers see the caption while screen readers read the alt text.
+- Add a caption when readers need context that belongs with the image itself, such as what to notice in a screenshot. A caption does not replace alt text: readers see the caption on the page, and screen readers read the alt text aloud.
 - Give audio and video a transcript or a short written summary of the spoken content next to the player, so the information does not exist only as sound or moving pictures.
 - Keep your heading order in sequence. Start body headings at `##` when the frontmatter sets the page title, and do not skip a level to make text look bigger.
-- Write link and download labels that name the destination or the file, such as “Download the sample PDF”, instead of a vague label that could point anywhere.
+- Write link and download labels that name the destination or the file, such as "Download the sample PDF", instead of a vague label that could point anywhere.
 
 ## Check your work
 

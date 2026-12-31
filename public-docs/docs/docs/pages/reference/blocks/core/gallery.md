@@ -20,22 +20,22 @@ Give each image its own alt text. Readers who cannot see the grid read the image
 
 ## Example
 
-The following gallery shows two related editor screenshots in a two-column grid. It renders live on this page.
+The following gallery shows two landscape photos in a two-column grid. The first photo shows an oak tree in a sunny meadow, and the second shows a mountain lake surrounded by pine trees. The gallery renders live on this page.
 
 <!-- wp:gallery {"columns":2,"imageCrop":true,"linkTo":"none"} -->
 <figure class="wp-block-gallery has-nested-images columns-2 is-cropped"><!-- wp:image -->
-<figure class="wp-block-image"><img src="./assets/image-editor.png" alt="Gutenberg editor with an Image block selected. The page preview shows My Docs with a Before you begin callout, and the Block settings sidebar shows Media and Alternative text."/></figure>
+<figure class="wp-block-image"><img src="./assets/tree.jpg" alt="Oak tree in a sunny meadow"/></figure>
 <!-- /wp:image -->
 
 <!-- wp:image -->
-<figure class="wp-block-image"><img src="./assets/gallery-editor.png" alt="Gutenberg editor with a Gallery block selected. Two images sit in a two-column grid, and the Block settings sidebar shows Columns set to 2 and Crop images to fit turned on."/></figure>
+<figure class="wp-block-image"><img src="./assets/lake.jpg" alt="Mountain lake surrounded by pine trees"/></figure>
 <!-- /wp:image -->
 </figure>
 <!-- /wp:gallery -->
 
-The editor screenshot shows a Gallery block selected in Gutenberg. Two images sit in a two-column grid under the block toolbar with **Add**, the **Block** settings sidebar shows **Columns** set to 2, **Order by** set to **Custom**, and **Crop images to fit** turned on, and the breadcrumb at the bottom reads **Page / Gallery**.
+The editor screenshot shows a Gallery block selected in Gutenberg. Two landscape photos are in a two-column grid under the block toolbar with **Add**. The photo on the left shows an oak tree in a sunny meadow, and the photo on the right shows a mountain lake surrounded by pine trees. The **Block** settings sidebar shows **Settings** with **Columns** set to 2, **Order by** set to **Custom**, and **Aspect ratio** set to **Original**. The breadcrumb at the bottom reads **Page / Gallery**.
 
-![Gutenberg editor with a Gallery block selected. Two images sit in a two-column grid, the block toolbar shows Add, the Block settings sidebar shows Columns set to 2, Order by set to Custom, Aspect ratio set to Original, and Crop images to fit turned on, and the breadcrumb at the bottom reads Page and Gallery.](./assets/gallery-editor.png)
+![Gutenberg editor with a Gallery block selected. Two landscape photos in a two-column grid show an oak tree in a sunny meadow and a mountain lake surrounded by pine trees. The block toolbar shows Add, and the Block settings sidebar shows Settings with Columns set to 2, Order by set to Custom, and Aspect ratio set to Original. The breadcrumb at the bottom reads Page and Gallery.](./assets/gallery-editor.png)
 
 ## In Gutenberg
 
@@ -44,12 +44,12 @@ Create the gallery in the editor when you want to pick the images and see the gr
 1. Place the cursor where the gallery belongs.
 2. Open the block inserter, search for **Gallery**, and select it.
 3. Upload images or select images from the media library. Each image must be a local file under `docs/`.
-4. Select an image in the grid and enter its alt text in the **Block** settings sidebar. Repeat this step for each image.
-5. Select the Gallery parent block. To reach it, select an image and then use the breadcrumb at the bottom of the editor, which reads **Page / Gallery** when the parent block is selected.
-6. Set **Columns** and **Crop images to fit** under **Settings** in the **Block** settings sidebar.
+4. Select an image in the grid. In the **Block** settings sidebar, enter its alt text. Repeat this step for each image.
+5. Select the Gallery parent block. To reach it, select an image and then use the breadcrumb at the bottom of the editor, which reads **Page / Gallery** after you select the parent block.
+6. Under **Settings** in the **Block** settings sidebar, set **Columns** and **Crop images to fit**.
 7. Select **Save**.
 
-Select **Add** on the block toolbar to add another local image to the grid. Drag an image inside the grid to change its position, or use the move controls on the toolbar of the nested Image block.
+On the block toolbar, select **Add** to add another local image to the grid. Drag an image inside the grid to change its position, or use the move controls on the toolbar of the nested Image block.
 
 Check each alt text before you save. Select each image on its own, because the Gallery parent block has no shared alt text field for the group.
 
@@ -60,23 +60,23 @@ Gallery has no Markdown or directive form in Gutendocs, so you write Gutenberg b
 ```markdown
 <!-- wp:gallery {"columns":2,"imageCrop":true,"linkTo":"none"} -->
 <figure class="wp-block-gallery has-nested-images columns-2 is-cropped"><!-- wp:image -->
-<figure class="wp-block-image"><img src="./assets/image-editor.png" alt="First screenshot description."/></figure>
+<figure class="wp-block-image"><img src="./assets/tree.jpg" alt="Oak tree in a sunny meadow"/></figure>
 <!-- /wp:image -->
 
 <!-- wp:image -->
-<figure class="wp-block-image"><img src="./assets/gallery-editor.png" alt="Second screenshot description."/></figure>
+<figure class="wp-block-image"><img src="./assets/lake.jpg" alt="Mountain lake surrounded by pine trees"/></figure>
 <!-- /wp:image -->
 </figure>
 <!-- /wp:gallery -->
 ```
 
-The Gallery block accepts only nested Image blocks. Write each image as a `<!-- wp:image -->` block with a `<figure class="wp-block-image">` element and one `<img>` tag inside it. Keep the `src` path relative, such as `./assets/image-editor.png`, and write the alt text in the `alt` attribute of that image. A gallery with one image still needs the same nested structure.
+The Gallery block accepts only nested Image blocks. Write each image as a `<!-- wp:image -->` block with a `<figure class="wp-block-image">` element and one `<img>` tag inside it. Keep the `src` path relative, such as `./assets/tree.jpg`, and write the alt text in the `alt` attribute of that image. A gallery with one image still needs the same nested structure.
 
 Keep the gallery settings in the opening comment consistent with the classes on the `<figure>` element. With `"columns":2`, the figure has `columns-2`. With `"imageCrop":true`, the figure has `is-cropped`. When you change a value in the comment by hand, change the matching class as well, or change the setting in Gutenberg so the editor updates both parts together.
 
-Set `"imageCrop":false` and remove `is-cropped` when the images have different shapes and you want each image to keep its own shape. The grid then shows the full images, and the rows may have uneven heights.
+When the images have different shapes and you want each image to keep its own shape, set `"imageCrop":false` and remove `is-cropped`. The grid then shows the full images, and the rows may have uneven heights.
 
-The `"linkTo":"none"` value in the example leaves the images unlinked. Set `"linkTo":"media"` when readers should open the full image file from the grid. Gutenberg then writes a link around each `<img>` tag to the same local image file. Keep that link target local as well, because it follows the same validation as the image path itself.
+The `"linkTo":"none"` value in the example leaves the images unlinked. When readers should open the full image file from the grid, set `"linkTo":"media"`. Gutenberg then writes a link around each `<img>` tag to the same local image file. Keep that link target local as well, because it follows the same validation as the image path itself.
 
 ## Options
 
@@ -84,7 +84,7 @@ You set the images and their alt text on the nested Image blocks. You set the gr
 
 | Option | In Gutenberg | In block markup | Values |
 | --- | --- | --- | --- |
-| Images | **Add** on the block toolbar, upload control, or media library | One nested `<!-- wp:image -->` block for each image, each with one `<img>` tag | Local image files under `docs/` only, such as `./assets/image-editor.png`. Remote URLs fail validation. |
+| Images | **Add** on the block toolbar, upload control, or media library | One nested `<!-- wp:image -->` block for each image, each with one `<img>` tag | Local image files under `docs/` only, such as `./assets/tree.jpg`. Remote URLs fail validation. |
 | Alt text | **Alternative text** field for the selected nested Image block | `alt` attribute on the `<img>` tag | Text that states what that one image shows. Leave it empty only for an image that adds no information. |
 | Columns | **Columns** slider under **Settings** for the Gallery block | `"columns"` in the opening comment and the matching `columns-N` class on `<figure>` | From 1 to 8. The example uses 2. On narrow screens the grid uses fewer columns so the images stay readable. |
 | Crop images to fit | **Crop images to fit** toggle under **Settings** for the Gallery block | `"imageCrop"` in the opening comment and `is-cropped` on `<figure>` when it is on | On crops the images to a shared shape and gives even rows. Off keeps the shape of each image. The setting is on by default. |
@@ -93,9 +93,11 @@ You set the images and their alt text on the nested Image blocks. You set the gr
 
 ## Limits
 
+The Gallery block has these limits.
+
 - Every image must be a local file under `docs/`. A remote image URL in a nested Image block fails `gutendocs check`, and a path outside `docs/` does the same.
 - The Gallery block accepts only nested Image blocks. Keep text, headings, and other blocks outside `<figure class="wp-block-gallery">`. Put explanation in paragraphs outside the gallery.
 - Gallery has no Markdown shortcut for the group. A Markdown image on its own becomes a single Image block, so use block markup when you need several images in one grid.
-- Cropping cuts the edges of images that do not match the shared shape. Turn **Crop images to fit** off when the edge of an image has detail that readers need, such as labels at the side of a screenshot.
+- Cropping cuts the edges of images that do not match the shared shape. When the edge of an image has detail that readers need, such as labels at the side of a screenshot, turn **Crop images to fit** off.
 - A large grid slows scanning. Keep a gallery to images that readers compare or take in together, and move an image that needs its own explanation out of the grid into an Image block with a caption.
 - Readers open linked images only when `linkTo` is `"media"`. With `"linkTo":"none"`, the images are not links.

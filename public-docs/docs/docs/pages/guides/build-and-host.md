@@ -1,9 +1,9 @@
 ---
 # docs-prior-knowledge: Has a working project ready to publish.
 # docs-task: Validate a site, export static HTML, verify the build locally, and deploy it to a static host.
-# docs-goal: Run gutendocs check and gutendocs build, inspect the exported dist/ folder over local HTTP, handle static/ root files, and deploy dist/ cleanly to any static host or CI pipeline.
-# docs-scope: gutendocs check, gutendocs build (default dist/, --output, --include-drafts warning), inspecting dist/ locally (why file:// fails), staticFiles, and deploying dist/ to static hosts.
-# docs-out-of-scope: Vendor-specific hosting walkthroughs for every cloud provider, or SEO/sitemap configuration.
+# docs-goal: Run gutendocs check and gutendocs build, inspect the exported dist/ folder over local HTTP, handle static/ root files, understand what a static host needs, and build cleanly in CI.
+# docs-scope: gutendocs check, gutendocs build (default dist/, --output, --include-drafts warning), inspecting dist/ locally (why file:// fails), static root files (staticFiles), portable HTML redirects, static-host requirements (any static web server, Amazon S3 / object storage static hosting, GitHub Pages, or similar hosts; copying the contents of dist/), and CI build pattern.
+# docs-out-of-scope: Upload-tool tutorials (rsync, FTP, vendor CLIs), vendor-specific hosting walkthroughs, or SEO/sitemap configuration (link to SEO, sitemaps, and feeds).
 title: Build and host
 order: 80
 seo:
@@ -28,7 +28,7 @@ gutendocs check
 
 `gutendocs check` reads your Markdown files and `gutendocs.json` without starting WordPress. It reports broken internal links, invalid frontmatter, and other problems that would reach the published site.
 
-Fix every error that the command reports and run it again. The command exits with code `0` when it finds no errors and with code `1` when it finds at least one error, so you can use the same command as a gate in a script or CI pipeline. Warnings do not change the exit code, but read them before you build.
+Fix every error that the command reports and run it again. The command exits with code `0` when it finds no errors and with code `1` when it finds at least one error, so you can use the same command as a gate in a script or continuous integration (CI) pipeline. Warnings do not change the exit code, but read them before you build.
 
 ## Build the static site
 
@@ -40,16 +40,18 @@ gutendocs build
 
 The build runs the same validation as `gutendocs check` first. If validation fails, the build stops and leaves your previous output unchanged. When validation passes, Gutendocs renders your published pages and writes the complete site to `dist/`.
 
-The output contains one HTML file per page, along with its images and other assets. It also contains the search index, and it contains `sitemap.xml`, `robots.txt`, and RSS feeds when your configuration enables them. A rebuild replaces the previous output as a whole, so a page that you removed or unpublished disappears from `dist/` on the next build. Never edit files inside `dist/`, because the next build overwrites them.
+The output contains one HTML file for each page, along with its images and other assets. It also contains the search index, and it contains `sitemap.xml`, `robots.txt`, and RSS feeds when your configuration enables them. A rebuild replaces the previous output as a whole, so a page that you removed or unpublished disappears from `dist/` on the next build. Never edit files inside `dist/`, because the next build overwrites them.
 
 You have two build options that matter for publishing:
 
 - `gutendocs build --output site` writes the site to `site/` instead of `dist/`. You can also set the default output folder with `paths.output` in `gutendocs.json`.
-- `gutendocs build --include-drafts` includes pages and posts with draft, pending, private, and future status. Use this option only to review unfinished work locally. Never upload output that you built with `--include-drafts`, because it contains content that a normal build leaves out.
+- `gutendocs build --include-drafts` includes pages and posts whose `status` is `draft`, `pending`, `private`, or `future`. Use this option only to review unfinished work locally. Never upload output that you built with `--include-drafts`, because it contains content that a normal build leaves out.
 
 For the full flag list, see [CLI](../reference/cli.md).
 
-It is safe to run `gutendocs build` while `gutendocs edit` is open. The build reads the saved Markdown files and ignores unsaved edits in Gutenberg. Add `dist/` (or your custom output folder) and `.gutendocs/` to `.gitignore`, and deploy the output instead of committing it.
+You can run `gutendocs build` while `gutendocs edit` is open. The build reads the saved Markdown files and ignores unsaved edits in Gutenberg.
+
+Add `dist/` (or your custom output folder) and `.gutendocs/` to `.gitignore`, and deploy the output instead of committing it.
 
 ## Verify the build locally
 
@@ -61,17 +63,21 @@ python3 -m http.server 8000 --directory dist
 
 Open `http://localhost:8000/` in your browser. If Python is not available, use any other static file server that takes `dist/` as its document root.
 
-The exported pages use root-relative paths such as `/assets/...` for styles, scripts, and images, and search loads its index from `/pagefind/`. A `file://` page has no site root, so those paths point at your file system root and fail, and browsers block the requests that search needs. The local preview in `gutendocs preview` cannot show you this problem, because it serves the site through WordPress rather than from the exported files.
+Double-clicking a file in `dist/` does not give you a working preview for two reasons. Internal links use folder URLs that end in `/`. When a browser loads a page over `file://`, it does not resolve a folder URL to the `index.html` inside the folder, and it blocks the module import and fetch requests that search needs.
 
-Check these pages in the served output before you deploy:
+The exported pages use page-relative paths for styles, scripts, and images. A page at the site root loads `assets/...`, and a page in a subfolder loads `../assets/...`. Search resolves `pagefind/pagefind.js` relative to the site root that Gutendocs stores in `data-gutendocs-root`.
+
+`gutendocs preview` cannot show these problems, because it serves the site through WordPress rather than from the exported files.
+
+Check the served output before you deploy:
 
 1. Open the home page and follow links into a section.
 2. Open a page with an image and confirm that the image loads.
 3. Use the site search and open a result.
-4. If your site uses redirect aliases, open a URL for a moved page and confirm that it opens the current page.
+4. Open an old URL for a moved page and confirm that it opens the current page. Skip this step for pages that have no redirect alias.
 5. Open each root file that you added through `static/`, for example `http://localhost:8000/favicon.ico`.
 
-## Add root files with static/
+## Add root files with `static/`
 
 Some hosts and services expect a file at the root of your site, such as `favicon.ico` or a verification file. Put each such file in a `static/` folder at the root of your project and list its name in `staticFiles` in `gutendocs.json`:
 
@@ -83,7 +89,7 @@ Some hosts and services expect a file at the root of your site, such as `favicon
 }
 ```
 
-On build, Gutendocs copies each listed file unchanged to the root of `dist/`. List flat filenames only: no folders, no dotfiles, and no Markdown or PHP files. Gutendocs refuses names that it generates itself, such as `sitemap.xml`, `robots.txt`, `feed.xml`, `index.html`, and `404.html`, because the build writes those files or reserves those paths. If a listed file is missing from `static/`, the build stops with an error that names the file.
+On build, Gutendocs copies each listed file unchanged to the root of `dist/`. List flat filenames only: no folders, no dotfiles, and no Markdown or PHP files. Gutendocs rejects reserved filenames such as `sitemap.xml`, `robots.txt`, `feed.xml`, `index.html`, and `404.html`, because the build generates those files or reserves those paths. If a listed file is missing from `static/`, the build stops with an error that names the file.
 
 ## Redirect moved pages
 
@@ -96,25 +102,24 @@ aliases: [/guides/publish/]
 ---
 ```
 
-The build writes a small portable HTML page at the old URL in `dist/`. That page sends browsers to the new URL at once and contains a `noindex` tag, so search engines drop the old URL. Because the redirect is a plain HTML file, it works on every static host without server rules. Gutendocs writes redirects for published pages only.
+The build writes a small portable HTML page at the old URL in `dist/`. That page redirects browsers to the new URL immediately and contains a `noindex` tag, so search engines drop the old URL. Because the redirect is a plain HTML file, it works on every static host without server rules. Gutendocs writes redirects for published pages only.
 
 ## Deploy to a static host
 
-Your host needs to serve static files over HTTPS and return the `index.html` inside a folder for folder URLs. No PHP, database, or WordPress install runs on the host. Upload the contents of `dist/`, not the `dist/` folder itself, to the document root of your site.
+Copy the contents of `dist/` to the document root or bucket of your host. Copy the contents, not the `dist/` folder itself.
 
-With `rsync`, preview the upload first. Replace `user@example.com` and `/var/www/example/` with your login and document root:
+No PHP, database, or WordPress runs on the host. The host only needs to meet these requirements:
 
-```bash
-rsync -av --delete --dry-run dist/ user@example.com:/var/www/example/
-```
+- Serve static files.
+- Resolve folder URLs to the `index.html` inside the folder.
 
-Read the dry run output. `--delete` removes files in the document root that are not in `dist/`, which keeps moved and deleted pages from staying online. Only when the listed changes match what you expect, run the same command without `--dry-run`. Point `--delete` at a dedicated document root for this site; never point it at a folder that holds files from another site or from the host itself.
+If the host supports them, serve the site over HTTPS and use your custom `404.html` for missing pages.
 
-After the upload, open your public URL and repeat the local checks: the home page, a section page, an image, search, and one redirect. If a section page returns the host’s 404 page but the home page works, confirm that you uploaded the contents of `dist/` and that the host serves `index.html` for folder URLs.
+Hosts that meet these requirements include a static web server such as Nginx or Apache, static website hosting on Amazon S3 or similar object storage, GitHub Pages, Cloudflare Pages, and Netlify. Use the copy method that your host provides.
 
 ## Build in CI
 
-Run the same two commands in your pipeline, and deploy only when both pass:
+Run `gutendocs check` and `gutendocs build` in your pipeline, and deploy only when both pass:
 
 ```yaml
 - run: gutendocs check
@@ -122,4 +127,4 @@ Run the same two commands in your pipeline, and deploy only when both pass:
 # Deploy dist/ to your static host here.
 ```
 
-`gutendocs build` repeats the check, so the separate `gutendocs check` step gives your pipeline a clear validation stage before the longer build starts. Publish the `dist/` folder that the build step produced in that same job, and make sure the pipeline does not add `--include-drafts`. For canonical URLs and sitemap settings that a public build needs, see [SEO, sitemaps, and feeds](./seo-sitemaps-and-feeds.md).
+Although `gutendocs build` repeats the check, a separate `gutendocs check` step gives your pipeline a clear validation stage before the longer build starts. Publish the `dist/` folder that the build step produces in that same job, and make sure the pipeline does not add `--include-drafts`. For canonical URLs and sitemap settings that a public build needs, see [SEO, sitemaps, and feeds](./seo-sitemaps-and-feeds.md).

@@ -75,7 +75,7 @@ Write `seo` as a mapping with indented subkeys, as in the worked example. Each s
 | `seo.noindex` | boolean | `false`, or the value in `defaults.seo` | Set `true` to add a `noindex` directive for this page. |
 | `seo.image` | string | Inherits `defaults.seo.image` | Points to the social sharing image with a path relative to the page, such as `./social.jpg`. A site-wide image in `defaults.seo` uses a path relative to your `docs` folder instead. |
 
-You can set `seo.title` or `seo.description` to `""` to clear an inherited value for one page. Do not use `null` for that job, because Gutendocs rejects `null` for these keys.
+You can set `seo.title` or `seo.description` to `""` to clear an inherited value for one page. Do not use `null` instead, because Gutendocs rejects `null` for these keys.
 
 ## Defaults to omit
 
@@ -85,7 +85,7 @@ Frontmatter stores overrides, not a full copy of every setting. When you want th
 | --- | --- |
 | `status: publish` | The page publishes normally, which is the default. |
 | `order: 0` | The default sort position is fine. |
-| `title` that matches the filename | You create a page whose filename already gives the title you want, such as `install.md` for “Install”. |
+| `title` that matches the filename | You create a page whose filename already gives the title you want, such as `install.md` for "Install". |
 | `feed` | The type default is fine, which is `true` for posts and `false` for pages and other types. |
 | `seo.noindex: false` | The page stays indexable and no site-wide default needs clearing. |
 | `aliases: []` | The page has no old routes to redirect. |
@@ -94,7 +94,7 @@ Keep the block short. A page that needs no overrides can start directly with its
 
 ## How Gutendocs infers a missing title
 
-When a file has no `title` in frontmatter, Gutendocs takes the title from the first `#` heading at the top of the body. If the body has no such heading, it derives the title from the filename. It turns the filename stem into words, so `getting-started.md` becomes “Getting Started”. An `index.md` file takes its folder name instead, and the root `index.md` becomes “Home”.
+When a file has no `title` in frontmatter, Gutendocs takes the title from the first `#` heading at the top of the body. If the body has no such heading, it derives the title from the filename. It turns the filename stem into words, so `getting-started.md` becomes "Getting Started". An `index.md` file takes its folder name instead, and the root `index.md` becomes "Home".
 
 Gutendocs checks three sources in order:
 
@@ -115,11 +115,11 @@ This example adds three custom keys with different value types. Replace the key 
 ```yaml
 ---
 title: Release notes
-author: Stefanie Hetjens
-rating: 5
-tags:
-  - release
-  - wordpress
+owner: Stefanie Hetjens
+reviewCycleDays: 90
+audiences:
+  - developers
+  - administrators
 ---
 ```
 
@@ -129,11 +129,11 @@ Two limits apply. Keys that start with `_` are WordPress internal meta, and Gute
 
 ## Rejected patterns
 
-`gutendocs check` rejects the following patterns. Run the command after you edit frontmatter so you catch the file and line before you build.
+`gutendocs check` rejects the following patterns. After you edit frontmatter, run the command so you catch the file and line before you build.
 
 | Pattern | Why it fails | Write this instead |
 | --- | --- | --- |
-| `parent:` | Gutendocs removed the key. Folders define the hierarchy. | Move the file into its parent folder. See [Organize your site](../guides/organize-your-site.md). |
+| `parent:` | Folders define the hierarchy, so Gutendocs rejects `parent:` in frontmatter. | Move the file into its parent folder. See [Organize your site](../guides/organize-your-site.md). |
 | `null` values such as `title: null` or `order: ~` | Reserved keys need a real value of the stated type. | Set a valid value, use `""` to clear `seo.title` or `seo.description`, or remove the key. |
 | Duplicate keys, such as two `title:` lines | One key can have only one value, so two lines would leave the value ambiguous. | Keep one line for each key and merge the values manually. |
 | YAML anchors, aliases, and tags, such as `title: &t Install` or `*t` | Frontmatter accepts plain scalars, mappings, and lists only. | Write each value out in full. Do not confuse YAML anchors with the `aliases` frontmatter key, which takes route strings. |

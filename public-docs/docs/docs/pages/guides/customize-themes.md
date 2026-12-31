@@ -58,7 +58,7 @@ After you change the key, run `gutendocs check`. The command reports an error wh
 
 ## Use the bundled gutendocs theme
 
-The bundled `gutendocs` theme is a block theme built for documentation. It has a collapsible sidebar with nested sections, a drawer for the sidebar on narrow screens, a search slot in the header, and an “On this page” list for pages that have headings.
+The bundled `gutendocs` theme is a block theme built for documentation. It has a collapsible sidebar with nested sections, a drawer for the sidebar on narrow screens, a search slot in the header, and an "On this page" list for pages that have headings.
 
 The theme also has light and dark modes. It follows your operating system setting by default. The **Theme** selector in the header has **System**, **Light**, and **Dark**, and Gutendocs saves your choice in your browser and applies it before the page paints, so you do not see a flash of the wrong mode when you return.
 
@@ -153,7 +153,7 @@ Edit the scaffold files in your text editor. In a block theme, change colors and
 
 ## Edit a block theme in the Site Editor
 
-The Site Editor is the WordPress screen for editing a block theme’s templates, template parts such as the header and footer, and global styles such as colors and fonts. It opens only for block themes.
+The Site Editor is the WordPress screen for editing a block theme's templates, template parts such as the header and footer, and global styles such as colors and fonts. It opens only for block themes.
 
 1. Run `gutendocs edit` and keep the terminal open.
 2. In WordPress admin, select **Appearance** > **Editor**.
@@ -174,11 +174,11 @@ For a classic theme, skip the Site Editor and edit `style.css` and the PHP templ
 
 ## Wire optional template slots
 
-Gutendocs fills three optional slots when your template provides them. A template of yours that omits a slot simply has no output for it, so you only add the slots you want.
+Gutendocs fills three optional slots when your template provides them. A template of yours that omits a slot has no output for it, so you only add the slots you want.
 
 ### Table of contents
 
-Add an empty element with `data-gutendocs="toc"` where the “On this page” list belongs, usually after the page content. Gutendocs builds the list from the `h2`, `h3`, and `h4` headings on the page and hides the element when the page has no headings.
+Add an empty element with `data-gutendocs="toc"` where the "On this page" list belongs, usually after the page content. Gutendocs builds the list from the `h2`, `h3`, and `h4` headings on the page and hides the element when the page has no headings.
 
 ```html
 <nav data-gutendocs="toc" aria-label="Table of contents"></nav>
@@ -194,7 +194,7 @@ Add an empty element with `data-gutendocs="search"` in the header. Gutendocs tur
 
 ### Theme switcher
 
-If you scaffolded or wrote your own theme but want the built-in light and dark switcher, add an element with the `data-gd-theme-switcher` attribute and a child select element with `data-gd-theme-select`. Each option value sets a mode, and Gutendocs binds the selector and remembers your choice.
+If you scaffolded or wrote your own theme but want the built-in light and dark switcher, add an element with the `data-gd-theme-switcher` attribute and a child select element with `data-gd-theme-select`. Each option value sets a mode, and Gutendocs binds the selector and saves your choice in the browser.
 
 ```html
 <div data-gd-theme-switcher>
@@ -214,8 +214,9 @@ Confirm the theme works in the exported site, not only in the editor:
 
 1. Run `gutendocs check` and fix any errors it reports.
 2. Run `gutendocs build`.
-3. Open the output in `dist/` through `gutendocs preview` or your static host, and check the header, sidebar, colors, and fonts in light and dark mode.
-4. If you added slots, open a page with several headings and confirm that the table of contents lists them and that search opens from the header.
+3. Serve the output in `dist/` over local HTTP, for example with `python3 -m http.server 8000 --directory dist`, or upload it to your static host.
+4. Open the served site and check the header, sidebar, colors, and fonts in light and dark mode.
+5. If you added slots, open a page with several headings and confirm that the table of contents lists them and that search opens from the header.
 
 Saving in Gutenberg or the Site Editor does not update `dist/`. Only `gutendocs build` exports static HTML. For the full build and deployment workflow, see [Build and host](./build-and-host.md).
 

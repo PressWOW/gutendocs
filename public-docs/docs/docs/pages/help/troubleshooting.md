@@ -14,7 +14,7 @@ Find the heading that matches what you see, then follow its fix. Most validation
 
 ## Gutendocs will not install, or Node.js or npm is the wrong version
 
-**Cause:** Gutendocs needs Node.js 24.18.0 or later and npm 11.16.0 or later. An earlier version, or a second Node.js install that your terminal finds first, blocks the install.
+**Cause:** Gutendocs needs Node.js 24.18.0 or later and npm 11.16.0 or later. A version below those minimums, or a second Node.js install that your terminal finds first, blocks the install.
 
 **Fix:**
 
@@ -39,34 +39,34 @@ For a guided first edit, see [Edit in Gutenberg](../guides/edit-in-gutenberg.md)
 
 ## The port is already in use, or the session will not start
 
-**Cause:** Another program, often an earlier Gutendocs session, already uses the remembered port.
+**Cause:** Another program, often another Gutendocs session, already uses the remembered port.
 
 **Fix:**
 
 1. If you own the other session or program, stop it.
-2. Or start Gutendocs on a free port, for example `gutendocs edit --port 8899`.
+2. Start Gutendocs on a free port, for example `gutendocs edit --port 8899`.
 3. If you passed `--port` yourself, change it. Without an explicit `--port`, Gutendocs retries on a free port when the remembered port is busy.
 
 **Confirm:** The command stays running and prints a local address that opens in your browser.
 
 ## Gutenberg warns that the file changed while you were editing
 
-**Cause:** You, a text editor, or an agent saved the same Markdown file after you opened it in Gutenberg, and you have unsaved edits in the editor. Gutenberg shows: “This file changed on disk while you have unsaved edits. Save your copy to keep both versions, or reload from disk.”
+**Cause:** You, a text editor, or an agent saved the same Markdown file after you opened it in Gutenberg, and you have unsaved edits in the editor. Gutenberg shows: "This file changed on disk while you have unsaved edits. Save your copy to keep both versions, or reload from disk."
 
 ![Gutenberg editor showing the warning that the file changed while unsaved edits exist, with Save my copy and Reload from disk buttons under the message.](./conflict-warning-editor.png)
 
 **Fix:** Choose one button in the warning:
 
 - Select **Save my copy** to keep both versions. Gutendocs saves your unsaved edits as a recovery copy under `.gutendocs/recovery/` and loads the saved file version into the editor. Compare the recovery copy with the Markdown file. Merge what you want to keep. Save again.
-- Select **Reload from disk** only if the saved file already has the version you want. This drops your unsaved edits.
+- If the saved file already has the version you want, select **Reload from disk**. This drops your unsaved edits.
 
-After this, edit in only one place at a time. Save in Gutenberg before you or an agent edits the same file elsewhere. See [Edit in Gutenberg](../guides/edit-in-gutenberg.md).
+After this, edit in only one place at a time. Before you or an agent edits the same file elsewhere, save in Gutenberg. See [Edit in Gutenberg](../guides/edit-in-gutenberg.md).
 
 **Confirm:** The warning disappears, the editor shows the merged content, and **Save** writes it without a new warning.
 
 ## Gutenberg shows that the Markdown file is invalid
 
-**Cause:** An edit outside Gutenberg broke the frontmatter, a directive, or Gutenberg block markup, so Gutendocs pauses saving. The red banner starts with “Markdown file on disk is invalid” and names the file and line.
+**Cause:** An edit outside Gutenberg broke the frontmatter, a directive, or Gutenberg block markup, so Gutendocs pauses saving. The red banner starts with "Markdown file on disk is invalid" and names the file and line.
 
 **Fix:**
 
@@ -78,13 +78,14 @@ After this, edit in only one place at a time. Save in Gutenberg before you or an
 
 ## The file was deleted or moved while you were editing
 
-**Cause:** The Markdown file behind the open editor page was deleted, renamed, or moved. Gutenberg shows: “File deleted or moved on disk. Save your copy to rescue your unsaved edits.”
+**Cause:** The Markdown file behind the open editor page was deleted, renamed, or moved. Gutenberg shows: "File deleted or moved on disk. Save your copy to rescue your unsaved edits."
 
 **Fix:**
 
 1. If you have unsaved edits, select **Save my copy**. Gutendocs writes them under `.gutendocs/recovery/`.
-2. Restore the Markdown file to its place under `docs/`, or copy the text from the recovery copy into the file at its new place. Then update inbound links to the restored file.
-3. From the **Pages** list, reopen the page.
+2. Restore the Markdown file to its place under `docs/`, or copy the text from the recovery copy into the file at its new place.
+3. Update inbound links to the restored file.
+4. In the **Pages** list, select the page again.
 
 **Confirm:** The page opens from the list, and `gutendocs check` reports no broken link for the restored file.
 
@@ -106,7 +107,7 @@ After this, edit in only one place at a time. Save in Gutenberg before you or an
 
 ## `gutendocs check` rejects `parent:` in frontmatter
 
-**Cause:** Gutendocs no longer accepts `parent:`. Folders define the parent of a page. The error code is `parent-invalid`.
+**Cause:** Gutendocs rejects `parent:` in frontmatter (error code `parent-invalid`), because folders define the parent of a page.
 
 **Fix:** Remove the `parent:` line, and move the file into the folder of its parent page instead. For the full rules, see [Frontmatter](../reference/frontmatter.md).
 
@@ -114,7 +115,7 @@ After this, edit in only one place at a time. Save in Gutenberg before you or an
 
 ## `gutendocs check` rejects an unknown key in `gutendocs.json`
 
-**Cause:** The configuration file contains a key that Gutendocs does not accept, often the old `title` or `tagline` keys. The error names the unknown key.
+**Cause:** The configuration file contains a key that Gutendocs does not accept. The error names the unknown key.
 
 **Fix:** Rename `title` to `siteTitle` and `tagline` to `siteTagline`, or remove the unknown key. For every accepted key, see [Configuration](../reference/configuration.md).
 
@@ -127,13 +128,13 @@ After this, edit in only one place at a time. Save in Gutenberg before you or an
 - Download links must not point to forbidden types such as `.php`, `.md`, `.pem`, or `.key` files, or to hidden files.
 - Block markup must not use `core/block` or `core/navigation` with a `ref` attribute, because a synced pattern or navigation menu stored elsewhere cannot be exported as one static page.
 
-**Fix:** Link a permitted local file instead, or remove the download. Replace a `ref` block with the pattern content inlined on the page, or build the navigation from your folder structure and frontmatter.
+**Fix:** Link a permitted local file instead, or remove the download link. Replace a `ref` block with the pattern content inlined on the page, or build the navigation from your folder structure and frontmatter.
 
 **Confirm:** `gutendocs check` passes, and `gutendocs build` exports the page.
 
 ## The static build rejects a WordPress-only link
 
-**Cause:** `dist/` has no WordPress or PHP at runtime. A link or form that targets `/wp-admin/`, `/wp-json/`, `admin-ajax.php`, `wp-login.php`, or a similar live endpoint cannot work on a static host, so `gutendocs build` fails.
+**Cause:** `dist/` has no WordPress or PHP at runtime. A link or form that points to `/wp-admin/`, `/wp-json/`, `admin-ajax.php`, `wp-login.php`, or a similar live endpoint cannot work on a static host, so `gutendocs build` fails.
 
 **Fix:** Replace the live target with a static page, a local file, or an external service that accepts the form or link. For the full publish path, see [Build and host](../guides/build-and-host.md).
 
@@ -141,8 +142,8 @@ After this, edit in only one place at a time. Save in Gutenberg before you or an
 
 ## The built site looks broken when you open the files directly
 
-**Cause:** Opening `dist/index.html` as a `file://` page blocks the absolute paths, scripts, and search index that a static site needs. The build itself is usually fine.
+**Cause:** Double-clicking `dist/index.html` opens it as a `file://` page. Internal pages use folder URLs that end in `/`, and a `file://` page does not resolve a folder URL to its `index.html`. Browsers also block the JavaScript module import and fetch requests that Pagefind search needs over `file://`.
 
-**Fix:** Serve `dist/` over local HTTP instead, for example with `gutendocs preview` for the local site, or upload `dist/` to your static host and open the hosted address. See [Build and host](../guides/build-and-host.md).
+**Fix:** Serve `dist/` over a local HTTP server, for example `python3 -m http.server 8000 --directory dist`, or upload `dist/` to a static host and open the hosted `http://` or `https://` address. See [Build and host](../guides/build-and-host.md).
 
 **Confirm:** The page loads with styles, images, and working links at an `http://` or `https://` address.

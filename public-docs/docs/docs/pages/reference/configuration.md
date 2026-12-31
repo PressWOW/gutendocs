@@ -77,7 +77,9 @@ The following file sets every top-level key. Copy the keys you need into your ow
 }
 ```
 
-**Warning:** Gutendocs also accepts an output folder beside the project, such as `"../site"`, or an absolute path in your operating system format. Point an external `paths.output` only at a dedicated folder that Gutendocs may empty and refill on each build, never at a folder that holds files you need to keep. See the `paths` rules for the folders that Gutendocs refuses.
+**Warning:** On each build, Gutendocs empties and refills the output folder. Point an external `paths.output`, such as `"../site"` beside the project or an absolute path, only at a dedicated folder that holds no files you need to keep.
+
+See the `paths` rules for the folders that Gutendocs refuses.
 
 ## Required keys
 
@@ -146,7 +148,7 @@ For example, the `guides` entry in the full example creates a hierarchical post 
 
 A `permalink` value in a `postTypes` entry replaces the default folder-based URL for every entry of that post type, in the local preview and in the static build. When a post type has no `permalink`, `pages` entries omit the `pages/` segment, other folders keep their folder segment, and a terminal `index.md` owns its folder route.
 
-A pattern must start with `/`, and Gutendocs adds a trailing slash when one is missing. Literal segments must use lowercase letters, digits, and interior hyphens. Whitespace, backslashes, `?`, `#`, `*`, empty segments (`//`), encoded separators (`%2F` or `%5C`), and dot segments fail validation, and an unknown placeholder fails validation.
+A pattern must start with `/`, and Gutendocs adds a trailing slash when one is missing. Literal segments must use lowercase letters, digits, and interior hyphens. Whitespace, backslashes, `?`, `#`, `*`, empty segments (`//`), encoded separators (`%2F` or `%5C`), and dot segments fail validation. An unknown placeholder also fails validation.
 
 The pattern accepts the following placeholders.
 
@@ -224,12 +226,11 @@ For the workflow behind these settings, see [SEO, sitemaps, and feeds](../guides
 
 ## Validation rules
 
-Gutendocs applies the following rules to the whole file, in addition to the per-key rules in the tables.
+Gutendocs applies the following rules to the whole file, in addition to the rules for each key in the tables.
 
 - The file must contain one JSON object. Invalid JSON fails with the position of the syntax error.
 - Duplicate keys fail validation. Gutendocs parses the file strictly and reports the repeated key instead of keeping the last value.
-- Unknown keys fail validation at every level: at the top level, inside `paths`, inside `robots`, inside each `postTypes` entry, and inside `defaults` and `defaults.seo`. The error names the allowed keys for that level.
-- The legacy keys `title` and `tagline` fail validation as unknown keys. Use `siteTitle` and `siteTagline`. Gutendocs has no fallback or migration for the old names.
+- Unknown keys fail validation at every level: at the top level, inside `paths`, inside `robots`, inside each `postTypes` entry, and inside `defaults` and `defaults.seo`. The error names the allowed keys for that level. For example, `title` and `tagline` are unknown keys at the top level; use `siteTitle` and `siteTagline`.
 - A value with the wrong type fails validation, such as a string where a boolean or an object belongs.
 - Theme and folder slugs must match the lowercase slug form. A value with uppercase letters or other characters fails validation.
 - `permalink` and `titlePattern` appear only inside a `postTypes` entry. A top-level `permalink` or `titlePattern` key fails validation as an unknown key.
