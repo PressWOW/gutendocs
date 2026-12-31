@@ -142,6 +142,7 @@ test('stripManagedHead and applyDocumentHead replace conflicting tags, escape on
     assert.equal(m1.byName.get('description'), specialDesc);
     assert.equal(m1.byName.get('robots'), 'index,follow');
     assert.equal(m1.byProp.get('og:title'), specialTitle);
+    assert.equal(m1.byName.get('twitter:title'), specialTitle);
     assert.equal(m1.byProp.get('og:description'), specialDesc);
     assert.equal(m1.byProp.get('og:type'), 'website');
     assert.equal(m1.byProp.get('og:url'), 'https://example.org/manual/guides/t1/');
@@ -225,7 +226,9 @@ test('stripManagedHead and applyDocumentHead replace conflicting tags, escape on
     assert.equal(m6.byName.has('twitter:image'), false);
     assert.equal(m6.byName.get('twitter:card'), 'summary');
     assert.equal(m6.byName.get('description'), 'Local desc');
-    assert.equal(m6.byProp.get('og:title'), 'Local Page');
+    assert.equal(getTextContent(findElements(reparsed6, (n) => n.tagName === 'title')[0]), 'Local Page | Docs');
+    assert.equal(m6.byProp.get('og:title'), 'Local Page | Docs');
+    assert.equal(m6.byName.get('twitter:title'), 'Local Page | Docs');
   });
 });
 
@@ -656,12 +659,14 @@ test('getResolvedMetadata and applyDocumentHead plumb titlePattern, seo.title ov
       metadata: { title: 'Install' },
     };
     const docs = [parentDoc, childDoc];
-    const renderHeadTitle = async (doc) => {
+    const renderHeadTitle = async (doc, targetCfg = cfg) => {
       const ast = parse5.parse('<!doctype html><html><head><title>WP</title></head><body><main>Hi</main></body></html>');
-      const resolved = getResolvedMetadata(cfg, doc, docs);
-      await applyDocumentHead(ast, { config: cfg, doc, resolved, outputRelPath: 'index.html' });
+      const resolved = getResolvedMetadata(targetCfg, doc, docs);
+      await applyDocumentHead(ast, { config: targetCfg, doc, resolved, outputRelPath: 'index.html' });
       const titleText = getTextContent(findElements(ast, (n) => n.tagName === 'title')[0]);
-      assert.equal(collectMeta(ast).byProp.get('og:title'), titleText);
+      const meta = collectMeta(ast);
+      assert.equal(meta.byProp.get('og:title'), titleText);
+      assert.equal(meta.byName.get('twitter:title'), titleText);
       return titleText;
     };
 
@@ -669,6 +674,28 @@ test('getResolvedMetadata and applyDocumentHead plumb titlePattern, seo.title ov
     assert.equal(
       await renderHeadTitle({ ...childDoc, metadata: { title: 'Install', seo: { title: 'Explicit SEO Title' } } }),
       'Explicit SEO Title',
+    );
+    // Post type with no titlePattern defaults to %title% | %site-title%
+    assert.equal(
+      await renderHeadTitle({
+        key: 'posts/release',
+        folder: 'posts',
+        stem: 'release',
+        parentKey: null,
+        relPath: 'posts/release.md',
+        route: '/posts/release/',
+        metadata: { title: 'Release' },
+      }),
+      'Release | Acme Docs',
+    );
+    // Empty resolved pattern stays "" across <title>, og:title, and twitter:title instead of substituting siteTitle
+    const emptyPatternCfg = validateConfig(
+      { version: 1, siteTitle: 'Acme Docs', postTypes: { pages: { titlePattern: '%title%' } } },
+      { projectRoot: dir },
+    );
+    assert.equal(
+      await renderHeadTitle({ ...parentDoc, metadata: { title: '' } }, emptyPatternCfg),
+      '',
     );
 
     // GD-69: pre-paint theme init script is injected before <style>/<link> only when theme switcher exists, and stays idempotent

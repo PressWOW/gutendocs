@@ -104,7 +104,7 @@ Full example showing optional keys:
 - `theme`: lowercase slug for a theme in `paths.themes/` or a stock WordPress theme (default `"gutendocs"`).
 - `paths`: input dirs (`docs`, `plugins`, `themes`, `blocks`) must be relative non-overlapping dirs inside the project root; `output` also accepts external dedicated folders (such as `../site` or an absolute path) while protecting project/home/filesystem roots, `.git/`, `.gutendocs/`, and symlinks.
 - `staticFiles`: array of flat portable filenames in project-root `static/` copied to the site root on build (no dotfiles, paths, `.md`, `.php`, or secrets).
-- `defaults`: site-wide overrides for `seo` (`title`, `description`, `noindex`, `image` relative to `paths.docs`) and `feed` (boolean). Entry-only keys are rejected here.
+- `defaults`: site-wide overrides for `seo` (`description`, `noindex`, `image` relative to `paths.docs`) and `feed` (boolean). Entry-only keys and removed `defaults.seo.title` fail validation (use `postTypes.<folder>.titlePattern` instead).
 - `sitemap` (default `true`) and `robots` (`false` or `{ "rules": [...] }` with no manual `Sitemap:` lines).
 
 ## Post types, `permalink`, and `titlePattern`
@@ -124,9 +124,12 @@ Optional per post type. When omitted, entries keep default folder URLs (`pages/`
 
 ### `titlePattern`
 
-Optional per post type. Single-line plain text (no HTML) that formats `<title>`, `og:title`, and `twitter:title` unless explicit `seo.title` is set on the document.
+Optional per post type in `gutendocs.json` (the only place `titlePattern` can be defined). Single-line plain text (no HTML) that formats `<title>`, `og:title`, and `twitter:title` when `seo.title` is omitted.
 
-- Precedence: explicit `seo.title` > `titlePattern` > `defaults.seo.title` > entry `title` > `siteTitle`.
+- Precedence (two steps):
+  1. Frontmatter `seo.title` sets the complete title when present (must be nonblank; omit it to use `titlePattern`).
+  2. Otherwise, resolve the post type's `titlePattern` from `gutendocs.json`, defaulting to `%title% | %site-title%` when not defined.
+- Empty page title: `%title%` uses the page title; when empty, `%title%` resolves to `""` and an empty resolved pattern stays `""` without falling back to `siteTitle`.
 - Placeholders: `%title%`, `%parent%`, `%site-title%`, `%site-tagline%`, `%date%` (`YYYY-MM-DD`), `%year%`, `%month%`, `%monthnum%`, `%day%`, `%hour%`, `%minute%`, `%second%`.
 - Repeating parent groups: wrap `%parent%` in parentheses, such as `"%title% (| %parent%) | %site-title%"`. The group repeats once per ancestor from nearest parent upward and excludes root `index.md`. When an entry has no parents, the group is omitted. Use `\(` and `\)` for literal parentheses inside a group; parenthesized text without `%parent%` stays literal.
 
@@ -149,7 +152,7 @@ Write explicit overrides only; omit defaults (`status: publish`, `order: 0`, fil
 - `order`: signed integer (default `0`); siblings sort by `order`, then stem.
 - `status`: `publish` (default), `draft`, `private`, `pending`, or `future`.
 - `date`: ISO-8601 date or timestamp synced with WordPress `post_date` (required when the post type's `permalink` uses date placeholders).
-- `seo`: overrides for `seo.title`, `seo.description` (single-line plain text, no HTML), `seo.noindex` (boolean), and `seo.image` (relative local image in `docs/`).
+- `seo`: overrides for `seo.title` (nonblank single-line plain text; sets the complete title; omit to use `titlePattern`), `seo.description` (single-line plain text, no HTML; `""` clears an inherited `defaults.seo.description`), `seo.noindex` (boolean), and `seo.image` (relative local image in `docs/`).
 - `featuredImage`: relative path from the document to a local image inside `docs/`.
 - `feed`: boolean override for RSS feed inclusion (default `true` for `posts`, `false` elsewhere).
 - `aliases`: site-root-relative literal routes with leading and trailing `/` (for example `aliases: [/old-guide/]`); emit portable HTML redirects when published.

@@ -487,8 +487,7 @@ const BUILTIN_METADATA_FIELDS = Object.freeze([
   {
     path: 'seo.title',
     type: 'string',
-    scopes: ['entry', 'defaults'],
-    fallback: 'title',
+    scopes: ['entry'],
     binding: { kind: 'override', key: 'seo.title' },
     panel: { group: 'seo', control: 'text', label: 'SEO title' },
   },

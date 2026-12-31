@@ -2,15 +2,15 @@
 # docs-prior-knowledge: Has a working project and knows how to edit gutendocs.json and frontmatter.
 # docs-task: Configure search engine metadata, social sharing cards, sitemap.xml, robots.txt, and RSS feeds.
 # docs-goal: Set siteUrl, configure site-wide SEO defaults and per-page overrides, control noindex, customize robots.txt, and enable or disable RSS feeds.
-# docs-scope: Why Gutendocs requires siteUrl for canonical URLs, sitemaps, and feeds; defaults.seo vs page seo fields; titlePattern precedence; social sharing images; sitemap and robots configuration; and feed defaults.
-# docs-out-of-scope: General SEO strategy, analytics integration, or full gutendocs.json key tables.
+# docs-scope: Why Gutendocs requires siteUrl for canonical URLs, sitemaps, and feeds; defaults.seo (description, noindex, image) vs page seo fields; two-step page title precedence (seo.title over titlePattern, defaulting to %title% | %site-title%); social sharing images; sitemap and robots configuration; and feed defaults for posts vs pages.
+# docs-out-of-scope: General SEO strategy, analytics integration, or full gutendocs.json key tables (link to Reference > Configuration).
 title: SEO, sitemaps, and feeds
 order: 90
 seo:
   description: Set siteUrl in gutendocs.json, configure defaults.seo and per-page seo overrides, control noindex, customize robots.txt, and enable or disable RSS feeds in Gutendocs.
 ---
 
-Each built page has a title, an optional description, and a robots policy in its `<head>`. With a public address, Gutendocs also writes canonical URLs, social sharing cards, `sitemap.xml`, `robots.txt`, and RSS feeds. You set most of this once in `gutendocs.json` and override it for individual pages in frontmatter only where a page needs different values.
+Each built page has a title, an optional description, and a robots meta tag in its `<head>`. With a public address, Gutendocs also writes canonical URLs, social sharing cards, `sitemap.xml`, `robots.txt`, and RSS feeds. You set most of this once in `gutendocs.json` and override it for individual pages in frontmatter only where a page needs different values.
 
 ## Set siteUrl
 
@@ -49,7 +49,7 @@ Put the values that most pages share under `defaults` in `gutendocs.json`:
 }
 ```
 
-`defaults.seo` accepts `title`, `description`, `noindex`, and `image`. Write `description` as a single line of plain text. Give `image` as a path relative to your `docs/` folder, as in the example. `defaults.feed` accepts `true` or `false` and sets the feed default for the whole site.
+`defaults.seo` accepts `description`, `noindex`, and `image`. Write `description` as a single line of plain text. Give `image` as a path relative to your `docs/` folder, as in the example. `defaults.feed` accepts `true` or `false` and sets the feed default for the whole site.
 
 Then override single fields in the frontmatter of one page:
 
@@ -67,15 +67,14 @@ A page value replaces the matching site-wide value, and fields that you leave ou
 
 ## Page title precedence
 
-Gutendocs uses the first of these values that is set for the `<title>` element and for `og:title` and `twitter:title`:
+Gutendocs resolves the `<title>` element and the `og:title` and `twitter:title` values in two steps:
 
-1. `seo.title` in the page frontmatter.
-2. `titlePattern` for the post type, set under `postTypes` in `gutendocs.json`.
-3. `defaults.seo.title` in `gutendocs.json`.
-4. `title` in the page frontmatter.
-5. `siteTitle` in `gutendocs.json`.
+1. If you set `seo.title` in the page frontmatter, Gutendocs uses that value as the complete title. When you include it, `seo.title` must be nonblank. When you want the pattern to apply, omit the field.
+2. Otherwise, Gutendocs resolves the `titlePattern` for the page's post type. You define `titlePattern` only under `postTypes` in `gutendocs.json`. When a post type has no `titlePattern`, Gutendocs uses `%title% | %site-title%`.
 
-A `titlePattern` such as `"%title% | %site-title%"` formats the page title and site title into one string. Because a pattern already combines those values, set `seo.title` only on pages that need a title outside the pattern. For the `titlePattern` placeholders, see [Configuration](../reference/configuration.md).
+In the pattern, `%title%` is the page title. If the page title is empty, `%title%` resolves to an empty string, and Gutendocs does not substitute `siteTitle` for the empty title. Set `seo.title` only on pages that need a title outside the post type's pattern.
+
+In Gutenberg, the **SEO title** field in the **Gutendocs** document settings panel shows the resolved pattern title until you enter a page override there. For the `titlePattern` placeholders and validation rules, see [Configuration](../reference/configuration.md). For the `seo` frontmatter rules, see [Frontmatter](../reference/frontmatter.md).
 
 ## Set the social sharing image
 
@@ -105,7 +104,7 @@ Or you can set it for the whole site in `defaults.seo` and clear it on single pa
 
 A `noindex` page gets `<meta name="robots" content="noindex,follow">` instead of `index,follow`. Gutendocs also leaves `noindex` pages out of `sitemap.xml` and out of every RSS feed. The page still builds and its links still work.
 
-If a page should not be public at all, use a status such as `draft` instead. Drafts and other unpublished entries never reach a normal build.
+If a page should not be public at all, use a status such as `draft` instead. Drafts and other unpublished entries never appear in a normal build.
 
 ## Control sitemap.xml and robots.txt
 
@@ -133,7 +132,7 @@ To write your own rules, list one directive per entry:
 
 Set `"robots": false` to omit `robots.txt` entirely. Do not add a `Sitemap:` line to `robots.rules`. Validation rejects it, because Gutendocs appends `Sitemap: https://example.org/sitemap.xml` itself when it writes both files.
 
-`robots.txt` appears even without `siteUrl`, without the `Sitemap:` line. The `noindex` setting on a page controls that page's own robots meta tag and sitemap entry, so you do not need a matching `Disallow` rule for it.
+`robots.txt` appears even without `siteUrl`, without the `Sitemap:` line. The `noindex` setting on a page controls that page's own robots meta tag and sitemap entry, so you do not need a matching `Disallow` rule for that page.
 
 ## Enable or disable RSS feeds
 
@@ -142,13 +141,13 @@ By default, the feeds include entries under `posts/` and exclude pages elsewhere
 - `defaults.feed` in `gutendocs.json` sets the site-wide default. `"feed": true` includes pages and posts, unless a page sets `feed: false`. `"feed": false` excludes posts, unless a post sets `feed: true`.
 - `feed` in frontmatter sets one entry. `feed: true` includes it, and `feed: false` excludes it, whatever the site-wide or built-in default is.
 
-When at least one published, indexable entry has feeds on and you set `siteUrl`, the build writes an RSS 2.0 feed for the whole site at `https://example.org/feed.xml`. It also writes one feed per content folder that has entries in the feed, for example `https://example.org/posts/feed.xml` for posts and `https://example.org/pages/feed.xml` for pages. Each feed lists the matching entries with their titles, absolute links, and descriptions where a page sets `seo.description`.
+When at least one published, indexable entry has feeds on and you set `siteUrl`, the build writes an RSS 2.0 feed for the whole site at `https://example.org/feed.xml`. It also writes one feed for each content folder that has entries in the feed, for example `https://example.org/posts/feed.xml` for posts and `https://example.org/pages/feed.xml` for pages. Each feed lists the matching entries with their titles, absolute links, and descriptions where a page sets `seo.description`.
 
 Built pages in a generated feed include a `<link rel="alternate" type="application/rss+xml">` tag that points feed readers to the site-wide feed and to the folder feed for that page. Without `siteUrl`, Gutendocs writes no feed files and no discovery links.
 
 ## Confirm the result
 
-To confirm the result:
+To confirm the result, check the build output:
 
 1. Run `gutendocs build`.
 2. Inspect the root of `dist/`.

@@ -348,6 +348,16 @@ function gutendocs_content_type_by_folder( string $folder ): ?array {
 	return $by_folder[ $folder ] ?? null;
 }
 
+function gutendocs_get_post_meta_if_set( int $post_id, string $meta_key ): ?string {
+	if ( function_exists( 'metadata_exists' ) ) {
+		return metadata_exists( 'post', $post_id, $meta_key )
+			? (string) get_post_meta( $post_id, $meta_key, true )
+			: null;
+	}
+	$value = get_post_meta( $post_id, $meta_key, true );
+	return is_string( $value ) && '' !== $value ? $value : null;
+}
+
 function gutendocs_delete_post_meta_if_present( int $post_id, string $meta_key ): void {
 	if ( function_exists( 'metadata_exists' ) ) {
 		if ( metadata_exists( 'post', $post_id, $meta_key ) ) {
@@ -374,7 +384,8 @@ function gutendocs_get_confirmed_snapshot( int $post_id ): array {
 	$overrides      = gutendocs_sanitize_overrides_meta( get_post_meta( $post_id, '_gutendocs_overrides', true ) );
 	$config         = gutendocs_bridge_config();
 	$defaults       = is_array( $config['defaults'] ?? null ) ? $config['defaults'] : array();
-	$doc_title_meta = (string) get_post_meta( $post_id, '_gutendocs_document_title', true );
+	$site_title     = is_string( $config['siteTitle'] ?? null ) ? $config['siteTitle'] : '';
+	$pat_title_meta = gutendocs_get_post_meta_if_set( $post_id, '_gutendocs_pattern_title' );
 	$ct_def         = '' !== $folder ? gutendocs_content_type_by_folder( $folder ) : null;
 	$has_title_pat  = is_array( $ct_def ) && is_string( $ct_def['titlePattern'] ?? null ) && '' !== trim( $ct_def['titlePattern'] );
 	$inherited      = array();
@@ -388,18 +399,18 @@ function gutendocs_get_confirmed_snapshot( int $post_id ): array {
 		$inherited_val = null;
 		$inherited_src = 'builtin';
 
-		if ( 'seo.title' === $path && $has_title_pat && '' !== trim( $doc_title_meta ) && null === $entry_val ) {
-			$inherited_val = $doc_title_meta;
-			$inherited_src = 'postType';
+		if ( 'seo.title' === $path ) {
+			$inherited_src = $has_title_pat ? 'postType' : 'builtin';
+			$inherited_val = null !== $pat_title_meta
+				? $pat_title_meta
+				: trim( (string) preg_replace( '/\s+/', ' ', $entry_title . ' | ' . $site_title ) );
 		} else {
 			$inherited_val = in_array( 'defaults', $scopes, true ) ? gutendocs_nested_get( $defaults, $path ) : null;
 			$inherited_src = null !== $inherited_val ? 'defaults' : 'builtin';
 		}
 
 		if ( null === $inherited_val ) {
-			if ( 'title' === ( $desc['fallback'] ?? '' ) && '' !== $entry_title ) {
-				$inherited_val = $entry_title;
-			} elseif ( 'posts' === ( $desc['fallback'] ?? '' ) ) {
+			if ( 'posts' === ( $desc['fallback'] ?? '' ) ) {
 				$inherited_val = ( 'posts' === $folder );
 			} elseif ( array_key_exists( 'defaultValue', $desc ) ) {
 				$inherited_val = $desc['defaultValue'];
@@ -716,16 +727,15 @@ function gutendocs_apply_document_metadata_projection( int $post_id, array $doc_
 	if ( ! empty( $doc_data['baseHash'] ) ) {
 		update_post_meta( $post_id, '_gutendocs_base_hash', (string) $doc_data['baseHash'] );
 	}
-	if ( array_key_exists( 'documentTitle', $doc_data ) ) {
-		$doc_title = is_string( $doc_data['documentTitle'] ) ? trim( $doc_data['documentTitle'] ) : '';
-		if ( '' !== $doc_title ) {
-			update_post_meta( $post_id, '_gutendocs_document_title', $doc_data['documentTitle'] );
+	$slash = static fn( string $v ): string => function_exists( 'wp_slash' ) ? wp_slash( $v ) : $v;
+	if ( array_key_exists( 'patternTitle', $doc_data ) ) {
+		if ( is_string( $doc_data['patternTitle'] ) ) {
+			update_post_meta( $post_id, '_gutendocs_pattern_title', $slash( $doc_data['patternTitle'] ) );
 		} else {
-			gutendocs_delete_post_meta_if_present( $post_id, '_gutendocs_document_title' );
+			gutendocs_delete_post_meta_if_present( $post_id, '_gutendocs_pattern_title' );
 		}
 	}
 	if ( is_array( $doc_data['metadata'] ?? null ) ) {
-		$slash = static fn( string $v ): string => function_exists( 'wp_slash' ) ? wp_slash( $v ) : $v;
 		if ( array_key_exists( 'footnotes', $doc_data['metadata'] ) && is_string( $doc_data['metadata']['footnotes'] ) ) {
 			update_post_meta( $post_id, 'footnotes', $slash( $doc_data['metadata']['footnotes'] ) );
 		} else {

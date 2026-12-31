@@ -1254,7 +1254,6 @@ test('GD-66: custom permalinks and titlePatterns apply across pages, posts, and 
       'docs/pages/guides/index.md': '---\ntitle: Guides\n---\nGuides.\n',
       'docs/pages/guides/install/linux.md': '---\ntitle: Linux\n---\nLinux.\n',
       'docs/pages/custom-seo.md': '---\ntitle: Custom\nseo:\n  title: Explicit SEO\n---\nBody.\n',
-      'docs/pages/blank-seo.md': '---\ntitle: Plain Title\nseo:\n  title: ""\n---\nBody.\n',
       'docs/posts/release.md': '---\ntitle: Release\ndate: 2026-05-09\n---\nNotes.\n',
       'docs/manuals/start.md': '---\ntitle: Start\n---\nManual.\n',
     },
@@ -1274,7 +1273,6 @@ test('GD-66: custom permalinks and titlePatterns apply across pages, posts, and 
           type: 'manual',
           label: 'Manuals',
           permalink: '/%type%/%slug%/',
-          titlePattern: '%title% | %site-title%',
         },
       },
     },
@@ -1300,18 +1298,30 @@ test('GD-66: custom permalinks and titlePatterns apply across pages, posts, and 
         ),
       );
 
-      // titlePattern excludes root index.md, repeats nearest-first including synthetic parent, respects explicit seo.title (including "")
+      // titlePattern excludes root index.md, repeats nearest-first including synthetic parent, respects explicit seo.title, and defaults to %title% | %site-title%
       assert.equal(scan.byKey.get('pages/index').documentTitle, 'Home | Acme Docs');
       assert.equal(scan.byKey.get('pages/guides/index').documentTitle, 'Guides | Acme Docs');
       assert.equal(scan.byKey.get('pages/guides/install/linux').documentTitle, 'Linux | Install | Guides | Acme Docs');
       assert.equal(scan.byKey.get('pages/guides/install/linux').provenance['seo.title'], 'postType');
       assert.equal(scan.byKey.get('pages/custom-seo').documentTitle, 'Explicit SEO');
       assert.equal(scan.byKey.get('pages/custom-seo').provenance['seo.title'], 'entry');
-      assert.equal(scan.byKey.get('pages/blank-seo').effective.seo.title, '');
-      assert.equal(scan.byKey.get('pages/blank-seo').provenance['seo.title'], 'entry');
-      assert.equal(scan.byKey.get('pages/blank-seo').documentTitle, 'Plain Title');
+      assert.equal(scan.byKey.get('pages/custom-seo').inherited.seo.title, 'Custom | Acme Docs');
       assert.equal(scan.byKey.get('posts/release').documentTitle, 'Release (2026-05) - Ship fast');
       assert.equal(scan.byKey.get('manuals/start').documentTitle, 'Start | Acme Docs');
+      assert.equal(scan.byKey.get('manuals/start').provenance['seo.title'], 'builtin');
+    },
+  );
+
+  // Empty seo.title in frontmatter reports metadata-invalid on seo.title
+  withProject(
+    { 'docs/pages/blank-seo.md': '---\ntitle: Plain Title\nseo:\n  title: ""\n---\nBody.\n' },
+    { siteTitle: 'Acme Docs' },
+    ({ config }) => {
+      const scan = scanProjectDocuments(config, content, { collectErrors: true });
+      assert.equal(scan.diagnostics.length, 1);
+      assert.equal(scan.diagnostics[0].code, DIAGNOSTIC_CODES.METADATA_INVALID);
+      assert.equal(scan.diagnostics[0].target, 'seo.title');
+      assert.equal(scan.diagnostics[0].file, 'pages/blank-seo.md');
     },
   );
 

@@ -13,6 +13,8 @@ feed: false
 
 ## Unreleased
 
+- Page titles for `<title>`, `og:title`, and `twitter:title` now resolve in two steps in static builds, in local preview, and in the **Gutendocs** document settings panel in Gutenberg. When you set `seo.title` in frontmatter, Gutendocs uses that value as the complete title. Otherwise, Gutendocs resolves the `titlePattern` for the post type from `gutendocs.json`. When that post type has no `titlePattern`, Gutendocs uses `%title% | %site-title%`. When the page title is empty, `%title%` resolves to an empty string.
+- **Breaking change:** Gutendocs removes `defaults.seo.title` from `gutendocs.json` and rejects blank `seo.title` values in frontmatter. To upgrade, remove `defaults.seo.title` from `gutendocs.json` and set `titlePattern` under `postTypes` instead. In frontmatter, omit `seo.title` instead of setting `seo.title: ""`. You can still set `seo.description: ""` to clear an inherited `defaults.seo.description`.
 - The default theme now places a compact table-of-contents icon button beside the page heading on smaller screens, keeps the mobile table of contents collapsed under the heading until opened, fills the full sidebar menu width, aligns the search overlay close button cleanly, adds bottom clearance above the footer, and frames article images with a border and rounded corners.
 - Rebuilt the documentation site (`docs.gutendocs.com`) and `README.md` from scratch into Getting started, Guides, Reference (including all 25 block pages under Reference > Blocks), and Help, with plain task-oriented prose and updated editor screenshots.
 

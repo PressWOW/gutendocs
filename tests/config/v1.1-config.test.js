@@ -329,7 +329,6 @@ test('config hierarchy validates defaults, sitemap, and robots while rejecting u
         },
         defaults: {
           seo: {
-            title: 'Global SEO',
             description: 'Global desc',
             noindex: false,
             image: 'assets/social.jpg',
@@ -358,10 +357,11 @@ test('config hierarchy validates defaults, sitemap, and robots while rejecting u
       [{ version: 1, siteTitle: 'D', postTypes: { guides: { type: 'guide', label: 'Guides', seo: {} } } }, 'config-invalid'],
       [{ version: 1, siteTitle: 'D', robots: { rules: ['User-agent: *'], extra: true } }, 'config-invalid'],
       [{ version: 1, siteTitle: 'D', deploy: { live: { plugin: 'folder', options: { path: '../x' } } } }, 'config-invalid'],
-      // Explicit nulls
+      // Explicit nulls & removed defaults.seo.title
       [{ version: 1, siteTitle: 'D', siteUrl: null }, 'config-invalid'],
       [{ version: 1, siteTitle: 'D', defaults: null }, 'config-invalid'],
       [{ version: 1, siteTitle: 'D', defaults: { seo: null } }, 'config-invalid'],
+      [{ version: 1, siteTitle: 'D', defaults: { seo: { title: '' } } }, 'config-invalid'],
       [{ version: 1, siteTitle: 'D', defaults: { seo: { title: null } } }, 'config-invalid'],
       [{ version: 1, siteTitle: 'D', defaults: { seo: { description: null } } }, 'config-invalid'],
       [{ version: 1, siteTitle: 'D', defaults: { seo: { noindex: null } } }, 'config-invalid'],
@@ -387,10 +387,21 @@ test('config hierarchy validates defaults, sitemap, and robots while rejecting u
       [{ version: 1, siteTitle: 'D', robots: { rules: ['  sitemap: https://example.org/sitemap.xml'] } }, 'config-invalid'],
       // Invalid SEO text
       [{ version: 1, siteTitle: 'D', defaults: { seo: { description: 'Has <b>HTML</b>' } } }, 'config-invalid'],
-      [{ version: 1, siteTitle: 'D', defaults: { seo: { title: 'Line 1\nLine 2' } } }, 'config-invalid'],
       // Invalid paths produces paths-invalid
       [{ version: 1, siteTitle: 'D', paths: { docs: '../escape' } }, 'paths-invalid'],
     ];
+
+    // Removed defaults.seo.title error points users to titlePattern under postTypes
+    assert.throws(
+      () => validateConfig({ version: 1, siteTitle: 'D', defaults: { seo: { title: 'Legacy' } } }, { projectRoot: dir }),
+      (err) => {
+        assert.ok(err instanceof ConfigError);
+        assert.equal(err.diagnostics[0].code, 'config-invalid');
+        assert.equal(err.diagnostics[0].key, 'defaults.seo.title');
+        assert.match(err.diagnostics[0].message, /titlePattern.*postTypes|postTypes.*titlePattern/i);
+        return true;
+      },
+    );
 
     for (const [raw, expectedCode] of badConfigs) {
       assert.throws(
@@ -438,7 +449,6 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
         },
         defaults: {
           seo: {
-            title: 'Global Title',
             description: 'Global Desc',
             noindex: true,
             image: 'assets/global.png',
@@ -460,7 +470,8 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
     );
     const barePage = resolveEntryMetadata(bareCfg, 'pages', { title: 'Home' }, { entryPath: 'pages/index.md' });
     assert.deepEqual(barePage.authored, { title: 'Home' });
-    assert.equal(barePage.effective.seo.title, 'Home');
+    assert.equal(barePage.effective.seo.title, 'Home | Bare');
+    assert.equal(barePage.inherited.seo.title, 'Home | Bare');
     assert.equal(barePage.provenance['seo.title'], 'builtin');
     assert.equal(barePage.effective.seo.description, undefined);
     assert.equal(barePage.effective.seo.noindex, false);
@@ -468,6 +479,26 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
     assert.equal(barePage.effective.feed, false);
     assert.equal(barePage.provenance.feed, 'builtin');
     assert.equal(barePage.socialImage, null);
+
+    // Empty page title with "%title%" stays "" instead of substituting siteTitle
+    const titleOnlyCfg = validateConfig(
+      { version: 1, siteTitle: 'Bare', postTypes: { pages: { titlePattern: '%title%' } } },
+      { projectRoot: dir },
+    );
+    const emptyPatternTitle = resolveEntryMetadata(titleOnlyCfg, 'pages', {}, { entryPath: 'pages/empty.md', title: '' });
+    assert.equal(emptyPatternTitle.effective.seo.title, '');
+    assert.equal(emptyPatternTitle.inherited.seo.title, '');
+    assert.equal(emptyPatternTitle.provenance['seo.title'], 'postType');
+
+    const emptyPreformatted = resolveEntryMetadata(
+      titleOnlyCfg,
+      'pages',
+      {},
+      { entryPath: 'pages/empty.md', title: '', formattedTitle: '' },
+    );
+    assert.equal(emptyPreformatted.effective.seo.title, '');
+    assert.equal(emptyPreformatted.inherited.seo.title, '');
+    assert.equal(emptyPreformatted.provenance['seo.title'], 'postType');
 
     const barePost = resolveEntryMetadata(bareCfg, 'posts', { title: 'News' }, { entryPath: 'posts/news.md' });
     assert.equal(barePost.effective.feed, true);
@@ -485,8 +516,9 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
       { entryPath: 'guides/install.md' },
     );
     assert.deepEqual(guideMerged.authored, { title: 'Install', seo: { noindex: false }, feed: false });
-    assert.equal(guideMerged.effective.seo.title, 'Global Title');
-    assert.equal(guideMerged.provenance['seo.title'], 'defaults');
+    assert.equal(guideMerged.effective.seo.title, 'Install | Handbook');
+    assert.equal(guideMerged.inherited.seo.title, 'Install | Handbook');
+    assert.equal(guideMerged.provenance['seo.title'], 'builtin');
     assert.equal(guideMerged.effective.seo.description, 'Global Desc');
     assert.equal(guideMerged.provenance['seo.description'], 'defaults');
     assert.equal(guideMerged.effective.seo.noindex, false);
@@ -540,9 +572,19 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
     assert.equal(postOptOut.effective.feed, false);
     assert.equal(postOptOut.provenance.feed, 'defaults');
 
-    // postType titlePattern formattedTitle takes precedence over defaults.seo.title, while explicit entry seo.title still wins
+    // postType titlePattern sets postType provenance, while explicit entry seo.title still wins and preserves inherited pattern title
+    const patternedCfg = validateConfig(
+      {
+        version: 1,
+        siteTitle: 'Handbook',
+        postTypes: {
+          guides: { type: 'guide', label: 'Guides', hierarchical: true, titlePattern: '%title% (| %parent%) | %site-title%' },
+        },
+      },
+      { projectRoot: dir },
+    );
     const patterned = resolveEntryMetadata(
-      cfg,
+      patternedCfg,
       'guides',
       { title: 'Install' },
       { entryPath: 'guides/install.md', formattedTitle: 'Install | Guides | Handbook' },
@@ -552,13 +594,14 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
     assert.equal(patterned.inherited.seo.title, 'Install | Guides | Handbook');
 
     const entryWins = resolveEntryMetadata(
-      cfg,
+      patternedCfg,
       'guides',
       { title: 'Install', seo: { title: 'Custom SEO' } },
       { entryPath: 'guides/install.md', formattedTitle: 'Install | Guides | Handbook' },
     );
     assert.equal(entryWins.effective.seo.title, 'Custom SEO');
     assert.equal(entryWins.provenance['seo.title'], 'entry');
+    assert.equal(entryWins.inherited.seo.title, 'Install | Guides | Handbook');
   });
 });
 

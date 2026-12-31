@@ -24,6 +24,7 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
   const metadataFields = exportBootstrapMetadataSchema();
   const bridgeConfig = {
     mode: 'edit',
+    siteTitle: 'Bridge Docs',
     metadataFields,
     defaults: {
       feed: true,
@@ -33,9 +34,9 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
       },
     },
     contentTypes: [
-      { folder: 'pages', type: 'page', label: 'Pages', hierarchical: true, builtin: true },
-      { folder: 'posts', type: 'post', label: 'Posts', hierarchical: false, builtin: true },
-      { folder: 'guides', type: 'guide', label: 'Guides', hierarchical: true, builtin: false },
+      { folder: 'pages', type: 'page', label: 'Pages', hierarchical: true, builtin: true, titlePattern: '%title% - %site-title%' },
+      { folder: 'posts', type: 'post', label: 'Posts', hierarchical: false, builtin: true, titlePattern: null },
+      { folder: 'guides', type: 'guide', label: 'Guides', hierarchical: true, builtin: false, titlePattern: null },
     ],
   };
 
@@ -85,6 +86,7 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
     function get_post() { return $GLOBALS['__current_post']; }
     function get_posts($args) { $GLOBALS['__get_posts_calls']++; return array(); }
     function get_post_meta($id, $key, $single = false) { return $GLOBALS['__post_meta'][$id][$key] ?? ''; }
+    function metadata_exists($type, $id, $key) { return isset($GLOBALS['__post_meta'][$id]) && array_key_exists($key, $GLOBALS['__post_meta'][$id]); }
     function update_post_meta($id, $key, $val) { $GLOBALS['__post_meta'][$id][$key] = $val; return true; }
     function delete_post_meta($id, $key) { unset($GLOBALS['__post_meta'][$id][$key]); return true; }
     function get_post_thumbnail_id($id) { return $GLOBALS['__thumbnails'][$id] ?? 0; }
@@ -111,6 +113,7 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
       'route' => '/guides/install/',
       'baseHash' => str_repeat('a', 64),
       'metadata' => array('title' => 'Install', 'status' => 'publish', 'order' => 0),
+      'patternTitle' => 'Install | Bridge Docs',
       'overrides' => array('seo' => array('title' => 'T'), 'aliases' => array()),
       'featuredImage' => 'guides/assets/hero.png',
     );
@@ -121,11 +124,32 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
     gutendocs_apply_document_metadata_projection(42, $doc);
     $metaAfterRefresh = $GLOBALS['__post_meta'][42];
     $computedSnapshot = gutendocs_get_confirmed_snapshot(42);
-    // Without seo.title override, seo.title falls back to document title with builtin provenance
+    // Without seo.title override and without postType titlePattern, seo.title uses default pattern with builtin provenance
     $docFallback = $doc;
     $docFallback['overrides'] = array();
     gutendocs_apply_document_metadata_projection(42, $docFallback);
     $fallbackSnapshot = gutendocs_get_confirmed_snapshot(42);
+    // With postType titlePattern and no override, provenance is postType and resolved pattern title is preserved (including empty "")
+    $GLOBALS['__current_post'] = new WP_Post(43, 'page', 'Home');
+    gutendocs_apply_document_metadata_projection(43, array(
+      'key' => 'pages/index',
+      'route' => '/',
+      'baseHash' => str_repeat('b', 64),
+      'metadata' => array('title' => 'Home', 'status' => 'publish', 'order' => 0),
+      'patternTitle' => 'Home - Bridge Docs',
+      'overrides' => array(),
+    ));
+    $postTypeSnapshot = gutendocs_get_confirmed_snapshot(43);
+    gutendocs_apply_document_metadata_projection(43, array(
+      'key' => 'pages/empty',
+      'route' => '/empty/',
+      'baseHash' => str_repeat('c', 64),
+      'metadata' => array('title' => '', 'status' => 'publish', 'order' => 0),
+      'patternTitle' => '',
+      'overrides' => array(),
+    ));
+    $emptyPatternSnapshot = gutendocs_get_confirmed_snapshot(43);
+    $GLOBALS['__current_post'] = new WP_Post(42, 'guide');
     gutendocs_apply_document_metadata_projection(42, $doc);
 
     // Memoized override descriptors invalidate cleanly when config changes
@@ -180,6 +204,7 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
       'editData' => $editData,
       'unauthEditData' => $unauthEditData,
       'enqueued' => $GLOBALS['__enqueued'],
+      'localized' => $GLOBALS['__localized'],
       'managedCount' => $managedCount,
       'hasLastConfirmed' => isset($metaAfterFirst['_gutendocs_last_confirmed']),
       'hasRemovedMeta' => array(
@@ -190,6 +215,8 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
       ),
       'computedSnapshot' => $computedSnapshot,
       'fallbackSnapshot' => $fallbackSnapshot,
+      'postTypeSnapshot' => $postTypeSnapshot,
+      'emptyPatternSnapshot' => $emptyPatternSnapshot,
       'parityIdentical' => $metaAfterFirst === $metaAfterRefresh,
       'listPathsBefore' => $listPathsBefore,
       'listPathsAfter' => $listPathsAfter,
@@ -231,10 +258,18 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
   assert.equal(res.computedSnapshot.effective.seo.image, 'assets/social.png');
   assert.equal(res.computedSnapshot.provenance['seo.image'], 'defaults');
   assert.equal(res.computedSnapshot.effective.seo.title, 'T');
+  assert.equal(res.computedSnapshot.inherited.seo.title, 'Install | Bridge Docs');
   assert.equal(res.computedSnapshot.provenance['seo.title'], 'entry');
   assert.equal(res.computedSnapshot.featuredImage, 'guides/assets/hero.png');
-  assert.equal(res.fallbackSnapshot.effective.seo.title, 'Install');
+  assert.equal(res.fallbackSnapshot.effective.seo.title, 'Install | Bridge Docs');
+  assert.equal(res.fallbackSnapshot.inherited.seo.title, 'Install | Bridge Docs');
   assert.equal(res.fallbackSnapshot.provenance['seo.title'], 'builtin');
+  assert.equal(res.postTypeSnapshot.effective.seo.title, 'Home - Bridge Docs');
+  assert.equal(res.postTypeSnapshot.inherited.seo.title, 'Home - Bridge Docs');
+  assert.equal(res.postTypeSnapshot.provenance['seo.title'], 'postType');
+  assert.equal(res.emptyPatternSnapshot.effective.seo.title, '');
+  assert.equal(res.emptyPatternSnapshot.inherited.seo.title, '');
+  assert.equal(res.emptyPatternSnapshot.provenance['seo.title'], 'postType');
   assert.equal(res.parityIdentical, true, 'Cut 5: initial import and refresh projection must be identical');
   assert.deepEqual(res.listPathsBefore, ['aliases']);
   assert.deepEqual(res.listPathsAfter, ['aliases', 'tags']);
@@ -251,6 +286,10 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
   assert.equal(res.managedCount, 1);
   assert.equal(res.enqueued.length, 1);
   assert.equal(res.enqueued[0].in_footer, true);
+  const panelState = res.localized?.['gutendocs-document-panel']?.gutendocsDocumentPanelState;
+  assert.equal(panelState?.effective?.seo?.title, 'T');
+  assert.equal(panelState?.inherited?.seo?.title, 'Install | Bridge Docs');
+  assert.equal(panelState?.provenance?.['seo.title'], 'entry');
   assert.equal(res.relpathValid, 'guides/assets/hero.png');
   assert.deepEqual(res.relpathBad, [null, null, null, null, null, null, null]);
 });
@@ -281,10 +320,10 @@ test('document-panel.js parses cleanly, updates overrides via editPost, and neve
     window: { addEventListener() {}, removeEventListener() {} },
     gutendocsDocumentPanelState: {
       metadataFields: [
-        { path: 'seo.title', binding: { kind: 'override' }, fallback: 'title', panel: { group: 'seo', control: 'text', label: 'SEO title' } },
+        { path: 'seo.title', binding: { kind: 'override' }, panel: { group: 'seo', control: 'text', label: 'SEO title' } },
       ],
       overrides: { seo: { title: 'Initial SEO Title' } },
-      inherited: {},
+      inherited: { seo: { title: 'Doc Title | Site Docs' } },
       effective: { seo: { title: 'Initial SEO Title' } },
       provenance: { 'seo.title': 'entry' },
       featuredImage: null,
@@ -308,12 +347,50 @@ test('document-panel.js parses cleanly, updates overrides via editPost, and neve
   vm.runInContext(adminCommonSource, ctx, { filename: 'admin-common.js' });
   vm.runInContext(source, ctx, { filename: 'document-panel.js' });
   const [{ render }] = registered.values();
+  const findSeoTitleControl = (root) =>
+    findAll(root, (n) => n.type === 'TextControl' && n.props.label === 'SEO title')[0];
+  const collectText = (node) => {
+    if (typeof node === 'string') return [node];
+    if (!node || typeof node !== 'object') return [];
+    return (node.children ?? []).flatMap(collectText);
+  };
+
   const tree = render();
-  findAll(tree, (n) => n.type === 'TextControl')[0].props.onChange('Updated SEO Title');
+  findSeoTitleControl(tree).props.onChange('Updated SEO Title');
   assert.deepEqual(JSON.parse(JSON.stringify(editCalls.at(-1)?.meta?._gutendocs_overrides)), { seo: { title: 'Updated SEO Title' } });
-  findAll(tree, (n) => n.type === 'Button' && typeof n.props.onClick === 'function')[0].props.onClick();
+  // Keyboard clear (empty or whitespace-only) omits seo.title instead of writing invalid ""
+  findSeoTitleControl(render()).props.onChange('');
+  assert.deepEqual(JSON.parse(JSON.stringify(editCalls.at(-1)?.meta?._gutendocs_overrides)), {});
+  findSeoTitleControl(render()).props.onChange('Temp SEO');
+  findSeoTitleControl(render()).props.onChange('   ');
+  assert.deepEqual(JSON.parse(JSON.stringify(editCalls.at(-1)?.meta?._gutendocs_overrides)), {});
+  // Explicit Reset button also omits seo.title cleanly
+  findSeoTitleControl(render()).props.onChange('Resettable SEO');
+  findAll(render(), (n) => n.type === 'Button' && typeof n.props.onClick === 'function')[0].props.onClick();
   assert.deepEqual(JSON.parse(JSON.stringify(editCalls.at(-1)?.meta?._gutendocs_overrides)), {});
   assert.equal(saveCalls, 0);
+
+  // Without seo.title override, Document Settings shows resolved pattern title placeholder and distinct provenance per source
+  const renderedStatuses = new Map();
+  for (const [prov, expectedPattern] of [
+    ['builtin', 'Doc Title | Site Docs'],
+    ['postType', 'Doc Title | Guides | Site Docs'],
+  ]) {
+    editedMeta = { _gutendocs_overrides: {} };
+    sandbox.gutendocsDocumentPanelState.overrides = {};
+    sandbox.gutendocsDocumentPanelState.inherited = { seo: { title: expectedPattern } };
+    sandbox.gutendocsDocumentPanelState.effective = { seo: { title: expectedPattern } };
+    sandbox.gutendocsDocumentPanelState.provenance = { 'seo.title': prov };
+    const inheritedTree = render();
+    const textControl = findSeoTitleControl(inheritedTree);
+    assert.equal(textControl.props.value, '');
+    assert.equal(textControl.props.placeholder, expectedPattern);
+    assert.equal(findAll(inheritedTree, (n) => n.type === 'Button').length, 0);
+    const statusText = collectText(inheritedTree).join(' ').trim();
+    assert.ok(statusText.length > 0);
+    renderedStatuses.set(prov, statusText);
+  }
+  assert.notEqual(renderedStatuses.get('builtin'), renderedStatuses.get('postType'));
 });
 
 test('DocumentStore saves overrides + featuredImage, clears without deleting asset, rebases on move, and rejects invalid overrides', async () => {
@@ -408,6 +485,8 @@ test('DocumentStore saves overrides + featuredImage, clears without deleting ass
       { unknownKey: 'x' },
       { seo: { extra: 'x' } },
       { seo: { title: null } },
+      { seo: { title: '' } },
+      { seo: { title: '   ' } },
       { aliases: ['/guides/nested/install/'] },
       { aliases: ['/sitemap.xml/'] },
       { aliases: ['/assets/foo/'] },

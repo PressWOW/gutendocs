@@ -230,12 +230,17 @@ function validateRegisteredFields(input, filePath, locations, registry) {
     }
 
     if (fieldPath === 'seo.title' || fieldPath === 'seo.description') {
+      const isDescription = fieldPath === 'seo.description';
       const check = validateSeoText(value, fieldPath, {
-        disallowHtml: fieldPath === 'seo.description',
-        allowEmpty: true,
+        disallowHtml: isDescription,
+        allowEmpty: isDescription,
       });
       if (!check.ok) {
-        pushErr(loc, fieldPath, check.message, { fix: check.fix });
+        const fix =
+          !isDescription && typeof value === 'string' && value.trim().length === 0
+            ? 'Provide a nonblank string for seo.title, or omit seo.title to use titlePattern.'
+            : check.fix;
+        pushErr(loc, fieldPath, check.message, { fix });
       } else {
         setNestedLeaf(result, fieldPath, check.value);
         setNestedLeaf(validAuthored, fieldPath, check.value);

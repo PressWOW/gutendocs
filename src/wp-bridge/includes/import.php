@@ -813,7 +813,7 @@ function gutendocs_bootstrap_raw_pdo_upsert_batch(
 		);
 		$del_meta_stmt        = $raw_pdo->prepare(
 			"DELETE FROM {$postmeta_table} WHERE post_id = ? AND meta_key IN ("
-			. "'_gutendocs_key','_gutendocs_route','_gutendocs_base_hash','_gutendocs_document_title','footnotes',"
+			. "'_gutendocs_key','_gutendocs_route','_gutendocs_base_hash','_gutendocs_pattern_title','footnotes',"
 			. "'_gutendocs_overrides','_gutendocs_custom_meta_keys','_gutendocs_custom_meta_types')"
 		);
 		$del_single_meta_stmt = $raw_pdo->prepare(
@@ -907,8 +907,8 @@ function gutendocs_bootstrap_raw_pdo_upsert_batch(
 			if ( ! empty( $doc['baseHash'] ) ) {
 				$meta_rows[] = array( '_gutendocs_base_hash', (string) $doc['baseHash'] );
 			}
-			if ( isset( $doc['documentTitle'] ) && is_string( $doc['documentTitle'] ) && '' !== trim( $doc['documentTitle'] ) ) {
-				$meta_rows[] = array( '_gutendocs_document_title', $doc['documentTitle'] );
+			if ( isset( $doc['patternTitle'] ) && is_string( $doc['patternTitle'] ) ) {
+				$meta_rows[] = array( '_gutendocs_pattern_title', $doc['patternTitle'] );
 			}
 			if ( is_array( $doc['metadata'] ?? null ) && array_key_exists( 'footnotes', $doc['metadata'] ) && is_string( $doc['metadata']['footnotes'] ) ) {
 				$meta_rows[] = array( 'footnotes', $doc['metadata']['footnotes'] );
@@ -1080,17 +1080,19 @@ function gutendocs_projected_post_matches(
 		return false;
 	}
 
-	$norm_route    = ! empty( $doc['route'] ) ? gutendocs_normalize_route( (string) $doc['route'] ) : '';
-	$raw_doc_title = is_string( $doc['documentTitle'] ?? null ) ? $doc['documentTitle'] : '';
-	$doc_title     = '' !== trim( $raw_doc_title ) ? $raw_doc_title : '';
-	$footnotes     = ( array_key_exists( 'footnotes', $metadata ) && is_string( $metadata['footnotes'] ) )
+	$norm_route           = ! empty( $doc['route'] ) ? gutendocs_normalize_route( (string) $doc['route'] ) : '';
+	$pattern_title        = is_string( $doc['patternTitle'] ?? null ) ? $doc['patternTitle'] : null;
+	$actual_pattern_title = function_exists( 'gutendocs_get_post_meta_if_set' )
+		? gutendocs_get_post_meta_if_set( $post->ID, '_gutendocs_pattern_title' )
+		: ( '' !== ( $raw_pat = (string) get_post_meta( $post->ID, '_gutendocs_pattern_title', true ) ) ? $raw_pat : null );
+	$footnotes            = ( array_key_exists( 'footnotes', $metadata ) && is_string( $metadata['footnotes'] ) )
 		? $metadata['footnotes']
 		: '';
 	if (
 		(string) get_post_meta( $post->ID, '_gutendocs_base_hash', true ) !== $base_hash ||
 		(string) get_post_meta( $post->ID, '_gutendocs_key', true ) !== (string) ( $doc['key'] ?? '' ) ||
 		( '' !== $norm_route && (string) get_post_meta( $post->ID, '_gutendocs_route', true ) !== $norm_route ) ||
-		(string) get_post_meta( $post->ID, '_gutendocs_document_title', true ) !== $doc_title ||
+		$actual_pattern_title !== $pattern_title ||
 		(string) get_post_meta( $post->ID, 'footnotes', true ) !== $footnotes
 	) {
 		return false;

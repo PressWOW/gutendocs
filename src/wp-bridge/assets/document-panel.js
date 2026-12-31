@@ -274,13 +274,11 @@
 
     const editorData = useSelect((select) => {
       const editor = select('core/editor');
-      if (!editor) return { currentPost: null, editedMeta: {}, editedTitle: '' };
+      if (!editor) return { currentPost: null, editedMeta: {} };
       const rawMeta = editor.getEditedPostAttribute?.('meta') ?? {};
-      const editedTitle = editor.getEditedPostAttribute?.('title') ?? '';
       return {
         currentPost: editor.getCurrentPost?.() ?? null,
         editedMeta: isObj(rawMeta) ? rawMeta : {},
-        editedTitle: typeof editedTitle === 'string' ? editedTitle : '',
       };
     }, []);
 
@@ -351,14 +349,10 @@
 
       let inputEl = null;
       if (controlType === 'text') {
-        const placeholder =
-          field.fallback === 'title' && (!inheritedStr || provenance === 'builtin')
-            ? editorData.editedTitle || inheritedStr
-            : inheritedStr;
         inputEl = el(TextControl, {
           label,
           value: isOverridden ? String(overrideLookup.value) : '',
-          placeholder,
+          placeholder: inheritedStr,
           __nextHasNoMarginBottom: true,
           onChange: onStringChange,
         });

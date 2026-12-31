@@ -2336,7 +2336,7 @@ test('classic theme head deduplicates multiple <title> tags and <div>-only vs .e
     });
     const titles = findElements(headAst, (n) => n.tagName === 'title');
     assert.equal(titles.length, 1, 'must emit exactly one deduplicated <title> tag');
-    assert.equal(titles[0].childNodes[0].value, 'Guide Title');
+    assert.equal(titles[0].childNodes[0].value, 'Guide Title | Classic Docs');
     const profileLinks = findElements(headAst, (n) => n.tagName === 'link' && getAttr(n, 'rel') === 'profile');
     assert.equal(profileLinks.length, 1, 'unrelated rel="profile" must survive stripManagedHead');
 

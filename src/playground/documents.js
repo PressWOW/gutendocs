@@ -509,10 +509,9 @@ function statModifiedGmt(absPath) {
 
 export function projectDocumentForBridge(doc, { docsDir, rawPostContent = doc.postContent, docAbsPath = doc.absPath, stripComments = false }) {
   const modifiedGmt = doc.modifiedGmt !== undefined ? doc.modifiedGmt : statModifiedGmt(docAbsPath);
-  const documentTitle =
-    typeof doc.documentTitle === 'string' && doc.documentTitle.trim().length > 0
-      ? doc.documentTitle
-      : null;
+  const patternTitle = typeof doc.inherited?.seo?.title === 'string'
+    ? doc.inherited.seo.title
+    : (typeof doc.documentTitle === 'string' ? doc.documentTitle : '');
   return {
     key: doc.key,
     folder: doc.folder,
@@ -526,7 +525,7 @@ export function projectDocumentForBridge(doc, { docsDir, rawPostContent = doc.po
     parentKey: doc.parentKey ?? null,
     baseHash: doc.baseHash,
     metadata: doc.metadata,
-    documentTitle,
+    patternTitle,
     dateGmt: parseFrontmatterDateToMysqlGmt(doc.metadata?.date),
     modifiedGmt: modifiedGmt ?? null,
     customMeta: doc.customMeta ?? doc.parsedDocument?.customMeta ?? {},
@@ -1102,6 +1101,9 @@ export class DocumentStore {
           if (sv === undefined) continue;
           if (!allowedSeo.has(sk)) return `Unknown override field "seo.${sk}".`;
           if (sv === null) return `Override field "seo.${sk}" cannot be null.`;
+          if (sk === 'title' && (typeof sv !== 'string' || !sv.trim())) {
+            return 'Override "seo.title" must be a nonblank string (omit it to use titlePattern).';
+          }
           if (sk === 'image') {
             if (typeof sv !== 'string' || !sv.trim()) return 'Override "seo.image" must be a non-empty local path.';
             const imgAbs = path.resolve(path.dirname(dst.absPath), sv.trim());

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DEFAULT_METADATA_REGISTRY,
+  DEFAULT_TITLE_PATTERN,
   documentIdentity,
   formatTitlePattern,
   normalizeSlug,
@@ -196,6 +197,11 @@ test('formatTitlePattern expands repeating parent groups, site tokens, dates, an
     formatTitlePattern('%title% - %parent% | %site-title%', { title: 'Leaf', parents: ['Section'], siteTitle: 'Acme' }),
     'Leaf - Section | Acme',
   );
+  // Default pattern applies when pattern is omitted; empty page title resolves %title% to "" without falling back to siteTitle
+  assert.equal(DEFAULT_TITLE_PATTERN, '%title% | %site-title%');
+  assert.equal(formatTitlePattern(null, { title: 'Home', siteTitle: 'Acme' }), 'Home | Acme');
+  assert.equal(formatTitlePattern(DEFAULT_TITLE_PATTERN, { title: '', siteTitle: 'Acme' }), '| Acme');
+  assert.equal(formatTitlePattern('%title%', { title: '', siteTitle: 'Acme' }), '');
 });
 
 test('comments survive edits to block scalars and sibling fields', () => {
@@ -300,7 +306,7 @@ test('Workflow 3: foreign-only YAML frontmatter preserves comments, quoting, flo
   );
 });
 
-test('intentional empty seo.description and seo.title overrides preserve "" and suppress inherited project defaults', async () => {
+test('intentional empty seo.description suppresses inherited defaults while empty seo.title is rejected', async () => {
   const { validateConfig, resolveEntryMetadata } = await import('../../src/config/index.js');
   const { applyDocumentHead } = await import('../../src/build/head.js');
   const { planDiscovery } = await import('../../src/build/discovery.js');
@@ -310,7 +316,6 @@ test('intentional empty seo.description and seo.title overrides preserve "" and 
     '---',
     'title: Plain Override',
     'seo:',
-    '  title: ""',
     '  description: ""',
     '---',
     '',
@@ -319,29 +324,33 @@ test('intentional empty seo.description and seo.title overrides preserve "" and 
   ].join('\n');
 
   const doc = parseDocument(Buffer.from(src), { path: 'docs/pages/override.md' });
-  assert.equal(doc.authored.seo.title, '');
   assert.equal(doc.authored.seo.description, '');
   assert.strictEqual(serializeDocument(doc), doc.buffer);
 
-  // Patching from a non-empty value to intentional "" writes quoted "" and round-trips cleanly
+  // Patching seo.description from a non-empty value to intentional "" writes quoted "" and round-trips cleanly
   const nonEmptyDoc = parseDocument(
     Buffer.from('---\ntitle: Plain Override\nseo:\n  description: Custom\n---\n\nBody.\n'),
     { path: 'docs/pages/override.md' },
   );
   const clearedBuf = serializeDocument(nonEmptyDoc, {
-    metadata: { seo: { title: '', description: '' } },
+    metadata: { seo: { description: '' } },
   });
   const reparsed = parseDocument(clearedBuf, { path: 'docs/pages/override.md' });
-  assert.equal(reparsed.authored.seo.title, '');
   assert.equal(reparsed.authored.seo.description, '');
 
-  // Whitespace-only strings are still rejected as blank metadata
+  // Empty or whitespace-only seo.title and whitespace-only seo.description are rejected cleanly
+  for (const badYaml of [
+    '---\ntitle: Bad\nseo:\n  title: ""\n---\n\nBody.\n',
+    '---\ntitle: Bad\nseo:\n  title: "   "\n---\n\nBody.\n',
+    '---\ntitle: Bad\nseo:\n  description: "   "\n---\n\nBody.\n',
+  ]) {
+    assert.throws(
+      () => parseDocument(Buffer.from(badYaml), { path: 'docs/pages/bad.md' }),
+      /nonblank/i,
+    );
+  }
   assert.throws(
-    () =>
-      parseDocument(
-        Buffer.from('---\ntitle: Bad\nseo:\n  description: "   "\n---\n\nBody.\n'),
-        { path: 'docs/pages/bad.md' },
-      ),
+    () => serializeDocument(nonEmptyDoc, { metadata: { seo: { title: '' } } }),
     /nonblank/i,
   );
 
@@ -353,7 +362,6 @@ test('intentional empty seo.description and seo.title overrides preserve "" and 
       defaults: {
         feed: true,
         seo: {
-          title: 'Default SEO Title',
           description: 'Default site description',
         },
       },
@@ -365,12 +373,12 @@ test('intentional empty seo.description and seo.title overrides preserve "" and 
     entryPath: 'pages/override.md',
     title: doc.metadata.title,
   });
-  assert.equal(resolved.effective.seo.title, '');
+  assert.equal(resolved.effective.seo.title, 'Plain Override | Docs Site');
+  assert.equal(resolved.provenance['seo.title'], 'builtin');
   assert.equal(resolved.effective.seo.description, '');
-  assert.equal(resolved.provenance['seo.title'], 'entry');
   assert.equal(resolved.provenance['seo.description'], 'entry');
 
-  // Head emission suppresses inherited description and falls back <title> to document title (not defaults.seo.title)
+  // Head emission suppresses inherited description and applies default %title% | %site-title% to <title>, og:title, twitter:title
   const ast = parse5.parse('<!doctype html><html><head><title>WP</title></head><body><main>Hi</main></body></html>');
   await applyDocumentHead(ast, {
     config: cfg,
@@ -379,8 +387,9 @@ test('intentional empty seo.description and seo.title overrides preserve "" and 
     outputRelPath: 'override/index.html',
   });
   const html = parse5.serialize(ast);
-  assert.match(html, /<title>Plain Override<\/title>/);
-  assert.doesNotMatch(html, /Default SEO Title/);
+  assert.match(html, /<title>Plain Override \| Docs Site<\/title>/);
+  assert.match(html, /property="og:title" content="Plain Override \| Docs Site"/);
+  assert.match(html, /name="twitter:title" content="Plain Override \| Docs Site"/);
   assert.doesNotMatch(html, /Default site description/);
   assert.doesNotMatch(html, /name="description"/);
   assert.doesNotMatch(html, /property="og:description"/);

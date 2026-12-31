@@ -6,7 +6,12 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { validatePermalinkPattern, validateTitlePattern } from '../content/patterns.js';
+import {
+  DEFAULT_TITLE_PATTERN,
+  formatTitlePattern,
+  validatePermalinkPattern,
+  validateTitlePattern,
+} from '../content/patterns.js';
 import {
   computeDocsRelativeAssetPath, CONTROL_CHAR_RE, createDiagnostic, DEFAULT_METADATA_REGISTRY,
   getNestedLeaf, hasOwn, isPlainObject, setNestedLeaf, SLUG_RE, sortDiagnostics,
@@ -44,7 +49,7 @@ export const RESERVED_WP_POST_TYPES = new Set([
 
 const DEFAULT_ROBOTS_RULES = Object.freeze(['User-agent: *', 'Allow: /']);
 const ENTRY_ONLY_FIELDS = new Set(['title', 'order', 'status', 'featuredImage', 'aliases']);
-const ALLOWED_SEO_LAYER_KEYS = new Set(['title', 'description', 'noindex', 'image']);
+const ALLOWED_SEO_LAYER_KEYS = new Set(['description', 'noindex', 'image']);
 const ALLOWED_LAYER_KEYS = new Set(['seo', 'feed']);
 
 const WP_TYPE_RE = /^[a-z0-9][a-z0-9_-]{0,19}$/;
@@ -745,25 +750,34 @@ function validateConfigLayer(rawLayer, scope, keyPrefix, configPath, locations) 
 
     if (!isPlainObject(rawVal)) {
       fail(fullKey, `Invalid "${fullKey}": expected an object.`, {
-        hint: `Set "${fullKey}" to an object with optional title, description, noindex, and image keys.`,
+        hint: `Set "${fullKey}" to an object with optional description, noindex, and image keys.`,
       });
     }
 
     const seoOut = {};
     for (const seoKey of Object.keys(rawVal)) {
       const seoFullKey = `${fullKey}.${seoKey}`;
+      if (seoKey === 'title') {
+        fail(
+          seoFullKey,
+          `Field "${seoFullKey}" has been removed; configure page title templates with "titlePattern" under "postTypes".`,
+          {
+            hint: `Remove "${seoFullKey}" and set "postTypes.<folder>.titlePattern" in ${CONFIG_FILENAME} (or omit it to use "${DEFAULT_TITLE_PATTERN}").`,
+          },
+        );
+      }
       if (!ALLOWED_SEO_LAYER_KEYS.has(seoKey)) {
         fail(seoFullKey, `Unknown key "${seoFullKey}" in ${CONFIG_FILENAME}.`, {
-          hint: `Allowed keys in "${fullKey}": title, description, noindex, image.`,
+          hint: `Allowed keys in "${fullKey}": description, noindex, image.`,
         });
       }
       const seoVal = rawVal[seoKey];
       if (seoVal === undefined) continue;
 
-      if (seoKey === 'title' || seoKey === 'description') {
-        const check = validateSeoText(seoVal, seoFullKey, { disallowHtml: seoKey === 'description' });
+      if (seoKey === 'description') {
+        const check = validateSeoText(seoVal, seoFullKey, { disallowHtml: true });
         if (!check.ok) fail(seoFullKey, check.message, { hint: check.fix });
-        seoOut[seoKey] = check.value;
+        seoOut.description = check.value;
       } else if (seoKey === 'noindex') {
         if (typeof seoVal !== 'boolean') {
           fail(seoFullKey, `Invalid "${seoFullKey}": expected a boolean (true or false).`, {
@@ -1500,7 +1514,7 @@ export function resolveEntryMetadata(
   config,
   folder,
   authoredMetadata,
-  { entryPath = null, title = undefined, formattedTitle = null, registry = DEFAULT_METADATA_REGISTRY } = {},
+  { entryPath = null, title = undefined, parents = [], formattedTitle = null, registry = DEFAULT_METADATA_REGISTRY } = {},
 ) {
   const defaultsLayer = config?.defaults ?? {};
   const authored = {};
@@ -1518,6 +1532,9 @@ export function resolveEntryMetadata(
   };
   const provenance = {};
 
+  const postTypePattern = config?.postTypes?.[folder]?.titlePattern;
+  const hasPostTypePattern = typeof postTypePattern === 'string' && postTypePattern.trim().length > 0;
+
   for (const field of registry.values()) {
     if (field.path === 'title' || field.path === 'order' || field.path === 'status') {
       continue;
@@ -1527,20 +1544,25 @@ export function resolveEntryMetadata(
     let inheritedValue;
     let inheritedSource;
 
-    if (field.path === 'seo.title' && typeof formattedTitle === 'string' && formattedTitle.trim().length > 0) {
+    if (field.path === 'seo.title') {
       hasInherited = true;
-      inheritedValue = formattedTitle;
-      inheritedSource = 'postType';
+      inheritedSource = hasPostTypePattern ? 'postType' : 'builtin';
+      inheritedValue =
+        typeof formattedTitle === 'string'
+          ? formattedTitle
+          : formatTitlePattern(postTypePattern, {
+              title: entryTitle ?? '',
+              parents,
+              siteTitle: config?.siteTitle ?? '',
+              siteTagline: config?.siteTagline ?? '',
+              date: authored.date ?? null,
+            });
     } else {
       const fromDefaults = field.scopes.includes('defaults') ? getNestedLeaf(defaultsLayer, field.path) : null;
       if (fromDefaults?.found && fromDefaults.value !== undefined) {
         hasInherited = true;
         inheritedValue = cloneLeaf(fromDefaults.value);
         inheritedSource = 'defaults';
-      } else if (field.fallback === 'title' && entryTitle !== undefined) {
-        hasInherited = true;
-        inheritedValue = entryTitle;
-        inheritedSource = 'builtin';
       } else if (field.fallback === 'posts') {
         hasInherited = true;
         inheritedValue = folder === 'posts';

@@ -526,6 +526,11 @@ test('GD-44: status date helpers set future dates and clear future dates on tran
     }
     function add_action() {}
     function add_filter() {}
+    function is_admin() { return !empty($GLOBALS['__title_is_admin']); }
+    function is_singular() { return array_key_exists('__title_is_singular', $GLOBALS) ? (bool) $GLOBALS['__title_is_singular'] : true; }
+    function get_queried_object_id() { return $GLOBALS['__title_post_id'] ?? 0; }
+    function metadata_exists($type, $id, $key) { return isset($GLOBALS['__title_meta'][$id]) && array_key_exists($key, $GLOBALS['__title_meta'][$id]); }
+    function get_post_meta($id, $key, $single = false) { return $GLOBALS['__title_meta'][$id][$key] ?? ''; }
     function get_date_from_gmt($gmt) { return $gmt; }
     function get_gmt_from_date($local) { return $local; }
     function current_time($type, $gmt = false) { return $gmt ? '2026-12-25 12:00:00' : '2026-12-25 13:00:00'; }
@@ -571,6 +576,32 @@ test('GD-44: status date helpers set future dates and clear future dates on tran
     $restNullDateFuture = (object) array('post_status' => 'future');
     gutendocs_adjust_rest_prepared_post_dates($restNullDateFuture, new WP_REST_Request(array('date' => null)), null);
 
+    // GD-76: document title filter prioritizes seo.title override over _gutendocs_pattern_title, escapes non-empty, preserves empty "", and respects admin/non-singular guards
+    $GLOBALS['__title_meta'] = array(
+      100 => array(
+        '_gutendocs_overrides'     => array('seo' => array('title' => 'Explicit & <Title>')),
+        '_gutendocs_pattern_title' => 'Ignored | Site',
+      ),
+      101 => array('_gutendocs_pattern_title' => 'A & B <1>'),
+      102 => array('_gutendocs_pattern_title' => ''),
+      103 => array(),
+    );
+    $titleCases = array(
+      'override'    => array(100, false, true),
+      'pattern'     => array(101, false, true),
+      'empty'       => array(102, false, true),
+      'unset'       => array(103, false, true),
+      'nonSingular' => array(102, false, false),
+      'admin'       => array(102, true, true),
+    );
+    $titleChecks = array();
+    foreach ($titleCases as $label => $cfg) {
+      $GLOBALS['__title_post_id'] = $cfg[0];
+      $GLOBALS['__title_is_admin'] = $cfg[1];
+      $GLOBALS['__title_is_singular'] = $cfg[2];
+      $titleChecks[$label] = gutendocs_filter_document_title('WP Default');
+    }
+
     echo json_encode(array(
       'futurePostarr' => $futurePostarr,
       'transitions' => $transitions,
@@ -585,12 +616,21 @@ test('GD-44: status date helpers set future dates and clear future dates on tran
       'gmtPrecedencePast' => gutendocs_is_future_mysql_date('2025-01-01 00:00:00', $futureGmt),
       'explicitFutureGmt' => $explicitFutureGmt,
       'nowTs' => time(),
+      'titleChecks' => $titleChecks,
     ));
   `;
   const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
   const parseUtc = (s) => Math.floor(Date.parse(`${s.replace(' ', 'T')}Z`) / 1000);
 
   assert.equal(out.futurePostarr.edit_date, true);
+  assert.deepEqual(out.titleChecks, {
+    override: 'Explicit &amp; &lt;Title&gt;',
+    pattern: 'A &amp; B &lt;1&gt;',
+    empty: '',
+    unset: 'WP Default',
+    nonSingular: 'WP Default',
+    admin: 'WP Default',
+  });
   assert.ok(parseUtc(out.futurePostarr.post_date_gmt) > out.nowTs + 86400 * 300);
   assert.equal(out.futurePostarr.post_date, out.futurePostarr.post_date_gmt);
 
@@ -1955,6 +1995,8 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
     }
     function esc_url($u) { return $u; }
     function esc_html($s) { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
+    function esc_attr($s) { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
+    function gutendocs_managed_singular_document_title() { return $GLOBALS['__doc_title'] ?? null; }
     function get_pages($args) { return array($GLOBALS['__posts'][12], $GLOBALS['__posts'][10], $GLOBALS['__posts'][11]); }
     function gutendocs_active_key_to_id_map() {
       return array(
@@ -2080,6 +2122,15 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
     $themeInitOther = ob_get_clean();
     $GLOBALS['__template'] = 'gutendocs';
 
+    // 10. GD-76: social title meta tags print escaped non-empty title, empty "" title, and omit when unset
+    $socialTitleMeta = array();
+    foreach (array('escaped' => 'A & B <1>', 'empty' => '', 'unset' => null) as $label => $val) {
+      $GLOBALS['__doc_title'] = $val;
+      ob_start();
+      gutendocs_local_frontend_print_social_title_meta();
+      $socialTitleMeta[$label] = ob_get_clean();
+    }
+
     echo json_encode(array(
       'handledSearch' => $handledSearch,
       'handledNormal' => $handledNormal,
@@ -2107,6 +2158,7 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
       'nextWhereLoggedIn' => $nextWhereLoggedIn,
       'themeInitGutendocs' => $themeInitGutendocs,
       'themeInitOther' => $themeInitOther,
+      'socialTitleMeta' => $socialTitleMeta,
     ));
   `;
   const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
@@ -2124,6 +2176,15 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
   );
   assert.match(out.themeInitGutendocs, /^<script>\(function\(\)\{[\s\S]*gutendocs\.theme[\s\S]*data-gd-theme[\s\S]*<\/script>\n$/);
   assert.equal(out.themeInitOther, '');
+  assert.equal(
+    out.socialTitleMeta.escaped,
+    '<meta property="og:title" content="A &amp; B &lt;1&gt;">\n<meta name="twitter:title" content="A &amp; B &lt;1&gt;">\n',
+  );
+  assert.equal(
+    out.socialTitleMeta.empty,
+    '<meta property="og:title" content="">\n<meta name="twitter:title" content="">\n',
+  );
+  assert.equal(out.socialTitleMeta.unset, '');
   assert.deepEqual(out.enqueued['gutendocs-local-frontend-client'].args, { in_footer: true, strategy: 'defer' });
   assert.equal(out.scriptAttrs['data-gutendocs-local-frontend'], '1');
   assert.equal(out.otherAttrs['data-gutendocs-local-frontend'], undefined);

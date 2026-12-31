@@ -2,7 +2,7 @@
 # docs-prior-knowledge: Knows that Gutendocs pages can begin with a YAML frontmatter block.
 # docs-task: Look up valid frontmatter keys, types, defaults, and restrictions.
 # docs-goal: Set page-level overrides and custom post meta accurately.
-# docs-scope: Worked frontmatter example, full table of reserved keys, defaults to omit, custom post meta keys, and rejected patterns.
+# docs-scope: Worked frontmatter example, full table of reserved keys (`title`, `order`, `status`, `date`, `seo`, `featuredImage`, `feed`, `aliases`), defaults to omit, custom top-level keys syncing to WordPress post meta, and rejected patterns (`parent:`, blank `seo.title`, `null` values, duplicate keys, YAML anchors/tags, database IDs).
 # docs-out-of-scope: Body Markdown syntax or site-wide gutendocs.json keys.
 title: Frontmatter
 order: 30
@@ -53,7 +53,7 @@ Use these keys with the exact names and types shown here. Keys are case-sensitiv
 | `order` | integer | `0` | Sets the sort position among sibling pages. Negative values sort before `0`. |
 | `status` | string | `publish` | Sets the WordPress status. Use `publish`, `draft`, `private`, `pending`, or `future`. |
 | `date` | string | No date | Sets the publication date. Use an ISO-8601 date such as `2026-05-01`, or a timestamp such as `2026-05-01T12:30:00Z`. |
-| `seo` | mapping | Inherits `defaults.seo` | Groups the four `seo` subkeys listed in The `seo` subkeys. |
+| `seo` | mapping | See `seo` subkeys | Groups the four `seo` subkeys. `seo.title` overrides the post type's `titlePattern`. The other subkeys inherit from `defaults.seo` in `gutendocs.json`. |
 | `featuredImage` | string | No featured image | Points to a local image with a path relative to the page, such as `./hero.jpg`. |
 | `feed` | boolean | `true` for posts, `false` for other types | Includes or excludes the entry from RSS feeds. Use `true` or `false`. |
 | `aliases` | list of strings | No aliases | Lists old routes that redirect to this page, such as `[/old-guide/]`. Each route starts and ends with `/`. |
@@ -64,18 +64,18 @@ A few values need more detail:
 - `featuredImage` must point inside your `docs` folder. Use a `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.gif`, or `.svg` file, and do not use a remote URL, an absolute path, or a query string.
 - `aliases` routes must be site-root-relative, lowercase, and unique across the site. An alias must not match a live page route, collide with a generated file such as `sitemap.xml`, form a chain or cycle, or point back to its own page. Gutendocs writes the redirect when it builds a published page, so an alias on a draft takes effect when you publish that page.
 
-### The `seo` subkeys
+### `seo` subkeys
 
-Write `seo` as a mapping with indented subkeys, as in the worked example. Each subkey overrides the matching site-wide value in `defaults.seo` for this page only.
+Write `seo` as a mapping with indented subkeys, as in the worked example. `seo.title` overrides the post type's `titlePattern` for this page. `seo.description`, `seo.noindex`, and `seo.image` override the matching value in `defaults.seo` in `gutendocs.json` for this page.
 
 | Subkey | Type | Default when omitted | What it does |
 | --- | --- | --- | --- |
-| `seo.title` | string | Falls back through `titlePattern` and `defaults.seo.title` to the page title | Sets the text for `<title>`, `og:title`, and `twitter:title`. |
+| `seo.title` | string | Resolves the post type's `titlePattern`, or `%title% \| %site-title%` when no pattern is set | Sets the complete text for `<title>`, `og:title`, and `twitter:title`. The value must be a nonblank single-line string when present. |
 | `seo.description` | string | Inherits `defaults.seo.description` | Sets the meta description. Use one line of plain text with no HTML. |
 | `seo.noindex` | boolean | `false`, or the value in `defaults.seo` | Set `true` to add a `noindex` directive for this page. |
 | `seo.image` | string | Inherits `defaults.seo.image` | Points to the social sharing image with a path relative to the page, such as `./social.jpg`. A site-wide image in `defaults.seo` uses a path relative to your `docs` folder instead. |
 
-You can set `seo.title` or `seo.description` to `""` to clear an inherited value for one page. Do not use `null` instead, because Gutendocs rejects `null` for these keys.
+Only `seo.description` accepts `""`, which clears an inherited `defaults.seo.description` for one page. To use the post type's `titlePattern` for a page, omit `seo.title`. Gutendocs rejects a blank `seo.title` value and rejects `null` for both keys.
 
 ## Defaults to omit
 
@@ -85,7 +85,7 @@ Frontmatter stores overrides, not a full copy of every setting. When you want th
 | --- | --- |
 | `status: publish` | The page publishes normally, which is the default. |
 | `order: 0` | The default sort position is fine. |
-| `title` that matches the filename | You create a page whose filename already gives the title you want, such as `install.md` for "Install". |
+| `title` that matches the filename | You create a page whose filename already gives the title you want, such as `install.md` for “Install”. |
 | `feed` | The type default is fine, which is `true` for posts and `false` for pages and other types. |
 | `seo.noindex: false` | The page stays indexable and no site-wide default needs clearing. |
 | `aliases: []` | The page has no old routes to redirect. |
@@ -94,7 +94,7 @@ Keep the block short. A page that needs no overrides can start directly with its
 
 ## How Gutendocs infers a missing title
 
-When a file has no `title` in frontmatter, Gutendocs takes the title from the first `#` heading at the top of the body. If the body has no such heading, it derives the title from the filename. It turns the filename stem into words, so `getting-started.md` becomes "Getting Started". An `index.md` file takes its folder name instead, and the root `index.md` becomes "Home".
+When a file has no `title` in frontmatter, Gutendocs takes the title from the first `#` heading at the top of the body. If the body has no such heading, it derives the title from the filename. It turns the filename stem into words, so `getting-started.md` becomes “Getting Started”. An `index.md` file takes its folder name instead, and the root `index.md` becomes “Home”.
 
 Gutendocs checks three sources in order:
 
@@ -102,7 +102,7 @@ Gutendocs checks three sources in order:
 2. The first `#` heading in the body.
 3. The filename, or the folder name for `index.md`.
 
-When the heading text and the page title should differ, or when you want the title to stay stable after a rename of the first heading, set `title` in frontmatter. When frontmatter sets `title`, start body headings at `##`, because Gutendocs already shows the title as the page heading. A second `#` heading would repeat it.
+When you want the heading text and the page title to differ, or when you want the title to stay stable after a rename of the first heading, set `title` in frontmatter. When frontmatter sets `title`, start body headings at `##`, because Gutendocs already shows the title as the page heading. A second `#` heading repeats it.
 
 When the title comes from a `#` heading, Gutendocs uses that heading as the title and does not repeat it in the body. Keep the rest of your sections at `##` and deeper so the page has one clear heading order.
 
@@ -123,7 +123,7 @@ audiences:
 ---
 ```
 
-Custom values can be strings, numbers, booleans, lists, or nested mappings. Use a name that describes the value, keep the name stable once other code or templates read it, and do not reuse a reserved key name for a different purpose. A nested mapping under a custom key is part of that key, so `meta: {team: docs}` is one custom value named `meta`.
+Custom values can be strings, numbers, booleans, lists, or nested mappings. Use a name that describes the value, and do not reuse a reserved key name for a different purpose. Once other code or templates read the name, keep the name stable. A nested mapping under a custom key is part of that key, so `meta: {team: docs}` is one custom value named `meta`.
 
 Two limits apply. Keys that start with `_` are WordPress internal meta, and Gutendocs syncs them only when a plugin has registered that meta key for the post type. The `footnotes` key is also reserved, and Gutendocs manages it itself, so do not set it manually or use it as a custom key.
 
@@ -134,8 +134,9 @@ Two limits apply. Keys that start with `_` are WordPress internal meta, and Gute
 | Pattern | Why it fails | Write this instead |
 | --- | --- | --- |
 | `parent:` | Folders define the hierarchy, so Gutendocs rejects `parent:` in frontmatter. | Move the file into its parent folder. See [Organize your site](../guides/organize-your-site.md). |
-| `null` values such as `title: null` or `order: ~` | Reserved keys need a real value of the stated type. | Set a valid value, use `""` to clear `seo.title` or `seo.description`, or remove the key. |
-| Duplicate keys, such as two `title:` lines | One key can have only one value, so two lines would leave the value ambiguous. | Keep one line for each key and merge the values manually. |
+| `null` values such as `title: null` or `order: ~` | Reserved keys need a real value of the stated type. | Set a valid value or remove the key. Use `""` only to clear `seo.description`. |
+| Blank `seo.title`, such as `seo.title: ""` | `seo.title` must be nonblank when present. | Omit `seo.title` to use the post type's `titlePattern`, or set a nonblank title. |
+| Duplicate keys, such as two `title:` lines | One key can have only one value, so two lines leave the value ambiguous. | Keep one line for each key and merge the values manually. |
 | YAML anchors, aliases, and tags, such as `title: &t Install` or `*t` | Frontmatter accepts plain scalars, mappings, and lists only. | Write each value out in full. Do not confuse YAML anchors with the `aliases` frontmatter key, which takes route strings. |
 | Database IDs, such as an `id:` key meant to set the WordPress post ID | No frontmatter key sets a database ID. The file path identifies the page. | Identify the page by its file and folder. Let WordPress assign its internal ID. |
 | Wrong types, such as `order: ten` or `feed: yes` | `order` needs an integer and `feed` needs `true` or `false`. | Use `order: 10` and `feed: true`, or remove the key to take the default. |

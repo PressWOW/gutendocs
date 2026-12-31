@@ -1,4 +1,5 @@
 import { joinSiteUrl, resolveMetadataAsset } from '../config/index.js';
+import { formatTitlePattern } from '../content/patterns.js';
 import { getResolvedMetadata } from './discovery.js';
 import { findElements, getAttr, getTextContent, hasAttr, removeNode, walkElementsReadOnly } from './html-utils.js';
 
@@ -144,9 +145,14 @@ export async function applyDocumentHead(
   const seo = effective.seo ?? {};
 
   const seoTitle =
-    typeof seo.title === 'string' && seo.title.trim().length > 0
+    typeof seo.title === 'string'
       ? seo.title
-      : (effective.title ?? doc?.metadata?.title ?? config?.siteTitle ?? '');
+      : formatTitlePattern(config?.postTypes?.[doc?.folder]?.titlePattern, {
+          title: effective.title ?? doc?.metadata?.title ?? '',
+          siteTitle: config?.siteTitle ?? '',
+          siteTagline: config?.siteTagline ?? '',
+          date: doc?.metadata?.date ?? null,
+        });
   const seoDescription =
     typeof seo.description === 'string' && seo.description.trim().length > 0
       ? seo.description

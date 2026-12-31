@@ -1140,7 +1140,7 @@ test('GD-57 block-registry-invalid diagnostics for stray gutendocs.json, misplac
   }
 });
 
-test('gutendocs check accepts intentional empty seo.description and seo.title overrides while rejecting whitespace-only strings', async () => {
+test('gutendocs check accepts empty seo.description while rejecting empty seo.title, whitespace-only seo.description, and removed defaults.seo.title', async () => {
   await withTempDir(async (dir) => {
     writeProjectFiles(dir, {
       'gutendocs.json': JSON.stringify({
@@ -1148,7 +1148,6 @@ test('gutendocs check accepts intentional empty seo.description and seo.title ov
         siteTitle: 'Override Check',
         defaults: {
           seo: {
-            title: 'Inherited Title',
             description: 'Inherited description',
           },
         },
@@ -1157,7 +1156,6 @@ test('gutendocs check accepts intentional empty seo.description and seo.title ov
         '---',
         'title: Home',
         'seo:',
-        '  title: ""',
         '  description: ""',
         '---',
         '',
@@ -1172,6 +1170,17 @@ test('gutendocs check accepts intentional empty seo.description and seo.title ov
     assert.equal(code, 0, err.toString());
     assert.match(out.toString(), /Checked 1 document\. 0 errors, 0 warnings\./);
 
+    // Empty seo.title fails cleanly
+    writeFileSync(
+      path.join(dir, 'docs', 'pages', 'index.md'),
+      '---\ntitle: Home\nseo:\n  title: ""\n---\n\nHello.\n',
+      'utf8',
+    );
+    const errEmptyTitle = createBufferStream();
+    const emptyTitleCode = await runCli(['check'], { cwd: dir, stdout: createBufferStream(), stderr: errEmptyTitle });
+    assert.equal(emptyTitleCode, 1);
+    assert.match(errEmptyTitle.toString(), /error \[metadata-invalid\].*seo\.title/);
+
     // Whitespace-only seo.description still fails cleanly
     writeFileSync(
       path.join(dir, 'docs', 'pages', 'index.md'),
@@ -1182,6 +1191,23 @@ test('gutendocs check accepts intentional empty seo.description and seo.title ov
     const badCode = await runCli(['check'], { cwd: dir, stdout: createBufferStream(), stderr: errBad });
     assert.equal(badCode, 1);
     assert.match(errBad.toString(), /error \[metadata-invalid\].*seo\.description/);
+
+    // Removed defaults.seo.title fails cleanly pointing to titlePattern under postTypes
+    writeFileSync(
+      path.join(dir, 'docs', 'pages', 'index.md'),
+      '---\ntitle: Home\n---\n\nHello.\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'gutendocs.json'),
+      JSON.stringify({ version: 1, siteTitle: 'Override Check', defaults: { seo: { title: 'Legacy Title' } } }),
+      'utf8',
+    );
+    const errRemovedCfg = createBufferStream();
+    const removedCfgCode = await runCli(['check'], { cwd: dir, stdout: createBufferStream(), stderr: errRemovedCfg });
+    assert.equal(removedCfgCode, 1);
+    assert.match(errRemovedCfg.toString(), /error \[config-invalid\].*defaults\.seo\.title/);
+    assert.match(errRemovedCfg.toString(), /titlePattern/);
   });
 });
 

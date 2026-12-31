@@ -31,6 +31,7 @@ export { AliasError, normalizeAlias, validateAliases } from './aliases.js';
 export { CORE_DIRECTIVES } from './blocks.js';
 export {
   computePermalinkRoute,
+  DEFAULT_TITLE_PATTERN,
   formatTitlePattern,
   validatePermalinkPattern,
   validateTitlePattern,

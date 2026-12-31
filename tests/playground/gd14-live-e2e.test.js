@@ -25,6 +25,7 @@ test(
     try {
       mkdirSync(path.join(dir, 'docs', 'pages', 'virtual-section'), { recursive: true });
       mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
+      mkdirSync(path.join(dir, 'docs', 'notes'), { recursive: true });
       writeFileSync(
         path.join(dir, 'gutendocs.json'),
         JSON.stringify(
@@ -35,6 +36,7 @@ test(
             postTypes: {
               pages: { titlePattern: '%title% (| %parent%) | %site-title% - %site-tagline%' },
               posts: { permalink: '/blog/%year%/%postname%/' },
+              notes: { type: 'note', label: 'Notes', hierarchical: false, titlePattern: '%date%' },
             },
           },
           null,
@@ -54,8 +56,18 @@ test(
         'utf8',
       );
       writeFileSync(
+        path.join(dir, 'docs', 'pages', 'custom-seo.md'),
+        '---\ntitle: Custom Page\nseo:\n  title: Explicit Live & SEO\n---\n\nCustom SEO body.\n',
+        'utf8',
+      );
+      writeFileSync(
         path.join(dir, 'docs', 'posts', 'news.md'),
         '---\ntitle: Live Release\ndate: 2026-05-14\n---\n\nRelease announcement.\n',
+        'utf8',
+      );
+      writeFileSync(
+        path.join(dir, 'docs', 'notes', 'empty-pattern.md'),
+        '---\ntitle: Undated Live Note\n---\n\nEmpty resolved title body.\n',
         'utf8',
       );
 
@@ -68,12 +80,43 @@ test(
         const { cookie, nonce } = await openDirectEditorSession(origin, postId);
         const baseHeaders = { Cookie: cookie, 'X-WP-Nonce': nonce, 'Content-Type': 'application/json' };
 
-        // 1. Read post in edit context to obtain current baseHash
+        const assertSeoSnapshot = (postJson, expected) => {
+          assert.equal(postJson.gutendocs.effective.seo.title, expected.effective);
+          assert.equal(postJson.gutendocs.inherited.seo.title, expected.inherited);
+          assert.equal(postJson.gutendocs.provenance['seo.title'], expected.provenance);
+        };
+        const assertPreviewTitles = (html, expectedEscaped) => {
+          assert.ok(html.includes(`<title>${expectedEscaped}</title>`), `expected <title>${expectedEscaped}</title>`);
+          assert.ok(html.includes(`<meta property="og:title" content="${expectedEscaped}">`), `expected og:title="${expectedEscaped}"`);
+          assert.ok(html.includes(`<meta name="twitter:title" content="${expectedEscaped}">`), `expected twitter:title="${expectedEscaped}"`);
+        };
+
+        // 1. Read post in edit context to obtain current baseHash and verify Document Settings title snapshot
         const get1 = await fetch(`${origin}/wp-json/wp/v2/pages/${postId}?context=edit`, { headers: baseHeaders });
         assert.equal(get1.status, 200);
         const page1 = await get1.json();
         const hash1 = page1.gutendocs.baseHash;
         assert.match(hash1, /^[a-f0-9]{64}$/);
+        assertSeoSnapshot(page1, {
+          effective: 'Live Home | Live Preview Docs - Instant Handbook',
+          inherited: 'Live Home | Live Preview Docs - Instant Handbook',
+          provenance: 'postType',
+        });
+
+        const newsEdit = await (await fetch(`${origin}/wp-json/wp/v2/posts/${edit.session.keyToPostId['posts/news']}?context=edit`, { headers: baseHeaders })).json();
+        assertSeoSnapshot(newsEdit, {
+          effective: 'Live Release | Live Preview Docs',
+          inherited: 'Live Release | Live Preview Docs',
+          provenance: 'builtin',
+        });
+
+        const customSeoId = edit.session.keyToPostId['pages/custom-seo'];
+        const customSeoEdit = await (await fetch(`${origin}/wp-json/wp/v2/pages/${customSeoId}?context=edit`, { headers: baseHeaders })).json();
+        assertSeoSnapshot(customSeoEdit, {
+          effective: 'Explicit Live & SEO',
+          inherited: 'Custom Page | Live Preview Docs - Instant Handbook',
+          provenance: 'entry',
+        });
 
         // 2. Save via WP REST -> writes through to Markdown preserving unrelated YAML & comment
         const saveRes = await fetch(`${origin}/wp-json/wp/v2/pages/${postId}`, {
@@ -143,6 +186,7 @@ test(
         const homeHtml = await homeRes.text();
         assert.match(homeHtml, /Direct Frontend Updated/);
         assert.match(homeHtml, /Direct frontend edit body\./);
+        assertPreviewTitles(homeHtml, 'Direct Frontend Updated | Live Preview Docs - Instant Handbook');
 
         const addedPath = path.join(dir, 'docs', 'pages', 'agent-frontend.md');
         writeFileSync(addedPath, '---\ntitle: Agent Frontend Page\n---\n\nFreshly added by agent.\n', 'utf8');
@@ -156,19 +200,49 @@ test(
         const deletedRes = await fetch(`${origin}/agent-frontend/`, { redirect: 'manual' });
         assert.equal(deletedRes.status, 404, 'deleted page must return 404 directly on frontend without admin visit');
 
-        // 6b. GD-66 live preview: custom post permalink, titlePattern (with ancestor, excluding root index.md), and synthesized folder placeholder without disk writes
+        // 6b. GD-66 / GD-76 live preview: custom post permalink, default & custom titlePattern + explicit seo.title across <title>, og:title, twitter:title, and synthesized folder placeholder without disk writes
         const newsRes = await fetch(`${origin}/blog/2026/news/`, { redirect: 'manual' });
         assert.equal(newsRes.status, 200, 'post must be reachable at its custom permalink in live preview');
-        assert.match(await newsRes.text(), /Live Release/);
+        assertPreviewTitles(await newsRes.text(), 'Live Release | Live Preview Docs');
 
         const leafRes = await fetch(`${origin}/virtual-section/leaf/`, { redirect: 'manual' });
         assert.equal(leafRes.status, 200);
-        const leafHtml = await leafRes.text();
-        assert.match(
-          leafHtml,
-          /<title>Leaf Page \| Virtual Section \| Live Preview Docs - Instant Handbook<\/title>/,
-          'nested page must render titlePattern including ancestor and excluding root index.md',
+        assertPreviewTitles(await leafRes.text(), 'Leaf Page | Virtual Section | Live Preview Docs - Instant Handbook');
+
+        const customSeoRes = await fetch(`${origin}/custom-seo/`, { redirect: 'manual' });
+        assert.equal(customSeoRes.status, 200);
+        const customSeoHtml = await customSeoRes.text();
+        assertPreviewTitles(customSeoHtml, 'Explicit Live &amp; SEO');
+        assert.doesNotMatch(customSeoHtml, /&amp;amp;/);
+
+        // Clearing seo.title via REST restores pattern title in edit snapshot and live preview
+        const clearedSeoRes = await fetch(`${origin}/wp-json/wp/v2/pages/${customSeoId}`, {
+          method: 'POST',
+          headers: { ...baseHeaders, 'X-Gutendocs-Base-Hash': customSeoEdit.gutendocs.baseHash },
+          body: JSON.stringify({ meta: { _gutendocs_overrides: {} } }),
+        });
+        assert.equal(clearedSeoRes.status, 200);
+        assertSeoSnapshot(await clearedSeoRes.json(), {
+          effective: 'Custom Page | Live Preview Docs - Instant Handbook',
+          inherited: 'Custom Page | Live Preview Docs - Instant Handbook',
+          provenance: 'postType',
+        });
+        assertPreviewTitles(
+          await (await fetch(`${origin}/custom-seo/`, { redirect: 'manual' })).text(),
+          'Custom Page | Live Preview Docs - Instant Handbook',
         );
+
+        // Empty resolved pattern stays "" in live preview instead of falling back to WordPress default site title
+        const emptyPatRes = await fetch(`${origin}/notes/empty-pattern/`, { redirect: 'manual' });
+        assert.equal(emptyPatRes.status, 200);
+        assertPreviewTitles(await emptyPatRes.text(), '');
+
+        // Non-singular search view does not emit singular social title meta tags
+        const searchRes = await fetch(`${origin}/?s=Live`, { redirect: 'manual' });
+        assert.equal(searchRes.status, 200);
+        const searchHtml = await searchRes.text();
+        assert.doesNotMatch(searchHtml, /<meta property="og:title"/);
+        assert.doesNotMatch(searchHtml, /<meta name="twitter:title"/);
 
         assert.ok(edit.session.keyToPostId['pages/virtual-section/index'] > 0, 'synthesized folder placeholder must be imported');
         const synthRes = await fetch(`${origin}/virtual-section/`, { redirect: 'manual' });

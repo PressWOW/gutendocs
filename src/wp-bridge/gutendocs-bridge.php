@@ -121,18 +121,31 @@ add_filter( 'do_redirect_guess_404_permalink', '__return_false' );
 add_filter( 'page_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
 add_filter( 'post_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
 add_filter( 'post_type_link', 'gutendocs_filter_canonical_permalink', 20, 2 );
-add_filter( 'pre_get_document_title', 'gutendocs_filter_document_title', 20 );
+add_filter( 'document_title', 'gutendocs_filter_document_title', 20 );
 
-function gutendocs_filter_document_title( string $title ): string {
+function gutendocs_managed_singular_document_title(): ?string {
 	if ( is_admin() || ! function_exists( 'is_singular' ) || ! is_singular() ) {
-		return $title;
+		return null;
 	}
 	$post_id = function_exists( 'get_queried_object_id' ) ? (int) get_queried_object_id() : 0;
 	if ( $post_id <= 0 ) {
+		return null;
+	}
+	$overrides = get_post_meta( $post_id, '_gutendocs_overrides', true );
+	if ( is_array( $overrides ) && is_string( $overrides['seo']['title'] ?? null ) && '' !== trim( $overrides['seo']['title'] ) ) {
+		return $overrides['seo']['title'];
+	}
+	return function_exists( 'gutendocs_get_post_meta_if_set' )
+		? gutendocs_get_post_meta_if_set( $post_id, '_gutendocs_pattern_title' )
+		: null;
+}
+
+function gutendocs_filter_document_title( string $title ): string {
+	$doc_title = gutendocs_managed_singular_document_title();
+	if ( null === $doc_title ) {
 		return $title;
 	}
-	$doc_title = (string) get_post_meta( $post_id, '_gutendocs_document_title', true );
-	return '' !== $doc_title ? $doc_title : $title;
+	return function_exists( 'esc_html' ) ? esc_html( $doc_title ) : htmlspecialchars( $doc_title, ENT_QUOTES, 'UTF-8' );
 }
 
 function gutendocs_find_active_edit_post_by_route( string $request_route ): ?WP_Post {

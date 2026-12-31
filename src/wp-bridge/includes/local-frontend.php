@@ -8,6 +8,7 @@ defined( 'ABSPATH' ) || exit;
 function gutendocs_register_local_frontend_hooks(): void {
 	add_action( 'pre_get_posts', 'gutendocs_local_frontend_pre_get_posts', 10 );
 	add_action( 'wp_head', 'gutendocs_local_frontend_print_theme_init_script', 1 );
+	add_action( 'wp_head', 'gutendocs_local_frontend_print_social_title_meta', 2 );
 	add_action( 'wp_enqueue_scripts', 'gutendocs_local_frontend_enqueue_client', 20 );
 	add_filter( 'wp_script_attributes', 'gutendocs_local_frontend_script_attributes', 10, 1 );
 	add_filter( 'render_block_core/html', 'gutendocs_local_frontend_filter_html_block', 10, 1 );
@@ -68,6 +69,21 @@ function gutendocs_local_frontend_print_theme_init_script(): void {
 		? $config['localFrontend']['themeInitScript']
 		: "(function(){var d=document.documentElement;d.setAttribute('data-gd-js','1');try{var t=localStorage.getItem('gutendocs.theme');if(t==='light'||t==='dark')d.setAttribute('data-gd-theme',t);}catch(e){}})();";
 	echo "<script>{$script}</script>\n";
+}
+
+function gutendocs_local_frontend_print_social_title_meta(): void {
+	if ( ! gutendocs_local_frontend_is_frontend_request() || gutendocs_is_importing() ) {
+		return;
+	}
+	$doc_title = function_exists( 'gutendocs_managed_singular_document_title' )
+		? gutendocs_managed_singular_document_title()
+		: null;
+	if ( null === $doc_title ) {
+		return;
+	}
+	$escaped = function_exists( 'esc_attr' ) ? esc_attr( $doc_title ) : htmlspecialchars( $doc_title, ENT_QUOTES, 'UTF-8' );
+	echo '<meta property="og:title" content="' . $escaped . "\">\n";
+	echo '<meta name="twitter:title" content="' . $escaped . "\">\n";
 }
 
 function gutendocs_local_frontend_enqueue_client(): void {

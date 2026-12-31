@@ -2,8 +2,8 @@
 # docs-prior-knowledge: Knows where gutendocs.json lives in a Gutendocs project.
 # docs-task: Look up accepted keys, types, defaults, and validation rules for gutendocs.json.
 # docs-goal: Write valid configuration overrides without trial and error.
-# docs-scope: Minimal and full gutendocs.json examples, required keys, every optional key, placeholder tables for permalink and titlePattern, and validation rules.
-# docs-out-of-scope: Conceptual guides for site structure or SEO.
+# docs-scope: Minimal and full gutendocs.json examples, required keys (version, siteTitle), every optional key (siteTagline, logo, siteUrl, wordpress, theme, paths, postTypes, permalink, titlePattern, staticFiles, defaults, sitemap, robots), placeholder tables for permalink and titlePattern (including default %title% | %site-title% and empty-value rules), and validation rules (unknown keys and duplicate keys rejected).
+# docs-out-of-scope: Conceptual guides for site structure or SEO (link to the corresponding Guides), frontmatter key reference (link to Frontmatter).
 title: Configuration
 order: 20
 seo:
@@ -107,7 +107,7 @@ Every other top-level key is optional. Omit a key to keep its default.
 | `staticFiles` | array of strings | `[]` (empty) | Flat file names copied from `static/` at the project root to the site root on build. See the `staticFiles` section for the naming rules. |
 | `postTypes` | object | Built-in `pages` and `posts` only | Maps a folder under `paths.docs` to a WordPress post type. See the `postTypes` section. |
 | `permalink` | string | Folder-based URLs | Allowed only inside a `postTypes` entry. See the `permalink` section. |
-| `titlePattern` | string | Entry title, then `siteTitle` | Allowed only inside a `postTypes` entry. See the `titlePattern` section. |
+| `titlePattern` | string | `%title% \| %site-title%` | Allowed only inside a `postTypes` entry. See the `titlePattern` section. |
 | `defaults` | object | `{}` (empty) | Site-wide `seo` values and a site-wide `feed` switch. See the `defaults` section. |
 | `sitemap` | boolean | `true` | Set to `false` to stop Gutendocs from writing `sitemap.xml`. |
 | `robots` | boolean or object | `{ "rules": ["User-agent: *", "Allow: /"] }` | Set to `false` to disable `robots.txt`, or set `rules` to your own directive strings. See the `sitemap` and `robots` section. |
@@ -140,7 +140,7 @@ Each entry accepts only the fields `type`, `label`, `hierarchical`, `permalink`,
 | `label` | Optional. Defaults to `"Pages"`. | Optional. Defaults to `"Posts"`. | Required nonblank string, such as `"Guides"`. |
 | `hierarchical` | Fixed to `true`. Omit it, or set that exact value. | Fixed to `false`. Omit it, or set that exact value. | Optional boolean. Defaults to `false`. |
 | `permalink` | Optional string. | Optional string. | Optional string. |
-| `titlePattern` | Optional string. | Optional string. | Optional string. |
+| `titlePattern` | Optional string. Defaults to `%title% \| %site-title%` when omitted. | Optional string. Defaults to `%title% \| %site-title%` when omitted. | Optional string. Defaults to `%title% \| %site-title%` when omitted. |
 
 For example, the `guides` entry in the full example creates a hierarchical post type for a `guides/` folder inside `paths.docs`. For the task behind these settings, see [Organize your site](../guides/organize-your-site.md).
 
@@ -171,17 +171,17 @@ A pattern that uses any date placeholder requires a valid ISO 8601 `date` in the
 
 ### `titlePattern`
 
-A `titlePattern` value in a `postTypes` entry formats the `<title>` element and the `og:title` and `twitter:title` values for entries of that post type. An explicit `seo.title` on an entry overrides the pattern. Without a pattern, Gutendocs uses `defaults.seo.title`, then the entry title, then `siteTitle`.
+A `titlePattern` value in a `postTypes` entry formats the `<title>` element and the `og:title` and `twitter:title` values for entries of that post type. Gutendocs sets those values in two steps. An explicit `seo.title` in an entry's frontmatter sets the complete title. When an entry has no `seo.title`, Gutendocs resolves the `titlePattern` for that entry's post type. You define `titlePattern` only in `gutendocs.json`, inside a `postTypes` entry. When that entry omits `titlePattern`, Gutendocs uses `"%title% | %site-title%"`.
 
 The pattern is single-line plain text. HTML tags, control characters, and unknown placeholders fail validation. The pattern accepts the following placeholders.
 
 | Placeholder | Value |
 | --- | --- |
-| `%title%` | Title of the entry. |
+| `%title%` | Page title of the entry. When the page title is empty, this placeholder expands to empty text and Gutendocs does not substitute `siteTitle`. |
 | `%parent%` | Title of the nearest parent entry, or the repeated parent titles inside a parent group. |
 | `%site-title%` | Value of `siteTitle`. |
 | `%site-tagline%` | Value of `siteTagline`. |
-| `%date%` | Entry date as `YYYY-MM-DD`. |
+| `%date%` | Entry `date` as `YYYY-MM-DD`. |
 | `%year%` | Four-digit year from the entry `date`. |
 | `%month%` | Two-digit month from the entry `date`. |
 | `%monthnum%` | Two-digit month from the entry `date`. Same value as `%month%`. |
@@ -192,7 +192,7 @@ The pattern is single-line plain text. HTML tags, control characters, and unknow
 
 Wrap `%parent%` in parentheses to repeat that part once for each ancestor, nearest parent first, as in `"%title% (| %parent%) | %site-title%"`. The root `index.md` never counts as a parent, and Gutendocs omits the whole group for an entry without parents. Parenthesised text without `%parent%` stays literal text. Write `\(` and `\)` for literal parentheses inside a group, because a nested unescaped `(` inside a group and an unclosed `(` fail validation.
 
-Date placeholders in a `titlePattern` use the entry `date`. For an entry without a valid `date`, those placeholders expand to empty text, and Gutendocs then falls back to the entry title or `siteTitle` when the result would be blank.
+Date placeholders in a `titlePattern` use the entry `date`. For an entry without a valid `date`, those placeholders expand to empty text. Gutendocs collapses extra whitespace and trims the resolved pattern. When the resolved pattern is empty, the title stays empty (`""`), and Gutendocs does not fall back to the page title or `siteTitle`.
 
 For theme settings that use these keys, see [Customize themes](../guides/customize-themes.md).
 
@@ -208,7 +208,6 @@ The `defaults` object sets site-wide values that an entry can override in its fr
 
 | Key | Type | Rule |
 | --- | --- | --- |
-| `defaults.seo.title` | string | Single-line plain text. Used when an entry has no `seo.title` and its post type has no `titlePattern`. |
 | `defaults.seo.description` | string | Single-line plain text without HTML. |
 | `defaults.seo.noindex` | boolean | Set to `true` to keep entries out of search indexes unless an entry overrides the value. |
 | `defaults.seo.image` | string | Relative path to a local image inside `paths.docs`, with the same rules as `logo`. |

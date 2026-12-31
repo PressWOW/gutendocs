@@ -1224,6 +1224,45 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
         for (const expected of [COMMENT_ADDED, COMMENT_EDITED, 'GD53_NOTE_SECTION']) {
           assert.ok(reloadedMarkers.comments.includes(encodeURIComponent(expected)), expected);
         }
+
+        // GD-76: Gutenberg Document Settings panel shows resolved default pattern title and provenance
+        await page.evaluate(() => {
+          window.wp.data.dispatch('core/edit-post')?.openGeneralSidebar?.('edit-post/document');
+          window.wp.data.dispatch('core/interface')?.enableComplementaryArea?.('core', 'edit-post/document');
+        });
+        await page.waitFor(
+          'Gutendocs SEO title control rendered',
+          `(() => {
+            const panel = document.querySelector('.gutendocs-document-panel');
+            if (!panel) return false;
+            if (!panel.classList.contains('is-opened') && !panel.dataset.gdOpening) {
+              panel.dataset.gdOpening = '1';
+              panel.querySelector('.components-panel__body-toggle')?.click();
+            }
+            return Array.from(panel.querySelectorAll('label')).some((l) => l.textContent.trim() === 'SEO title');
+          })()`,
+          10_000,
+        );
+        const seoPanelState = await page.evaluate(() => {
+          const panel = document.querySelector('.gutendocs-document-panel');
+          const label = Array.from(panel.querySelectorAll('label')).find((l) => l.textContent.trim() === 'SEO title');
+          const input = label?.htmlFor
+            ? document.getElementById(label.htmlFor)
+            : label?.closest('.components-base-control')?.querySelector('input');
+          const fieldWrap = input?.closest('.components-base-control')?.parentElement;
+          return {
+            value: input?.value ?? null,
+            placeholder: input?.placeholder ?? null,
+            hasReset: Boolean(fieldWrap?.querySelector('button[aria-label*="SEO title"]')),
+            provenance: window.gutendocsDocumentPanelState?.provenance?.['seo.title'] ?? null,
+          };
+        });
+        assert.deepEqual(seoPanelState, {
+          value: '',
+          placeholder: `Tooltip Demo | ${env.edit.config.siteTitle}`,
+          hasReset: false,
+          provenance: 'builtin',
+        });
       });
 
       await t.test('WordPress View & gutendocs preview: conditional assets, tooltips, comments, and inner tooltip priority', async () => {
@@ -1384,8 +1423,8 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
             assert.ok(builtIndex.includes(keep), `Expected preserved content "${keep}" in dist/index.html`);
           }
           const builtPost = readFileSync(path.join(distDir, 'posts', 'comment-post', 'index.html'), 'utf8');
-          assert.match(builtPost, /<title>Promoted Post Title\b/);
-          assert.match(builtPost, /property="og:title"[^>]*content="Promoted Post Title"/);
+          assert.match(builtPost, /<title>Promoted Post Title \| Tooltip Demo<\/title>/);
+          assert.match(builtPost, /property="og:title"[^>]*content="Promoted Post Title \| Tooltip Demo"/);
           assert.match(readFileSync(path.join(distDir, 'feed.xml'), 'utf8'), /<title>Promoted Post Title<\/title>/);
           const builtOnly = readFileSync(path.join(distDir, 'comment-only', 'index.html'), 'utf8');
           assert.ok(builtOnly.includes('MarkedOnly') && !/inline(?:-[a-f0-9]+)?\.css|tooltip-view/i.test(builtOnly));

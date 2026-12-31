@@ -42,7 +42,7 @@ Do not give two files the same route. `guides.md` and `guides/index.md` both map
 
 ## Set the order of sibling pages
 
-Sibling pages sort by the `order` integer in frontmatter, then by title. The default is `0`, so pages without an `order` value sort by title among themselves. This frontmatter puts `Install` at position `10` among its siblings:
+Sibling pages sort by the `order` integer in frontmatter, then by title. The default is `0`, so pages without an `order` value sort by title among themselves. This frontmatter puts `Install` at position `10` among its siblings. Replace `Install` and `10` with your title and position:
 
 ```yaml
 ---
@@ -51,13 +51,13 @@ order: 10
 ---
 ```
 
-Use gaps such as `10`, `20`, and `30` so you can insert a page later without renumbering the whole section. The order applies inside one folder (or one flat post type), and the bundled theme uses it for the sidebar order. It has no effect across different parents.
+Use gaps such as `10`, `20`, and `30` so you can insert a page later without renumbering the whole section. The order applies inside one folder (or one flat post type), and the bundled theme uses it for the sidebar order. The `order` value does not affect pages under different parents.
 
 ## Add posts or a custom post type
 
 WordPress groups content into *post types*. Gutendocs ships with two: `pages` for hierarchical pages under `docs/pages/`, and `posts` for flat, date-oriented entries under `docs/posts/`. A custom post type adds a third folder for content that fits neither, such as tutorials or release notes.
 
-You already have both built-in types, with no configuration. Create `docs/posts/` and add a Markdown file to publish your first post at `/posts/<slug>/`. To change a label, a URL pattern, or a title pattern, or to declare a custom type, add a `postTypes` entry in `gutendocs.json`. This example renames `posts` to `Blog` and declares a hierarchical `tutorials` type. Keep your `version` and `siteTitle`, and replace the labels and type names with your own:
+You already have both built-in types, with no configuration. Create `docs/posts/` and add a Markdown file to publish your first post at `/posts/<slug>/`, where `<slug>` is the file name without the extension. To change a label, a URL pattern, or a title pattern, or to declare a custom type, add a `postTypes` entry in `gutendocs.json`. This example renames `posts` to `Blog` and declares a hierarchical `tutorials` type. Keep your `version` and `siteTitle`, and replace the labels and type names with your own:
 
 ```json
 {
@@ -102,7 +102,9 @@ A post with `date: 2026-05-01` in frontmatter and the file name `hello.md` gets 
 
 ## Format page titles with titlePattern
 
-A `titlePattern` formats the browser tab title and the social sharing titles (`<title>`, `og:title`, and `twitter:title`) for every entry in one post type. This documentation site uses the following pattern for pages, which formats titles as title, then parents, then site title:
+Every post type uses `%title% | %site-title%` by default when you do not set `titlePattern`. A page titled `Install` on a site titled `Gutendocs Docs` gets the title `Install | Gutendocs Docs` in the browser tab and in the social sharing titles (`<title>`, `og:title`, and `twitter:title`). You only add `titlePattern` under `postTypes` in `gutendocs.json` when you want a different format for that post type.
+
+This documentation site adds the parent section to page titles. Keep your `version` and `siteTitle`, and copy only the `titlePattern` value:
 
 ```json
 {
@@ -116,11 +118,13 @@ A `titlePattern` formats the browser tab title and the social sharing titles (`<
 }
 ```
 
-With this pattern, a page titled `Install` inside a `Guides` section gets the title `Install | Guides | Gutendocs Docs`. The parent group in parentheses repeats once for each ancestor, nearest parent first, and drops out entirely for top-level pages. Placeholders are `%title%`, `%parent%`, `%site-title%`, `%site-tagline%`, `%date%`, and the same date parts as `permalink`. An explicit `seo.title` in a page's frontmatter overrides the pattern for that page. See [Frontmatter](../reference/frontmatter.md) for the page-level fields and [Configuration](../reference/configuration.md) for the full precedence order.
+With this pattern, a page titled `Install` inside a `Guides` section gets the title `Install | Guides | Gutendocs Docs`. The parent group `(| %parent%)` repeats once for each ancestor, nearest parent first, and drops out entirely for top-level pages.
+
+An explicit `seo.title` in a page's frontmatter sets the complete title for that page instead of the pattern. See [Frontmatter](../reference/frontmatter.md) for page-level fields, [Configuration](../reference/configuration.md) for all `titlePattern` placeholders and rules, and [SEO, sitemaps, and feeds](./seo-sitemaps-and-feeds.md) for SEO metadata.
 
 ## Keep a page unpublished
 
-The `status` frontmatter field controls whether a page ships. The default is `publish`, so you only set `status` to hold a page back:
+The `status` frontmatter field controls whether Gutendocs publishes a page. The default is `publish`, so you only set `status` to keep a page unpublished:
 
 ```yaml
 ---
@@ -137,7 +141,7 @@ When the page is ready, remove the `status` line (or set it back to `publish`).
 
 ## Redirect a moved page with aliases
 
-When you move or rename a published page, add its old URL to `aliases` on the page at its new location. This frontmatter redirects `/guides/site-structure/` to the current page. Replace that route with your old route:
+When you move or rename a published page, add its old route to `aliases` on the page at its new location. This frontmatter redirects `/guides/site-structure/` to the current page. Replace that route with your old route:
 
 ```yaml
 ---

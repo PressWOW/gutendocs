@@ -20,6 +20,8 @@ export const PERMALINK_PLACEHOLDERS = Object.freeze([
   ...DATE_PLACEHOLDERS,
 ]);
 
+export const DEFAULT_TITLE_PATTERN = '%title% | %site-title%';
+
 export const TITLE_PATTERN_PLACEHOLDERS = Object.freeze([
   '%title%',
   '%parent%',
@@ -274,18 +276,19 @@ export function formatTitlePattern(
   pattern,
   { title = '', parents = [], siteTitle = '', siteTagline = '', date = null } = {},
 ) {
-  if (typeof pattern !== 'string' || !pattern.trim()) {
-    return String(title || siteTitle || '').trim();
+  const effectivePattern = typeof pattern === 'string' && pattern.trim() ? pattern : DEFAULT_TITLE_PATTERN;
+  if (effectivePattern === DEFAULT_TITLE_PATTERN) {
+    return `${title ?? ''} | ${siteTitle ?? ''}`.replace(/\s+/g, ' ').trim();
   }
-  const scanned = scanParentGroups(pattern);
+  const scanned = scanParentGroups(effectivePattern);
   if (!scanned.ok) {
-    return String(title || siteTitle || '').trim();
+    return '';
   }
 
   const cleanParents = Array.isArray(parents)
     ? parents.map((p) => String(p ?? '').trim()).filter(Boolean)
     : [];
-  const usesDate = pattern.includes('%date%') || DATE_PLACEHOLDER_RE.test(pattern);
+  const usesDate = effectivePattern.includes('%date%') || DATE_PLACEHOLDER_RE.test(effectivePattern);
   const values = {
     ...(usesDate ? (buildDateTokens(date, { includeDate: true }) ?? EMPTY_DATE_TOKENS) : null),
     '%title%': String(title ?? ''),
@@ -310,6 +313,5 @@ export function formatTitlePattern(
     }
   }
 
-  const normalized = out.replace(/\s+/g, ' ').trim();
-  return normalized || String(title || siteTitle || '').trim();
+  return out.replace(/\s+/g, ' ').trim();
 }

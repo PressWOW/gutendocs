@@ -93,6 +93,7 @@ test(
               pages: { titlePattern: '%title% (| %parent%) | %site-title% - %site-tagline%' },
               posts: { permalink: '/blog/%year%/%postname%/' },
               guides: { type: 'guide', label: 'Guides', hierarchical: true, permalink: '/docs/%path%/' },
+              notes: { type: 'note', label: 'Notes', hierarchical: false, titlePattern: '%date%' },
             },
             defaults: {
               seo: { image: 'assets/default-card.png' },
@@ -108,6 +109,7 @@ test(
       mkdirSync(path.join(dir, 'docs', 'pages', 'section', 'sub'), { recursive: true });
       mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
       mkdirSync(path.join(dir, 'docs', 'guides', 'assets'), { recursive: true });
+      mkdirSync(path.join(dir, 'docs', 'notes'), { recursive: true });
 
       writeFileSync(path.join(dir, 'docs', 'assets', 'default-card.png'), TINY_PNG);
       writeFileSync(path.join(dir, 'docs', 'guides', 'assets', 'seo-card.png'), TINY_PNG);
@@ -123,7 +125,7 @@ test(
       writeFileSync(path.join(dir, 'docs', 'pages', 'section', 'sub', 'deep.md'), '---\ntitle: Deep Page\n---\n\nNested body.\n');
       writeFileSync(
         path.join(dir, 'docs', 'pages', 'private-note.md'),
-        '---\ntitle: Private\nseo:\n  noindex: true\nfeed: true\n---\n\nHidden from search.\n',
+        '---\ntitle: Private\nseo:\n  title: Explicit Private SEO\n  noindex: true\nfeed: true\n---\n\nHidden from search.\n',
       );
       writeFileSync(
         path.join(dir, 'docs', 'pages', 'preview-draft.md'),
@@ -151,6 +153,11 @@ test(
         path.join(dir, 'docs', 'guides', 'tier-three.md'),
         '---\ntitle: Tier Three\nfeed: true\n---\n\nThree.\n',
       );
+      // notes: undated doc with titlePattern '%date%' resolves to empty "" without substituting siteTitle
+      writeFileSync(
+        path.join(dir, 'docs', 'notes', 'empty-pattern.md'),
+        '---\ntitle: Undated Note\n---\n\nEmpty resolved title body.\n',
+      );
 
       const cfg = loadConfig(dir);
 
@@ -175,7 +182,7 @@ test(
 
       const globalFeed = readFileSync(path.join(distDir, 'feed.xml'), 'utf8');
       assert.doesNotMatch(globalFeed, /private-note|preview-draft|muted|<pubDate>|<lastBuildDate>|127\.0\.0\.1|localhost/);
-      assert.match(globalFeed, /AT&amp;T &lt;News&gt; &quot;2026&quot; &apos;Q4&apos;/);
+      assert.match(globalFeed, /<title>AT&amp;T &lt;News&gt; &quot;2026&quot; &apos;Q4&apos;<\/title>/);
       assert.match(globalFeed, /Notes &amp; 1 &lt; 2 &gt; 0 &quot;for&quot; &apos;devs&apos;/);
       assert.match(globalFeed, /<guid isPermaLink="true">https:\/\/example\.org\/manual\/blog\/2026\/news\/<\/guid>/);
 
@@ -192,6 +199,8 @@ test(
         const meta = collectMeta(ast);
         const title = getTextContent(findElements(ast, (n) => n.tagName === 'title')[0]);
         const canonical = getAttr(collectLinks(ast, (n) => getAttr(n, 'rel') === 'canonical')[0], 'href');
+        assert.equal(meta.byProp.get('og:title'), title);
+        assert.equal(meta.byName.get('twitter:title'), title);
         assert.equal(meta.byProp.get('og:type'), expectedType);
         assert.equal(meta.byName.get('twitter:card'), 'summary_large_image');
         const ogImg = meta.byProp.get('og:image');
@@ -219,6 +228,7 @@ test(
       assert.equal(deepPage.canonical, 'https://example.org/manual/section/sub/deep/');
 
       const privatePage = checkPage('private-note/index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
+      assert.equal(privatePage.title, 'Explicit Private SEO');
       assert.equal(privatePage.meta.byName.get('robots'), 'noindex,follow');
 
       assert.equal(existsSync(path.join(distDir, 'posts', 'news', 'index.html')), false, 'custom posts permalink replaces default /posts/ path');
@@ -227,7 +237,7 @@ test(
         'https://example.org/manual/posts/feed.xml',
       ]);
       assert.equal(newsPage.canonical, 'https://example.org/manual/blog/2026/news/');
-      assert.equal(newsPage.meta.byProp.get('og:title'), `AT&T <News> "2026" 'Q4'`);
+      assert.equal(newsPage.title, `AT&T <News> "2026" 'Q4' | Manual & Docs`);
       assert.equal(newsPage.meta.byName.get('description'), `Notes & 1 < 2 > 0 "for" 'devs'`);
 
       assert.equal(existsSync(path.join(distDir, 'guides', 'tier-one', 'index.html')), false, 'custom guides permalink replaces default /guides/ path');
@@ -236,6 +246,7 @@ test(
         'https://example.org/manual/guides/feed.xml',
       ]);
       assert.equal(tierOne.canonical, 'https://example.org/manual/docs/tier-one/');
+      assert.equal(tierOne.title, 'Tier One | Manual & Docs');
       checkPage('docs/tier-two/index.html', 'website', 'feat-card', [
         'https://example.org/manual/feed.xml',
         'https://example.org/manual/guides/feed.xml',
@@ -244,6 +255,11 @@ test(
         'https://example.org/manual/feed.xml',
         'https://example.org/manual/guides/feed.xml',
       ]);
+
+      const emptyPatternPage = checkPage('notes/empty-pattern/index.html', 'website', 'default-card', [
+        'https://example.org/manual/feed.xml',
+      ]);
+      assert.equal(emptyPatternPage.title, '');
     });
   },
 );

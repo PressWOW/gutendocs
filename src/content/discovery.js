@@ -6,7 +6,7 @@ import { rewrite } from './blocks.js';
 import { createDiagnostic, DIAGNOSTIC_CODES, sortDiagnostics } from './diagnostics.js';
 import { allocateDeterministicPostIds, compareUtf8Bytes, parentDirOfStem, stemToSlug, validateStem } from './ids.js';
 import { DEFAULT_METADATA_REGISTRY, metadataLocation, selectOverrides } from './metadata.js';
-import { computePermalinkRoute, formatTitlePattern } from './patterns.js';
+import { computePermalinkRoute } from './patterns.js';
 import { computeDocsRelativeAssetPath, normalizeReservedPaths } from './registry.js';
 
 export class DocumentStoreError extends Error {
@@ -181,20 +181,11 @@ export function resolveDocumentMetadata(
   { ct = null, byKey = null, registry = DEFAULT_METADATA_REGISTRY } = {},
 ) {
   const authored = doc?.parsedDocument?.authored ?? doc?.parsedDocument?.header?.authored ?? doc?.metadata ?? {};
-  const contentType = ct ?? getContentTypes(config).find((entry) => entry.folder === doc.folder) ?? null;
-  const formattedTitle = contentType?.titlePattern
-    ? formatTitlePattern(contentType.titlePattern, {
-        title: doc?.metadata?.title ?? '',
-        parents: byKey && contentType.titlePattern.includes('%parent%') ? collectParentTitles(doc, byKey) : [],
-        siteTitle: config?.siteTitle ?? '',
-        siteTagline: config?.siteTagline ?? '',
-        date: doc?.metadata?.date ?? null,
-      })
-    : null;
+  const titlePattern = ct?.titlePattern ?? config?.postTypes?.[doc.folder]?.titlePattern ?? null;
   return resolveEntryMetadata(config, doc.folder, authored, {
     entryPath: doc.relPath,
     title: doc?.metadata?.title,
-    formattedTitle,
+    parents: byKey && titlePattern?.includes('%parent%') ? collectParentTitles(doc, byKey) : [],
     registry,
   });
 }
@@ -218,13 +209,7 @@ export function attachResolvedMetadata(
   doc.inherited = resolved.inherited;
   doc.effective = resolved.effective;
   doc.provenance = resolved.provenance;
-  doc.documentTitle =
-    (typeof resolved.effective?.seo?.title === 'string' && resolved.effective.seo.title.trim().length > 0
-      ? resolved.effective.seo.title
-      : null) ??
-    doc.metadata?.title ??
-    config?.siteTitle ??
-    '';
+  doc.documentTitle = typeof resolved.effective?.seo?.title === 'string' ? resolved.effective.seo.title : '';
   doc.featuredImage = featuredImage;
   if (collectAssets) {
     doc.assets = doc.synthetic ? new Map() : populateDocumentAssets(doc, config?.paths?.docs, assetCache ?? new Map());
