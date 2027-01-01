@@ -100,7 +100,7 @@ test('partial and full paths overrides resolve consistently relative to gutendoc
     const types = getContentTypes(full);
     assert.deepEqual(
       types.map((t) => t.folder),
-      ['pages', 'posts', 'guides'],
+      ['pages', 'posts', 'patterns', 'guides'],
     );
   });
 });
@@ -240,6 +240,7 @@ test('postTypes overrides built-in pages and posts while fixing type and hierarc
       [
         { folder: 'pages', type: 'page', label: 'Handbook', hierarchical: true, builtin: true, permalink: '/docs/%path%/', titlePattern: null },
         { folder: 'posts', type: 'post', label: 'Posts', hierarchical: false, builtin: true, permalink: null, titlePattern: '%title% | %site-title%' },
+        { folder: 'patterns', type: 'wp_block', label: 'Patterns', hierarchical: false, builtin: true, permalink: null, titlePattern: null },
         { folder: 'guides', type: 'guide', label: 'Guides', hierarchical: true, builtin: false, permalink: '/guides/%slug%/', titlePattern: null },
       ],
     );
@@ -760,6 +761,54 @@ test('removed config keys (title, tagline, wordpressStorage, buildWorkers, conte
           e.code === 'config-invalid' &&
           e.key === key &&
           new RegExp(`Unknown configuration key "${key}"`, 'i').test(e.message),
+      );
+    }
+  });
+});
+
+test('GD-71: built-in non-public patterns type forbids permalink/titlePattern/redefinition and stays out of reserved feeds', async () => {
+  const { getReservedOutputPaths } = await import('../../src/config/index.js');
+  withTempDir((dir) => {
+    const cfg = validateConfig({ version: 1, siteTitle: 'Docs' }, { projectRoot: dir });
+    const patterns = getContentTypes(cfg).find((ct) => ct.folder === 'patterns');
+    assert.deepEqual(
+      {
+        folder: patterns.folder,
+        type: patterns.type,
+        hierarchical: patterns.hierarchical,
+        builtin: patterns.builtin,
+        public: patterns.public,
+        permalink: patterns.permalink,
+        titlePattern: patterns.titlePattern,
+      },
+      {
+        folder: 'patterns',
+        type: 'wp_block',
+        hierarchical: false,
+        builtin: true,
+        public: false,
+        permalink: null,
+        titlePattern: null,
+      },
+    );
+
+    const reserved = getReservedOutputPaths(cfg);
+    assert.equal(reserved.has('patterns/feed.xml'), false, 'non-public patterns must not reserve a feed path');
+    assert.equal(reserved.has('posts/feed.xml'), true);
+
+    // Reject reserved singular folder "pattern", custom wp_block type, and disallowed overrides on patterns
+    for (const [postTypes, expectedKey] of [
+      [{ pattern: { type: 'custom_pat', label: 'Pat' } }, 'postTypes.pattern'],
+      [{ snippets: { type: 'wp_block', label: 'Snippets' } }, 'postTypes.snippets.type'],
+      [{ patterns: { type: 'custom_block' } }, 'postTypes.patterns.type'],
+      [{ patterns: { hierarchical: true } }, 'postTypes.patterns.hierarchical'],
+      [{ patterns: { permalink: '/patterns/%slug%/' } }, 'postTypes.patterns.permalink'],
+      [{ patterns: { titlePattern: '%title% | %site-title%' } }, 'postTypes.patterns.titlePattern'],
+    ]) {
+      assert.throws(
+        () => validateConfig({ version: 1, siteTitle: 'Docs', postTypes }, { projectRoot: dir }),
+        (err) => err instanceof ConfigError && err.code === 'config-invalid' && err.key === expectedKey,
+        `Expected ${expectedKey} rejection for ${JSON.stringify(postTypes)}`,
       );
     }
   });

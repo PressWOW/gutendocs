@@ -36,10 +36,11 @@ export const ALLOWED_TOP_LEVEL_KEYS = Object.freeze([
 export const ALLOWED_PATH_KEYS = Object.freeze(['docs', 'plugins', 'themes', 'blocks', 'output']);
 export const INPUT_PATH_KEYS = Object.freeze(['docs', 'plugins', 'themes', 'blocks']);
 export const BUILTIN_POST_TYPES = Object.freeze({
-  pages: Object.freeze({ folder: 'pages', type: 'page', label: 'Pages', hierarchical: true, builtin: true }),
-  posts: Object.freeze({ folder: 'posts', type: 'post', label: 'Posts', hierarchical: false, builtin: true }),
+  pages: Object.freeze({ folder: 'pages', type: 'page', label: 'Pages', hierarchical: true, builtin: true, public: true }),
+  posts: Object.freeze({ folder: 'posts', type: 'post', label: 'Posts', hierarchical: false, builtin: true, public: true }),
+  patterns: Object.freeze({ folder: 'patterns', type: 'wp_block', label: 'Patterns', hierarchical: false, builtin: true, public: false }),
 });
-export const RESERVED_FOLDER_SLUGS = new Set(['page', 'post']);
+export const RESERVED_FOLDER_SLUGS = new Set(['page', 'post', 'pattern']);
 export const RESERVED_WP_POST_TYPES = new Set([
   'post', 'posts', 'page', 'pages', 'attachment', 'revision', 'nav_menu_item',
   'custom_css', 'customize_changeset', 'oembed_cache', 'user_request', 'wp_block',
@@ -1129,6 +1130,15 @@ export function validateConfig(rawConfig, { projectRoot, configPath, locations =
             hint: `Omit "hierarchical" or set it to ${builtinBase.hierarchical} for "${folderSlug}".`,
           });
         }
+        if (builtinBase.public === false) {
+          for (const field of ['permalink', 'titlePattern']) {
+            if (def[field] !== undefined) {
+              fail(`${key}.${field}`, `Non-public built-in post type "${folderSlug}" does not support "${field}".`, {
+                hint: `Remove "${field}" from "postTypes.${folderSlug}".`,
+              });
+            }
+          }
+        }
         wpType = builtinBase.type;
         hierarchical = builtinBase.hierarchical;
       } else {
@@ -1432,6 +1442,7 @@ export function getContentTypes(config) {
       permalink: raw[folder].permalink ?? null,
       titlePattern: raw[folder].titlePattern ?? null,
       builtin: false,
+      public: true,
     });
   }
   return types;
@@ -1439,7 +1450,9 @@ export function getContentTypes(config) {
 
 export function getReservedOutputPaths(config) {
   const reserved = new Set(['assets', 'pagefind', 'sitemap.xml', 'robots.txt', 'feed.xml']);
-  for (const ct of getContentTypes(config)) reserved.add(`${ct.folder}/feed.xml`);
+  for (const ct of getContentTypes(config)) {
+    if (ct.public !== false) reserved.add(`${ct.folder}/feed.xml`);
+  }
   return reserved;
 }
 

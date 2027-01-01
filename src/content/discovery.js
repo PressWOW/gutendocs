@@ -195,6 +195,28 @@ export function attachResolvedMetadata(
   config,
   { ct = null, byKey = null, assetCache = null, collectAssets = true } = {},
 ) {
+  const isPublic = ct ? ct.public !== false : doc.public !== false;
+  if (!isPublic) {
+    const authored = doc?.parsedDocument?.authored ?? doc?.parsedDocument?.header?.authored ?? {};
+    doc.public = false;
+    doc.authored = authored;
+    doc.resolved = null;
+    doc.overrides = {};
+    doc.inherited = {};
+    doc.effective = {
+      title: doc.metadata?.title,
+      order: doc.metadata?.order ?? 0,
+      status: doc.metadata?.status ?? 'publish',
+    };
+    doc.provenance = {};
+    doc.documentTitle = doc.metadata?.title ?? '';
+    doc.featuredImage = null;
+    if (collectAssets) {
+      doc.assets = doc.synthetic ? new Map() : populateDocumentAssets(doc, config?.paths?.docs, assetCache ?? new Map());
+    }
+    return doc;
+  }
+
   const resolved = resolveDocumentMetadata(config, doc, { ct, byKey, registry: DEFAULT_METADATA_REGISTRY });
   const overrides = selectOverrides(resolved.authored, DEFAULT_METADATA_REGISTRY);
   let featuredImage = null;
@@ -222,6 +244,7 @@ function createDocumentRecord({ ct, stem, route, relPath, absPath, buffer, baseH
     key: `${ct.folder}/${stem}`,
     folder: ct.folder,
     wpType: ct.type,
+    public: ct.public !== false,
     hierarchical: ct.hierarchical,
     synthetic,
     stem,
@@ -444,17 +467,21 @@ export function scanProjectDocuments(
         if (parsed.header?.fatal) continue;
       }
 
-      const routeInfo = resolveUniqueRoute(ct, stem, parsed.metadata?.date ?? null, {
-        absPath: fullPath,
-        relPath,
-        parsed,
-      });
-      if (!routeInfo) continue;
+      let route = null;
+      if (ct.public !== false) {
+        const routeInfo = resolveUniqueRoute(ct, stem, parsed.metadata?.date ?? null, {
+          absPath: fullPath,
+          relPath,
+          parsed,
+        });
+        if (!routeInfo) continue;
+        route = routeInfo.route;
+      }
 
       const doc = createDocumentRecord({
         ct,
         stem,
-        route: routeInfo.route,
+        route,
         relPath,
         absPath: fullPath,
         buffer,
@@ -462,7 +489,7 @@ export function scanProjectDocuments(
         parsed,
       });
 
-      routeOwners.set(routeInfo.routeKey, doc);
+      if (route !== null) routeOwners.set(route.toLowerCase(), doc);
       folderStems.set(stem, doc);
       allDocs.push(doc);
     }

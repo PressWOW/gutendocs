@@ -9,6 +9,8 @@
 
 defined( 'ABSPATH' ) || exit;
 
+require_once __DIR__ . '/portable-refs.php';
+
 const GUTENDOCS_THEME_JSON_ORIGINS = array( 'default', 'blocks', 'theme', 'custom' );
 
 const GUTENDOCS_THEME_JSON_PRESET_PATHS = array(
@@ -26,6 +28,7 @@ function gutendocs_register_site_editor_hooks(): void {
 	add_action( 'save_post_wp_template_part', 'gutendocs_on_save_site_editor_template_part', 20, 3 );
 	add_action( 'save_post_wp_global_styles', 'gutendocs_on_save_site_editor_global_styles', 20, 3 );
 	add_action( 'save_post_wp_navigation', 'gutendocs_on_save_site_editor_navigation', 20, 3 );
+	add_filter( 'rest_prepare_wp_navigation', 'gutendocs_rest_attach_nav_updated_hosts', 20, 3 );
 	add_filter( 'rest_dispatch_request', 'gutendocs_capture_site_settings_snapshot', 10, 4 );
 	add_filter( 'rest_request_after_callbacks', 'gutendocs_persist_site_settings_after_rest', 50, 3 );
 }
@@ -43,41 +46,6 @@ function gutendocs_post_belongs_to_active_theme( int $post_id ): bool {
 		return true;
 	}
 	return in_array( (string) get_stylesheet(), $terms, true );
-}
-
-/**
- * Strip a single origin regex (raw and JSON-escaped slash forms) from markup without prefix collisions.
- */
-function gutendocs_normalize_origin_in_markup( string $markup, string $origin_regex, string $escaped_origin_regex ): string {
-	$boundary  = '(?=[?\#"\'\s<>)\]}]|\\\\"|$)';
-	$unescaped = preg_replace( '#' . $origin_regex . '(?:/|' . $boundary . ')#i', '/', $markup );
-	$markup    = is_string( $unescaped ) ? $unescaped : $markup;
-	$escaped   = preg_replace_callback(
-		'#' . $escaped_origin_regex . '(?:\\\\/((?:[^"\'\s<>\\\\]|\\\\/)*)|' . $boundary . ')#i',
-		static fn( array $m ): string => '/' . ( isset( $m[1] ) ? str_replace( '\\/', '/', $m[1] ) : '' ),
-		$markup
-	);
-	return is_string( $escaped ) ? $escaped : $markup;
-}
-
-/**
- * Strip local editor origins (e.g. http://127.0.0.1:4123/about/ or http://127.0.0.1:4123)
- * to portable site-root paths, including JSON-escaped slash forms, without prefix collisions.
- */
-function gutendocs_normalize_portable_theme_markup( string $markup ): string {
-	$home = function_exists( 'home_url' ) ? rtrim( (string) home_url(), '/' ) : '';
-	if ( '' !== $home ) {
-		$markup = gutendocs_normalize_origin_in_markup(
-			$markup,
-			preg_quote( $home, '#' ),
-			preg_quote( str_replace( '/', '\\/', $home ), '#' )
-		);
-	}
-	return gutendocs_normalize_origin_in_markup(
-		$markup,
-		'https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?',
-		'https?:\\\\/\\\\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?'
-	);
 }
 
 /**
@@ -108,55 +76,10 @@ function gutendocs_markup_references_navigation_ref( string $markup, int $nav_po
 }
 
 /**
- * Resolve `<!-- wp:navigation {"ref":ID} /-->` references to portable inline block markup
- * so exported themes and fresh WordPress installs do not depend on SQLite post IDs.
+ * Resolve `<!-- wp:navigation {"ref":ID} /-->` and pattern/navigation references to portable markup.
  */
 function gutendocs_resolve_portable_navigation_blocks( string $markup ): string {
-	if ( ! function_exists( 'parse_blocks' ) || ! function_exists( 'serialize_blocks' ) ) {
-		return gutendocs_normalize_portable_theme_markup( $markup );
-	}
-	$walk = static function ( array $list, array $seen_refs = array() ) use ( &$walk ): array {
-		foreach ( $list as &$block ) {
-			if ( ! is_array( $block ) ) {
-				continue;
-			}
-			$name = (string) ( $block['blockName'] ?? '' );
-			if ( 'core/navigation' === $name && ! empty( $block['attrs']['ref'] ) ) {
-				$ref_id = (int) $block['attrs']['ref'];
-				unset( $block['attrs']['ref'] );
-				if ( $ref_id > 0 && ! isset( $seen_refs[ $ref_id ] ) && function_exists( 'get_post' ) ) {
-					$nav_post = get_post( $ref_id );
-					if ( $nav_post instanceof WP_Post && 'wp_navigation' === $nav_post->post_type && 'trash' !== $nav_post->post_status ) {
-						$next_seen            = $seen_refs;
-						$next_seen[ $ref_id ] = true;
-						$inner                = array_values(
-							array_filter(
-								parse_blocks( (string) $nav_post->post_content ),
-								static fn( $c ): bool => is_array( $c ) && ( null !== ( $c['blockName'] ?? null ) || '' !== trim( (string) ( $c['innerHTML'] ?? '' ) ) )
-							)
-						);
-						$inner                 = $walk( $inner, $next_seen );
-						$block['innerBlocks']  = $inner;
-						$block['innerContent'] = array_fill( 0, count( $inner ), null );
-						$block['innerHTML']    = '';
-						continue;
-					}
-				}
-			}
-			if (
-				in_array( $name, array( 'core/navigation-link', 'core/navigation-submenu', 'core/home-link' ), true ) &&
-				is_string( $block['attrs']['url'] ?? null )
-			) {
-				$block['attrs']['url'] = gutendocs_normalize_portable_theme_markup( $block['attrs']['url'] );
-			}
-			if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
-				$block['innerBlocks'] = $walk( $block['innerBlocks'], $seen_refs );
-			}
-		}
-		unset( $block );
-		return $list;
-	};
-	return gutendocs_normalize_portable_theme_markup( serialize_blocks( $walk( parse_blocks( $markup ) ) ) );
+	return gutendocs_resolve_portable_blocks( $markup, false );
 }
 
 function gutendocs_is_committable_site_editor_post( WP_Post $post ): bool {
@@ -606,33 +529,104 @@ function gutendocs_on_save_site_editor_global_styles( int $post_id, WP_Post $pos
 }
 
 /**
- * When a `wp_navigation` post is updated, re-persist any active-theme templates/parts referencing it
- * via WordPress Core's `get_block_templates()` (which natively resolves DB overrides over disk files).
+ * When a `wp_navigation` post is updated, re-persist any active-theme templates/parts
+ * AND any managed Markdown documents (pages, posts, patterns, custom types) referencing it.
  */
 function gutendocs_on_save_site_editor_navigation( int $post_id, WP_Post $post, bool $update ): void {
 	unset( $update );
-	if ( ! gutendocs_is_committable_site_editor_post( $post ) || ! function_exists( 'get_block_templates' ) ) {
+	if ( ! gutendocs_is_committable_site_editor_post( $post ) ) {
 		return;
 	}
-	$active_theme = function_exists( 'get_stylesheet' ) ? (string) get_stylesheet() : '';
-	$files        = array();
-	foreach ( array( 'wp_template' => 'templates', 'wp_template_part' => 'parts' ) as $type => $dir ) {
-		foreach ( get_block_templates( array(), $type ) as $template ) {
-			if ( ! is_object( $template ) || 'plugin' === (string) ( $template->source ?? '' ) ) {
+	if ( function_exists( 'get_block_templates' ) ) {
+		$active_theme = function_exists( 'get_stylesheet' ) ? (string) get_stylesheet() : '';
+		$files        = array();
+		foreach ( array( 'wp_template' => 'templates', 'wp_template_part' => 'parts' ) as $type => $dir ) {
+			foreach ( get_block_templates( array(), $type ) as $template ) {
+				if ( ! is_object( $template ) || 'plugin' === (string) ( $template->source ?? '' ) ) {
+					continue;
+				}
+				if ( '' !== $active_theme && ! empty( $template->theme ) && (string) $template->theme !== $active_theme ) {
+					continue;
+				}
+				$slug    = gutendocs_sanitize_theme_file_slug( (string) ( $template->slug ?? '' ) );
+				$content = (string) ( $template->content ?? '' );
+				if ( null !== $slug && gutendocs_markup_references_navigation_ref( $content, $post_id ) ) {
+					$files[] = array(
+						'path'    => $dir . '/' . $slug . '.html',
+						'content' => gutendocs_resolve_portable_navigation_blocks( $content ),
+					);
+				}
+			}
+		}
+		gutendocs_persist_theme_files( $files );
+	}
+
+	if (
+		function_exists( 'gutendocs_managed_post_types' ) &&
+		function_exists( 'gutendocs_valid_document_statuses' ) &&
+		function_exists( 'gutendocs_persist_post_save' )
+	) {
+		$types    = gutendocs_managed_post_types();
+		$statuses = gutendocs_valid_document_statuses();
+		$hosts    = array();
+		global $wpdb;
+		if ( is_object( $wpdb ) && ! empty( $wpdb->posts ) && ! empty( $wpdb->postmeta ) && method_exists( $wpdb, 'get_col' ) && method_exists( $wpdb, 'prepare' ) && function_exists( 'get_post' ) ) {
+			$t_ph = implode( ', ', array_fill( 0, count( $types ), '%s' ) );
+			$s_ph = implode( ', ', array_fill( 0, count( $statuses ), '%s' ) );
+			$ids  = $wpdb->get_col(
+				$wpdb->prepare(
+					"SELECT p.ID FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} mk ON mk.post_id = p.ID AND mk.meta_key = '_gutendocs_key' AND mk.meta_value != '' WHERE p.post_type IN ($t_ph) AND p.post_status IN ($s_ph) AND p.post_content LIKE %s ORDER BY p.ID ASC",
+					...array_merge( $types, $statuses, array( '%wp:navigation%' ) )
+				)
+			);
+			$hosts = array_filter( array_map( static fn( $id ) => get_post( (int) $id ), (array) $ids ), static fn( $p ): bool => $p instanceof WP_Post );
+		} elseif ( function_exists( 'get_posts' ) ) {
+			$hosts = get_posts(
+				array( 'post_type' => $types, 'post_status' => $statuses, 'posts_per_page' => -1, 'meta_key' => '_gutendocs_key', 'orderby' => 'ID', 'order' => 'ASC', 'update_post_term_cache' => false, 'suppress_filters' => true )
+			);
+		}
+		$updated_hosts = array();
+		foreach ( (array) $hosts as $host ) {
+			if ( ! $host instanceof WP_Post ) {
 				continue;
 			}
-			if ( '' !== $active_theme && ! empty( $template->theme ) && (string) $template->theme !== $active_theme ) {
+			if ( ! gutendocs_markup_references_navigation_ref( (string) $host->post_content, $post_id ) ) {
 				continue;
 			}
-			$slug    = gutendocs_sanitize_theme_file_slug( (string) ( $template->slug ?? '' ) );
-			$content = (string) ( $template->content ?? '' );
-			if ( null !== $slug && gutendocs_markup_references_navigation_ref( $content, $post_id ) ) {
-				$files[] = array(
-					'path'    => $dir . '/' . $slug . '.html',
-					'content' => gutendocs_resolve_portable_navigation_blocks( $content ),
+			$host_hash = (string) get_post_meta( (int) $host->ID, '_gutendocs_base_hash', true );
+			gutendocs_persist_post_save(
+				$host,
+				'' !== $host_hash ? array( 'base_hash' => $host_hash ) : array()
+			);
+			$next_hash = (string) get_post_meta( (int) $host->ID, '_gutendocs_base_hash', true );
+			if ( '' !== $next_hash ) {
+				$updated_hosts[] = array(
+					'id'       => (int) $host->ID,
+					'postType' => (string) $host->post_type,
+					'baseHash' => $next_hash,
 				);
 			}
 		}
+		if ( ! empty( $updated_hosts ) ) {
+			$GLOBALS['gutendocs_nav_updated_hosts'] = $updated_hosts;
+		}
 	}
-	gutendocs_persist_theme_files( $files );
+}
+
+function gutendocs_rest_attach_nav_updated_hosts( WP_REST_Response $response, WP_Post $post, ?WP_REST_Request $request = null ): WP_REST_Response {
+	unset( $post, $request );
+	if ( empty( $GLOBALS['gutendocs_nav_updated_hosts'] ) || ! is_array( $GLOBALS['gutendocs_nav_updated_hosts'] ) ) {
+		return $response;
+	}
+	$updated_hosts = $GLOBALS['gutendocs_nav_updated_hosts'];
+	unset( $GLOBALS['gutendocs_nav_updated_hosts'] );
+	$data = $response->get_data();
+	if ( is_array( $data ) ) {
+		$data['gutendocs'] = array_merge(
+			is_array( $data['gutendocs'] ?? null ) ? $data['gutendocs'] : array(),
+			array( 'updatedHosts' => $updated_hosts )
+		);
+		$response->set_data( $data );
+	}
+	return $response;
 }

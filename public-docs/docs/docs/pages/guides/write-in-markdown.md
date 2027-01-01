@@ -1,8 +1,8 @@
 ---
 # docs-prior-knowledge: Completed Getting started or has an existing Gutendocs project.
 # docs-task: Author and edit Gutendocs pages directly in Markdown while staying compatible with Gutenberg.
-# docs-goal: Write valid frontmatter, relative links, directives, inline tooltips, review comments, raw HTML, and Gutenberg block markup, add an existing Markdown file to docs/, and ignore generated folders in Git.
-# docs-scope: How Markdown files map to Gutenberg blocks (saving in Gutenberg updates only edited parts), switching safely between a code editor and Gutenberg, frontmatter basics and ## headings, internal relative .md links and heading anchors, directives, inline :tooltip and :comment, raw HTML and block markup, bringing an existing Markdown file into docs/ (linking to Organize your site for folder hierarchy), and ignoring dist/ and .gutendocs/ in .gitignore.
+# docs-goal: Write valid frontmatter, relative links, directives, inline tooltips, review comments, raw HTML, Gutenberg block markup (including synced patterns and inline navigation blocks), add an existing Markdown file to docs/, and ignore generated folders in Git.
+# docs-scope: How Markdown files map to Gutenberg blocks (saving in Gutenberg updates only edited parts), switching safely between a code editor and Gutenberg, frontmatter basics and ## headings, internal relative .md links and heading anchors, directives, inline :tooltip and :comment, raw HTML and block markup, referencing synced patterns (docs/patterns/) and inline core/navigation blocks, bringing an existing Markdown file into docs/ (linking to Organize your site for folder hierarchy), and ignoring dist/ and .gutendocs/ in .gitignore.
 # docs-out-of-scope: Complete syntax tables for directives or frontmatter (link to Reference), folder-hierarchy tutorials (link to Organize your site), Git commit tutorials, or visual Gutenberg walkthroughs.
 title: Write in Markdown
 order: 20
@@ -161,7 +161,46 @@ When a block stores the same setting in both places, as the Spacer `height` does
 
 Some wrapper blocks, such as Details, Media and text, and Cover, need their inner content as Gutenberg block comments rather than plain Markdown. For the exact form for each block, see [Markdown, directives, and markup](../reference/markdown-and-directives.md) and [Blocks](../reference/blocks/index.md).
 
-In a Markdown file, do not use `core/block` or `core/navigation` with a `ref` attribute. Those forms refer to a WordPress database entry instead of storing their content in the file, and Gutendocs rejects them when you save or validate.
+### Reference a synced pattern
+
+A *synced pattern* is a reusable block group that you store once and insert into many pages. Gutendocs stores synced patterns and user-created unsynced patterns as Markdown files under `docs/patterns/`. The folder appears when you create your first pattern, and you can organize patterns in subfolders under it. Pattern files have no public page of their own.
+
+To reuse a pattern, create its Markdown file under `docs/patterns/`, add the blocks that you want to share, and reference the file from a page with block markup. This example inserts `docs/patterns/cta.md` into a page:
+
+```markdown
+<!-- wp:block {"ref":"../patterns/cta.md"} /-->
+```
+
+Adjust the relative path so it resolves from the file that contains the reference, and keep the `.md` extension. Use a relative `.md` path in `ref` for a synced pattern. Pattern overrides that Gutenberg stores in `content` and any other attributes on the block stay in the reference when you save.
+
+For an unsynced user pattern, set `wp_pattern_sync_status: unsynced` in the pattern file's frontmatter:
+
+```markdown
+---
+wp_pattern_sync_status: unsynced
+---
+
+## Call to action
+
+Write the shared content here.
+```
+
+Relative `.md` links and local assets inside a pattern file resolve from the pattern file's own folder, even when Gutendocs embeds the pattern in a page in another folder. Link between published pages with ordinary Markdown links, and reference pattern files only with the `wp:block` markup. An ordinary Markdown link to a file under `docs/patterns/` fails validation, because pattern files have no public route.
+
+### Add a navigation block
+
+A `core/navigation` block stores its menu items inline in the file that contains it. Write the block without a `ref` attribute, and store each internal page or post link as a relative `.md` path in `url` without a numeric `id`:
+
+```markdown
+<!-- wp:navigation -->
+<!-- wp:navigation-link {"label":"Write in Markdown","url":"./write-in-markdown.md"} /-->
+<!-- wp:navigation-link {"label":"Frontmatter","url":"../reference/frontmatter.md"} /-->
+<!-- /wp:navigation -->
+```
+
+Adjust each `url` so it resolves from the file that contains the navigation block. To use one curated menu on several pages or templates, put the navigation block in a synced pattern under `docs/patterns/` and reference that pattern from each page, or place the block in a theme template part.
+
+For the complete syntax and the `gutendocs check` rules for both block forms, see [Synced patterns and navigation blocks](../reference/markdown-and-directives.md#synced-patterns-and-navigation-blocks).
 
 ## Add an existing Markdown file
 

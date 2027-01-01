@@ -1,8 +1,8 @@
 ---
 # docs-prior-knowledge: Completed Getting started or has an existing Gutendocs project.
 # docs-task: Edit pages and posts visually in Gutenberg and save changes safely back to Markdown.
-# docs-goal: Open WordPress admin, insert and configure blocks, use inline tooltips and review comments in the editor, save updates back to the Markdown file, and handle file-change warnings when another editor or agent modified the file.
-# docs-scope: Starting gutendocs edit, opening the Pages and Posts lists, brief orientation to the Gutenberg block inserter and Block settings sidebar with screenshots, saving changes, inline :tooltip and :comment editor controls, and conflict recovery.
+# docs-goal: Open WordPress admin, insert and configure blocks, reuse synced patterns and navigation blocks, use inline tooltips and review comments in the editor, save updates back to the Markdown file, and handle file-change warnings when another editor or agent modified the file.
+# docs-scope: Starting gutendocs edit, opening the Pages and Posts lists, brief orientation to the Gutenberg block inserter and Block settings sidebar with screenshots, saving changes, creating and editing synced patterns (docs/patterns/) and navigation blocks without detaching, inline :tooltip and :comment editor controls, and conflict recovery.
 # docs-out-of-scope: Exhaustive block option lists (link to Reference > Blocks), Markdown-only authoring, or Site Editor theme design.
 title: Edit in Gutenberg
 order: 10
@@ -74,7 +74,43 @@ If the file has a mixed-case name, such as `Release-Notes.md`, Gutendocs updates
 
 A normal `gutendocs build` skips draft pages and includes published pages. When you are ready to export static HTML, run the build from [Build and host](./build-and-host.md).
 
-You cannot save two block forms to a Markdown file, because they point to a WordPress database entry instead of keeping their content in the file: synced patterns and navigation blocks with a database reference. If a save stops with the message that you must detach synced patterns and database references before saving, select the block. For a synced pattern, in its floating toolbar, open the three-dot menu and select **Detach**. Replace a referenced navigation block with regular blocks or links, and then save again.
+## Reuse synced patterns and navigation blocks
+
+A *synced pattern* is a group of blocks that you save once and reuse on many pages. A change to the pattern updates every page that uses it. A **Navigation** block contains a menu of links. Gutendocs stores both forms in local files, so you can insert, edit, and save them in Gutenberg without detaching or replacing them.
+
+### Create, insert, and edit a synced pattern
+
+To create a synced pattern from a page, follow these steps:
+
+1. Select the blocks that you want to reuse.
+2. In the floating toolbar, select **Options** > **Create pattern**.
+3. Enter a name for the pattern.
+4. Keep **Synced** turned on.
+5. Select **Create**.
+6. In the upper right, select **Save**.
+
+Gutendocs writes the pattern to a Markdown file under `docs/patterns/`, and it creates that folder when you save your first pattern. The page stores a reference to the pattern as a relative `.md` path, with no numeric database ID. User patterns that you leave unsynced also save as files under `docs/patterns/`.
+
+To insert a pattern, open the block inserter, search for the pattern name, and select it. Gutenberg inserts the pattern at the cursor.
+
+To edit the shared content, select the pattern on any page that uses it and edit its blocks inline, or open the pattern in the Site Editor. If your site uses a block theme, in WordPress admin, select **Appearance** > **Editor** > **Patterns**, open the pattern, edit its blocks, and select **Save**. After you edit a pattern inline on a page, select **Save** to apply the change wherever the pattern appears.
+
+Pattern files have no public page of their own. They get no public URL, no search entry, and no SEO, alias, or featured-image settings in the sidebar.
+
+### Insert and edit a Navigation block
+
+To add a menu to a page or a synced pattern, follow these steps:
+
+1. Open the block inserter and insert a **Navigation** block.
+2. Add menu items, and use the link picker to link each item to a page or post, or enter another URL.
+3. Edit the labels and reorder the items as needed.
+4. In the upper right, select **Save**.
+
+You can select the block again, change the menu, and save again in the same session. Gutendocs saves the menu items inline in the file that contains the block. For internal page and post links, it stores a relative `.md` path with no numeric database ID. The published menu still highlights the current page, and the link picker works as usual when you reopen the file in Gutenberg.
+
+To share one menu across pages or templates, put the **Navigation** block in a synced pattern and insert that pattern where you need the menu, or place the block in a theme template part such as `parts/header.html` or `parts/footer.html`.
+
+For the Markdown form of both block types, see [Write in Markdown](./write-in-markdown.md). For the exact syntax and the validation rules that `gutendocs check` applies, see [Synced patterns and navigation blocks](../reference/markdown-and-directives.md#synced-patterns-and-navigation-blocks).
 
 ## Add a tooltip or a review comment
 

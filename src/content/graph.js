@@ -12,6 +12,7 @@ import {
   stripSiteUrlPrefix,
 } from '../config/index.js';
 import { validateAliases } from './aliases.js';
+import { isValidRelativeMarkdownRef } from './blocks.js';
 import { createDiagnostic, DIAGNOSTIC_CODES, sortDiagnostics } from './diagnostics.js';
 import { scanProjectDocuments } from './discovery.js';
 import { extractHeadingsFromMarkdown } from './headings.js';
@@ -354,6 +355,21 @@ function extractMarkdownRegion(source, regionStart, regionEnd, addRef, mdNodes =
 function extractBlockAttributes(node, source, addRef) {
   if (!node.attrs || SKIP_CODE_BLOCKS.has(node.name)) return;
   const openSlice = source.slice(node.start, node.openEnd);
+
+  if (node.name === 'core/block' || (node.name === 'core/navigation' && node.attrs.ref !== undefined)) {
+    const rawRef = node.attrs.ref;
+    const encoded = rawRef !== undefined ? JSON.stringify(rawRef) : '';
+    let relOff = encoded ? openSlice.indexOf(encoded) : -1;
+    relOff = relOff >= 0 ? relOff + (typeof rawRef === 'string' ? 1 : 0) : Math.max(0, openSlice.indexOf('"ref"'));
+    addRef({
+      rawTarget: rawRef === undefined ? '' : String(rawRef),
+      rawRefValue: rawRef,
+      offset: node.start + relOff,
+      isMedia: false,
+      origin: node.name === 'core/block' ? 'pattern-ref' : 'navigation-ref',
+    });
+  }
+
   const isMediaBlock = MEDIA_BLOCK_NAMES.has(node.name);
   const isPlaylistBlock = PLAYLIST_BLOCK_NAMES.has(node.name);
   const isFileBlock = node.name === 'core/file';
@@ -395,14 +411,14 @@ function collectRawDocumentReferences(doc) {
   const rawRefs = [];
   const seenPos = new Set();
 
-  function addRef({ rawTarget, offset, line, column, isMedia = false, origin = 'markdown', metaField = null }) {
+  function addRef({ rawTarget, rawRefValue = undefined, offset, line, column, isMedia = false, origin = 'markdown', metaField = null }) {
     const loc = Number.isInteger(line) && Number.isInteger(column)
       ? { line, column }
       : offsetToLineCol(lineStarts, offset ?? 0);
     const dedupeKey = `${loc.line}:${loc.column}:${origin}:${rawTarget}`;
     if (seenPos.has(dedupeKey)) return;
     seenPos.add(dedupeKey);
-    rawRefs.push({ rawTarget: String(rawTarget ?? ''), line: loc.line, column: loc.column, isMedia, origin, metaField });
+    rawRefs.push({ rawTarget: String(rawTarget ?? ''), rawRefValue, line: loc.line, column: loc.column, isMedia, origin, metaField });
   }
 
   const seenMetaFields = new Set();
@@ -611,7 +627,7 @@ function classifyAndResolveReference({
   realDocsRoot,
   assetCache,
 }) {
-  const { rawTarget, line, column, isMedia, metaField } = raw;
+  const { rawTarget, rawRefValue, line, column, isMedia, origin, metaField } = raw;
   const docsRoot = config?.paths?.docs ?? null;
   const baseRef = {
     sourceKey: doc.key,
@@ -628,6 +644,46 @@ function classifyAndResolveReference({
   const issueRef = (extra, code, message, fix, severity = 'error') => ({
     ref: { ...baseRef, ...extra, _issue: { severity, code, message, fix } },
   });
+
+  if (origin === 'navigation-ref') {
+    return issueRef(
+      { kind: 'navigation-ref' },
+      DIAGNOSTIC_CODES.INVALID_TARGET,
+      `Database navigation reference ("ref": ${JSON.stringify(rawRefValue ?? rawTarget)}) is not allowed in Markdown files.`,
+      'Inline the navigation block items instead of using a database "ref" attribute.',
+    );
+  }
+
+  if (origin === 'pattern-ref') {
+    if (typeof rawRefValue === 'number' || !isValidRelativeMarkdownRef(rawRefValue)) {
+      const msg = typeof rawRefValue === 'number'
+        ? `Synced pattern "ref" must be a relative .md file path, not numeric database ID ${rawRefValue}.`
+        : `Invalid synced pattern "ref" (${JSON.stringify(rawRefValue ?? '')}): expected a relative .md file path.`;
+      return issueRef(
+        { kind: 'pattern' },
+        DIAGNOSTIC_CODES.INVALID_TARGET,
+        msg,
+        'Point "ref" to a relative Markdown file under docs/patterns/, such as "../patterns/cta.md".',
+      );
+    }
+    const parsedRef = parseTargetUrl(rawRefValue, { siteUrl: null, isMedia: false });
+    if (parsedRef.kind !== 'internal') {
+      return issueRef({ kind: 'pattern' }, parsedRef.code ?? DIAGNOSTIC_CODES.INVALID_TARGET, parsedRef.message, parsedRef.fix);
+    }
+    const norm = normalizeRelativeToDocs(parsedRef.decodedPath, path.posix.dirname(doc.relPath));
+    if (!norm.ok) {
+      return issueRef(
+        { kind: 'pattern' },
+        DIAGNOSTIC_CODES.INVALID_TARGET,
+        `Synced pattern "ref" ("${rawRefValue}") escapes the docs directory.`,
+        'Point "ref" to a Markdown file inside docs/patterns/.',
+      );
+    }
+    const targetDoc = byPathLower.get(norm.relDocsPath.toLowerCase()) ?? null;
+    return {
+      ref: { ...baseRef, kind: 'pattern', resolvedTarget: targetDoc?.key ?? null, _expectedRelPath: norm.relDocsPath },
+    };
+  }
 
   const parsed = parseTargetUrl(rawTarget, { siteUrl: config?.siteUrl ?? null, isMedia });
   if (parsed.kind === 'external') return null;
@@ -740,6 +796,27 @@ function classifyAndResolveReference({
         _expectedRelPath: norm.relDocsPath,
       },
     };
+  }
+
+  if (doc.public === false && !decodedPath.startsWith('/')) {
+    const localAssetCheck = !matchedSiteUrl
+      ? resolveDocsAssetPath(decodedPath, path.posix.dirname(doc.relPath), docsRoot, realDocsRoot, assetCache)
+      : null;
+    if (localAssetCheck?.status === 'ok') {
+      if (doc.assets instanceof Map && localAssetCheck.record) doc.assets.set(localAssetCheck.relDocsPath, localAssetCheck.record);
+      return {
+        ref: { ...baseRef, kind: 'asset', resolvedTarget: localAssetCheck.relDocsPath, fragment: decodedFragment, _query: query },
+      };
+    }
+    if (localAssetCheck?.status === 'unsafe') {
+      return assetErrorRef(localAssetCheck, `Move "${rawTarget}" inside the docs directory or fix the path.`);
+    }
+    return issueRef(
+      { fragment: decodedFragment, _query: query },
+      DIAGNOSTIC_CODES.BROKEN_LINK,
+      `Relative link "${rawTarget}" in non-public pattern "${doc.relPath}" must target a relative .md file, local asset, or site-root "/" route.`,
+      'Use a relative .md path (such as "../pages/install.md"), a site-root route (such as "/install/"), or a valid local asset path.',
+    );
   }
 
   const routeCheck = resolveRoutePath(decodedPath, doc.route);
@@ -929,7 +1006,9 @@ export function buildContentGraph(
   for (const doc of documents) {
     byPath.set(doc.relPath, doc);
     byPathLower.set(doc.relPath.toLowerCase(), doc);
-    byRoute.set(doc.route.toLowerCase(), doc);
+    if (doc.public !== false && typeof doc.route === 'string') {
+      byRoute.set(doc.route.toLowerCase(), doc);
+    }
     const extracted = extractHeadingsFromMarkdown(doc.parsedDocument, {
       blocks: effectiveBlocks,
     });
@@ -1072,6 +1151,7 @@ function validateSourceStaticCollisions(cfg, graph, diagnostics) {
   };
 
   for (const doc of graph.documents ?? []) {
+    if (doc.public === false || !doc.route) continue;
     const hit = staticByLower.get(firstSegmentOfRoute(doc.route));
     if (!hit) continue;
     diagnostics.push(
@@ -1140,6 +1220,8 @@ export function validateContentGraph(graph, { config } = {}) {
     );
   };
 
+  const patternEdges = new Map();
+
   for (const ref of graph._internalReferences ?? graph.references ?? []) {
     if (ref.kind === 'parent') continue;
     if (ref._issue) {
@@ -1153,8 +1235,32 @@ export function validateContentGraph(graph, { config } = {}) {
       pushRefDiag(
         ref,
         DIAGNOSTIC_CODES.BROKEN_LINK,
-        `Broken internal link "${ref.rawTarget}": destination document does not exist.`,
-        'Update the link to an existing document route or relative Markdown file.',
+        ref.kind === 'pattern'
+          ? `Broken synced pattern reference "${ref.rawTarget}": pattern file "${ref._expectedRelPath ?? ref.rawTarget}" does not exist.`
+          : `Broken internal link "${ref.rawTarget}": destination document does not exist.`,
+        ref.kind === 'pattern'
+          ? 'Create the referenced pattern file under docs/patterns/ or fix the "ref" path.'
+          : 'Update the link to an existing document route or relative Markdown file.',
+      );
+      continue;
+    }
+
+    if (ref.kind === 'pattern' && targetDoc.wpType !== 'wp_block') {
+      pushRefDiag(
+        ref,
+        DIAGNOSTIC_CODES.INVALID_TARGET,
+        `Synced pattern reference "${ref.rawTarget}" in "${ref.file}" must target a pattern under patterns/, not "${targetDoc.relPath}".`,
+        'Point "ref" to a pattern Markdown file under docs/patterns/.',
+      );
+      continue;
+    }
+
+    if (ref.kind !== 'pattern' && targetDoc.public === false) {
+      pushRefDiag(
+        ref,
+        DIAGNOSTIC_CODES.INVALID_TARGET,
+        `Cannot link to non-public pattern "${targetDoc.relPath}" from "${ref.file}".`,
+        `Embed the pattern with a synced pattern block (<!-- wp:block {"ref":"${ref.rawTarget}"} /-->) or link to a public document instead.`,
       );
       continue;
     }
@@ -1165,9 +1271,20 @@ export function validateContentGraph(graph, { config } = {}) {
       pushRefDiag(
         ref,
         DIAGNOSTIC_CODES.DRAFT_LINK,
-        `Published document "${ref.file}" links to ${targetStatus} "${targetDoc.relPath}".`,
-        `Publish "${targetDoc.relPath}" or remove the link from "${ref.file}".`,
+        ref.kind === 'pattern'
+          ? `Published document "${ref.file}" references ${targetStatus} pattern "${targetDoc.relPath}".`
+          : `Published document "${ref.file}" links to ${targetStatus} "${targetDoc.relPath}".`,
+        ref.kind === 'pattern'
+          ? `Publish "${targetDoc.relPath}" or remove the pattern block from "${ref.file}".`
+          : `Publish "${targetDoc.relPath}" or remove the link from "${ref.file}".`,
       );
+      if (ref.kind !== 'pattern') continue;
+    }
+
+    if (ref.kind === 'pattern') {
+      const list = patternEdges.get(ref.sourceKey) ?? [];
+      list.push({ targetKey: targetDoc.key, ref });
+      patternEdges.set(ref.sourceKey, list);
       continue;
     }
 
@@ -1211,6 +1328,34 @@ export function validateContentGraph(graph, { config } = {}) {
     }
   }
 
+  if (patternEdges.size > 0) {
+    const color = new Map();
+    const stack = [];
+    const visitPattern = (nodeKey) => {
+      color.set(nodeKey, 1);
+      stack.push(nodeKey);
+      for (const { targetKey, ref } of patternEdges.get(nodeKey) ?? []) {
+        const state = color.get(targetKey) ?? 0;
+        if (state === 1) {
+          const cycle = [...stack.slice(stack.indexOf(targetKey)), targetKey].map((k) => graph.byKey.get(k)?.relPath ?? k);
+          pushRefDiag(
+            ref,
+            DIAGNOSTIC_CODES.INVALID_TARGET,
+            `Circular synced pattern reference detected: ${cycle.join(' -> ')}.`,
+            'Remove the circular pattern reference so synced patterns form an acyclic graph.',
+          );
+        } else if (state === 0) {
+          visitPattern(targetKey);
+        }
+      }
+      stack.pop();
+      color.set(nodeKey, 2);
+    };
+    for (const key of [...patternEdges.keys()].sort(compareUtf8Bytes)) {
+      if ((color.get(key) ?? 0) === 0) visitPattern(key);
+    }
+  }
+
   const diagnostics = dedupeDiagnostics(allDiagnostics);
   const errors = diagnostics.filter((d) => d.severity === 'error');
   const warnings = diagnostics.filter((d) => d.severity === 'warning');
@@ -1219,7 +1364,7 @@ export function validateContentGraph(graph, { config } = {}) {
 
 export function diagnoseRenderedLinks(graph, { key, html, ast, allRenderedAnchors, includeDrafts = false } = {}) {
   const doc = graph?.byKey?.get(key);
-  if (!doc || (!ast && typeof html !== 'string')) return [];
+  if (!doc || doc.public === false || (!ast && typeof html !== 'string')) return [];
 
   const cfg = graph.config;
   const siteUrl = cfg?.siteUrl ?? null;

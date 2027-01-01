@@ -207,7 +207,7 @@ test('synced patterns (core/block) and DB navigation refs emit a single roundtri
     assert.equal(diags[0].code, 'roundtrip-mismatch');
     assert.equal(diags[0].file, file);
     assert.equal(diags[0].line, expectedLine, `expected source .md line ${expectedLine} for ${file}`);
-    assert.match(diags[0].message, /synced patterns and database references/i);
+    assert.match(diags[0].message, /synced pattern|database navigation reference/i);
     assert.ok(diags[0].fix);
   }
 });
@@ -668,4 +668,54 @@ test('parseDocument exposes doc.spans as a lazy, cached, non-enumerable getter',
   assert.strictEqual(first, second);
   assert.equal(doc.buffer.subarray(first.metadata.title.start, first.metadata.title.end).toString(), 'Lazy Spans');
   assert.equal(doc.buffer.subarray(first.body.children[0].start, first.body.children[0].end).toString(), 'Hello world.');
+});
+
+test('GD-71: relative .md core/block refs (with overrides and mixed case) and inline core/navigation round-trip byte-for-byte', () => {
+  const source = [
+    '---',
+    'title: Patterns and Navigation',
+    '---',
+    '',
+    '<!-- wp:block {"ref":"../patterns/cta.md"} /-->',
+    '',
+    '<!-- wp:block {"ref":"../patterns/Shared/MyCTA.md","content":{"cta-heading":{"content":"Custom Promo"},"cta-btn":{"text":"Start","url":"./guide.md"}},"className":"promo-override"} /-->',
+    '',
+    '<!-- wp:navigation {"overlayMenu":"never","layout":{"type":"flex","justifyContent":"left"}} -->',
+    '<!-- wp:navigation-link {"label":"Home","url":"./index.md"} /-->',
+    '<!-- wp:navigation-submenu {"label":"Guides","url":"./Guides/QuickStart.md#install"} -->',
+    '<!-- wp:navigation-link {"label":"Details","url":"./Guides/Details.md"} /-->',
+    '<!-- /wp:navigation-submenu -->',
+    '<!-- /wp:navigation -->',
+    '',
+  ].join('\n');
+
+  const doc = parseWithBlocks(source, 'docs/pages/patterns-nav.md');
+  assert.deepEqual(verifyDocumentRoundTrip(doc), []);
+  assert.strictEqual(serializeDocument(doc), doc.buffer);
+
+  // Editing an adjacent override attribute preserves untouched blocks and formatting
+  const edited = serializeDocument(doc, {
+    postContent: doc.postContent.replace('Custom Promo', 'Updated Promo'),
+  }).toString('utf8');
+  assert.ok(edited.includes('<!-- wp:block {"ref":"../patterns/cta.md"} /-->'));
+  assert.ok(edited.includes('"ref":"../patterns/Shared/MyCTA.md"'));
+  assert.ok(edited.includes('Updated Promo'));
+  assert.ok(edited.includes('"url":"./Guides/QuickStart.md#install"'));
+  assert.doesNotMatch(edited, /"id"\s*:/);
+
+  // Non-numeric invalid core/block ref formats are also rejected at the source .md line
+  for (const [label, badBlock] of [
+    ['missing ref', '<!-- wp:block {} /-->'],
+    ['absolute path', '<!-- wp:block {"ref":"/patterns/cta.md"} /-->'],
+    ['remote URL', '<!-- wp:block {"ref":"https://example.com/cta.md"} /-->'],
+    ['fragment in ref', '<!-- wp:block {"ref":"../patterns/cta.md#top"} /-->'],
+    ['non-md extension', '<!-- wp:block {"ref":"../patterns/cta.html"} /-->'],
+  ]) {
+    const badDoc = parseWithBlocks(`---\ntitle: Bad Ref\n---\n\n${badBlock}\n`, 'docs/pages/bad-ref.md');
+    const diags = verifyDocumentRoundTrip(badDoc);
+    assert.equal(diags.length, 1, `expected 1 diagnostic for ${label}, got ${JSON.stringify(diags)}`);
+    assert.equal(diags[0].code, 'roundtrip-mismatch', label);
+    assert.equal(diags[0].line, 5, label);
+    assert.match(diags[0].message, /relative \.md file path/i, label);
+  }
 });

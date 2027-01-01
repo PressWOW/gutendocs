@@ -428,10 +428,10 @@ test('exact Buffer no-op and fail-closed verification on invalid updates', () =>
     assert.throws(() => serializeDocument(doc, { metadata: badMeta }), SyntaxError);
   }
 
-  // Synced pattern rejected
+  // Numeric DB ref on synced pattern rejected
   assert.throws(
     () => serializeDocument(doc, { postContent: '<!-- wp:block {"ref":42} /-->' }),
-    /Detach synced patterns/,
+    /Synced pattern "ref" must be a relative \.md file path, not a numeric database ID/,
   );
 });
 

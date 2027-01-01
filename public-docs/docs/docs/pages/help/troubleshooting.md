@@ -2,7 +2,7 @@
 # docs-prior-knowledge: Hit an error or unexpected behavior while installing, editing, previewing, or building.
 # docs-task: Diagnose and fix a concrete problem.
 # docs-goal: Match the symptom, understand the cause, apply the fix, and confirm the fix works.
-# docs-scope: Plain-language symptom headings covering installation and Node/npm mismatches, browser not opening or port conflicts, file changed while editing in Gutenberg (recovery copies under `.gutendocs/recovery/`), Media Library delete protection and missing unreferenced files, validation errors (invalid filenames and case-only or reserved-path collisions, broken links, remote media, `parent:` frontmatter, unknown configuration keys), and static build errors (dynamic PHP/admin links or `file://` preview issues).
+# docs-scope: Plain-language symptom headings covering installation and Node/npm mismatches, browser not opening or port conflicts, file changed while editing in Gutenberg (recovery copies under `.gutendocs/recovery/`), Media Library delete protection and missing unreferenced files, validation errors (invalid filenames and case-only or reserved-path collisions, broken links, remote media, `parent:` frontmatter, unknown configuration keys, forbidden download file types, invalid synced pattern or navigation block references), and static build errors (dynamic PHP/admin links or `file://` preview issues).
 # docs-out-of-scope: Complete CLI flag tables or feature tutorials.
 title: Troubleshooting
 order: 10
@@ -155,16 +155,37 @@ Two files or folders that differ only in letter case fail for a different reason
 
 **Confirm:** `gutendocs check` passes with your edited `gutendocs.json`.
 
-## `gutendocs check` rejects a file type or a linked pattern or navigation block
+## `gutendocs check` rejects a downloadable file type
 
-**Cause:** Static output and synced content have limits that validation enforces before build:
+**Cause:** A download link points to a file that static output must not include. The file name ends with `.php`, `.md`, `.pem`, or `.key`, or the file is hidden because its name starts with a dot. `gutendocs check` names the file and line.
 
-- Download links must not point to forbidden types such as `.php`, `.md`, `.pem`, or `.key` files, or to hidden files.
-- Block markup must not use `core/block` or `core/navigation` with a `ref` attribute, because a synced pattern or navigation menu stored elsewhere cannot be exported as one static page.
+**Fix:**
 
-**Fix:** Link a permitted local file instead, or remove the download link. Replace a `ref` block with the pattern content inlined on the page, or build the navigation from your folder structure and frontmatter.
+1. Point the download link to a permitted local file under `docs/`, such as a PDF or ZIP file, or remove the download link.
+2. If the link points to a hidden file, rename the file so its name does not start with a dot, move it under `docs/` if needed, and update the link.
 
-**Confirm:** `gutendocs check` passes, and `gutendocs build` exports the page.
+**Confirm:** Run `gutendocs check` again. It reports no error for that link, and `gutendocs build` exports the page.
+
+## `gutendocs check` rejects a synced pattern or navigation block
+
+**Cause:** A synced pattern or navigation block uses a form that Gutendocs cannot store as a portable Markdown file. `gutendocs check` and saving in Gutenberg reject the block when:
+
+- A `core/block` or `core/navigation` block has a numeric database `ref` ID, or a `core/navigation` block has any `ref` attribute.
+- A `core/block` block has no `ref`, or its `ref` path is not a relative `.md` path, points to a file that does not exist, escapes `docs/`, points to a document outside `docs/patterns/`, points to an unpublished pattern from a published document, or forms a circular reference with other patterns.
+- An ordinary Markdown or HTML hyperlink points to a non-public file under `docs/patterns/`.
+- A link, heading anchor, or local asset inside a file under `docs/patterns/` or inside a `core/navigation` block is broken.
+
+**Fix:**
+
+1. For a synced pattern, set `ref` to a relative `.md` path that points to a pattern file under `docs/patterns/`, relative to the file that contains the block. For example: `<!-- wp:block {"ref":"../patterns/cta.md"} /-->`.
+2. Create a missing pattern file under `docs/patterns/`. If the path escapes `docs/` or points to a document outside `docs/patterns/`, point `ref` to a pattern file inside `docs/patterns/` instead.
+3. If a published document points to an unpublished pattern, publish the pattern file or remove the pattern block from the published document.
+4. If patterns form a circular reference, remove the pattern reference that closes the cycle.
+5. For a navigation block, remove `ref` and keep the navigation items inline in the host file. For an internal `core/navigation-link` or `core/navigation-submenu` item, set `url` to a relative `.md` path and remove any numeric database ID from the block.
+6. If an ordinary hyperlink points to a file under `docs/patterns/`, embed that pattern with a `core/block` block instead, or change the hyperlink to point to a public page.
+7. Fix each broken link, anchor, or local asset that `gutendocs check` names. Inside a pattern file, write relative paths from the pattern file's own folder. For the full syntax, see [Synced patterns and navigation blocks](../reference/markdown-and-directives.md#synced-patterns-and-navigation-blocks).
+
+**Confirm:** Run `gutendocs check` again. It reports no error for the pattern or navigation block, and the document saves in Gutenberg without a reference error.
 
 ## The static build rejects a WordPress-only link
 

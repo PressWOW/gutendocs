@@ -3066,3 +3066,213 @@ test('GD-70: wp-admin cleanup hooks hide Plugins menu, admin bar user menu, welc
   assert.deepEqual(out.prefs['custom/plugin'], { keep: 'yes' });
   assert.match(out.prefs._modified, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 });
+
+test('GD-71: portable-refs.php hydrates/serializes synced patterns (including mixed-case), inlines navigation blocks, rewrites pattern links, and propagates updatedHosts', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    class WP_Post {
+      public $ID, $post_type, $post_name, $post_content, $post_status;
+      public function __construct($a) { foreach ($a as $k => $v) $this->$k = $v; }
+    }
+    class WP_REST_Response {
+      private $data;
+      public function __construct($d) { $this->data = $d; }
+      public function get_data() { return $this->data; }
+      public function set_data($d) { $this->data = $d; }
+    }
+    class WP_HTML_Tag_Processor {
+      private $html, $matches = array(), $idx = -1;
+      public function __construct($html) { $this->html = $html; }
+      public function next_tag($tag) {
+        if ($this->idx === -1) {
+          preg_match_all('/<' . strtolower($tag) . '\\b[^>]*>/i', $this->html, $m, PREG_OFFSET_CAPTURE);
+          $this->matches = $m[0];
+        }
+        $this->idx++;
+        return isset($this->matches[$this->idx]);
+      }
+      public function get_attribute($name) {
+        $tagHtml = $this->matches[$this->idx][0];
+        return preg_match('/\\b' . preg_quote($name, '/') . '="([^"]*)"/i', $tagHtml, $m) ? $m[1] : null;
+      }
+      public function set_attribute($name, $val) {
+        $oldTag = $this->matches[$this->idx][0];
+        $newTag = preg_replace('/(\\b' . preg_quote($name, '/') . '=")[^"]*"/i', '$1' . $val . '"', $oldTag, 1);
+        $this->html = str_replace($oldTag, $newTag, $this->html);
+        $this->matches[$this->idx][0] = $newTag;
+      }
+      public function get_updated_html() { return $this->html; }
+    }
+
+    function parse_blocks($markup) {
+      $tokens = preg_split('/(<!--\\s*\\/?wp:[a-z0-9\\/-]+(?:\\s+\\{.*?\\})?\\s*\\/?-->)/s', $markup, -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY);
+      $stack = array(array('innerBlocks' => array(), 'innerContent' => array(), 'innerHTML' => ''));
+      foreach ($tokens as $tok) {
+        if (preg_match('/^<!--\\s*wp:([a-z0-9\\/-]+)(?:\\s+(\\{.*?\\}))?\\s*(\\/)?-->$/s', $tok, $m)) {
+          $name = strpos($m[1], '/') === false ? 'core/' . $m[1] : $m[1];
+          $attrs = !empty($m[2]) ? (json_decode($m[2], true) ?: array()) : array();
+          $blk = array('blockName' => $name, 'attrs' => $attrs, 'innerBlocks' => array(), 'innerHTML' => '', 'innerContent' => array());
+          if (!empty($m[3])) {
+            $top = count($stack) - 1;
+            $stack[$top]['innerBlocks'][] = $blk;
+            $stack[$top]['innerContent'][] = null;
+          } else {
+            $stack[] = $blk;
+          }
+        } elseif (preg_match('/^<!--\\s*\\/wp:[a-z0-9\\/-]+\\s*-->$/s', $tok)) {
+          if (count($stack) > 1) {
+            $blk = array_pop($stack);
+            $top = count($stack) - 1;
+            $stack[$top]['innerBlocks'][] = $blk;
+            $stack[$top]['innerContent'][] = null;
+          }
+        } else {
+          $top = count($stack) - 1;
+          $stack[$top]['innerHTML'] .= $tok;
+          $stack[$top]['innerContent'][] = $tok;
+        }
+      }
+      return $stack[0]['innerBlocks'];
+    }
+    function serialize_blocks($blocks) {
+      $out = '';
+      foreach ($blocks as $b) {
+        if (!is_array($b) || empty($b['blockName'])) continue;
+        $short = strpos($b['blockName'], 'core/') === 0 ? substr($b['blockName'], 5) : $b['blockName'];
+        $attrs = !empty($b['attrs']) ? ' ' . json_encode($b['attrs'], JSON_UNESCAPED_SLASHES) : '';
+        if (empty($b['innerBlocks']) && '' === trim((string)($b['innerHTML'] ?? ''))) {
+          $out .= "<!-- wp:{$short}{$attrs} /-->";
+        } else {
+          $inner = serialize_blocks($b['innerBlocks'] ?? array());
+          $out .= "<!-- wp:{$short}{$attrs} -->{$inner}<!-- /wp:{$short} -->";
+        }
+      }
+      return $out;
+    }
+
+    $GLOBALS['__cfg'] = array(
+      'mode' => 'edit',
+      'mediaBasePath' => '/wp-content/gutendocs-media',
+      'contentTypes' => array(
+        array('folder' => 'pages', 'type' => 'page', 'public' => true),
+        array('folder' => 'posts', 'type' => 'post', 'public' => true),
+        array('folder' => 'patterns', 'type' => 'wp_block', 'public' => false),
+      ),
+    );
+    $GLOBALS['__posts'] = array(
+      10 => new WP_Post(array('ID' => 10, 'post_type' => 'page', 'post_name' => 'guide', 'post_status' => 'publish', 'post_content' => '<!-- wp:navigation {"ref":90} /-->')),
+      20 => new WP_Post(array('ID' => 20, 'post_type' => 'wp_block', 'post_name' => 'mycta', 'post_status' => 'publish', 'post_content' => '<p>CTA</p>')),
+      90 => new WP_Post(array(
+        'ID' => 90,
+        'post_type' => 'wp_navigation',
+        'post_name' => 'page-nav',
+        'post_status' => 'publish',
+        'post_content' => '<!-- wp:navigation-link {"label":"Guide","id":10,"type":"page","kind":"post-type","url":"http://127.0.0.1:4123/guide/#sec"} /-->'
+          . '<!-- wp:navigation-submenu {"label":"More","id":10,"type":"page","kind":"post-type","url":"http://127.0.0.1:4123/guide/"} --><!-- wp:navigation-link {"label":"Ext","url":"https://example.org/docs"} /--><!-- /wp:navigation-submenu -->',
+      )),
+    );
+    $GLOBALS['__meta'] = array(
+      10 => array('_gutendocs_key' => 'pages/guide', '_gutendocs_route' => '/guide/', '_gutendocs_base_hash' => str_repeat('a', 64)),
+      20 => array('_gutendocs_key' => 'patterns/shared/mycta'),
+    );
+    $GLOBALS['__persisted_hosts'] = array();
+
+    function gutendocs_bridge_config() { return $GLOBALS['__cfg']; }
+    function gutendocs_valid_document_statuses() { return array('publish', 'draft', 'private', 'pending', 'future'); }
+    function home_url($p = '') { return 'http://127.0.0.1:4123' . $p; }
+    function is_admin() { return false; }
+    function wp_is_block_theme() { return true; }
+    function gutendocs_is_importing() { return false; }
+    function wp_is_post_revision($id) { return false; }
+    function wp_is_post_autosave($id) { return false; }
+    function get_post($id) { return $GLOBALS['__posts'][(int)$id] ?? null; }
+    function get_posts($args) {
+      $types = (array)($args['post_type'] ?? array());
+      return array_values(array_filter($GLOBALS['__posts'], fn($p) => in_array($p->post_type, $types, true) && isset($GLOBALS['__meta'][$p->ID]['_gutendocs_key'])));
+    }
+    function get_post_meta($id, $k, $s = true) { return $GLOBALS['__meta'][(int)$id][$k] ?? ''; }
+    function get_permalink($id) { return isset($GLOBALS['__meta'][(int)$id]['_gutendocs_route']) ? home_url($GLOBALS['__meta'][(int)$id]['_gutendocs_route']) : ''; }
+    function gutendocs_persist_post_save($post, $opts = array()) {
+      $GLOBALS['__persisted_hosts'][] = array('id' => $post->ID, 'base_hash' => $opts['base_hash'] ?? '');
+      $GLOBALS['__meta'][$post->ID]['_gutendocs_base_hash'] = str_repeat('b', 64);
+    }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'portable-refs.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'site-editor.php'))};
+
+    // 1. Hydrate mixed-case pattern ref (both gutendocs-doc: and plain theme path) + navigation-link ref; refuse non-public nav link
+    $hydratedMd = gutendocs_hydrate_block_refs(
+      '<!-- wp:block {"ref":"gutendocs-doc:patterns/Shared/MyCTA.md"} /-->'
+      . '<!-- wp:navigation --><!-- wp:navigation-link {"label":"Guide","url":"gutendocs-doc:pages/guide.md#sec"} /-->'
+      . '<!-- wp:navigation-link {"label":"NoPattern","url":"gutendocs-doc:patterns/Shared/MyCTA.md"} /--><!-- /wp:navigation -->'
+    );
+    $hydratedTheme = gutendocs_hydrate_block_refs('<!-- wp:block {"ref":"patterns/Shared/MyCTA.md"} /-->');
+
+    // 2. Runtime route-based nav hydration (for inline Site Editor / Markdown nav blocks with route URLs)
+    $runtimeNav = gutendocs_filter_runtime_block_refs(array(
+      'blockName' => 'core/navigation-link',
+      'attrs' => array('label' => 'Guide', 'url' => '/guide/', 'id' => 999999),
+    ));
+
+    // 3. Resolve portable blocks for Markdown save (inlines wp_navigation, strips media override id, converts pattern/nav refs)
+    $inlinedNav = false;
+    $resolvedMd = gutendocs_resolve_portable_blocks(
+      '<!-- wp:block {"ref":20,"content":{"img":{"id":777,"url":"http://127.0.0.1:4123/wp-content/gutendocs-media/pages/assets/pic.png"}}} /-->'
+      . '<!-- wp:navigation {"ref":90} /-->',
+      true,
+      $inlinedNav
+    );
+
+    // 4. Resolve portable blocks for Site Editor template save (plain patterns/<key>.md without gutendocs-doc: prefix)
+    $resolvedTheme = gutendocs_resolve_portable_blocks('<!-- wp:block {"ref":20} /-->', false);
+
+    // 5. Pattern link rewriting resolves relative .md against pattern folder while preserving host override URL
+    $rewrittenPat = gutendocs_rewrite_pattern_block_md_links(
+      '<p><a href="../../pages/guide.md#sec">From Pattern</a><a href="./host-override.md">Override</a></p>',
+      array('attrs' => array('ref' => 20, 'content' => array('btn' => array('url' => './host-override.md'))))
+    );
+
+    // 6. Saving wp_navigation updates referencing Markdown host and exposes updatedHosts on REST response
+    gutendocs_on_save_site_editor_navigation(90, $GLOBALS['__posts'][90], true);
+    $resp = gutendocs_rest_attach_nav_updated_hosts(new WP_REST_Response(array('id' => 90)), $GLOBALS['__posts'][90]);
+
+    echo json_encode(array(
+      'hydratedMd' => $hydratedMd,
+      'hydratedTheme' => $hydratedTheme,
+      'runtimeNav' => $runtimeNav,
+      'inlinedNav' => $inlinedNav,
+      'resolvedMd' => $resolvedMd,
+      'resolvedTheme' => $resolvedTheme,
+      'rewrittenPat' => $rewrittenPat,
+      'persistedHosts' => $GLOBALS['__persisted_hosts'],
+      'navResponse' => $resp->get_data(),
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.match(out.hydratedMd, /wp:block \{"ref":20\}/);
+  assert.match(out.hydratedMd, /"id":10,"type":"page","kind":"post-type"/);
+  assert.match(out.hydratedMd, /"url":"http:\/\/127\.0\.0\.1:4123\/guide\/#sec"/);
+  assert.match(out.hydratedMd, /"url":"gutendocs-doc:patterns\/Shared\/MyCTA\.md"/, 'non-public wp_block must never hydrate as navigation-link');
+  assert.match(out.hydratedTheme, /wp:block \{"ref":20\}/);
+
+  assert.equal(out.runtimeNav.attrs.id, 10);
+  assert.equal(out.runtimeNav.attrs.type, 'page');
+  assert.equal(out.runtimeNav.attrs.kind, 'post-type');
+
+  assert.equal(out.inlinedNav, true);
+  assert.match(out.resolvedMd, /"ref":"gutendocs-doc:patterns\/shared\/mycta\.md"/);
+  assert.doesNotMatch(out.resolvedMd, /"id":777/, 'override media numeric attachment id must be stripped');
+  assert.doesNotMatch(out.resolvedMd, /"ref":90/, 'ephemeral wp_navigation ref must be stripped');
+  assert.match(out.resolvedMd, /"url":"gutendocs-doc:pages\/guide\.md#sec"/);
+  assert.doesNotMatch(out.resolvedMd, /"id":10/, 'numeric page id must be stripped from saved navigation-link');
+  assert.match(out.resolvedMd, /"url":"https:\/\/example\.org\/docs"/);
+
+  assert.equal(out.resolvedTheme, '<!-- wp:block {"ref":"patterns/shared/mycta.md"} /-->');
+  assert.match(out.rewrittenPat, /href="http:\/\/127\.0\.0\.1:4123\/guide\/#sec"/);
+  assert.match(out.rewrittenPat, /href="\.\/host-override\.md"/, 'host-page override URL must not be rewritten against pattern dir');
+  assert.deepEqual(out.persistedHosts, [{ id: 10, base_hash: 'a'.repeat(64) }]);
+  assert.deepEqual(out.navResponse.gutendocs.updatedHosts, [
+    { id: 10, postType: 'page', baseHash: 'b'.repeat(64) },
+  ]);
+});

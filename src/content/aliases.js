@@ -103,6 +103,7 @@ export function validateAliases(documents, { reservedPaths, config } = {}) {
 
   const liveRoutes = new Map();
   for (const doc of docs) {
+    if (doc.public === false) continue;
     if (typeof doc.route === 'string' && doc.route.length > 0) {
       liveRoutes.set(doc.route.toLowerCase(), doc);
     }
@@ -113,6 +114,7 @@ export function validateAliases(documents, { reservedPaths, config } = {}) {
   const seenFrom = new Map();
 
   for (const doc of docs) {
+    if (doc.public === false) continue;
     const rawAliases = doc?.metadata?.aliases;
     if (!Array.isArray(rawAliases) || rawAliases.length === 0) continue;
 

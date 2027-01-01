@@ -5,6 +5,8 @@
 
 defined( 'ABSPATH' ) || exit;
 
+require_once __DIR__ . '/portable-refs.php';
+
 function gutendocs_register_document_metadata_hooks(): void {
 	add_action( 'after_setup_theme', static fn() => add_theme_support( 'post-thumbnails' ), 20 );
 	add_action( 'init', 'gutendocs_enable_managed_post_type_supports', 100 );
@@ -28,10 +30,13 @@ function gutendocs_enable_managed_post_type_supports(): void {
 	if ( ! current_theme_supports( 'post-thumbnails' ) ) {
 		add_theme_support( 'post-thumbnails' );
 	}
+	$public_types = gutendocs_public_post_types();
 	foreach ( gutendocs_managed_post_types() as $post_type ) {
 		if ( post_type_exists( $post_type ) ) {
 			add_post_type_support( $post_type, 'custom-fields' );
-			add_post_type_support( $post_type, 'thumbnail' );
+			if ( in_array( $post_type, $public_types, true ) ) {
+				add_post_type_support( $post_type, 'thumbnail' );
+			}
 		}
 	}
 }
@@ -132,7 +137,7 @@ function gutendocs_encode_map_for_json( $value, ?array $list_paths = null ) {
 
 function gutendocs_register_override_post_meta(): void {
 	$schema = gutendocs_build_overrides_rest_schema();
-	foreach ( gutendocs_managed_post_types() as $post_type ) {
+	foreach ( gutendocs_public_post_types() as $post_type ) {
 		if ( ! post_type_exists( $post_type ) ) {
 			continue;
 		}
@@ -753,7 +758,11 @@ function gutendocs_collect_post_custom_meta( int $post_id, string $post_type ): 
 				$vals
 			);
 		} else {
-			$custom_meta[ $key ] = gutendocs_cast_custom_meta_value( gutendocs_maybe_unserialize( $vals[0] ), $schema, $fallback_type );
+			$cast_val = gutendocs_cast_custom_meta_value( gutendocs_maybe_unserialize( $vals[0] ), $schema, $fallback_type );
+			if ( 'wp_block' === $post_type && 'wp_pattern_sync_status' === $key && '' === $cast_val ) {
+				continue;
+			}
+			$custom_meta[ $key ] = $cast_val;
 		}
 	}
 	return $custom_meta;
@@ -763,11 +772,15 @@ function gutendocs_collect_post_custom_meta( int $post_id, string $post_type ): 
  * Single metadata projection path (Cut 5) shared by import, live refresh, and save ack.
  */
 function gutendocs_apply_document_metadata_projection( int $post_id, array $doc_data ): array {
+	$post_type = function_exists( 'get_post_type' ) ? (string) get_post_type( $post_id ) : '';
+	$is_public = '' === $post_type || gutendocs_is_public_post_type( $post_type );
 	if ( ! empty( $doc_data['key'] ) ) {
 		update_post_meta( $post_id, '_gutendocs_key', (string) $doc_data['key'] );
 	}
-	if ( ! empty( $doc_data['route'] ) ) {
+	if ( $is_public && ! empty( $doc_data['route'] ) ) {
 		update_post_meta( $post_id, '_gutendocs_route', gutendocs_normalize_route( (string) $doc_data['route'] ) );
+	} elseif ( ! $is_public ) {
+		gutendocs_delete_post_meta_if_present( $post_id, '_gutendocs_route' );
 	}
 	if ( ! empty( $doc_data['baseHash'] ) ) {
 		update_post_meta( $post_id, '_gutendocs_base_hash', (string) $doc_data['baseHash'] );
@@ -790,20 +803,23 @@ function gutendocs_apply_document_metadata_projection( int $post_id, array $doc_
 
 	gutendocs_apply_custom_meta_projection( $post_id, $doc_data );
 
-	$overrides = isset( $doc_data['overrides'] ) ? gutendocs_sanitize_overrides_meta( $doc_data['overrides'] ) : array();
+	$overrides = ( $is_public && isset( $doc_data['overrides'] ) ) ? gutendocs_sanitize_overrides_meta( $doc_data['overrides'] ) : array();
 	if ( empty( $overrides ) ) {
 		gutendocs_delete_post_meta_if_present( $post_id, '_gutendocs_overrides' );
 	} else {
 		update_post_meta( $post_id, '_gutendocs_overrides', $overrides );
 	}
 
-	$featured  = is_string( $doc_data['featuredImage'] ?? null ) && '' !== $doc_data['featuredImage'] ? $doc_data['featuredImage'] : null;
-	$thumb_id  = null !== $featured ? gutendocs_ensure_media_attachment( $featured, $post_id, array( 'require_image' => true ) ) : 0;
-	$cur_thumb = (int) get_post_thumbnail_id( $post_id );
-	if ( $thumb_id > 0 && $cur_thumb !== $thumb_id ) {
-		set_post_thumbnail( $post_id, $thumb_id );
-	} elseif ( 0 === $thumb_id && $cur_thumb > 0 ) {
-		delete_post_thumbnail( $post_id );
+	$featured = ( $is_public && is_string( $doc_data['featuredImage'] ?? null ) && '' !== $doc_data['featuredImage'] ) ? $doc_data['featuredImage'] : null;
+	$thumb_id = 0;
+	if ( $is_public ) {
+		$thumb_id  = null !== $featured ? gutendocs_ensure_media_attachment( $featured, $post_id, array( 'require_image' => true ) ) : 0;
+		$cur_thumb = (int) get_post_thumbnail_id( $post_id );
+		if ( $thumb_id > 0 && $cur_thumb !== $thumb_id ) {
+			set_post_thumbnail( $post_id, $thumb_id );
+		} elseif ( 0 === $thumb_id && $cur_thumb > 0 ) {
+			delete_post_thumbnail( $post_id );
+		}
 	}
 
 	return array( 'overrides' => $overrides, 'featuredImage' => $featured, 'thumbnail_id' => $thumb_id );
@@ -945,6 +961,10 @@ function gutendocs_reconcile_pending_rest_write(): void {
 	}
 }
 
+function gutendocs_prepare_post_content_for_save( string $content, ?bool &$inlined_nav = null ): string {
+	return gutendocs_resolve_portable_blocks( $content, true, $inlined_nav );
+}
+
 function gutendocs_persist_post_save( WP_Post $post, array $options = array() ): void {
 	$post_id = (int) $post->ID;
 	if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
@@ -1040,11 +1060,13 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 		}
 	}
 
-	$custom_meta = gutendocs_collect_post_custom_meta( $post_id, $post->post_type );
-	$payload     = array(
+	$has_nav_ref      = false;
+	$prepared_content = gutendocs_prepare_post_content_for_save( (string) $post->post_content, $has_nav_ref );
+	$custom_meta      = gutendocs_collect_post_custom_meta( $post_id, $post->post_type );
+	$payload          = array(
 		'newKey'      => $new_key,
 		'metadata'    => $metadata,
-		'postContent' => (string) $post->post_content,
+		'postContent' => $prepared_content,
 	);
 	if ( is_array( $custom_meta ) ) {
 		$payload['customMeta'] = empty( $custom_meta ) ? (object) array() : $custom_meta;
@@ -1058,26 +1080,31 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 
 	$reply = gutendocs_ipc_request( 'save', $key, $base_hash, $payload, 15000 );
 	if ( 'ok' === ( $reply['status'] ?? '' ) ) {
+		gutendocs_reset_active_doc_lookup();
+		$is_public     = gutendocs_is_public_post_type( $post->post_type );
 		$doc_reply     = is_array( $reply['document'] ?? null ) ? $reply['document'] : array();
 		$final_key     = (string) ( $reply['key'] ?? $key );
 		$final_slug    = (string) ( $reply['slug'] ?? $slug );
-		$final_content = is_string( $doc_reply['postContent'] ?? null )
+		$raw_final     = is_string( $doc_reply['postContent'] ?? null )
 			? $doc_reply['postContent']
 			: ( is_string( $reply['postContent'] ?? null ) ? $reply['postContent'] : (string) $post->post_content );
+		$final_content = ! $has_nav_ref ? gutendocs_hydrate_block_refs( $raw_final, null, false ) : $raw_final;
 		$proj_doc      = array_merge(
 			$doc_reply,
 			array(
 				'key'      => $final_key,
 				'baseHash' => (string) ( $reply['currentHash'] ?? '' ),
 				'metadata' => is_array( $doc_reply['metadata'] ?? null ) ? $doc_reply['metadata'] : $metadata,
-				'route'    => (string) ( $reply['route'] ?? ( $doc_reply['route'] ?? gutendocs_compute_route_from_key( $final_key ) ) ),
+				'route'    => $is_public
+					? (string) ( $reply['route'] ?? ( $doc_reply['route'] ?? gutendocs_compute_route_from_key( $final_key ) ) )
+					: '',
 			)
 		);
 
 		gutendocs_with_importing(
-			static function () use ( $post, $post_id, $final_content, $final_slug, $proj_doc, $custom_meta ): void {
+			static function () use ( $post, $post_id, $has_nav_ref, $final_content, $final_slug, $proj_doc, $custom_meta ): void {
 				$upd = array();
-				if ( $final_content !== (string) $post->post_content ) {
+				if ( ! $has_nav_ref && $final_content !== (string) $post->post_content ) {
 					$upd['post_content'] = $final_content;
 				}
 				if ( '' !== $final_slug && $final_slug !== $post->post_name ) {
@@ -1094,6 +1121,7 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 				if ( ! array_key_exists( 'customMeta', $proj_doc ) && is_array( $custom_meta ) ) {
 					gutendocs_sync_custom_meta_tracking( $post_id, $custom_meta );
 				}
+				gutendocs_reset_active_doc_lookup();
 			},
 			true
 		);
@@ -1183,13 +1211,17 @@ function gutendocs_on_rest_after_insert( WP_Post $post, WP_REST_Request $request
 
 function gutendocs_register_admin_common_script(): void {
 	if ( function_exists( 'wp_register_script' ) ) {
-		wp_register_script( 'gutendocs-admin-common', gutendocs_bridge_url( 'assets/admin-common.js' ), array(), '1.0.0', true );
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		$deps   = ( is_object( $screen ) && method_exists( $screen, 'is_block_editor' ) && $screen->is_block_editor() )
+			? array( 'wp-api-fetch', 'wp-data' )
+			: array();
+		wp_register_script( 'gutendocs-admin-common', gutendocs_bridge_url( 'assets/admin-common.js' ), $deps, '1.1.0', true );
 	}
 }
 
 function gutendocs_enqueue_document_panel_assets(): void {
 	$post = get_post();
-	if ( ! $post instanceof WP_Post || ! in_array( $post->post_type, gutendocs_managed_post_types(), true ) ) {
+	if ( ! $post instanceof WP_Post || ! in_array( $post->post_type, gutendocs_public_post_types(), true ) ) {
 		return;
 	}
 	gutendocs_register_admin_common_script();

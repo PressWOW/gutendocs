@@ -139,13 +139,14 @@ function gutendocs_rest_attach_sync_metadata(
 		return $response;
 	}
 
-	$stored_route = (string) get_post_meta( $post->ID, '_gutendocs_route', true );
+	$is_public    = ! function_exists( 'gutendocs_is_public_post_type' ) || gutendocs_is_public_post_type( $post->post_type );
+	$stored_route = $is_public ? (string) get_post_meta( $post->ID, '_gutendocs_route', true ) : '';
 	$parts        = gutendocs_split_key( $key );
 	$gd           = array(
 		'key'      => $key,
 		'folder'   => $parts['folder'],
 		'stem'     => $parts['stem'],
-		'route'    => '' !== $stored_route ? $stored_route : ( '' !== $key ? gutendocs_compute_route_from_key( $key ) : '' ),
+		'route'    => $is_public ? ( '' !== $stored_route ? $stored_route : ( '' !== $key ? gutendocs_compute_route_from_key( $key ) : '' ) ) : '',
 		'baseHash' => '' !== $hash ? $hash : null,
 		'retired'  => 'gutendocs_retired' === $post->post_status,
 	);
@@ -158,6 +159,18 @@ function gutendocs_rest_attach_sync_metadata(
 				$gd['diagnostics'] = array_values( (array) $pinned['diagnostics'] );
 			}
 		}
+	}
+
+	if (
+		function_exists( 'gutendocs_bridge_mode' ) &&
+		'edit' === gutendocs_bridge_mode() &&
+		( ! function_exists( 'gutendocs_direct_request_origin' ) || null !== gutendocs_direct_request_origin() ) &&
+		is_array( $data['content'] ?? null ) &&
+		is_string( $data['content']['raw'] ?? null ) &&
+		'' !== $data['content']['raw'] &&
+		function_exists( 'gutendocs_hydrate_block_refs' )
+	) {
+		$data['content']['raw'] = gutendocs_hydrate_block_refs( $data['content']['raw'], null, true, true );
 	}
 
 	$data['gutendocs'] = $gd;
@@ -180,13 +193,34 @@ function gutendocs_register_rest_routes(): void {
 	}
 }
 
+function gutendocs_managed_rest_bases(): array {
+	$bases = array();
+	foreach ( gutendocs_managed_post_types() as $type ) {
+		$base = gutendocs_get_post_type_rest_route_base( $type );
+		if ( null !== $base ) {
+			$bases[ $type ] = $base;
+		}
+	}
+	return $bases;
+}
+
 function gutendocs_enqueue_editor_sync_assets(): void {
+	if ( function_exists( 'gutendocs_register_admin_common_script' ) ) {
+		gutendocs_register_admin_common_script();
+	}
+	wp_enqueue_script( 'gutendocs-admin-common' );
+	wp_localize_script(
+		'gutendocs-admin-common',
+		'gutendocsEntitySyncConfig',
+		array(
+			'managedRestBases' => gutendocs_managed_rest_bases(),
+			'navigationBase'   => gutendocs_get_post_type_rest_route_base( 'wp_navigation' ) ?? '/wp/v2/navigation',
+		)
+	);
+
 	$post = get_post();
 	if ( ! $post instanceof WP_Post || ! in_array( $post->post_type, gutendocs_managed_post_types(), true ) ) {
 		return;
-	}
-	if ( function_exists( 'gutendocs_register_admin_common_script' ) ) {
-		gutendocs_register_admin_common_script();
 	}
 	wp_enqueue_script(
 		'gutendocs-editor-sync',
@@ -720,7 +754,8 @@ function gutendocs_rest_get_document_status( WP_REST_Request $request ): WP_REST
 			$reply['document'],
 			(array) ( $reply['ancestors'] ?? array() ),
 			$post_id,
-			$force
+			$force,
+			(array) ( $reply['referencedDocuments'] ?? array() )
 		);
 		if ( ! empty( $upsert['ok'] ) && (int) ( $upsert['post_id'] ?? 0 ) === $post_id ) {
 			if ( ! empty( $reply['currentHash'] ) ) {

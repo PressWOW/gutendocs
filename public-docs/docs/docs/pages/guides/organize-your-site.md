@@ -2,7 +2,7 @@
 # docs-prior-knowledge: Has a working project with at least one page.
 # docs-task: Structure sections, control navigation order, add blog posts or custom post types, and customize URLs and page titles.
 # docs-goal: Build multi-level documentation trees with folders, sort sibling pages, configure pages, posts, and custom postTypes, set custom permalink and titlePattern rules, and publish redirect aliases.
-# docs-scope: Folder-based parent hierarchy, order sorting, brief WordPress orientation to post types, configuring pages, posts, and custom postTypes in gutendocs.json, permalink and titlePattern examples, draft and private statuses, and aliases redirects.
+# docs-scope: Folder-based parent hierarchy, order sorting, brief WordPress orientation to post types (including built-in pages, posts, and non-public patterns), configuring pages, posts, patterns, and custom postTypes in gutendocs.json, permalink and titlePattern examples, draft and private statuses, and aliases redirects.
 # docs-out-of-scope: Exhaustive gutendocs.json and frontmatter schemas (link to Reference).
 title: Organize your site
 order: 40
@@ -59,9 +59,11 @@ Use gaps such as `10`, `20`, and `30` so you can insert a page later without ren
 
 ## Add posts or a custom post type
 
-WordPress groups content into *post types*. Gutendocs ships with two: `pages` for hierarchical pages under `docs/pages/`, and `posts` for flat, date-oriented entries under `docs/posts/`. A custom post type adds a third folder for content that fits neither, such as tutorials or release notes.
+WordPress groups content into *post types*. Gutendocs has two public built-in post types: `pages` for hierarchical pages under `docs/pages/`, and `posts` for flat, date-oriented entries under `docs/posts/`. It also has one non-public built-in post type, `patterns` under `docs/patterns/`. Gutendocs creates `docs/patterns/` on demand when you save a synced or unsynced user pattern. A custom post type adds a folder for content that fits none of these types, such as tutorials or release notes.
 
-You already have both built-in types, with no configuration. Create `docs/posts/` and add a Markdown file to publish your first post at `/posts/<slug>/`, where `<slug>` is the file name without the extension. To change a label, a URL pattern, or a title pattern, or to declare a custom type, add a `postTypes` entry in `gutendocs.json`. This example renames `posts` to `Blog` and declares a hierarchical `tutorials` type. Keep your `version` and `siteTitle`, and replace the labels and type names with your own:
+Files under `docs/patterns/` support subfolders. They produce no public URLs or HTML pages, and they do not appear in sitemaps, feeds, search results, or page lists. See [Synced patterns and navigation blocks](../reference/markdown-and-directives.md#synced-patterns-and-navigation-blocks) for pattern syntax.
+
+You already have the public built-in types, with no configuration. Create `docs/posts/` and add a Markdown file to publish your first post at `/posts/<slug>/`, where `<slug>` is the file name without the extension. To change a label, a URL pattern, or a title pattern, or to declare a custom type, add a `postTypes` entry in `gutendocs.json`. This example renames `posts` to `Blog` and declares a hierarchical `tutorials` type. Keep your `version` and `siteTitle`, and replace the labels and type names with your own:
 
 ```json
 {
@@ -80,7 +82,7 @@ You already have both built-in types, with no configuration. Create `docs/posts/
 }
 ```
 
-For a built-in type (`pages` or `posts`), set only `label`, `permalink`, or `titlePattern`. The WordPress `type` and `hierarchical` values are fixed, and changing them fails validation. For a custom type, `type` and `label` are required. `type` is the WordPress post type name: use lowercase letters, digits, `_`, or `-`, up to 20 characters, and avoid reserved WordPress types. The folder key (`tutorials` in this example) is the folder you create under `docs/`. If the type needs folder-based parent pages like `pages`, set `"hierarchical": true`. For a flat list like `posts`, leave it out. The folder keys `page` and `post` are reserved and cannot be used.
+For a public built-in type (`pages` or `posts`), you can set `label`, `permalink`, or `titlePattern`. For `patterns`, you can set only `label`, because `permalink` and `titlePattern` fail validation on non-public types. The WordPress `type` and `hierarchical` values are fixed for built-in types, and changing them fails validation. For a custom type, `type` and `label` are required. `type` is the WordPress post type name: use lowercase letters, digits, `_`, or `-`, up to 20 characters, and avoid reserved WordPress types. The folder key (`tutorials` in this example) is the folder you create under `docs/`. If the type needs folder-based parent pages like `pages`, set `"hierarchical": true`. For a flat list like `posts`, leave it out. The folder keys `page`, `post`, and `pattern` are reserved and cannot be used.
 
 See [Configuration](../reference/configuration.md) for every accepted key.
 

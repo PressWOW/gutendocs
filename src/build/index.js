@@ -215,6 +215,8 @@ export async function runBuild({
     : pruneUnneededSyntheticDocs(
         allDocuments.filter((d) => d.synthetic || (d.metadata?.status ?? 'publish') === 'publish'),
       );
+  const routableAllDocuments = allDocuments.filter((d) => d.public !== false);
+  const routableDocuments = includedDocuments.filter((d) => d.public !== false);
 
   const activeRedirects = Array.isArray(graph?.redirects)
     ? graph.redirects
@@ -228,7 +230,7 @@ export async function runBuild({
   const activeAliasRoutes = new Map(activeRedirects.map((entry) => [entry.from, entry.to]));
   const redirectSiteUrl = config.siteUrl ?? null;
 
-  if (includedDocuments.length === 0) {
+  if (routableDocuments.length === 0) {
     throw new BuildError(
       includeDrafts
         ? `No documents found under "${config.relativePaths.docs}/".`
@@ -243,16 +245,16 @@ export async function runBuild({
     );
   }
 
-  validateReservedOutputCollisions(config, allDocuments);
-  validateStaticFileCollisions(config, allDocuments, activeRedirects);
+  validateReservedOutputCollisions(config, routableAllDocuments);
+  validateStaticFileCollisions(config, routableAllDocuments, activeRedirects);
   resolveStaticFiles(config);
   for (const doc of includedDocuments) {
     const feedUrl = findConfiguredRssBlock(doc?.parsedDocument?.tree);
     if (feedUrl) throw createBlockedRssError(doc.relPath, feedUrl);
   }
 
-  const resolvedByKey = new Map(includedDocuments.map((doc) => [doc.key, getResolvedMetadata(config, doc)]));
-  const discoveryPlan = planDiscovery(config, includedDocuments);
+  const resolvedByKey = new Map(routableDocuments.map((doc) => [doc.key, getResolvedMetadata(config, doc)]));
+  const discoveryPlan = planDiscovery(config, routableDocuments);
 
   throwIfAborted(signal);
   const { absPath: canonicalOutput } = assertOutputSafe(config.projectRoot, config.paths.output, config.paths);
@@ -264,8 +266,8 @@ export async function runBuild({
   let stopSessionPromise = null;
 
   try {
-    const buildWorkers = includedDocuments.length >= 4
-      ? Math.min(4, Math.max(1, os.availableParallelism()), includedDocuments.length)
+    const buildWorkers = routableDocuments.length >= 4
+      ? Math.min(4, Math.max(1, os.availableParallelism()), routableDocuments.length)
       : 1;
     const sessionOpts = {
       config,
@@ -301,7 +303,7 @@ export async function runBuild({
       config,
       stagingDir,
       playgroundOrigin: session.playgroundOrigin,
-      documents: includedDocuments,
+      documents: routableDocuments,
       allDocuments,
       aliasRoutes: activeAliasRoutes,
       imageProcessor,
@@ -326,7 +328,7 @@ export async function runBuild({
     const ensureCodeView = memoEmit(() => emitCodeViewScript(stagingDir, codeViewPath));
 
     const searchMarkup = renderSearchSlotHtml();
-    const orderedNavDocs = orderNavigationByType(includedDocuments);
+    const orderedNavDocs = orderNavigationByType(routableDocuments);
 
     async function processPage({ doc, rawHtml }) {
       throwIfAborted(signal);
@@ -379,7 +381,7 @@ export async function runBuild({
     }
 
     // 2 & 3. Pipeline canonical route rendering with bounded-concurrency page post-processing
-    const totalPages = includedDocuments.length;
+    const totalPages = routableDocuments.length;
     progress?.start?.('render', 'Rendering pages', { current: 0, total: totalPages });
 
     const finalPages = new Array(totalPages);
@@ -429,7 +431,7 @@ export async function runBuild({
       while (!renderAbort.signal.aborted) {
         const idx = nextIdx++;
         if (idx >= totalPages) return;
-        const doc = includedDocuments[idx];
+        const doc = routableDocuments[idx];
         const renderCtx = { stage: 'render', path: doc.relPath, target: doc.route };
         try {
           const res = await fetchImpl(`${session.playgroundOrigin}${doc.route}`, {

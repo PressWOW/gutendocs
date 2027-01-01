@@ -1417,3 +1417,107 @@ test('GD-73: gutendocs check accepts mixed-case content/links/permalinks/aliases
     assert.equal(existsSync(path.join(dir, 'dist')), false);
   });
 });
+
+test('GD-71: gutendocs init omits docs/patterns/, and gutendocs check validates patterns (including mixed-case) and inline navigation blocks offline', async () => {
+  // 1. gutendocs init must not scaffold docs/patterns/
+  await withTempDir(async (dir) => {
+    const out = createBufferStream();
+    const err = createBufferStream();
+    assert.equal(await runCli(['init', 'fresh-site'], { cwd: dir, stdout: out, stderr: err }), 0, err.toString());
+    assert.equal(existsSync(path.join(dir, 'fresh-site', 'docs', 'patterns')), false, 'gutendocs init must not create docs/patterns/');
+  });
+
+  // 2. Valid patterns (lowercase, subfolder, mixed-case GD-73, nested, overrides, unsynced) + inline navigation pass offline
+  await withTempDir(async (dir) => {
+    writeProjectFiles(dir, {
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'GD-71 Clean Check' }),
+      'docs/patterns/assets/icon.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"></svg>',
+      'docs/pages/index.md': [
+        '---',
+        'title: Home',
+        '---',
+        '',
+        '<!-- wp:block {"ref":"../patterns/Shared/MyCTA.md","content":{"title":{"content":"Custom"}}} /-->',
+        '',
+        '<!-- wp:navigation -->',
+        '<!-- wp:navigation-link {"label":"Guide","url":"./guide.md#install"} /-->',
+        '<!-- /wp:navigation -->',
+        '',
+      ].join('\n'),
+      'docs/pages/guide.md': '---\ntitle: Guide\n---\n\n## Install\n\nSteps.\n',
+      'docs/patterns/Shared/MyCTA.md': [
+        '---',
+        'title: My CTA',
+        '---',
+        '',
+        '<!-- wp:block {"ref":"../leaf.md"} /-->',
+        '',
+      ].join('\n'),
+      'docs/patterns/leaf.md': [
+        '---',
+        'title: Leaf Pattern',
+        '---',
+        '',
+        'Read [Guide](../pages/guide.md#install).',
+        '',
+        '![Icon](./assets/icon.svg)',
+        '',
+      ].join('\n'),
+      'docs/patterns/unsynced-card.md': '---\ntitle: Unsynced Card\nwp_pattern_sync_status: unsynced\n---\n\nCard template.\n',
+    });
+
+    const before = snapshotTree(dir);
+    const out = createBufferStream();
+    const err = createBufferStream();
+    assert.equal(await runCli(['check'], { cwd: dir, stdout: out, stderr: err }), 0, err.toString());
+    assert.equal(err.toString(), '');
+    assert.equal(out.toString(), 'Checked 5 documents. 0 errors, 0 warnings.\n');
+    assert.deepEqual(snapshotTree(dir), before);
+  });
+
+  // 3. Invalid pattern/navigation refs and broken internals fail with exact file/line diagnostics
+  await withTempDir(async (dir) => {
+    writeProjectFiles(dir, {
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'GD-71 Errors' }),
+      'docs/pages/index.md': [
+        '---',
+        'title: Home',
+        '---',
+        '<!-- wp:block {"ref":42} /-->',
+        '<!-- wp:navigation {"ref":7} /-->',
+        '<!-- wp:block {"ref":"../patterns/nope.md"} /-->',
+        '<!-- wp:block {"ref":"./other.md"} /-->',
+        '<!-- wp:block {"ref":"../patterns/draft.md"} /-->',
+        '[Link to pattern](../patterns/broken-pat.md)',
+        '<!-- wp:navigation -->',
+        '<!-- wp:navigation-link {"label":"Broken Nav","url":"./missing-nav.md"} /-->',
+        '<!-- /wp:navigation -->',
+        '',
+      ].join('\n'),
+      'docs/pages/other.md': '---\ntitle: Other\n---\n\nBody.\n',
+      'docs/patterns/draft.md': '---\ntitle: Draft Pattern\nstatus: draft\n---\n\nWIP.\n',
+      'docs/patterns/broken-pat.md': [
+        '---',
+        'title: Broken Pattern',
+        '---',
+        '<!-- wp:block {"ref":"./broken-pat.md"} /-->',
+        '![Missing](./assets/missing.png)',
+        '',
+      ].join('\n'),
+    });
+
+    const out = createBufferStream();
+    const err = createBufferStream();
+    assert.equal(await runCli(['check'], { cwd: dir, stdout: out, stderr: err }), 1);
+    const errText = err.toString();
+    assert.match(errText, /docs\/pages\/index\.md:4:\d+: error \[invalid-target\] target="42"/);
+    assert.match(errText, /docs\/pages\/index\.md:5:\d+: error \[invalid-target\] target="7"/);
+    assert.match(errText, /docs\/pages\/index\.md:6:\d+: error \[broken-link\] target="\.\.\/patterns\/nope\.md"/);
+    assert.match(errText, /docs\/pages\/index\.md:7:\d+: error \[invalid-target\] target="\.\/other\.md"/);
+    assert.match(errText, /docs\/pages\/index\.md:8:\d+: error \[draft-link\] target="\.\.\/patterns\/draft\.md"/);
+    assert.match(errText, /docs\/pages\/index\.md:9:\d+: error \[invalid-target\] target="\.\.\/patterns\/broken-pat\.md"/);
+    assert.match(errText, /docs\/pages\/index\.md:11:\d+: error \[broken-link\] target="\.\/missing-nav\.md"/);
+    assert.match(errText, /docs\/patterns\/broken-pat\.md:4:\d+: error \[invalid-target\] target="\.\/broken-pat\.md"/);
+    assert.match(errText, /docs\/patterns\/broken-pat\.md:5:\d+: error \[missing-asset\] target="\.\/assets\/missing\.png"/);
+  });
+});

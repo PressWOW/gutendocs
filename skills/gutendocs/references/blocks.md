@@ -8,6 +8,7 @@
 4. [Core layout directives](#core-layout-directives)
 5. [Built-in documentation blocks](#built-in-documentation-blocks)
 6. [Original Gutenberg markup for core blocks without directives](#original-gutenberg-markup-for-core-blocks-without-directives)
+7. [Synced patterns and navigation blocks](#synced-patterns-and-navigation-blocks)
 
 ## Markdown, raw HTML, and Gutenberg block markup
 
@@ -313,6 +314,41 @@ Forbidden extensions (`.php`, `.md`, `.pem`, `.key`) and dotfiles are rejected; 
 <!-- /wp:file -->
 ```
 
-### Unsupported blocks on save
+## Synced patterns and navigation blocks
 
-Do not use synced patterns (`core/block`) with a `ref` or navigation blocks (`core/navigation`) with a `ref`: they reference database IDs outside Markdown and fail save/validation.
+### Synced and user patterns (`core/block`, `docs/patterns/`)
+
+- Store WordPress `wp_block` patterns (synced and user-created unsynced) as normal Markdown files under `docs/patterns/` (subfolders supported; created on demand and not scaffolded by `gutendocs init`).
+- `docs/patterns/` is a built-in non-public post type: it creates no public URLs or standalone HTML files in `dist/` and is excluded from `sitemap.xml`, RSS feeds, Pagefind/local search, page lists, and `prev`/`next` navigation.
+- User-created unsynced patterns store `wp_pattern_sync_status: unsynced` in YAML frontmatter; synced patterns omit it.
+- In Markdown files, reference a synced pattern with a relative `.md` path in `ref` (preserving `content` overrides and any other block attributes):
+
+```html
+<!-- wp:block {"ref":"../patterns/cta.md"} /-->
+
+<!-- wp:block {"ref":"../patterns/cta.md","content":{"cta-heading":{"content":"Start free"}}} /-->
+```
+
+- In Site Editor templates and template parts (`themes/<slug>/templates/*.html`, `parts/*.html`), use a docs-root-relative `.md` path:
+
+```html
+<!-- wp:block {"ref":"patterns/cta.md"} /-->
+```
+
+- Relative `.md` links (such as `../pages/install.md`) and local assets inside a pattern resolve relative to the pattern file's own folder in `edit`, `preview`, and `build`, even when embedded in pages at different depths or nested inside another pattern. Do not use relative non-`.md` route links in patterns (patterns have no public route); use a relative `.md` path, a site-root `/` route, or a local asset path.
+- Validation (`gutendocs check` and saves) rejects numeric database `ref` IDs, non-relative or non-`.md` `ref` values, missing targets, non-pattern targets outside `docs/patterns/`, unpublished patterns referenced by a published document, circular pattern reference cycles, and ordinary Markdown or `<a href>` hyperlinks to `docs/patterns/*.md`.
+
+### Navigation blocks (`core/navigation`)
+
+- `core/navigation` blocks are saved inline in Markdown files, synced patterns, and Site Editor templates/parts, with no `"ref"` attribute on disk and no `docs/navigation/` folder. Keep automatic site/docs navigation on-the-fly with `core/page-list`.
+- For internal page/post links (`core/navigation-link` and `core/navigation-submenu`), store the target as a relative `.md` path in `url` and omit numeric database `id` attributes. Gutendocs restores WordPress link-picker metadata and active-page `aria-current="page"` automatically in `edit`, `preview`, and `build`:
+
+```markdown
+<!-- wp:navigation -->
+<!-- wp:navigation-link {"label":"Install","url":"./install.md","kind":"post-type","type":"page"} /-->
+<!-- wp:navigation-link {"label":"Configure","url":"./configure.md","kind":"post-type","type":"page"} /-->
+<!-- /wp:navigation -->
+```
+
+- To reuse a curated navigation menu across pages or templates, put the inline `core/navigation` block inside a synced pattern (`docs/patterns/*.md`) or a theme template part (`parts/header.html`, `parts/footer.html`).
+- Validation (`gutendocs check` and saves) rejects `core/navigation` with a `"ref"` attribute and validates all links, anchors, and local assets inside navigation blocks.

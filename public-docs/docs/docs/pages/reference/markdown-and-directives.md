@@ -2,7 +2,7 @@
 # docs-prior-knowledge: Knows standard Markdown and uses Gutendocs.
 # docs-task: Look up Gutendocs Markdown rules, directive tiers, inline formats, raw HTML behavior, and Gutenberg block comment rules.
 # docs-goal: Write valid directives, inline :tooltip and :comment spans, layout containers, and raw Gutenberg block markup without validation errors.
-# docs-scope: Markdown/directive/HTML/block-comment coexistence, directive tiers and nesting, reserved slugs, :tooltip and :comment syntax and escaping, core layout directives, compound-wrapper rule, and unsupported ref-based blocks.
+# docs-scope: Markdown/directive/HTML/block-comment coexistence, directive tiers and nesting, reserved slugs, :tooltip and :comment syntax and escaping, core layout directives, compound-wrapper rule, synced patterns (core/block with relative .md ref to docs/patterns/) and inline navigation blocks (core/navigation), and what gutendocs check rejects.
 # docs-out-of-scope: Visual Gutenberg walkthroughs or per-block editor screenshots.
 title: Markdown, directives, and markup
 order: 40
@@ -326,13 +326,54 @@ The same rule covers Media and text (text beside an image) and Cover (text over 
 
 For the full form of each block, see [Details](./blocks/core/details.md), [Media and text](./blocks/core/media-text.md), and [Cover](./blocks/core/cover.md).
 
-### Unsupported ref-based blocks
+### Synced patterns and navigation blocks
 
-Do not write a synced pattern as `core/block` with a `ref`, or a `core/navigation` block with a `ref`:
+**Synced and unsynced user patterns (`core/block`)**
+
+Gutendocs stores synced patterns and user-created unsynced patterns as Markdown files under `docs/patterns/`. Gutendocs creates the folder on demand, and you can organize patterns in subfolders. An unsynced user pattern has `wp_pattern_sync_status: unsynced` in its frontmatter:
 
 ```markdown
-<!-- wp:block {"ref":123} /-->
-<!-- wp:navigation {"ref":456} /-->
+---
+wp_pattern_sync_status: unsynced
+---
 ```
 
-Both forms point at a WordPress database entry instead of storing their content in the file, so Gutendocs rejects them on save and in `gutendocs check`. Paste or build the actual content in the file instead. A `core/navigation` block without a `ref`, which stores its links inline, stays valid.
+Pattern files are non-public, so a pattern file has no page of its own and Gutendocs renders its content where you embed it. Pattern files have no public URL routes and no standalone HTML files in `dist/`. Gutendocs excludes them from `sitemap.xml`, RSS feeds, Pagefind and local search, page lists, and `prev`/`next` navigation. Pattern files have no SEO, `aliases`, or `featuredImage` settings in Gutenberg.
+
+In a Markdown file, set `ref` to a `.md` path relative to the file that contains the reference. Gutendocs preserves pattern overrides in `content` and other attributes on the block:
+
+```markdown
+<!-- wp:block {"ref":"../patterns/cta.md"} /-->
+```
+
+In Site Editor theme templates and template parts (`themes/<slug>/templates/*.html` and `parts/*.html`), use a docs-root-relative path instead:
+
+```markdown
+<!-- wp:block {"ref":"patterns/cta.md"} /-->
+```
+
+Relative `.md` links and local assets inside a pattern file resolve relative to the pattern file's own folder in `edit`, `preview`, and `build`. This rule applies regardless of the folder depth of the host page and for patterns nested inside other patterns.
+
+**Navigation blocks (`core/navigation`)**
+
+Store a navigation block with its inner items inline and without a `ref` attribute. Use this form in a host Markdown file, a synced pattern, or a theme template or template part. For internal page and post links (`core/navigation-link` and `core/navigation-submenu`), store a relative `.md` path in `url` with no numeric `id`:
+
+```markdown
+<!-- wp:navigation -->
+<!-- wp:navigation-link {"label":"Install","url":"./install.md"} /-->
+<!-- wp:navigation-link {"label":"Configure","url":"./configure.md"} /-->
+<!-- /wp:navigation -->
+```
+
+Gutendocs preserves active-page highlighting (`aria-current="page"`) and Gutenberg's link picker for these links. Keep automatic docs navigation with `core/page-list`. To share one menu across pages, place it in a synced pattern under `docs/patterns/` or in a theme template part such as `parts/header.html` or `parts/footer.html`.
+
+**What `gutendocs check` and saving reject**
+
+Gutendocs rejects the following when you run `gutendocs check` or save in Gutenberg:
+
+- a numeric database `ref` ID on `core/block` or `core/navigation`, and any `ref` attribute on `core/navigation`
+- a `core/block` `ref` that is not a relative `.md` path, escapes `docs/`, is missing, or points to a non-pattern document
+- a published document that references an unpublished pattern
+- a pattern reference cycle
+- an ordinary Markdown or HTML link (`<a href>`) that targets a non-public `docs/patterns/*.md` file
+- broken links, anchors, or local assets authored inside `docs/patterns/*.md` or inside navigation blocks

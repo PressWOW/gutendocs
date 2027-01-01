@@ -1840,9 +1840,9 @@ test(
           res.errors.some(
             (e) =>
               e.code === 'roundtrip-mismatch' &&
-              /Detach synced patterns and database references before saving/i.test(e.message),
+              /Synced pattern "ref" must be a relative \.md file path|Database navigation reference \("ref"\) must be inlined/i.test(e.message),
           ),
-          `expected detach guidance for ${label}, got: ${JSON.stringify(res.errors)}`,
+          `expected ref error for ${label}, got: ${JSON.stringify(res.errors)}`,
         );
       }
 

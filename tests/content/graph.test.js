@@ -1492,3 +1492,193 @@ test('GD-73: mixed-case folder hierarchy, synthesized placeholders, case-insensi
     },
   );
 });
+
+test('GD-71: docs/patterns/ discovers non-publicly (including subfolders, mixed-case, unsynced) without route collisions', async () => {
+  const { scanProjectDocuments } = await import('../../src/content/discovery.js');
+  const content = await import('../../src/content/index.js');
+
+  withProject(
+    {
+      'docs/patterns/assets/badge.png': Buffer.from('png'),
+      'docs/pages/index.md': [
+        '---',
+        'title: Home',
+        '---',
+        '',
+        '<!-- wp:block {"ref":"../patterns/cta.md"} /-->',
+        '',
+        '<!-- wp:block {"ref":"../patterns/Shared/MyCTA.md","content":{"slot":{"content":"Override"}}} /-->',
+        '',
+        '<!-- wp:navigation -->',
+        '<!-- wp:navigation-link {"label":"CTA Page","url":"./cta.md#details"} /-->',
+        '<!-- /wp:navigation -->',
+        '',
+      ].join('\n'),
+      // Same slug as docs/patterns/cta.md must never collide
+      'docs/pages/cta.md': '---\ntitle: CTA Page\n---\n\n## Details\n\nPublic CTA page.\n',
+      'docs/patterns/cta.md': [
+        '---',
+        'title: CTA Pattern',
+        '---',
+        '',
+        'See [CTA Page](../pages/cta.md#details).',
+        '',
+        '![Badge](./assets/badge.png)',
+        '',
+      ].join('\n'),
+      'docs/patterns/Shared/MyCTA.md': [
+        '---',
+        'title: Shared Mixed CTA',
+        '---',
+        '',
+        'Nested synced pattern:',
+        '',
+        '<!-- wp:block {"ref":"../cta.md"} /-->',
+        '',
+      ].join('\n'),
+      'docs/patterns/starter-snippet.md': [
+        '---',
+        'title: Unsynced Snippet',
+        'wp_pattern_sync_status: unsynced',
+        '---',
+        '',
+        'Reusable starting block.',
+        '',
+      ].join('\n'),
+    },
+    {},
+    ({ config }) => {
+      const scan = scanProjectDocuments(config, content, { collectErrors: true });
+      assert.deepEqual(scan.diagnostics, []);
+
+      const patCta = scan.byKey.get('patterns/cta');
+      const patMixed = scan.byKey.get('patterns/shared/mycta');
+      const patUnsynced = scan.byKey.get('patterns/starter-snippet');
+      assert.equal(patCta.public, false);
+      assert.equal(patCta.route, null);
+      assert.equal(patCta.wpType, 'wp_block');
+      assert.equal(patCta.resolved, null);
+      assert.equal(patCta.featuredImage, null);
+      assert.ok(patCta.assets.has('patterns/assets/badge.png'));
+
+      assert.equal(patMixed.public, false);
+      assert.equal(patMixed.route, null);
+      assert.equal(patMixed.relPath, 'patterns/Shared/MyCTA.md');
+      assert.equal(patUnsynced.parsedDocument.customMeta.wp_pattern_sync_status, 'unsynced');
+
+      // Public page with the same stem keeps its canonical route with zero collision
+      assert.equal(scan.byKey.get('pages/cta').route, '/cta/');
+
+      const graph = buildContentGraph(config);
+      const res = validateContentGraph(graph, { config });
+      assert.equal(res.ok, true, JSON.stringify(res.diagnostics, null, 2));
+      assert.equal(res.errors.length, 0);
+      assert.ok(graph.references.some((r) => r.kind === 'pattern' && r.sourceKey === 'pages/index' && r.resolvedTarget === 'patterns/shared/mycta'));
+      assert.ok(graph.references.some((r) => r.kind === 'pattern' && r.sourceKey === 'patterns/shared/mycta' && r.resolvedTarget === 'patterns/cta'));
+
+      // Non-public docs are skipped by diagnoseRenderedLinks
+      assert.deepEqual(
+        diagnoseRenderedLinks(graph, { key: 'patterns/cta', html: '<a href="/missing/">No-op</a>' }),
+        [],
+      );
+    },
+  );
+});
+
+test('GD-71: validateContentGraph rejects numeric/bad/missing/non-pattern/unpublished/cyclic core/block refs, hyperlinks to patterns, and broken refs inside patterns/nav', () => {
+  withProject(
+    {
+      'docs/pages/index.md': [
+        '---',
+        'title: Home',
+        '---',
+        '<!-- wp:block {"ref":42} /-->',
+        '<!-- wp:navigation {"ref":99} /-->',
+        '<!-- wp:block {"ref":"../patterns/missing.md"} /-->',
+        '<!-- wp:block {"ref":"../../outside.md"} /-->',
+        '<!-- wp:block {"ref":"./other.md"} /-->',
+        '<!-- wp:block {"ref":"../patterns/draft-pat.md"} /-->',
+        '<!-- wp:block {"ref":"../patterns/private-pat.md"} /-->',
+        '<!-- wp:block {"ref":"../patterns/pending-pat.md"} /-->',
+        '<!-- wp:block {"ref":"../patterns/future-pat.md"} /-->',
+        '<!-- wp:block {"ref":"../patterns/cycle-a.md"} /-->',
+        '<!-- wp:block {"ref":"../patterns/self-cycle.md"} /-->',
+        '<!-- wp:block {"ref":"../patterns/override-host.md","content":{"btn":{"url":"./missing-override.md"},"pic":{"url":"./assets/missing-override.png"}}} /-->',
+        '[Do not link](../patterns/good.md)',
+        '<a href="../patterns/good.md">HTML link to pattern</a>',
+        '<!-- wp:navigation -->',
+        '<!-- wp:navigation-link {"label":"Bad Pattern Link","url":"../patterns/good.md"} /-->',
+        '<!-- wp:navigation-link {"label":"Missing Target","url":"./nope.md"} /-->',
+        '<!-- wp:navigation-link {"label":"Bad Nav Anchor","url":"./other.md#no-heading"} /-->',
+        '<!-- wp:navigation-submenu {"label":"Draft Nav","url":"./draft-page.md"} /-->',
+        '<!-- /wp:navigation -->',
+        '',
+      ].join('\n'),
+      'docs/pages/other.md': '---\ntitle: Other\n---\n\n## Existing\n',
+      'docs/pages/draft-page.md': '---\ntitle: Draft Page\nstatus: draft\n---\n\nWIP.\n',
+      'docs/patterns/override-host.md': '---\ntitle: Override Host\n---\n\nBody.\n',
+      'docs/patterns/good.md': [
+        '---',
+        'title: Good Pattern With Broken Internals',
+        '---',
+        '[Missing in pattern](../pages/does-not-exist.md)',
+        '[Bad anchor in pattern](../pages/other.md#missing-anchor)',
+        '![Missing asset in pattern](./assets/missing.png)',
+        '',
+      ].join('\n'),
+      'docs/patterns/draft-pat.md': '---\ntitle: Draft Pattern\nstatus: draft\n---\n\nWIP.\n',
+      'docs/patterns/private-pat.md': '---\ntitle: Private Pattern\nstatus: private\n---\n\nWIP.\n',
+      'docs/patterns/pending-pat.md': '---\ntitle: Pending Pattern\nstatus: pending\n---\n\nWIP.\n',
+      'docs/patterns/future-pat.md': '---\ntitle: Future Pattern\nstatus: future\n---\n\nWIP.\n',
+      'docs/patterns/cycle-a.md': '---\ntitle: Cycle A\n---\n\n<!-- wp:block {"ref":"./cycle-b.md"} /-->\n',
+      'docs/patterns/cycle-b.md': '---\ntitle: Cycle B\n---\n\n<!-- wp:block {"ref":"./cycle-a.md"} /-->\n',
+      'docs/patterns/self-cycle.md': '---\ntitle: Self Cycle\n---\n\n<!-- wp:block {"ref":"./self-cycle.md"} /-->\n',
+    },
+    {},
+    ({ config }) => {
+      const graph = buildContentGraph(config);
+      const res = validateContentGraph(graph, { config });
+      assert.equal(res.ok, false);
+
+      const has = (file, code, targetOrRe) =>
+        res.errors.some(
+          (d) =>
+            d.file === file &&
+            d.code === code &&
+            (typeof targetOrRe === 'string' ? d.target === targetOrRe : targetOrRe.test(d.message)),
+        );
+
+      assert.ok(has('pages/index.md', DIAGNOSTIC_CODES.INVALID_TARGET, '42'));
+      assert.ok(has('pages/index.md', DIAGNOSTIC_CODES.INVALID_TARGET, '99'));
+      assert.ok(has('pages/index.md', DIAGNOSTIC_CODES.BROKEN_LINK, '../patterns/missing.md'));
+      assert.ok(has('pages/index.md', DIAGNOSTIC_CODES.INVALID_TARGET, '../../outside.md'));
+      assert.ok(has('pages/index.md', DIAGNOSTIC_CODES.INVALID_TARGET, './other.md'));
+      for (const unpub of ['draft-pat.md', 'private-pat.md', 'pending-pat.md', 'future-pat.md']) {
+        assert.ok(has('pages/index.md', DIAGNOSTIC_CODES.DRAFT_LINK, `../patterns/${unpub}`), `expected draft-link for ${unpub}`);
+      }
+      assert.equal(
+        res.errors.filter((d) => d.file === 'pages/index.md' && d.code === DIAGNOSTIC_CODES.INVALID_TARGET && d.target === '../patterns/good.md').length,
+        3,
+        'Markdown link, HTML anchor, and navigation-link to docs/patterns/*.md must all be rejected',
+      );
+      assert.ok(has('pages/index.md', DIAGNOSTIC_CODES.BROKEN_LINK, './nope.md'));
+      assert.ok(has('pages/index.md', DIAGNOSTIC_CODES.BROKEN_ANCHOR, './other.md#no-heading'));
+      assert.ok(has('pages/index.md', DIAGNOSTIC_CODES.DRAFT_LINK, './draft-page.md'));
+      assert.ok(has('pages/index.md', DIAGNOSTIC_CODES.BROKEN_LINK, './missing-override.md'));
+      assert.ok(has('pages/index.md', DIAGNOSTIC_CODES.MISSING_ASSET, './assets/missing-override.png'));
+
+      // Cycles detected for both 2-hop and self-cycle
+      assert.ok(
+        res.errors.some((d) => d.code === DIAGNOSTIC_CODES.INVALID_TARGET && /cycle-a\.md.*cycle-b\.md|cycle-b\.md.*cycle-a\.md/.test(d.message)),
+      );
+      assert.ok(
+        res.errors.some((d) => d.file === 'patterns/self-cycle.md' && d.code === DIAGNOSTIC_CODES.INVALID_TARGET && d.target === './self-cycle.md'),
+      );
+
+      // Links, anchors, and assets authored inside docs/patterns/*.md are validated
+      assert.ok(has('patterns/good.md', DIAGNOSTIC_CODES.BROKEN_LINK, '../pages/does-not-exist.md'));
+      assert.ok(has('patterns/good.md', DIAGNOSTIC_CODES.BROKEN_ANCHOR, '../pages/other.md#missing-anchor'));
+      assert.ok(has('patterns/good.md', DIAGNOSTIC_CODES.MISSING_ASSET, './assets/missing.png'));
+    },
+  );
+});

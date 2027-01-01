@@ -1,26 +1,26 @@
 ---
 # docs-prior-knowledge: Knows how to edit pages in Gutenberg or Markdown.
 # docs-task: Understand how Gutendocs stores blocks in Markdown and locate a specific block reference page.
-# docs-goal: Distinguish the four storage forms, know the unsupported ref-based block limit, and jump to either Gutendocs blocks or WordPress core blocks.
-# docs-scope: Storage-mode overview table, unsupported ref-based blocks note, summary tables linking to Gutendocs blocks (6) and WordPress core blocks (19), and a link to the WordPress Core Blocks Reference.
+# docs-goal: Distinguish the four storage forms, know how synced patterns and navigation blocks are stored, and jump to either Gutendocs blocks or WordPress core blocks.
+# docs-scope: Storage-mode overview table, synced patterns and navigation blocks note, summary tables linking to Gutendocs blocks (6) and WordPress core blocks (19), and a link to the WordPress Core Blocks Reference.
 # docs-out-of-scope: Detailed options for individual blocks.
 title: Blocks
 order: 50
 seo:
-  description: Compare the four ways Gutendocs stores blocks in Markdown, check the unsupported ref-based blocks, and open the reference page for a Gutendocs or WordPress core block.
+  description: Compare the four ways Gutendocs stores blocks in Markdown, see how synced patterns and navigation blocks are stored, and open the reference page for a Gutendocs or WordPress core block.
 ---
 
 Gutendocs stores each supported block in a Markdown file, and the form depends on the block. Most content uses plain Markdown. Documentation blocks and a few layout blocks use short Gutendocs directives. The remaining blocks use Gutenberg block markup, which is the HTML comment form that Gutenberg itself writes.
 
 For complete syntax, nesting, and escaping rules, see [Markdown, directives, and markup](../markdown-and-directives.md).
 
-## Unsupported ref-based blocks
+## Synced patterns and navigation blocks
 
-:::warning
-Do not use a synced pattern (`core/block`) with a `ref`, or a `core/navigation` block with a `ref`, in a Markdown file. Gutendocs rejects both forms on save and in `gutendocs check`, because each one points to a WordPress database entry instead of storing content in the file.
-:::
+Gutendocs stores synced patterns (`core/block`) as non-public Markdown files under `docs/patterns/`. A page embeds a pattern with a relative `.md` path in `ref`, such as `<!-- wp:block {"ref":"../patterns/cta.md"} /-->`. Gutendocs never stores a numeric database ID for a synced pattern.
 
-Paste or build the actual content in the file instead. A `core/navigation` block without a `ref` remains valid, because it stores its links inline.
+Navigation blocks (`core/navigation`) store their items inline in block markup and have no `ref` attribute. Internal links in a navigation block use relative `.md` paths. To reuse the same menu across pages or templates, place the navigation block in a synced pattern or in a theme template part.
+
+A numeric database `ref` ID fails validation on save and in `gutendocs check`. For full syntax and validation rules, see [Synced patterns and navigation blocks](../markdown-and-directives.md#synced-patterns-and-navigation-blocks).
 
 ## Block storage forms
 

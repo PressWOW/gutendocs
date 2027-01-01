@@ -341,7 +341,7 @@ test('config hierarchy validates defaults, sitemap, and robots while rejecting u
       { projectRoot: dir },
     );
 
-    assert.deepEqual(getContentTypes(valid).map((t) => t.folder), ['pages', 'posts', 'guides']);
+    assert.deepEqual(getContentTypes(valid).map((t) => t.folder), ['pages', 'posts', 'patterns', 'guides']);
     assert.equal(Object.hasOwn(valid, 'deploy'), false);
 
     assert.equal(validateConfig({ version: 1, siteTitle: 'Docs', sitemap: false }, { projectRoot: dir }).sitemap, false);

@@ -5,6 +5,8 @@
 
 defined( 'ABSPATH' ) || exit;
 
+require_once __DIR__ . '/portable-refs.php';
+
 function gutendocs_register_reconcile_hooks(): void {
 	add_action( 'init', 'gutendocs_register_retired_post_status', 98 );
 	add_action( 'load-post.php', 'gutendocs_on_load_post_refresh', 1 );
@@ -74,36 +76,15 @@ function gutendocs_quarantine_post( int $post_id ): void {
 	} finally {
 		kses_init_filters();
 		$GLOBALS['gutendocs_importing'] = $prev;
+		gutendocs_reset_active_doc_lookup();
 	}
 }
 
 function gutendocs_active_key_to_id_map( ?string $post_type = null ): array {
-	$posts = get_posts(
-		array(
-			'post_type'              => null !== $post_type ? array( $post_type ) : gutendocs_managed_post_types(),
-			'post_status'            => gutendocs_valid_document_statuses(),
-			'posts_per_page'         => -1,
-			'fields'                 => 'ids',
-			'meta_key'               => '_gutendocs_key',
-			'orderby'                => 'ID',
-			'order'                  => 'ASC',
-			'update_post_term_cache' => false,
-			'suppress_filters'       => true,
-		)
-	);
-	$ids = array_values(
-		array_filter(
-			array_map( static fn( $item ): int => $item instanceof WP_Post ? (int) $item->ID : (int) $item, $posts )
-		)
-	);
-	if ( ! empty( $ids ) && function_exists( 'update_meta_cache' ) ) {
-		update_meta_cache( 'post', $ids );
-	}
 	$map = array();
-	foreach ( $ids as $id ) {
-		$key = (string) get_post_meta( $id, '_gutendocs_key', true );
-		if ( '' !== $key ) {
-			$map[ $key ] = $id;
+	foreach ( gutendocs_active_doc_lookup()['key_to_info'] as $info ) {
+		if ( null === $post_type || $info['type'] === $post_type ) {
+			$map[ $info['key'] ] = (int) $info['id'];
 		}
 	}
 	return $map;
@@ -123,7 +104,8 @@ function gutendocs_upsert_projected_document( array $doc, array &$key_to_id_map,
 	$slug         = ! empty( $doc['slug'] ) ? sanitize_title( (string) $doc['slug'] ) : sanitize_title( $post_title );
 	$post_status  = gutendocs_normalize_post_status( $metadata['status'] ?? 'publish' );
 	$menu_order   = (int) ( $metadata['order'] ?? 0 );
-	$post_content = (string) ( $doc['postContent'] ?? '' );
+	$raw_content  = (string) ( $doc['postContent'] ?? '' );
+	$post_content = gutendocs_hydrate_block_refs( $raw_content, null, false );
 	$parent_key   = is_string( $doc['parentKey'] ?? null ) && '' !== $doc['parentKey'] ? $doc['parentKey'] : null;
 	$hierarchical = ! empty( $doc['hierarchical'] ) || is_post_type_hierarchical( $wp_type );
 	$post_parent  = ( $hierarchical && null !== $parent_key && isset( $key_to_id_map[ $parent_key ] ) )
@@ -206,6 +188,7 @@ function gutendocs_upsert_projected_document( array $doc, array &$key_to_id_map,
 	} finally {
 		kses_init_filters();
 		$GLOBALS['gutendocs_importing'] = $prev;
+		gutendocs_reset_active_doc_lookup();
 	}
 }
 
@@ -217,12 +200,13 @@ function gutendocs_apply_disk_documents(
 	array $document,
 	array $ancestors = array(),
 	int $target_post_id = 0,
-	bool $force = false
+	bool $force = false,
+	array $referenced_docs = array()
 ): array {
-	$map = gutendocs_active_key_to_id_map( $post_type );
-	foreach ( $ancestors as $ancestor ) {
-		if ( is_array( $ancestor ) ) {
-			gutendocs_upsert_projected_document( $ancestor, $map );
+	$map = gutendocs_active_key_to_id_map( empty( $referenced_docs ) ? $post_type : null );
+	foreach ( array_merge( $referenced_docs, $ancestors ) as $dep_doc ) {
+		if ( is_array( $dep_doc ) ) {
+			gutendocs_upsert_projected_document( $dep_doc, $map );
 		}
 	}
 	return gutendocs_upsert_projected_document(
@@ -291,7 +275,8 @@ function gutendocs_refresh_single_post_from_disk( int $post_id, bool $force = fa
 		$reply['document'],
 		(array) ( $reply['ancestors'] ?? array() ),
 		$post_id,
-		$force
+		$force,
+		(array) ( $reply['referencedDocuments'] ?? array() )
 	);
 	if ( empty( $upsert['ok'] ) ) {
 		return $pin( array( 'status' => 'error', 'message' => (string) ( $upsert['error'] ?? 'Failed to refresh document.' ) ) );
@@ -350,8 +335,18 @@ function gutendocs_reconcile_post_type_from_disk( string $post_type, bool $force
 		}
 	}
 
+	$changed_docs = (array) ( $reply['changedDocuments'] ?? array() );
+	if ( 'wp_block' !== $post_type && in_array( 'wp_block', gutendocs_managed_post_types(), true ) ) {
+		foreach ( $changed_docs as $cd ) {
+			if ( is_array( $cd ) && false !== strpos( (string) ( $cd['postContent'] ?? '' ), 'wp:block' ) ) {
+				gutendocs_reconcile_post_type_from_disk( 'wp_block' );
+				break;
+			}
+		}
+	}
+
 	$imported = array();
-	foreach ( (array) ( $reply['changedDocuments'] ?? array() ) as $doc ) {
+	foreach ( $changed_docs as $doc ) {
 		if ( ! is_array( $doc ) ) {
 			continue;
 		}
@@ -567,6 +562,7 @@ function gutendocs_on_rest_dispatch_request( $dispatch_result, WP_REST_Request $
 	if ( 'GET' !== strtoupper( (string) $request->get_method() ) ) {
 		return $dispatch_result;
 	}
+	$is_edit_context = 'edit' === $request->get_param( 'context' );
 
 	$req_route = rtrim( (string) $request->get_route(), '/' );
 	if (
@@ -578,11 +574,10 @@ function gutendocs_on_rest_dispatch_request( $dispatch_result, WP_REST_Request $
 		return null;
 	}
 
-	if ( 'edit' !== $request->get_param( 'context' ) ) {
-		return $dispatch_result;
-	}
-
 	foreach ( gutendocs_managed_post_types() as $post_type ) {
+		if ( ! $is_edit_context && 'wp_block' !== $post_type ) {
+			continue;
+		}
 		$base = gutendocs_get_post_type_rest_route_base( $post_type );
 		if ( null === $base ) {
 			continue;

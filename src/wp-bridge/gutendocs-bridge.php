@@ -111,6 +111,7 @@ function gutendocs_apply_status_date_fields(
 
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/ipc.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/auth.php';
+require_once GUTENDOCS_BRIDGE_DIR . '/includes/portable-refs.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/import.php';
 require_once GUTENDOCS_BRIDGE_DIR . '/includes/document-metadata.php';
 
@@ -151,7 +152,7 @@ function gutendocs_filter_document_title( string $title ): string {
 function gutendocs_find_active_edit_post_by_route( string $request_route ): ?WP_Post {
 	$found = get_posts(
 		array(
-			'post_type'              => gutendocs_managed_post_types(),
+			'post_type'              => gutendocs_public_post_types(),
 			'post_status'            => gutendocs_valid_document_statuses(),
 			'meta_key'               => '_gutendocs_route',
 			'meta_value'             => $request_route,
@@ -265,7 +266,7 @@ add_action(
 					array_unique(
 						array_merge(
 							array( gutendocs_guess_post_type_for_route( $request_route ) ),
-							gutendocs_managed_post_types()
+							gutendocs_public_post_types()
 						)
 					)
 				);
@@ -331,16 +332,27 @@ function gutendocs_enqueue_inline_assets(): void {
 		$has_comment = $is_edit;
 	} else {
 		global $wp_query;
-		$posts = array_merge( array( get_queried_object() ), is_array( $wp_query->posts ?? null ) ? $wp_query->posts : array() );
-		foreach ( $posts as $post ) {
-			if ( ! $post instanceof WP_Post ) {
+		$queue = array_merge( array( get_queried_object() ), is_array( $wp_query->posts ?? null ) ? $wp_query->posts : array() );
+		$seen  = array();
+		for ( $i = 0; $i < count( $queue ); $i++ ) {
+			$post = $queue[ $i ];
+			if ( ! $post instanceof WP_Post || isset( $seen[ (int) $post->ID ] ) ) {
 				continue;
 			}
-			$content     = (string) $post->post_content;
-			$has_tooltip = $has_tooltip || false !== strpos( $content, 'gd-tooltip' );
-			$has_comment = $has_comment || ( $is_edit && false !== strpos( $content, 'gd-comment' ) );
+			$seen[ (int) $post->ID ] = true;
+			$content                 = (string) $post->post_content;
+			$has_tooltip             = $has_tooltip || false !== strpos( $content, 'gd-tooltip' );
+			$has_comment             = $has_comment || ( $is_edit && false !== strpos( $content, 'gd-comment' ) );
 			if ( $has_tooltip && ( $has_comment || ! $is_edit ) ) {
 				break;
+			}
+			if ( false !== strpos( $content, 'wp:block' ) && preg_match_all( '/<!--\s*wp:(?:core\/)?block\s+\{[^}]*"ref"\s*:\s*(\d+)/', $content, $m ) ) {
+				foreach ( $m[1] as $ref_id ) {
+					$ref_post = get_post( (int) $ref_id );
+					if ( $ref_post instanceof WP_Post && 'wp_block' === $ref_post->post_type ) {
+						$queue[] = $ref_post;
+					}
+				}
 			}
 		}
 		if ( ! $has_tooltip && ! $has_comment ) {

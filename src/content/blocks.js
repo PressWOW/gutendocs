@@ -85,6 +85,32 @@ export function equivalent(a, b) {
   );
 }
 
+export function isValidRelativeMarkdownRef(raw) {
+  return (
+    typeof raw === 'string' &&
+    raw.length > 0 &&
+    raw.trim() === raw &&
+    !/^(?:\/|[a-z][a-z0-9+.-]*:)/i.test(raw) &&
+    !/[\\\0?#]/.test(raw) &&
+    raw.toLowerCase().endsWith('.md')
+  );
+}
+
+export function findInvalidBlockRef(node) {
+  if (!node || typeof node.name !== 'string') return null;
+  if (node.name === 'core/navigation' && node.attrs?.ref !== undefined) {
+    return { kind: 'navigation-ref', message: 'Database navigation reference ("ref") must be inlined before saving' };
+  }
+  if (node.name !== 'core/block') return null;
+  const ref = node.attrs?.ref;
+  if (typeof ref === 'number') {
+    return { kind: 'pattern-numeric-ref', message: 'Synced pattern "ref" must be a relative .md file path, not a numeric database ID' };
+  }
+  return isValidRelativeMarkdownRef(ref)
+    ? null
+    : { kind: 'pattern-invalid-ref', message: 'Synced pattern "ref" must be a relative .md file path' };
+}
+
 /** Replace URL attribute values only, retaining original HTML spelling elsewhere. */
 export function rewrite(html, resolve) {
   if (!resolve || !/\b(?:src|href)\s*=/i.test(html)) return html;

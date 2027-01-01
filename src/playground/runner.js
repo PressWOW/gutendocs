@@ -679,6 +679,7 @@ export async function startPlaygroundSession({
         label: ct.label,
         hierarchical: ct.hierarchical,
         builtin: ct.builtin,
+        public: ct.public !== false,
         permalink: ct.permalink ?? null,
         titlePattern: ct.titlePattern ?? null,
       })),

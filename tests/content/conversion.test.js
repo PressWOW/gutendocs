@@ -194,7 +194,7 @@ test('broken delimiters and directive syntax have file and line diagnostics', ()
   const buffer = Buffer.from(doc.buffer);
   assert.throws(
     () => serializeDocument(doc, { postContent: '<!-- wp:block {"ref":42} /-->' }),
-    /test.md:1:.*synced/,
+    /test.md:1:.*synced pattern/i,
   );
   assert.throws(() => serializeDocument(doc, { postContent: 'unsaved' }), /Expected serialized/);
   assert.deepEqual(doc.buffer, buffer);

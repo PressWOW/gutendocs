@@ -2,7 +2,7 @@
 # docs-prior-knowledge: Has a working project and basic familiarity with gutendocs.json.
 # docs-task: Change the look and layout of a Gutendocs site using the bundled theme, a WordPress theme, or a custom theme.
 # docs-goal: Select a theme in gutendocs.json, create a child theme of the bundled gutendocs theme, scaffold a block or classic theme, edit styles in the WordPress Site Editor with changes saved back to the theme folder, and wire optional template slots.
-# docs-scope: Brief WordPress orientation to block themes vs classic themes and the Site Editor, bundled gutendocs theme features, child themes, gutendocs scaffold theme, Site Editor workflow with screenshots, verifying changes after gutendocs build, and optional template slots.
+# docs-scope: Brief WordPress orientation to block themes vs classic themes and the Site Editor, bundled gutendocs theme features, child themes, gutendocs scaffold theme, Site Editor workflow with screenshots (including synced pattern references and shared navigation in templates and template parts), verifying changes after gutendocs build, and optional template slots.
 # docs-out-of-scope: Full WordPress theme development tutorial, custom Gutenberg blocks, or PHP plugins.
 title: Customize themes
 order: 50
@@ -169,6 +169,8 @@ Saving in the Site Editor writes the change back to your theme folder, so the ch
 - Style saves merge your colors and fonts into `themes/<slug>/theme.json`.
 
 When the active theme is the bundled `gutendocs` theme or a stock WordPress theme, the first Site Editor save copies that theme into `themes/<slug>/` and writes your changes into the copy. Gutendocs never writes to the installed WordPress copy. The copy keeps the same slug, and WordPress uses it instead of the bundled or stock theme, so you do not need to change `gutendocs.json`.
+
+Templates (`themes/<slug>/templates/*.html`) and template parts (`themes/<slug>/parts/*.html`) can embed synced patterns from `docs/patterns/`. Gutendocs saves those references with docs-root-relative paths such as `<!-- wp:block {"ref":"patterns/cta.md"} /-->`, so pages and templates share the same pattern file. Editing a **Navigation** block in a template or template part saves its items inline in the HTML file without a database `ref` ID, and internal page or post links stay portable across checkouts. Put a site-wide menu that you maintain in a template part such as `parts/header.html` or `parts/footer.html`, or in a synced pattern under `docs/patterns/`; for the full rules, see [Synced patterns and navigation blocks](../reference/markdown-and-directives.md#synced-patterns-and-navigation-blocks).
 
 For a classic theme, skip the Site Editor and edit `style.css` and the PHP templates in your text editor. Your changes apply when you reload the preview or rerun the build.
 

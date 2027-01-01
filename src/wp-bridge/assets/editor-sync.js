@@ -22,6 +22,8 @@
     normalizeRestRoute,
     fetchFsSeq,
     createPoller,
+    enqueueMutation,
+    setEntityBaseHash,
   } = window.gutendocsAdmin;
 
   const CONFLICT_ID = 'gutendocs-disk-conflict-notice';
@@ -262,7 +264,10 @@
     }
 
     if (data.key) state.key = String(data.key);
-    if (nextHash) state.baseHash = nextHash;
+    if (nextHash) {
+      state.baseHash = nextHash;
+      setEntityBaseHash?.(state.postType, state.postId, state.baseHash);
+    }
     if (data.slug) state.slug = String(data.slug);
     state.baselineContent = safeGetContent();
     state.userTouchedDom = false;
@@ -340,45 +345,66 @@
     }
   }
 
+  if (state.postId > 0 && state.baseHash) {
+    setEntityBaseHash?.(state.postType, state.postId, state.baseHash);
+  }
+
+  window.addEventListener('gutendocs:host-hash-updated', (event) => {
+    const detail = event?.detail;
+    if (!isObj(detail)) return;
+    if (Number(detail.id) === state.postId && String(detail.postType || '') === state.postType && typeof detail.baseHash === 'string' && detail.baseHash) {
+      state.baseHash = detail.baseHash;
+      state.baselineContent = safeGetContent();
+      state.userTouchedDom = false;
+      clearNoticeState();
+    }
+  });
+
   wp.apiFetch.use(async (options, next) => {
     if (!isTargetPostMutation(options)) return next(options);
-    if (state.retired) {
-      const err = new Error('File deleted or moved on disk.');
-      err.code = 'gutendocs_document_retired';
-      err.data = { status: 409, gutendocs: { retired: true, exists: false } };
-      throw err;
-    }
-
-    const method = (options?.method || 'GET').toUpperCase();
-    const headers = { ...(options?.headers || {}) };
-    if (state.baseHash) headers['X-Gutendocs-Base-Hash'] = state.baseHash;
-
-    state.saving = true;
-    try {
-      const result = await next({ ...options, headers });
-      if (method === 'DELETE') {
-        enterDeletedState();
-      } else if (isObj(result)) {
-        if (result.id > 0 && state.postId === 0) state.postId = result.id;
-        if (typeof result.slug === 'string' && result.slug) state.slug = result.slug;
-        if (result.gutendocs) {
-          if (result.gutendocs.key) state.key = result.gutendocs.key;
-          if (result.gutendocs.baseHash) state.baseHash = result.gutendocs.baseHash;
-          window.dispatchEvent(new CustomEvent('gutendocs:snapshot-updated', { detail: result.gutendocs }));
-        }
-        state.baselineContent = safeGetContent();
-        state.userTouchedDom = false;
-        clearNoticeState();
+    const runTargetMutation = async () => {
+      if (state.retired) {
+        const err = new Error('File deleted or moved on disk.');
+        err.code = 'gutendocs_document_retired';
+        err.data = { status: 409, gutendocs: { retired: true, exists: false } };
+        throw err;
       }
-      return result;
-    } catch (err) {
-      handleSyncApiError(err, { includeConflict: true });
-      throw err;
-    } finally {
-      state.saving = false;
-      poller.noteActivity();
-      poller.schedule(baseIntervalMs);
-    }
+
+      const method = (options?.method || 'GET').toUpperCase();
+      const headers = { ...(options?.headers || {}) };
+      if (state.baseHash) headers['X-Gutendocs-Base-Hash'] = state.baseHash;
+
+      state.saving = true;
+      try {
+        const result = await next({ ...options, headers, __gutendocsQueued: true });
+        if (method === 'DELETE') {
+          enterDeletedState();
+        } else if (isObj(result)) {
+          if (result.id > 0 && state.postId === 0) state.postId = result.id;
+          if (typeof result.slug === 'string' && result.slug) state.slug = result.slug;
+          if (result.gutendocs) {
+            if (result.gutendocs.key) state.key = result.gutendocs.key;
+            if (result.gutendocs.baseHash) {
+              state.baseHash = result.gutendocs.baseHash;
+              setEntityBaseHash?.(state.postType, state.postId, state.baseHash);
+            }
+            window.dispatchEvent(new CustomEvent('gutendocs:snapshot-updated', { detail: result.gutendocs }));
+          }
+          state.baselineContent = safeGetContent();
+          state.userTouchedDom = false;
+          clearNoticeState();
+        }
+        return result;
+      } catch (err) {
+        handleSyncApiError(err, { includeConflict: true });
+        throw err;
+      } finally {
+        state.saving = false;
+        poller.noteActivity();
+        poller.schedule(baseIntervalMs);
+      }
+    };
+    return typeof enqueueMutation === 'function' ? enqueueMutation(runTargetMutation) : runTargetMutation();
   });
 
   async function pollStatus({ force = false } = {}) {

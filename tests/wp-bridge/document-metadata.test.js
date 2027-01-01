@@ -1013,3 +1013,140 @@ test('GD-78 PHP bridge: media-library sync creates non-image attachments, reassi
   assert.equal(out.delBypassedImport, null);
   assert.ok(out.errorDeletingString.length > 0 && out.errorDeletingString !== 'Error in deleting the attachment.');
 });
+
+test('GD-71: wp_block omits SEO/thumbnail sidebar supports, syncs wp_pattern_sync_status, and DocumentStore projects/unprojects/rebases mixed-case pattern & nav refs', async () => {
+  // 1. PHP metadata isolation for wp_block
+  const bridgeConfig = {
+    mode: 'edit',
+    metadataFields: exportBootstrapMetadataSchema(),
+    contentTypes: [
+      { folder: 'pages', type: 'page', label: 'Pages', hierarchical: true, builtin: true, public: true },
+      { folder: 'patterns', type: 'wp_block', label: 'Patterns', hierarchical: false, builtin: true, public: false },
+    ],
+  };
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    $GLOBALS['__gd_cfg'] = json_decode(${JSON.stringify(JSON.stringify(bridgeConfig))}, true);
+    $GLOBALS['__supports'] = array();
+    $GLOBALS['__enqueued'] = array();
+    $GLOBALS['__post_meta'] = array(
+      31 => array('wp_pattern_sync_status' => array('unsynced')),
+      32 => array('wp_pattern_sync_status' => array('')),
+    );
+    class WP_Post { public $ID, $post_type; public function __construct($i, $t) { $this->ID = $i; $this->post_type = $t; } }
+    $GLOBALS['__current'] = new WP_Post(31, 'wp_block');
+    function gutendocs_bridge_config() { return $GLOBALS['__gd_cfg']; }
+    function gutendocs_bridge_mode() { return 'edit'; }
+    function gutendocs_bridge_url($p = '') { return 'http://127.0.0.1:4321/' . $p; }
+    function add_theme_support() {}
+    function current_theme_supports() { return true; }
+    function post_type_exists($pt) { return in_array($pt, array('page', 'wp_block'), true); }
+    function add_post_type_support($pt, $f) { $GLOBALS['__supports'][$pt][] = $f; }
+    function get_post() { return $GLOBALS['__current']; }
+    function get_registered_meta_keys() { return array(); }
+    function maybe_unserialize($v) { return $v; }
+    function get_post_meta($id, $k = '', $single = false) {
+      if ($k === '') return $GLOBALS['__post_meta'][$id] ?? array();
+      return $single ? ($GLOBALS['__post_meta'][$id][$k][0] ?? '') : ($GLOBALS['__post_meta'][$id][$k] ?? array());
+    }
+    function wp_enqueue_script($h) { $GLOBALS['__enqueued'][] = $h; }
+    function wp_localize_script() {}
+    function wp_register_script() {}
+    function gutendocs_managed_post_types() { return array('page', 'wp_block'); }
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
+    gutendocs_enable_managed_post_type_supports();
+    gutendocs_enqueue_document_panel_assets();
+    echo json_encode(array(
+      'supports' => $GLOBALS['__supports'],
+      'enqueuedForPattern' => $GLOBALS['__enqueued'],
+      'unsyncedMeta' => gutendocs_collect_post_custom_meta(31, 'wp_block'),
+      'emptySyncMeta' => gutendocs_collect_post_custom_meta(32, 'wp_block'),
+    ));
+  `;
+  const phpOut = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.deepEqual(phpOut.supports.page, ['custom-fields', 'thumbnail']);
+  assert.deepEqual(phpOut.supports.wp_block, ['custom-fields'], 'wp_block must not enable featured-image thumbnail support');
+  assert.deepEqual(phpOut.enqueuedForPattern, [], 'document SEO/aliases sidebar panel must not enqueue for wp_block');
+  assert.deepEqual(phpOut.unsyncedMeta, { wp_pattern_sync_status: 'unsynced' });
+  assert.deepEqual(phpOut.emptySyncMeta, [], 'empty wp_pattern_sync_status must be omitted from saved frontmatter');
+
+  // 2. DocumentStore projection, unprojection (preserving mixed-case disk filename), referencedDocuments, and move rebasing
+  await withTempDir(async (dir) => {
+    mkdirSync(path.join(dir, 'docs', 'pages', 'guide'), { recursive: true });
+    mkdirSync(path.join(dir, 'docs', 'patterns', 'Shared'), { recursive: true });
+    writeFileSync(
+      path.join(dir, 'docs', 'patterns', 'Shared', 'MyCTA.md'),
+      '---\ntitle: My CTA\n---\n\n<!-- wp:block {"ref":"../leaf.md"} /-->\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'docs', 'patterns', 'leaf.md'),
+      '---\ntitle: Leaf\n---\n\nLeaf body.\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'docs', 'pages', 'target.md'),
+      '---\ntitle: Target\n---\n\nTarget body.\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'docs', 'pages', 'index.md'),
+      [
+        '---',
+        'title: Home',
+        '---',
+        '',
+        '<!-- wp:block {"ref":"../patterns/Shared/MyCTA.md"} /-->',
+        '',
+        '<!-- wp:navigation -->',
+        '<!-- wp:navigation-link {"label":"Target","url":"./target.md#top"} /-->',
+        '<!-- /wp:navigation -->',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const cfg = validateConfig({ version: 1, siteTitle: 'Docs' }, { projectRoot: dir });
+    const store = new DocumentStore({ config: cfg });
+    store.initialize();
+
+    // Projection converts disk relative refs into gutendocs-doc: wire values & collects transitive pattern dependencies
+    const status = await store.check({ key: 'pages/index', baseHash: 'stale', includeDocument: true, includeAncestors: true });
+    assert.match(status.document.postContent, /"ref":"gutendocs-doc:patterns\/Shared\/MyCTA\.md"/);
+    assert.match(status.document.postContent, /"url":"gutendocs-doc:pages\/target\.md#top"/);
+    assert.deepEqual(
+      status.referencedDocuments.map((d) => d.key).sort(),
+      ['patterns/leaf', 'patterns/shared/mycta'],
+    );
+
+    // Save with lowercase wire key restores real mixed-case disk filename & moves rebase relative .md paths
+    const homeDoc = store.byKey.get('pages/index');
+    const saveRes = await store.save({
+      key: 'pages/index',
+      newKey: 'pages/guide/moved',
+      baseHash: homeDoc.baseHash,
+      metadata: { title: 'Moved Home', status: 'publish', order: 0 },
+      postContent:
+        '<!-- wp:block {"ref":"gutendocs-doc:patterns/shared/mycta.md"} /-->\n\n' +
+        '<!-- wp:navigation -->\n<!-- wp:navigation-link {"label":"Target","url":"gutendocs-doc:pages/target.md#top"} /-->\n<!-- /wp:navigation -->',
+    });
+    assert.equal(saveRes.status, 'ok', saveRes.message);
+    const movedDisk = readFileSync(path.join(dir, 'docs', 'pages', 'guide', 'moved.md'), 'utf8');
+    assert.match(movedDisk, /"ref":"\.\.\/\.\.\/patterns\/Shared\/MyCTA\.md"/, 'move must rebase ref and preserve mixed-case disk filename');
+    assert.match(movedDisk, /"url":"\.\.\/target\.md#top"/, 'move must rebase navigation-link .md path');
+
+    // Create a brand-new unsynced pattern directly via DocumentStore.save
+    const createPat = await store.save({
+      key: 'patterns/new-unsynced',
+      baseHash: null,
+      metadata: { title: 'New Unsynced', status: 'publish' },
+      postContent: '<!-- wp:paragraph -->\n<p>Reusable starter.</p>\n<!-- /wp:paragraph -->',
+      hasCustomMeta: true,
+      customMeta: { wp_pattern_sync_status: 'unsynced' },
+    });
+    assert.equal(createPat.status, 'ok', createPat.message);
+    const patDisk = readFileSync(path.join(dir, 'docs', 'patterns', 'new-unsynced.md'), 'utf8');
+    assert.match(patDisk, /^wp_pattern_sync_status:\s*unsynced$/m);
+    assert.match(patDisk, /Reusable starter\./);
+  });
+});

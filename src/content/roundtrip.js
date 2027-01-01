@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { equivalent } from './blocks.js';
+import { equivalent, findInvalidBlockRef } from './blocks.js';
 import {
   parseDocument as defaultParseDocument,
   serializeDocument as defaultSerializeDocument,
@@ -40,7 +40,7 @@ function findFirstDivergentLine(doc, originalChildren, reparsedChildren) {
 function findUnsupportedRefBlockLine(doc) {
   function walk(nodes) {
     for (const node of nodes ?? []) {
-      if (node?.name === 'core/block' || (node?.name === 'core/navigation' && node?.attrs?.ref !== undefined)) {
+      if (findInvalidBlockRef(node)) {
         const offset = typeof node.start === 'number' ? node.start : doc?.header?.end;
         return typeof offset === 'number' ? offsetToLine(doc.source, offset) : 1;
       }
@@ -117,7 +117,7 @@ export function verifyDocumentRoundTrip(doc, options = {}) {
   } catch (err) {
     inverseErrorMessage = cleanErrorReason(err, file);
     const refLine = findUnsupportedRefBlockLine(doc);
-    isUnsupportedRefFailure = refLine !== null && /synced patterns|database references/i.test(inverseErrorMessage);
+    isUnsupportedRefFailure = refLine !== null && /synced pattern|database navigation reference|numeric database ID/i.test(inverseErrorMessage);
     const fallbackBodyLine = typeof doc.header?.end === 'number' ? offsetToLine(doc.source, doc.header.end) : 1;
     diagnostics.push({
       severity: 'error',

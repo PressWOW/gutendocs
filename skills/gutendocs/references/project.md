@@ -39,7 +39,7 @@ Run `gutendocs edit` to open WordPress admin Pages, `gutendocs preview` to view 
 - Lowercase slugs (`[a-z0-9]` with single interior hyphens) are recommended for Markdown content files and subfolders inside content directories, though uppercase ASCII letters (including mixed-case `index.md` and `.md` extensions) are accepted on disk. Spaces, underscores, leading/trailing/double hyphens, and non-ASCII characters are rejected.
 - Every generated URL and built output path in `dist/` is always lowercase (including canonical links, sitemaps, RSS feeds, search entries, and redirect stubs). Relative `.md` links and internal route links resolve case-insensitively and emit canonical lowercase URLs.
 - Case-only file/folder collisions (such as `About.md` alongside `about.md`, or `Guides/a.md` alongside `guides/b.md`) and case-insensitive reserved path collisions fail `gutendocs check` and `gutendocs build`. Do not use `assets` (at any level, in any case) or top-level `pagefind`, and do not collide with `sitemap.xml`, `robots.txt`, `feed.xml`, or `<folder>/feed.xml`.
-- Place `.md` files only under `docs/pages/`, `docs/posts/`, or folders declared in `postTypes`.
+- Place `.md` files only under `docs/pages/`, `docs/posts/`, `docs/patterns/` (created on demand for reusable patterns), or folders declared in `postTypes`.
 
 ## Configuration (`gutendocs.json`)
 
@@ -111,9 +111,10 @@ Full example showing optional keys:
 
 ## Post types, `permalink`, and `titlePattern`
 
-`postTypes` maps folder slugs under `paths.docs` to WordPress post types. Folder keys must be lowercase slugs; `"page"` and `"post"` are reserved.
+`postTypes` maps folder slugs under `paths.docs` to WordPress post types. Folder keys must be lowercase slugs; `"page"`, `"post"`, and `"pattern"` are reserved.
 
-- Built-in `"pages"` and `"posts"`: you can configure `"pages"` (`type: "page"`, `hierarchical: true`) and `"posts"` (`type: "post"`, `hierarchical: false`) alongside custom post types. Set any combination of `label`, `permalink`, and `titlePattern`. Keep `type` and `hierarchical` omitted (changing them fails validation).
+- Built-in `"pages"` (`type: "page"`, `hierarchical: true`, public) and `"posts"` (`type: "post"`, `hierarchical: false`, public): configure any combination of `label`, `permalink`, and `titlePattern`. Keep `type` and `hierarchical` omitted (changing them fails validation).
+- Built-in `"patterns"` (`type: "wp_block"`, `hierarchical: false`, non-public): stored on demand under `docs/patterns/` (subfolders supported; not scaffolded by `gutendocs init`). Produces no public routes or `dist/` HTML and is excluded from `sitemap.xml`, RSS feeds, search, page lists, and `prev`/`next` navigation. Only `label` can be configured in `postTypes.patterns`; `permalink`, `titlePattern`, and changing `type`/`hierarchical` fail validation.
 - Custom post types: require `type` (1-20 lowercase letters, digits, `_`, or `-`, not a reserved core WordPress type) and nonblank `label`; optional `hierarchical` (boolean, default `false`), `permalink`, and `titlePattern`.
 
 ### `permalink`
@@ -159,11 +160,12 @@ Write explicit overrides only; omit defaults (`status: publish`, `order: 0`, fil
 - `featuredImage`: relative path from the document to a local image inside `docs/`.
 - `feed`: boolean override for RSS feed inclusion (default `true` for `posts`, `false` elsewhere).
 - `aliases`: site-root-relative literal routes with leading and trailing `/` (for example `aliases: [/old-guide/]`). Uppercase ASCII letters in route segments are accepted and normalized to lowercase final URLs and output paths; collisions with live routes, other aliases, or reserved paths are checked case-insensitively. Emit portable HTML redirects when published.
-- Custom keys: any non-reserved top-level frontmatter key syncs bidirectionally with WordPress post meta.
+- Custom keys: any non-reserved top-level frontmatter key syncs bidirectionally with WordPress post meta (for example `wp_pattern_sync_status: unsynced` on user-created unsynced patterns under `docs/patterns/`).
+- Non-public patterns (`docs/patterns/*.md`): have no SEO, `aliases`, or `featuredImage` sidebar settings in Gutenberg and never emit public pages or redirects.
 
 ## Themes and plugins
 
-- Themes: Almost any WordPress theme works (block/FSE, classic PHP, hybrid, child with `Template:`, or stock WordPress). Multiple themes coexist under `<paths.themes>/`, and a project theme overrides a bundled or stock theme with the same slug. Use `gutendocs scaffold theme <slug> --type=block` or `--type=classic` when the CLI is available, then activate via `"theme": "<slug>"` in `gutendocs.json`. Committed Site Editor saves persist back into `<paths.themes>/<slug>/`.
+- Themes: Almost any WordPress theme works (block/FSE, classic PHP, hybrid, child with `Template:`, or stock WordPress). Multiple themes coexist under `<paths.themes>/`, and a project theme overrides a bundled or stock theme with the same slug. Use `gutendocs scaffold theme <slug> --type=block` or `--type=classic` when the CLI is available, then activate via `"theme": "<slug>"` in `gutendocs.json`. Committed Site Editor saves persist back into `<paths.themes>/<slug>/`; templates and parts (`templates/*.html`, `parts/*.html`) persist synced patterns as `<!-- wp:block {"ref":"patterns/<slug>.md"} /-->` and navigation blocks inline without `ref`.
 - Bundled `gutendocs` default theme: ships a neutral light/dark palette following OS preference with a header switcher (`localStorage['gutendocs.theme']`, applied pre-paint via `data-gd-theme` on `<html>`), collapsible nested sidebar sections (active branch expanded), and a mobile navigation drawer. Child themes (`Template: gutendocs`) can override palette colors, `settings.custom.dark` tokens, and fonts in `theme.json`.
 - Optional template slots for custom themes: `data-gutendocs="toc"`, `data-gutendocs="search"`, and `data-gd-theme-switcher` with a child `<select data-gd-theme-select>` to opt into the built-in theme switcher script.
 - Plugins: Place each plugin in `<paths.plugins>/<slug>/` with one top-level PHP file declaring `Plugin Name:` (and optional `Requires Plugins:` for activation order). Static output has no PHP runtime: links or forms targeting `/wp-admin/`, `admin-ajax.php`, `/wp-json/`, `?rest_route=`, `wp-login.php`, `xmlrpc.php`, `wp-comments-post.php`, or external `<form action>` fail `gutendocs build`.

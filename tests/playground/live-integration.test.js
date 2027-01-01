@@ -383,6 +383,65 @@ test(
           assert.match(await viewRes.text(), new RegExp(marker), `local frontend must render saved text for ${route}`);
         }
 
+        // GD-71: docs/patterns/ is non-public (404, excluded from local search/sidebar/prev-next) while nested synced patterns & pattern-local media resolve on deep pages in local View
+        const patDir = path.join(dir, 'docs', 'patterns');
+        const nestedHostDir = path.join(dir, 'docs', 'pages', 'nested');
+        mkdirSync(patDir, { recursive: true });
+        mkdirSync(nestedHostDir, { recursive: true });
+        const patAssetPath = path.join(patDir, 'pat-badge.png');
+        const liveLeafPath = path.join(patDir, 'LiveLeaf.md');
+        const livePatPath = path.join(patDir, 'LivePromo.md');
+        const patHostPath = path.join(nestedHostDir, 'pat-host.md');
+        writeFileSync(patAssetPath, Buffer.from('PAT_IMG_V1'));
+        writeFileSync(
+          liveLeafPath,
+          '---\ntitle: Live Leaf Pattern\n---\n\nGD71LiveLeafToken - [Draft Link](../pages/draft-note.md)\n',
+          'utf8',
+        );
+        writeFileSync(
+          livePatPath,
+          '---\ntitle: Live Promo Pattern\n---\n\nGD71LivePatternToken - [Home Link](../pages/index.md)\n\n![Live Pat Img](./pat-badge.png)\n\n<!-- wp:block {"ref":"./LiveLeaf.md"} /-->\n',
+          'utf8',
+        );
+        writeFileSync(
+          patHostPath,
+          '---\ntitle: Nested Pattern Host\norder: 6\n---\n\n<!-- wp:block {"ref":"../../patterns/LivePromo.md"} /-->\n',
+          'utf8',
+        );
+        try {
+          const patHostRes = await fetch(`${edit2.session.playgroundOrigin}/nested/pat-host/`, { headers: authHeaders });
+          assert.equal(patHostRes.status, 200);
+          const patHostHtml = await patHostRes.text();
+          assert.match(patHostHtml, /GD71LivePatternToken/, 'embedded synced pattern must render on deep page in local View');
+          assert.match(patHostHtml, /GD71LiveLeafToken/, 'nested synced pattern must render in local View');
+          assert.ok(
+            patHostHtml.includes(`href="${edit2.session.playgroundOrigin}/">Home Link</a>`),
+            `pattern relative .md link must resolve to exact origin root in local View`,
+          );
+          assert.ok(
+            patHostHtml.includes(`href="${edit2.session.playgroundOrigin}/draft-note/">Draft Link</a>`),
+            `nested pattern relative .md link must resolve to /draft-note/ in local View`,
+          );
+          assert.match(patHostHtml, /\/wp-content\/gutendocs-media\/patterns\/pat-badge\.png/, 'pattern-local media must resolve against docs/patterns/');
+          assert.equal((await fetch(`${edit2.session.playgroundOrigin}/patterns/livepromo/`, { headers: authHeaders })).status, 404, 'non-public pattern must not expose a frontend route');
+          const patSearchRes = await fetch(`${edit2.session.playgroundOrigin}/?s=GD71LivePatternToken`, { headers: authHeaders });
+          assert.equal(patSearchRes.status, 200);
+          const patSearchHtml = await patSearchRes.text();
+          assert.doesNotMatch(patSearchHtml, /Live Promo Pattern/, 'non-public wp_block must be excluded from local frontend search');
+          const pubSearchRes = await fetch(`${edit2.session.playgroundOrigin}/?s=PUB_POST_BODY`, { headers: authHeaders });
+          assert.equal(pubSearchRes.status, 200);
+          assert.match(await pubSearchRes.text(), /Pub Post/, 'local frontend search must still return matching public docs');
+          const hostSidebar = patHostHtml.match(/<aside\b[^>]*\bid=["']gd-sidebar["'][^>]*>[\s\S]*?<\/aside>/i)?.[0] || '';
+          assert.ok(hostSidebar.length > 0, 'expected non-empty #gd-sidebar on /nested/pat-host/');
+          assert.doesNotMatch(hostSidebar, /Live Promo Pattern|Live Leaf Pattern/, 'non-public wp_block must be excluded from sidebar page list');
+          const hostPrevNext = patHostHtml.match(/<nav\b[^>]*data-gutendocs=["']prev-next["'][^>]*>[\s\S]*?<\/nav>/i)?.[0] || '';
+          assert.ok(hostPrevNext.length > 0, 'expected non-empty prev-next nav on /nested/pat-host/');
+          assert.doesNotMatch(hostPrevNext, /Live Promo Pattern|Live Leaf Pattern/, 'non-public wp_block must be excluded from prev-next');
+        } finally {
+          rmSync(nestedHostDir, { recursive: true, force: true });
+          rmSync(patDir, { recursive: true, force: true });
+        }
+
         // Local View makes zero writes to dist/ or private build manifests
         assert.equal(existsSync(path.join(dir, 'dist')), false, 'local View must not create dist/');
         assert.equal(existsSync(path.join(dir, '.gutendocs', 'builds')), false, 'local View must not write .gutendocs/builds/');

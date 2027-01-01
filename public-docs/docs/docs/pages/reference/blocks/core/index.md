@@ -54,8 +54,8 @@ You store these blocks as Gutenberg block markup (`<!-- wp:... -->` comments) di
 | [Spacer](./spacer.md) | `core/spacer` | Controlled vertical space between blocks |
 | [Video](./video.md) | `core/video` | A local video or screencast |
 
-## Blocks Gutendocs does not store
+## Other WordPress core blocks
 
-Gutendocs does not store synced patterns (`core/block`) or navigation blocks (`core/navigation`) when they use a `ref` attribute. A `ref` points to a database entry outside the Markdown file, so these blocks fail validation and fail when you save in Gutenberg.
+Synced patterns (`core/block`) reference non-public Markdown files under `docs/patterns/` with a relative `.md` path in `ref`. Navigation blocks (`core/navigation`) store their items inline without a `ref` attribute, and numeric database `ref` IDs fail validation. For the full syntax and validation rules, see [Synced patterns and navigation blocks](../../markdown-and-directives.md#synced-patterns-and-navigation-blocks).
 
 WordPress ships more core blocks than the 19 documented here. For blocks without a Gutendocs reference page, see the [WordPress Core Blocks Reference](https://developer.wordpress.org/block-editor/reference-guides/core-blocks/). Gutendocs has not verified those blocks, so before you rely on a block, test it in a draft page and run `gutendocs check`.

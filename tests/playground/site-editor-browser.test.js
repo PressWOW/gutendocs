@@ -39,6 +39,7 @@ const BLOCK_JOURNEY_TIMEOUT_MS = 240_000;
 const CLASSIC_BOUNDARY_TIMEOUT_MS = 180_000;
 
 const HEADER_MARKER = 'GD49_HEADER_CUSTOM_MARKER';
+const HEADER_PATTERN_MARKER = 'GD71_SE_HEADER_PATTERN_MARKER';
 const PAGE_TEMPLATE_MARKER = 'GD49_PAGE_TEMPLATE_MARKER';
 const NAV_HOME_LABEL = 'GD49 Nav Home';
 const NAV_GUIDE_LABEL = 'GD49 Nav Guide';
@@ -270,6 +271,7 @@ async function assertRenderedThemeCustomizations(
       const html = document.documentElement.outerHTML;
       return {
         hasHeaderMarker: document.body.innerText.includes(spec.headerMarker),
+        hasHeaderPatternMarker: document.body.innerText.includes(spec.headerPatternMarker),
         hasPageTemplateMarker: document.body.innerText.includes(spec.pageTemplateMarker),
         hasNav: Boolean(nav),
         homeLink: findNavLink(spec.navHomeLabel),
@@ -289,6 +291,7 @@ async function assertRenderedThemeCustomizations(
       args: [
         {
           headerMarker: HEADER_MARKER,
+          headerPatternMarker: HEADER_PATTERN_MARKER,
           pageTemplateMarker: PAGE_TEMPLATE_MARKER,
           navHomeLabel: NAV_HOME_LABEL,
           navGuideLabel: NAV_GUIDE_LABEL,
@@ -301,6 +304,7 @@ async function assertRenderedThemeCustomizations(
   );
 
   assert.equal(result.hasHeaderMarker, true, 'expected custom header marker to render');
+  assert.equal(result.hasHeaderPatternMarker, true, 'expected Site Editor synced pattern marker to render');
   assert.equal(result.hasPageTemplateMarker, expectPageTemplateMarker, 'page template marker mismatch');
   assert.equal(result.hasNav, true, 'expected header navigation element to render');
   assert.ok(result.homeLink?.visible, `expected visible "${NAV_HOME_LABEL}" link in header nav`);
@@ -350,6 +354,12 @@ test(
         'utf8',
       );
       seedTwoPageDocs(project1);
+      mkdirSync(path.join(project1, 'docs', 'patterns', 'Shared'), { recursive: true });
+      writeFileSync(
+        path.join(project1, 'docs', 'patterns', 'Shared', 'HeaderBanner.md'),
+        `---\ntitle: Header Banner\n---\n\n${HEADER_PATTERN_MARKER}\n`,
+        'utf8',
+      );
       assert.equal(existsSync(path.join(project1, 'themes')), false, 'project1 must start without themes/');
 
       edit1 = await runEditCommand({ args: ['--no-open'], cwd: project1, stdout: { write() {} }, waitForSignal: false });
@@ -448,6 +458,7 @@ test(
             customCssRule,
             paletteSlug,
             paletteHex,
+            headerPatternPostId,
           ) => {
             const { resolveSelect, dispatch } = window.wp.data;
             const templateParts = await resolveSelect('core').getEntityRecords('postType', 'wp_template_part', {
@@ -504,10 +515,12 @@ test(
             if (lastDivIdx === -1) {
               throw new Error('Could not locate closing </div> in gutendocs//header');
             }
+            const headerPatternId = headerPatternPostId;
             const headerAddition =
               `\n<!-- wp:paragraph {"className":"gd49-header-banner ${customCssClass}"} -->\n` +
               `<p class="gd49-header-banner ${customCssClass}">${headerMarker}</p>\n` +
               `<!-- /wp:paragraph -->\n` +
+              `<!-- wp:block {"ref":${headerPatternId}} /-->\n` +
               `<!-- wp:navigation {"ref":${createdNav.id},"className":"gd49-header-nav"} /-->\n`;
             const updatedHeader = rawHeader.slice(0, lastDivIdx) + headerAddition + rawHeader.slice(lastDivIdx);
             dispatch('core').editEntityRecord('postType', 'wp_template_part', headerRecord.id, {
@@ -592,6 +605,7 @@ test(
               CUSTOM_CSS_RULE,
               CUSTOM_PALETTE_SLUG,
               CUSTOM_PALETTE_HEX,
+              edit1.session.keyToPostId['patterns/shared/headerbanner'],
             ],
           },
         );
@@ -675,7 +689,9 @@ test(
       assert.ok(savedHeader.includes(NAV_GUIDE_LABEL), 'parts/header.html must inline guide link label');
       assert.ok(savedHeader.includes('"/guide/"'), 'parts/header.html must normalize guide URL to site-root path');
       assert.ok(savedHeader.includes('"url":"/"'), 'parts/header.html must normalize home URL to "/"');
-      assert.doesNotMatch(savedHeader, /"ref"\s*:/, 'parts/header.html must not contain wp_navigation ref IDs');
+      assert.match(savedHeader, /<!--\s*wp:block\s+\{"ref":"patterns\/shared\/headerbanner\.md"\}\s*\/-->/, 'parts/header.html must persist docs-root-relative synced pattern ref');
+      assert.doesNotMatch(savedHeader, /"ref"\s*:\s*\d+/, 'parts/header.html must not contain numeric DB ref IDs');
+      assert.doesNotMatch(savedHeader, /<!--\s*wp:navigation\b[^>]*?"ref"\s*:/, 'parts/header.html must not contain wp_navigation ref IDs');
       assert.doesNotMatch(savedHeader, /127\.0\.0\.1|localhost|\[::1\]/i, 'parts/header.html must not leak local origins');
 
       const savedPageTpl = readFileSync(path.join(projectThemeDir, 'templates', 'page.html'), 'utf8');
@@ -783,6 +799,7 @@ test(
       const checkStaticHtml = (relPath, { expectPageMarker, expectedHomeHref, expectedGuideHref }) => {
         const html = readFileSync(path.join(distDir, ...relPath.split('/')), 'utf8');
         assert.ok(html.includes(HEADER_MARKER), `${relPath} must include header marker`);
+        assert.ok(html.includes(HEADER_PATTERN_MARKER), `${relPath} must render Site Editor synced pattern`);
         assert.equal(html.includes(PAGE_TEMPLATE_MARKER), expectPageMarker, `${relPath} page template marker mismatch`);
         assert.doesNotMatch(html, /https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])/i, `${relPath} must not leak local origins`);
         assert.doesNotMatch(html, /"ref"\s*:/, `${relPath} must not contain wp_navigation ref IDs`);

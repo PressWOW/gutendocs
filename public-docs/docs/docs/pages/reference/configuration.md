@@ -105,7 +105,7 @@ Every other top-level key is optional. Omit a key to keep its default.
 | `theme` | string | `"gutendocs"` | Lowercase slug made of letters, digits, and interior hyphens. The slug names a theme in `paths.themes` or a stock WordPress theme. |
 | `paths` | object | See the `paths` section | Sets the project folders. Only the keys `docs`, `plugins`, `themes`, `blocks`, and `output` are allowed. |
 | `staticFiles` | array of strings | `[]` (empty) | Flat file names copied from `static/` at the project root to the site root on build. See the `staticFiles` section for the naming rules. |
-| `postTypes` | object | Built-in `pages` and `posts` only | Maps a folder under `paths.docs` to a WordPress post type. See the `postTypes` section. |
+| `postTypes` | object | Built-in `pages`, `posts`, and non-public `patterns` only | Maps a folder under `paths.docs` to a WordPress post type. See the `postTypes` section. |
 | `permalink` | string | Folder-based URLs | Allowed only inside a `postTypes` entry. See the `permalink` section. |
 | `titlePattern` | string | `%title% \| %site-title%` | Allowed only inside a `postTypes` entry. See the `titlePattern` section. |
 | `defaults` | object | `{}` (empty) | Site-wide `seo` values and a site-wide `feed` switch. See the `defaults` section. |
@@ -130,7 +130,7 @@ The four input folders (`docs`, `plugins`, `themes`, and `blocks`) must stay ins
 
 ## `postTypes`
 
-The `postTypes` object maps a folder slug under `paths.docs` to a WordPress post type. The folder key must be a lowercase slug, and the folder names `page` and `post` are reserved and fail validation.
+The `postTypes` object maps a folder slug under `paths.docs` to a WordPress post type. The folder key must be a lowercase slug, and the folder names `page`, `post`, and `pattern` are reserved and fail validation.
 
 Each entry accepts only the fields `type`, `label`, `hierarchical`, `permalink`, and `titlePattern`.
 
@@ -141,6 +141,8 @@ Each entry accepts only the fields `type`, `label`, `hierarchical`, `permalink`,
 | `hierarchical` | Fixed to `true`. Omit it, or set that exact value. | Fixed to `false`. Omit it, or set that exact value. | Optional boolean. Defaults to `false`. |
 | `permalink` | Optional string. | Optional string. | Optional string. |
 | `titlePattern` | Optional string. Defaults to `%title% \| %site-title%` when omitted. | Optional string. Defaults to `%title% \| %site-title%` when omitted. | Optional string. Defaults to `%title% \| %site-title%` when omitted. |
+
+The built-in `patterns` post type maps the `patterns` folder to the WordPress type `"wp_block"`. Its `type` is fixed to `"wp_block"`, its `label` defaults to `"Patterns"`, and its `hierarchical` value is fixed to `false`. Because `patterns` is non-public, files under `docs/patterns/` produce no public routes or standalone HTML files. For that reason, `permalink` and `titlePattern` are not allowed on `patterns` and fail validation when set. To learn how to reference patterns in content, see [Synced patterns and navigation blocks](./markdown-and-directives.md#synced-patterns-and-navigation-blocks).
 
 For example, the `guides` entry in the full example creates a hierarchical post type for a `guides/` folder inside `paths.docs`. For the task behind these settings, see [Organize your site](../guides/organize-your-site.md).
 

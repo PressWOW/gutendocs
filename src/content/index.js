@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import { statSync } from 'node:fs';
 import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { equivalent, escape, markup, rewrite } from './blocks.js';
+import { equivalent, escape, findInvalidBlockRef, markup, rewrite } from './blocks.js';
 import { scanProjectDocuments as rawScanProjectDocuments } from './discovery.js';
 import { DEFAULT_METADATA_REGISTRY, fail, frontmatter, patchMetadata, sanitizeCustomMeta, validateMetadata } from './metadata.js';
 import { parseTree } from './mixed.js';
@@ -28,7 +28,7 @@ export {
   resolveHeadingIds, slugifyHeading,
 } from './headings.js';
 export { AliasError, normalizeAlias, validateAliases } from './aliases.js';
-export { CORE_DIRECTIVES } from './blocks.js';
+export { CORE_DIRECTIVES, findInvalidBlockRef, isValidRelativeMarkdownRef } from './blocks.js';
 export {
   computePermalinkRoute,
   DEFAULT_TITLE_PATTERN,
@@ -380,9 +380,8 @@ export function serializeDocument(document, options = {}) {
   const editor = context(postContent, path, directives);
   const submitted = parseTree(editor, 0, true);
   visit(submitted, (node) => {
-    if (node.name === 'core/block' || (node.name === 'core/navigation' && node.attrs.ref !== undefined)) {
-      editor.error(node.start, 'Detach synced patterns and database references before saving');
-    }
+    const invalidRef = findInvalidBlockRef(node);
+    if (invalidRef) editor.error(node.start, invalidRef.message);
   });
 
   const isH1Origin = document.titleOrigin === 'h1';

@@ -461,18 +461,25 @@ export class AssetPipeline {
     this.docByRelPath = new Map();
     this.resolvedDocAssets = new Map();
     for (const doc of documents) {
-      this.docByRoute.set(normalizeRoute(doc.route), doc);
-      this.docByRelPath.set(doc.relPath.toLowerCase(), doc);
       if (doc.assets instanceof Map) {
         for (const [key, rec] of doc.assets.entries()) {
           if (rec?.absPath) this.resolvedDocAssets.set(key, rec.absPath);
         }
       }
+      if (doc.public === false || typeof doc.route !== 'string') continue;
+      this.docByRoute.set(normalizeRoute(doc.route), doc);
+      this.docByRelPath.set(doc.relPath.toLowerCase(), doc);
     }
 
     this.excludedByRelPath = new Map();
     this.excludedByRoute = new Map();
     for (const doc of allDocuments) {
+      if (doc.assets instanceof Map) {
+        for (const [key, rec] of doc.assets.entries()) {
+          if (rec?.absPath && !this.resolvedDocAssets.has(key)) this.resolvedDocAssets.set(key, rec.absPath);
+        }
+      }
+      if (doc.public === false || typeof doc.route !== 'string') continue;
       const lowerRel = doc.relPath.toLowerCase();
       if (!this.docByRelPath.has(lowerRel)) {
         this.excludedByRelPath.set(lowerRel, doc);

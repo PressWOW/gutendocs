@@ -58,6 +58,7 @@ const POST_SPLIT_TESTS = [
   'tests/build/gd14-metadata-discovery.e2e.test.js',
   'tests/build/gd14-metadata-discovery.test.js',
   'tests/build/hierarchy-order.e2e.test.js',
+  'tests/build/patterns-navigation.e2e.test.js',
   'tests/build/redirects.test.js',
   'tests/build/unit.test.js',
   'tests/cli/check.test.js',
@@ -100,6 +101,7 @@ const POST_SPLIT_TESTS = [
   'tests/playground/page-ordering-browser.test.js',
   'tests/playground/page-ordering-live.e2e.test.js',
   'tests/playground/page-ordering-unit.test.js',
+  'tests/playground/patterns-navigation-browser.test.js',
   'tests/playground/plugin-compat.e2e.test.js',
   'tests/playground/site-editor-browser.test.js',
   'tests/runner/check-cache.test.js',
@@ -127,6 +129,7 @@ const PRE_SPLIT_TESTS = POST_SPLIT_TESTS.filter(
     t !== 'tests/blocks/editor-blocks-browser.test.js' &&
     t !== 'tests/playground/core-blocks-browser.test.js' &&
     t !== 'tests/playground/media-library-browser.test.js' &&
+    t !== 'tests/playground/patterns-navigation-browser.test.js' &&
     t !== 'tests/playground/site-editor-browser.test.js' &&
     t !== 'tests/cli/help.test.js' &&
     t !== 'tests/cli/progress.test.js' &&
@@ -162,10 +165,10 @@ function makeBufStream() {
 
 test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
-  assert.equal(post.all.length, 73);
+  assert.equal(post.all.length, 75);
   assert.equal(post.tier1.length, 44);
-  assert.equal(post.tier2.length, 15);
-  assert.equal(post.tier3.length, 14);
+  assert.equal(post.tier2.length, 16);
+  assert.equal(post.tier3.length, 15);
   assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
   assert.deepEqual(post.tier2, [...TIER2_LPT_ORDER]);
   assert.deepEqual(post.tier3, [...TIER3_LPT_ORDER]);
@@ -221,12 +224,12 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   assert.deepEqual(tier1.selected, fast.selected);
   assert.equal(tier1.mode, 'tier1');
   assert.deepEqual(tier2.tier1, []);
-  assert.equal(tier2.tier2.length, 15);
+  assert.equal(tier2.tier2.length, 16);
   assert.deepEqual(tier2.tier3, []);
   assert.deepEqual(tier3.tier1, []);
   assert.deepEqual(tier3.tier2, []);
-  assert.equal(tier3.tier3.length, 14);
-  assert.equal(full.selected.length, 73);
+  assert.equal(tier3.tier3.length, 15);
+  assert.equal(full.selected.length, 75);
   assert.equal(sel.mode, 'select');
   assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
   assert.deepEqual(sel.tier2, []);
@@ -588,18 +591,33 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/playground/live-integration.test.js',
     'tests/playground/gd14-live-e2e.test.js',
     'tests/cli/e2e-check-preview.test.js',
+    'tests/build/patterns-navigation.e2e.test.js',
     'tests/playground/page-ordering-live.e2e.test.js',
   ]);
   assert.deepEqual(pgNarrow.tier3, [
     'tests/playground/site-editor-browser.test.js',
     'tests/playground/core-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
+    'tests/playground/patterns-navigation-browser.test.js',
     'tests/playground/media-library-browser.test.js',
     'tests/playground/page-ordering-browser.test.js',
     'tests/playground/gd29-refresh-handoff-browser.test.js',
     'tests/playground/gd29-admin-network-browser.test.js',
     'tests/playground/gd29-dirty-guards-browser.test.js',
   ]);
+
+  const portableRefsSel = sel(['src/wp-bridge/includes/portable-refs.php']);
+  assert.equal(portableRefsSel.mode, 'select');
+  assert.ok(portableRefsSel.tier1.includes('tests/wp-bridge/bridge.test.js'));
+  assert.ok(portableRefsSel.tier2.includes('tests/build/patterns-navigation.e2e.test.js'));
+  assert.ok(portableRefsSel.tier3.includes('tests/playground/patterns-navigation-browser.test.js'));
+  assert.ok(portableRefsSel.tier3.includes('tests/playground/site-editor-browser.test.js'));
+  const patternsBrowserSelf = sel(['tests/playground/patterns-navigation-browser.test.js']);
+  assert.deepEqual(patternsBrowserSelf.tier2, []);
+  assert.deepEqual(patternsBrowserSelf.tier3, ['tests/playground/patterns-navigation-browser.test.js']);
+  const patternsBuildSelf = sel(['tests/build/patterns-navigation.e2e.test.js']);
+  assert.deepEqual(patternsBuildSelf.tier2, ['tests/build/patterns-navigation.e2e.test.js']);
+  assert.deepEqual(patternsBuildSelf.tier3, []);
 
   const mediaLibSel = sel(['src/wp-bridge/includes/media-library.php']);
   assert.equal(mediaLibSel.mode, 'select');
@@ -682,11 +700,13 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'tests/build/blocks-theme.e2e.test.js',
     'tests/build/gd14-metadata-discovery.e2e.test.js',
     'tests/build/e2e.test.js',
+    'tests/build/patterns-navigation.e2e.test.js',
     'tests/playground/page-ordering-live.e2e.test.js',
   ]);
   assert.deepEqual(docMeta.tier3, [
     'tests/playground/core-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
+    'tests/playground/patterns-navigation-browser.test.js',
     'tests/playground/media-library-browser.test.js',
     'tests/playground/page-ordering-browser.test.js',
     'tests/playground/gd29-refresh-handoff-browser.test.js',
@@ -1951,6 +1971,7 @@ test('GD-43 reader, theme, site, editor, block-metadata, and client-runtime sele
     'tests/playground/core-blocks-browser.test.js',
     'tests/blocks/editor-blocks-browser.test.js',
     'tests/playground/editor-browser.test.js',
+    'tests/playground/patterns-navigation-browser.test.js',
     'tests/playground/media-library-browser.test.js',
     'tests/playground/page-ordering-browser.test.js',
     'tests/playground/gd29-refresh-handoff-browser.test.js',

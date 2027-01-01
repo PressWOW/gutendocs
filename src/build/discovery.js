@@ -94,7 +94,8 @@ export function validateReservedOutputCollisions(config, documents) {
     .filter(Boolean);
 
   for (const doc of documents ?? []) {
-    const docRoute = doc?.route ? normalizeRoute(doc.route) : '/';
+    if (doc?.public === false || !doc?.route) continue;
+    const docRoute = normalizeRoute(doc.route);
     const docRoutePath = normalizeOutputSegment(docRoute);
     const outputRelPath = doc?.outputRelPath
       ? normalizeOutputSegment(doc.outputRelPath)
@@ -206,7 +207,7 @@ export function planDiscovery(config, documents) {
   // Strictly canonical, published, indexable entries (even during --include-drafts previews)
   const qualifying = [];
   for (const doc of documents ?? []) {
-    if (!doc || doc.isRedirect || doc.redirectStub || doc.redirect) {
+    if (!doc || doc.public === false || !doc.route || doc.isRedirect || doc.redirectStub || doc.redirect) {
       continue;
     }
     const resolved = doc.resolved?.effective
@@ -269,6 +270,7 @@ export function planDiscovery(config, documents) {
 
       const contentTypes = getContentTypes(config);
       for (const ct of contentTypes) {
+        if (ct.public === false) continue;
         const folderEntries = feedQualifying.filter(({ doc }) => doc.folder === ct.folder);
         if (folderEntries.length === 0) {
           continue;
