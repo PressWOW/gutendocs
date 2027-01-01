@@ -1,13 +1,13 @@
 ---
 # docs-prior-knowledge: Has a working project ready to publish.
 # docs-task: Validate a site, export static HTML, verify the build locally, and deploy it to a static host.
-# docs-goal: Run gutendocs check and gutendocs build, inspect the exported dist/ folder over local HTTP, handle static/ root files, understand what a static host needs, and build cleanly in CI.
-# docs-scope: gutendocs check, gutendocs build (default dist/, --output, --include-drafts warning), inspecting dist/ locally (why file:// fails), static root files (staticFiles), portable HTML redirects, static-host requirements (any static web server, Amazon S3 / object storage static hosting, GitHub Pages, or similar hosts; copying the contents of dist/), and CI build pattern.
+# docs-goal: Run gutendocs check and gutendocs build, inspect the exported dist/ folder over local HTTP with gutendocs serve, handle static/ root files, understand what a static host needs, and build cleanly in CI.
+# docs-scope: gutendocs check, gutendocs build (default dist/, --output, --include-drafts warning), inspecting dist/ locally with gutendocs serve (and why file:// fails), static root files (staticFiles), portable HTML redirects, static-host requirements (any static web server, Amazon S3 / object storage static hosting, GitHub Pages, or similar hosts; copying the contents of dist/), and CI build pattern.
 # docs-out-of-scope: Upload-tool tutorials (rsync, FTP, vendor CLIs), vendor-specific hosting walkthroughs, or SEO/sitemap configuration (link to SEO, sitemaps, and feeds).
 title: Build and host
 order: 80
 seo:
-  description: Validate a Gutendocs site with gutendocs check, export static HTML with gutendocs build, verify dist/ over local HTTP, add static/ root files, and deploy to any static host or CI pipeline.
+  description: Validate a Gutendocs site with gutendocs check, export static HTML with gutendocs build, inspect dist/ locally with gutendocs serve, add static/ root files, and deploy to any static host or CI pipeline.
 ---
 
 Your Markdown files are the source of your site. Publishing has two steps: `gutendocs check` validates those files, and `gutendocs build` exports static HTML that runs on any static host without WordPress or PHP.
@@ -55,13 +55,19 @@ Add `dist/` (or your custom output folder) and `.gutendocs/` to `.gitignore`, an
 
 ## Verify the build locally
 
-Do not open pages in `dist/` by double-clicking them. Serve the folder over HTTP instead:
+Do not open pages in `dist/` by double-clicking them. Serve the folder over HTTP with `gutendocs serve` instead:
 
 ```bash
-python3 -m http.server 8000 --directory dist
+gutendocs serve
 ```
 
-Open `http://localhost:8000/` in your browser. If Python is not available, use any other static file server that takes `dist/` as its document root.
+`gutendocs serve` serves the static output that you already built. It does not start WordPress and it does not rebuild the site, so you test the exact files that you will deploy. By default it serves `dist/`, or the folder that `paths.output` sets in `gutendocs.json`. If you built to a custom folder, pass that folder for this run:
+
+```bash
+gutendocs serve --output site
+```
+
+The command opens the site in your browser. If your browser does not open, copy the local URL printed in your terminal. The command uses port `8000` when that port is free and picks another free port when `8000` is busy, so copy the printed URL instead of typing a fixed address. `gutendocs serve` runs alongside an active `gutendocs edit` or `gutendocs preview` session. Press `Ctrl+C` in the terminal to stop it. For options such as `--host`, `--port`, and `--no-open`, see [CLI](../reference/cli.md).
 
 Double-clicking a file in `dist/` does not give you a working preview for two reasons. Internal links use folder URLs that end in `/`. When a browser loads a page over `file://`, it does not resolve a folder URL to the `index.html` inside the folder, and it blocks the module import and fetch requests that search needs.
 
@@ -75,7 +81,7 @@ Check the served output before you deploy:
 2. Open a page with an image and confirm that the image loads.
 3. Use the site search and open a result.
 4. Open an old URL for a moved page and confirm that it opens the current page. Skip this step for pages that have no redirect alias.
-5. Open each root file that you added through `static/`, for example `http://localhost:8000/favicon.ico`.
+5. Open each root file that you added through `static/`. Add its filename to the local URL printed in your terminal, for example by appending `/favicon.ico` to that URL.
 
 ## Add root files with `static/`
 

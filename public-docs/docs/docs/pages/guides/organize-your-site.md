@@ -152,4 +152,4 @@ aliases: [/guides/site-structure/]
 
 Each alias is a site-root-relative route with a leading and trailing `/`. On build, Gutendocs writes a portable HTML redirect from the old route to the page's current route, with no server configuration. Aliases must be unique across the whole site, must not match a live page route, and must point straight at the final page: chains and cycles fail `gutendocs check`. Only published pages emit redirects, so an alias on a draft takes effect when you publish that page.
 
-Run `gutendocs check` and then `gutendocs build`. Serve `dist/` over a local HTTP server as described in [Build and host](./build-and-host.md), and open the old URL there to confirm that it redirects to the new page.
+Run `gutendocs check` and then `gutendocs build`. Then run `gutendocs serve` to serve `dist/` over local HTTP as described in [Build and host](./build-and-host.md), and open the old URL at the local address it prints to confirm that it redirects to the new page.

@@ -104,6 +104,7 @@ For complete syntax and options, see the [CLI reference](https://docs.gutendocs.
 | `gutendocs edit` | Starts or reuses the local WordPress session and opens the **Pages** list. |
 | `gutendocs check` | Validates the configuration, frontmatter, links, heading anchors, and assets offline. |
 | `gutendocs build` | Runs `gutendocs check` once and exports static HTML and assets to `dist/` by default. |
+| `gutendocs serve` | Serves the built static site in `dist/` by default over local HTTP without starting WordPress or rebuilding. |
 | `gutendocs preview` | Starts or reuses the local WordPress session and opens the local site. |
 | `gutendocs scaffold block <slug>` | Creates a starter for a native WordPress block. |
 | `gutendocs scaffold theme <slug> --type=TYPE` | Creates a starter for a classic or block theme. Replace `TYPE` with `classic` or `block`. |

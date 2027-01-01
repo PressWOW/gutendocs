@@ -30,22 +30,22 @@ Find the heading that matches what you see, then follow its fix. Most validation
 
 **Fix:**
 
-1. In your terminal, look for the local address that `gutendocs edit` or `gutendocs preview` printed, and open that address in your browser.
+1. In your terminal, look for the local address that `gutendocs edit`, `gutendocs preview`, or `gutendocs serve` printed, and open that address in your browser.
 2. If you start the session again, add `--no-open` and open the printed address yourself.
 
 For a guided first edit, see [Edit in Gutenberg](../guides/edit-in-gutenberg.md).
 
-**Confirm:** The **Pages** list opens for `gutendocs edit`, or your site home page opens for `gutendocs preview`.
+**Confirm:** The **Pages** list opens for `gutendocs edit`, or your site home page opens for `gutendocs preview` or `gutendocs serve`.
 
 ## The port is already in use, or the session will not start
 
-**Cause:** Another program, often another Gutendocs session, already uses the remembered port.
+**Cause:** Another program, often another Gutendocs session, already uses the port that Gutendocs tried.
 
 **Fix:**
 
 1. If you own the other session or program, stop it.
 2. Start Gutendocs on a free port, for example `gutendocs edit --port 8899`.
-3. If you passed `--port` yourself, change it. Without an explicit `--port`, Gutendocs retries on a free port when the remembered port is busy.
+3. If you passed `--port` yourself, change it, because an explicit port that is busy fails with an error. Without an explicit `--port`, `gutendocs edit` and `gutendocs preview` retry on a free port when the last-used port is busy, and `gutendocs serve` uses port `8000` or picks a free port when `8000` is busy.
 
 **Confirm:** The command stays running and prints a local address that opens in your browser.
 
@@ -164,6 +164,6 @@ After this, edit in only one place at a time. Before you or an agent edits the s
 
 **Cause:** Double-clicking `dist/index.html` opens it as a `file://` page. Internal pages use folder URLs that end in `/`, and a `file://` page does not resolve a folder URL to its `index.html`. Browsers also block the JavaScript module import and fetch requests that Pagefind search needs over `file://`.
 
-**Fix:** Serve `dist/` over a local HTTP server, for example `python3 -m http.server 8000 --directory dist`, or upload `dist/` to a static host and open the hosted `http://` or `https://` address. See [Build and host](../guides/build-and-host.md).
+**Fix:** In your project, run `gutendocs serve` to serve `dist/` over local HTTP. The command opens the built site in your browser. You can also upload `dist/` to a static host and open the hosted `http://` or `https://` address. See [Build and host](../guides/build-and-host.md).
 
 **Confirm:** The page loads with styles, images, and working links at an `http://` or `https://` address.

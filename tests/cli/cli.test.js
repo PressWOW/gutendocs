@@ -47,6 +47,7 @@ test('CLI entrypoint has executable bit and responds to --help, --version, and u
   assert.match(helpOut, /\bpreview\b/);
   assert.match(helpOut, /\bcheck\b/);
   assert.match(helpOut, /build/);
+  assert.match(helpOut, /\bserve\b/);
   assert.match(helpOut, /\bscaffold\b/);
   assert.match(helpOut, /\bskill\b/);
   assert.doesNotMatch(helpOut, /^\s+update-wordpress\b/m);
@@ -59,7 +60,7 @@ test('CLI entrypoint has executable bit and responds to --help, --version, and u
   });
   assert.equal(unknownCode, 1);
   assert.match(unknownErr.toString(), /Unknown command "bogus"/);
-  for (const cmd of ['init', 'edit', 'preview', 'check', 'build', 'scaffold', 'skill']) {
+  for (const cmd of ['init', 'edit', 'preview', 'check', 'build', 'serve', 'scaffold', 'skill']) {
     assert.match(unknownErr.toString(), new RegExp(`\\b${cmd}\\b`));
   }
   assert.doesNotMatch(unknownErr.toString(), /update-wordpress/);

@@ -30,6 +30,11 @@ const SUBCOMMANDS = [
     expectedUsage: /Usage: gutendocs build \[--output <folder>\] \[--include-drafts\] \[-q\|--quiet\]/,
   },
   {
+    name: 'serve',
+    hasQuiet: false,
+    expectedUsage: /Usage: gutendocs serve \[--output <folder>\] \[--host HOST\] \[--port N\] \[--no-open\]/,
+  },
+  {
     name: 'scaffold',
     hasQuiet: false,
     expectedUsage: /gutendocs scaffold block <slug>[\s\S]*gutendocs scaffold theme <slug> --type=classic\|block/,
@@ -103,7 +108,7 @@ test('root help invocations (no args, --help, -h, help) exit 0 with usage on std
   });
 });
 
-test('all seven subcommands support --help and -h from an empty directory with exit 0 and zero side effects', async () => {
+test('all eight subcommands support --help and -h from an empty directory with exit 0 and zero side effects', async () => {
   await withEmptyTempDir(async (dir) => {
     for (const cmd of SUBCOMMANDS) {
       for (const flag of ['--help', '-h']) {
@@ -121,8 +126,9 @@ test('all seven subcommands support --help and -h from an empty directory with e
     const combinedCases = [
       { args: ['init', 'should-not-create-dir', '--help'], expected: SUBCOMMANDS[0].expectedUsage },
       { args: ['build', '--include-drafts', '-h'], expected: SUBCOMMANDS[4].expectedUsage },
-      { args: ['scaffold', 'block', 'demo', '--help'], expected: SUBCOMMANDS[5].expectedUsage },
-      { args: ['skill', 'install', '-h'], expected: SUBCOMMANDS[6].expectedUsage },
+      { args: ['serve', '--output', 'missing-dir', '-h'], expected: SUBCOMMANDS[5].expectedUsage },
+      { args: ['scaffold', 'block', 'demo', '--help'], expected: SUBCOMMANDS[6].expectedUsage },
+      { args: ['skill', 'install', '-h'], expected: SUBCOMMANDS[7].expectedUsage },
     ];
     for (const { args, expected } of combinedCases) {
       const res = await runInProcess(args, dir, { isTTY: true });
@@ -133,7 +139,7 @@ test('all seven subcommands support --help and -h from an empty directory with e
     }
 
     // Parallel real-subprocess parity check across representative subcommand & combined help invocations
-    const subSamples = [['init', '--help'], ['scaffold', '--help'], ['skill', '-h'], ['build', '--include-drafts', '-h']];
+    const subSamples = [['init', '--help'], ['serve', '--help'], ['scaffold', '--help'], ['skill', '-h'], ['build', '--include-drafts', '-h']];
     const subResults = await Promise.all(subSamples.map((args) => runSubprocess(args, dir)));
     for (const [idx, args] of subSamples.entries()) {
       const inProc = await runInProcess(args, dir);
@@ -145,7 +151,7 @@ test('all seven subcommands support --help and -h from an empty directory with e
   });
 });
 
-test('unknown options fail safely with exit 1 and zero side effects across all seven subcommands (including init)', async () => {
+test('unknown options fail safely with exit 1 and zero side effects across all eight subcommands (including init)', async () => {
   await withEmptyTempDir(async (dir) => {
     for (const flag of ['--unknown-flag', '-x']) {
       const res = await runInProcess(['init', flag], dir);
@@ -156,7 +162,7 @@ test('unknown options fail safely with exit 1 and zero side effects across all s
       assert.deepEqual(readdirSync(dir), []);
     }
 
-    for (const cmdName of ['edit', 'preview', 'check', 'build', 'scaffold', 'skill']) {
+    for (const cmdName of ['edit', 'preview', 'check', 'build', 'serve', 'scaffold', 'skill']) {
       const res = await runInProcess([cmdName, '--unknown-flag'], dir);
       assert.equal(res.status, 1, `Expected exit 1 for "gutendocs ${cmdName} --unknown-flag"`);
       assert.equal(res.stdout, '');
@@ -180,7 +186,7 @@ test('unknown options fail safely with exit 1 and zero side effects across all s
       assert.deepEqual(readdirSync(dir), []);
     }
 
-    for (const cmdName of ['init', 'check', 'scaffold', 'skill']) {
+    for (const cmdName of ['init', 'check', 'serve', 'scaffold', 'skill']) {
       for (const quietFlag of ['-q', '--quiet']) {
         const res = await runInProcess([cmdName, quietFlag], dir);
         assert.equal(res.status, 1);
@@ -193,6 +199,7 @@ test('unknown options fail safely with exit 1 and zero side effects across all s
     // Parallel real-subprocess check verifying exit 1 + zero side effects via binary entrypoint
     const subFailures = [
       [['init', '--unknown-flag'], /Unknown option for "init"/],
+      [['serve', '--unknown-flag'], /Error \[cli\]:/],
       [['deploy', '--help'], /Unknown command "deploy"/],
       [['scaffold', '-q'], /Error \[cli\]:/],
       [['skill', '--unknown-flag'], /Error \[cli\]:/],

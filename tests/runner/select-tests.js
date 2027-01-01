@@ -41,6 +41,7 @@ export const TIER3_LPT_ORDER = Object.freeze([
   'tests/playground/gd29-dirty-guards-browser.test.js',
   'tests/blocks/custom-block-browser.e2e.test.js',
   'tests/cli/scaffold-browser.e2e.test.js',
+  'tests/cli/serve-browser.e2e.test.js',
   'tests/blocks/code-copy-browser.test.js',
   'tests/theme/theme-browser.test.js',
 ]);
@@ -179,6 +180,7 @@ const DOMAIN_GROUPS = Object.freeze({
   'tests/blocks/editor-blocks-browser.test.js': 'editor-browser',
   'tests/blocks/custom-block-browser.e2e.test.js': 'editor-browser',
   'tests/cli/scaffold-browser.e2e.test.js': 'editor-browser',
+  'tests/cli/serve-browser.e2e.test.js': 'reader-browser',
   'tests/blocks/code-copy-browser.test.js': 'reader-browser',
   'tests/theme/theme-browser.test.js': 'reader-browser',
   'tests/playground/live-integration.test.js': 'playground-runtime',
@@ -1268,6 +1270,17 @@ function matchManifestRule(file) {
       },
     };
   }
+  if (file === 'src/cli/commands/serve.js') {
+    return {
+      kind: 'ruled',
+      reason: 'CLI serve command (src/cli/commands/serve.js)',
+      isolatedFromRevs: true,
+      apply(selected, classified) {
+        for (const f of getTier1ByPrefix(classified, 'tests/cli/')) selected.add(f);
+        addResolved(selected, classified.allSet, ['tests/cli/serve-browser.e2e.test.js']);
+      },
+    };
+  }
   if (file === 'src/cli/commands/edit.js') {
     return {
       kind: 'ruled',
@@ -2104,7 +2117,8 @@ export function selectTests({
         const { reachedTests, reachedSrc } = collectReverseImporters(file, graph, {
           stopPredicate: (target) =>
             BARREL_FILES.has(target) ||
-            target === 'src/cli/commands/edit.js',
+            target === 'src/cli/commands/edit.js' ||
+            target === 'src/cli/commands/serve.js',
         });
         let appliedAny = false;
         for (const t of reachedTests) {

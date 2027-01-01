@@ -214,8 +214,8 @@ Confirm the theme works in the exported site, not only in the editor:
 
 1. Run `gutendocs check` and fix any errors it reports.
 2. Run `gutendocs build`.
-3. Serve the output in `dist/` over local HTTP, for example with `python3 -m http.server 8000 --directory dist`, or upload it to your static host.
-4. Open the served site and check the header, sidebar, colors, and fonts in light and dark mode.
+3. Run `gutendocs serve` to serve `dist/` over local HTTP and open it in your browser, or upload `dist/` to your static host.
+4. Check the header, sidebar, colors, and fonts in light and dark mode.
 5. If you added slots, open a page with several headings and confirm that the table of contents lists them and that search opens from the header.
 
 Saving in Gutenberg or the Site Editor does not update `dist/`. Only `gutendocs build` exports static HTML. For the full build and deployment workflow, see [Build and host](./build-and-host.md).

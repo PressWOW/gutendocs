@@ -71,6 +71,8 @@ const POST_SPLIT_TESTS = [
   'tests/cli/scaffold-browser.e2e.test.js',
   'tests/cli/scaffold.e2e.test.js',
   'tests/cli/scaffold.test.js',
+  'tests/cli/serve-browser.e2e.test.js',
+  'tests/cli/serve.test.js',
   'tests/config/config.test.js',
   'tests/config/v1.1-config.test.js',
   'tests/content/aliases.test.js',
@@ -160,10 +162,10 @@ function makeBufStream() {
 
 test('classifyTests handles 3-tier post-split LPT ordering, EXTRA_TIER3_RE, zero monoliths, and pre-split legacy files', () => {
   const post = classifyTests(POST_SPLIT_TESTS);
-  assert.equal(post.all.length, 71);
-  assert.equal(post.tier1.length, 43);
+  assert.equal(post.all.length, 73);
+  assert.equal(post.tier1.length, 44);
   assert.equal(post.tier2.length, 15);
-  assert.equal(post.tier3.length, 13);
+  assert.equal(post.tier3.length, 14);
   assert.deepEqual(post.tier1.slice(0, TIER1_LPT_ORDER.length), [...TIER1_LPT_ORDER]);
   assert.deepEqual(post.tier2, [...TIER2_LPT_ORDER]);
   assert.deepEqual(post.tier3, [...TIER3_LPT_ORDER]);
@@ -213,7 +215,7 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   const full = selectTests({ mode: 'full', allTests: POST_SPLIT_TESTS, importGraph: g });
   const sel = selectTests({ mode: 'select', changedFiles: ['AGENTS.md'], allTests: POST_SPLIT_TESTS, importGraph: g });
 
-  assert.equal(fast.tier1.length, 43);
+  assert.equal(fast.tier1.length, 44);
   assert.deepEqual(fast.tier2, []);
   assert.deepEqual(fast.tier3, []);
   assert.deepEqual(tier1.selected, fast.selected);
@@ -223,8 +225,8 @@ test('selectTests supports all 6 modes (fast, tier1, tier2, tier3, select, full)
   assert.deepEqual(tier2.tier3, []);
   assert.deepEqual(tier3.tier1, []);
   assert.deepEqual(tier3.tier2, []);
-  assert.equal(tier3.tier3.length, 13);
-  assert.equal(full.selected.length, 71);
+  assert.equal(tier3.tier3.length, 14);
+  assert.equal(full.selected.length, 73);
   assert.equal(sel.mode, 'select');
   assert.deepEqual(sel.tier1, ['tests/baseline.test.js', 'tests/hygiene.test.js']);
   assert.deepEqual(sel.tier2, []);
@@ -419,6 +421,14 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   ]);
   assert.deepEqual(cliBuild.tier3, []);
 
+  // CLI serve (Tier 1 cli + Tier 3 built-site browser E2E, zero Tier 2)
+  const cliServe = sel(['src/cli/commands/serve.js']);
+  assert.equal(cliServe.mode, 'select');
+  assert.ok(cliServe.tier1.includes('tests/cli/serve.test.js'));
+  assert.ok(cliServe.tier1.includes('tests/cli/help.test.js'));
+  assert.deepEqual(cliServe.tier2, []);
+  assert.deepEqual(cliServe.tier3, ['tests/cli/serve-browser.e2e.test.js']);
+
   // CLI edit/preview (selects preview tests, local WordPress runtime tests, and theme-compat siblings)
   const cliEdit = sel(['src/cli/commands/edit.js']);
   assert.ok(cliEdit.tier1.includes('tests/cli/preview.test.js'));
@@ -435,7 +445,7 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   // CLI index / progress
   for (const p of ['src/cli/index.js', 'src/cli/progress.js']) {
     const r = sel([p]);
-    assert.equal(r.tier1.length, 43);
+    assert.equal(r.tier1.length, 44);
     assert.deepEqual(r.tier2, [
       'tests/playground/live-integration.test.js',
       'tests/cli/e2e-check-preview.test.js',
@@ -735,14 +745,14 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
 
   const contentCore = sel(['src/content/markdown.js']);
   assert.equal(contentCore.mode, 'select');
-  assert.equal(contentCore.tier1.length, 43);
+  assert.equal(contentCore.tier1.length, 44);
   assert.ok(!contentCore.tier2.includes('tests/theme/theme-live.e2e.test.js'));
   assert.equal(contentCore.tier2.length, TIER2_LPT_ORDER.length - 1);
   assert.equal(contentCore.tier3.length, TIER3_LPT_ORDER.length);
 
   const contentPatterns = sel(['src/content/patterns.js']);
   assert.equal(contentPatterns.mode, 'select');
-  assert.equal(contentPatterns.tier1.length, 43);
+  assert.equal(contentPatterns.tier1.length, 44);
   assert.equal(contentPatterns.tier2.length, TIER2_LPT_ORDER.length - 1);
   assert.equal(contentPatterns.tier3.length, TIER3_LPT_ORDER.length);
 
@@ -769,6 +779,12 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
   assert.ok(realScaffoldSel.tier1.includes('tests/cli/scaffold.test.js'));
   assert.deepEqual(realScaffoldSel.tier2, ['tests/cli/scaffold.e2e.test.js']);
   assert.deepEqual(realScaffoldSel.tier3, ['tests/cli/scaffold-browser.e2e.test.js']);
+
+  const realServeSel = sel(['src/cli/commands/serve.js'], realTests, realGraph);
+  assert.equal(realServeSel.mode, 'select');
+  assert.ok(realServeSel.tier1.includes('tests/cli/serve.test.js'));
+  assert.deepEqual(realServeSel.tier2, []);
+  assert.deepEqual(realServeSel.tier3, ['tests/cli/serve-browser.e2e.test.js']);
 
   // Real repo graph check: tests/runner/* and bin/check stay strictly Tier 1 and never leak E2E tiers
   const realRunnerTests = realTests.filter((f) => f.startsWith('tests/runner/') && f.endsWith('.test.js'));
@@ -1003,9 +1019,11 @@ test('static ESM import graph ignores comments/strings and catches real indirect
   assert.equal(browserSel.mode, 'select');
   assert.ok(browserSel.tier1.includes('tests/cli/preview.test.js'));
   assert.ok(browserSel.tier1.includes('tests/cli/progress-wiring.test.js'));
+  assert.ok(browserSel.tier1.includes('tests/cli/serve.test.js'));
   assert.ok(browserSel.tier2.includes('tests/playground/live-integration.test.js'));
   assert.ok(browserSel.tier2.includes('tests/cli/e2e-check-preview.test.js'));
   assert.ok(browserSel.tier3.includes('tests/playground/editor-browser.test.js'));
+  assert.ok(browserSel.tier3.includes('tests/cli/serve-browser.e2e.test.js'));
   assert.ok(!browserSel.tier2.includes('tests/blocks/local-e2e.test.js'));
   assert.ok(!browserSel.tier2.includes('tests/build/e2e.test.js'));
 

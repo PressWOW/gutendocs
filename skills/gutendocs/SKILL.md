@@ -12,8 +12,9 @@ description: Use when running gutendocs commands, editing docs pages or posts, f
 
 ## Operate the CLI
 
-- Workflow: `init` creates a starter project; `edit` (WordPress admin **Pages** list, `/wp-admin/edit.php?post_type=page`) and `preview` (local site frontend `/`) share one local WordPress session with no build needed; `check` validates offline; `build` runs `check` once and exports static HTML (`--output <folder>` > `paths.output` > `dist/`); `scaffold` creates starter blocks and themes; `skill install --global` installs this skill for the user.
-- Pass `--no-open` in headless shells and open or report the printed `Local:` address.
+- Workflow: `init` creates a starter project; `edit` (WordPress admin **Pages** list, `/wp-admin/edit.php?post_type=page`) and `preview` (local site frontend `/`) share one local WordPress session with no build needed; `check` validates offline; `build` runs `check` once and exports static HTML (`--output <folder>` > `paths.output` > `dist/`); `serve` serves already-built static output over local HTTP (`--output <folder>` > `paths.output` > `dist/`, `--host`, `--port`, `--no-open`); `scaffold` creates starter blocks and themes; `skill install --global` installs this skill for the user.
+- Pass `--no-open` with `edit`, `preview`, and `serve` in headless shells and open or report the printed `Local:` address (or `Network:` when bound to a non-loopback `--host`).
+- `gutendocs serve` is read-only, does not auto-build or start WordPress, fails if the output folder is missing or empty, and runs alongside an active `edit` or `preview` session without lock conflicts. Run `gutendocs build` first when verifying changes, and use `gutendocs serve` instead of opening built HTML via `file://`. Passing `--output <folder>` works inside or outside a project without changing `gutendocs.json`.
 - `gutendocs build` is safe to run while `gutendocs edit` is open: it reads saved files from disk without touching unsaved editor edits. Saving in Gutenberg updates only the `.md` file on disk, never `dist/`.
 - Normal `gutendocs build` exports published entries only. Never publish output built with `--include-drafts`.
 - Stop after `gutendocs build` and report the output folder; upload built files externally only when expressly asked.

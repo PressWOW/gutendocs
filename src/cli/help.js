@@ -1,13 +1,14 @@
 export const ROOT_HELP_TEXT = `Usage: gutendocs <command> [options]
 
 Commands:
-  init [directory]                                             Scaffold a minimal Gutendocs project
-  edit [--host HOST] [--port N] [--no-open] [-q|--quiet]       Open WordPress admin Pages list for the local site
-  preview [--host HOST] [--port N] [--no-open] [-q|--quiet]    Open the local WordPress site frontend (reuses edit session)
-  check                                                        Validate config, frontmatter, links, and round-trip integrity
-  build [--output <folder>] [--include-drafts] [-q|--quiet]    Check once and export the static site (dist/ by default)
-  scaffold block <slug> | theme <slug> --type=classic|block    Scaffold a native WordPress block or theme starter
-  skill install --global                                       Install the Gutendocs agent skill in ~/.agents/skills/gutendocs/
+  init [directory]                                                Scaffold a minimal Gutendocs project
+  edit [--host HOST] [--port N] [--no-open] [-q|--quiet]          Open WordPress admin Pages list for the local site
+  preview [--host HOST] [--port N] [--no-open] [-q|--quiet]       Open the local WordPress site frontend (reuses edit session)
+  check                                                           Validate config, frontmatter, links, and round-trip integrity
+  build [--output <folder>] [--include-drafts] [-q|--quiet]       Check once and export the static site (dist/ by default)
+  serve [--output <folder>] [--host HOST] [--port N] [--no-open]  Serve the built static site over local HTTP
+  scaffold block <slug> | theme <slug> --type=classic|block       Scaffold a native WordPress block or theme starter
+  skill install --global                                          Install the Gutendocs agent skill in ~/.agents/skills/gutendocs/
 
 Options:
   -h, --help      Show help
@@ -57,6 +58,18 @@ Options:
   --output <folder>  Export to this folder for one run without changing gutendocs.json (also --output=<folder>)
   --include-drafts   Include draft documents in the build output
   -q, --quiet        Suppress progress output on stderr
+  -h, --help         Show help
+`,
+  serve: `Usage: gutendocs serve [--output <folder>] [--host HOST] [--port N] [--no-open]
+
+Serve an already-built static site folder over local HTTP without starting WordPress or rebuilding.
+Defaults to --output <folder>, paths.output in gutendocs.json, or dist/ in the current directory.
+
+Options:
+  --output <folder>  Folder to serve without changing gutendocs.json (also --output=<folder>)
+  --host HOST        Host interface to bind (default: 127.0.0.1; also --host=HOST)
+  --port N           Port number between 1 and 65535 (default: 8000, or another free port; also --port=N)
+  --no-open          Do not open the browser automatically
   -h, --help         Show help
 `,
   scaffold: `Usage:

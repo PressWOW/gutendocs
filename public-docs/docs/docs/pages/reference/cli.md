@@ -2,7 +2,7 @@
 # docs-prior-knowledge: Familiar with running commands in a terminal.
 # docs-task: Look up installation methods, command syntax, flags, and exit behavior.
 # docs-goal: Install, update, uninstall, or invoke any gutendocs command with the exact flags needed.
-# docs-scope: Prerequisites, install/update/uninstall instructions for macOS, Linux, and Windows, and complete flag/option tables for init, edit, preview, check, build, scaffold, and skill install --global.
+# docs-scope: Prerequisites, install/update/uninstall instructions for macOS, Linux, and Windows, and complete flag/option tables for init, edit, preview, check, build, serve, scaffold, and skill install --global.
 # docs-out-of-scope: First-time walkthroughs or troubleshooting errors.
 title: CLI
 order: 10
@@ -130,6 +130,7 @@ The following table summarizes every command. The sections after the table give 
 | `gutendocs preview` | Starts or reuses the same local WordPress session, and opens the home page of your site in your browser. |
 | `gutendocs check` | Validates configuration, frontmatter, links, and round-trip integrity without starting WordPress. |
 | `gutendocs build` | Runs `check` once, and then exports the static site. |
+| `gutendocs serve` | Serves the built static site over local HTTP without starting WordPress or rebuilding. |
 | `gutendocs scaffold block <slug>` | Creates a starter for a custom block. |
 | `gutendocs scaffold theme <slug>` | Creates a starter for a classic or block theme. The theme type option is required. |
 | `gutendocs skill install --global` | Installs or updates the bundled agent skill for your user account. |
@@ -228,6 +229,30 @@ The following table lists the `build` options.
 
 An unknown option, a repeated `--output` option, or an empty `--output` value exits with code `1`.
 
+## `serve`
+
+Run this command to view the built static site in your browser:
+
+```sh
+gutendocs serve [--output <folder>] [--host HOST] [--port N] [--no-open]
+```
+
+The command serves an already-built static output folder over local HTTP. It does not start WordPress and it does not rebuild the site, so if you have changed pages since your last build, run `gutendocs build` first. The command opens the home page of the built site in your browser. If your browser does not open, copy the local URL that the command prints in your terminal. Keep the terminal open while you view the site, and press `Ctrl+C` in that terminal to stop the server when you finish. A `SIGTERM` signal also stops the server.
+
+The server is read-only. It answers `GET` and `HEAD` requests and returns `405` for other methods. A folder URL serves the `index.html` file in that folder, and a folder URL without a trailing slash redirects to the same URL with a trailing slash. For a missing path, the server serves `404.html` from the output folder with HTTP status `404`, or a plain `404` response when the output folder has no `404.html`. The server serves only files inside the resolved output folder. It shows no directory listings and blocks paths and symbolic links that escape the output folder. Page assets, Pagefind search, files from `static/` at the site root, feeds, and portable HTML redirects work as they do on a static host. You can run `serve` while an `edit` or `preview` session is active.
+
+The following table lists the `serve` options.
+
+| Option | Required | Default | What it does |
+| --- | --- | --- | --- |
+| `--output <folder>` | No | `paths.output` in `gutendocs.json`, or `dist/` | Serves `<folder>` for this run only, without changing `gutendocs.json`. You can also write `--output=<folder>`. The option takes precedence over `paths.output`, which takes precedence over `dist/` in the current folder. The option also works outside a project. Pass the option only once. |
+| `--host HOST` | No | `127.0.0.1` | Sets the network interface that the server binds to. You can also write `--host=HOST`. The value accepts loopback addresses and explicit network interfaces, such as `0.0.0.0`, `::`, or a specific local or Tailscale IP address or hostname. When the server binds to `0.0.0.0` or `::` and a network interface is available, it also prints a network URL that other devices can open. When it binds to a specific non-loopback IP address or hostname, it prints that address directly as the single URL. |
+| `--port N` | No | `8000`, or another free port | Sets the port, from `1` to `65535`. You can also write `--port=N`. The server uses port `8000` when it is free and picks another free port automatically when it is not. If a port that you requested explicitly is already in use, the command exits with code `1`. |
+| `--no-open` | No | Browser opens automatically | Prints the local URL without opening a browser. In a headless shell, use this option. |
+| `-h`, `--help` | No | - | Prints the `serve` usage and exits with code `0`. |
+
+A missing, non-directory, or empty output folder exits with code `1` and tells you to run `gutendocs build` first. An unknown option, a repeated `--output` option, an invalid option value, or an unavailable explicit port or host also exits with code `1`.
+
 ## `scaffold`
 
 Run one of these commands inside a project to create a starter for a custom block or a theme:
@@ -278,7 +303,7 @@ The following table lists the exit codes that the CLI returns.
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | The command finishes successfully. For `check`, this code means that validation finds no errors. Warnings still exit with code `0`. |
+| `0` | The command finishes successfully. For `check`, this code means that validation finds no errors. Warnings still exit with code `0`. Stopping a running `serve` command with `Ctrl+C` (SIGINT) or SIGTERM also exits with code `0`. |
 | `1` | The command fails, for example with an unknown command or option, an invalid flag value, or a project error. For `check` and `build`, this code means that validation finds one or more errors. |
 | `130` | You stop a running `edit`, `preview`, or `build` command with `Ctrl+C` (SIGINT). |
 | `143` | A running `edit`, `preview`, or `build` command receives SIGTERM. |
