@@ -300,7 +300,6 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'notes/scratch.md',
     'src/build/NOTES.mdx',
     'bin/mac',
-    'bin/release',
   ]) {
     const r = sel([p]);
     assert.equal(r.mode, 'select', p);
@@ -308,6 +307,17 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     assert.deepEqual(r.tier2, [], p);
     assert.deepEqual(r.tier3, [], p);
   }
+
+  // bin/release selects distribution tests (plus baseline + hygiene)
+  const releaseSel = sel(['bin/release']);
+  assert.equal(releaseSel.mode, 'select');
+  assert.deepEqual(releaseSel.tier1, [
+    'tests/cli/distribution.test.js',
+    'tests/baseline.test.js',
+    'tests/hygiene.test.js',
+  ]);
+  assert.deepEqual(releaseSel.tier2, []);
+  assert.deepEqual(releaseSel.tier3, []);
 
   // Root public docs
   const readmeSel = sel(['README.md']);

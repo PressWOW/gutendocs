@@ -102,7 +102,14 @@ test('install.ps1 metadata, LF-only, no BOM, ASCII-only, and single complete-dow
   }
 
   const codeLines = PS1_SCAN.text.split('\n').map((l) => l.trim()).filter(Boolean);
-  assert.match(codeLines[0], /^&\s*\{$/);
+  const wrapperStartIdx = codeLines.findIndex((l) => /^&\s*\{$/.test(l));
+  assert.ok(wrapperStartIdx >= 0, 'install.ps1 must wrap executable body in & { ... }');
+  const preamble = codeLines.slice(0, wrapperStartIdx).join('\n');
+  assert.match(
+    preamble,
+    /^\[CmdletBinding\(\)\]\s*param\s*\(\s*\[switch\]\$Main\s*\)$/,
+    'only declarative [CmdletBinding()] param([switch]$Main) may appear before & { so truncated transfers execute nothing',
+  );
   assert.equal(codeLines.at(-1), '}');
   assert.equal(PS1_SCAN.depth, 0);
   assert.equal(PS1_SCAN.minDepth, 0);
@@ -131,17 +138,19 @@ test('install.ps1 bans execution-policy bypass, global npm weakening, obsolete G
 
 test('install.ps1 enforces PowerShell safety contract and version/package parity with install.sh', () => {
   const code = PS1_SCAN.text;
+  const shNonComment = SH_TEXT.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
 
-  // Shared release/package minimums and archive URL stay aligned with install.sh.
+  // Shared release/package minimums, scoped registry override, and archive URL stay aligned with install.sh.
   for (const token of [
     'PressWOW/gutendocs',
     'https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main',
+    '--@presswow:registry=https://registry.npmjs.org/',
     '@presswow/gutendocs',
     '24.18.0',
     '11.16.0',
   ]) {
-    assert.equal(SH_TEXT.includes(token), true, `expected ${token} in install.sh`);
-    assert.equal(code.includes(token), true, `expected ${token} in install.ps1`);
+    assert.equal(shNonComment.includes(token), true, `expected ${token} in install.sh code`);
+    assert.equal(code.includes(token), true, `expected ${token} in install.ps1 code`);
   }
 
   assert.match(code, /\$ErrorActionPreference\s*=\s*'Stop'/);
@@ -155,9 +164,42 @@ test('install.ps1 enforces PowerShell safety contract and version/package parity
   assert.match(code, /SecurityProtocol[\s\S]{0,40}3072/);
   assert.match(code, /'npm_config_update_notifier'\s*=\s*'false'/);
   assert.match(code, /'npm_config_fund'\s*=\s*'false'/);
-  const urlVar = code.match(/(\$[A-Za-z_][A-Za-z0-9_]*)\s*=\s*['"]https:\/\/codeload\.github\.com\/PressWOW\/gutendocs\/tar\.gz\/refs\/heads\/main['"]/);
-  assert.ok(urlVar, 'install.ps1 must assign the verified codeload archive URL');
-  assert.match(code, new RegExp(`&\\s*\\$[A-Za-z_][A-Za-z0-9_]*\\s+install\\s+-g\\s+--allow-remote=root\\s+\\${urlVar[1]}\\b`));
+
+  // Default mode: installs @presswow/gutendocs@latest via npmjs.org without --allow-remote, retries with irm | iex.
+  assert.match(code, /'irm '\s*\+\s*\$[A-Za-z_]\w*\s*\+\s*' \| iex'|'irm https:\/\/gutendocs\.com\/install\.ps1 \| iex'/);
+  assert.match(code, /--@presswow:registry=https:\/\/registry\.npmjs\.org\/[\s\S]{0,80}@latest/);
+  assert.match(code, /&\s*\$[A-Za-z_]\w*\s+install\s+-g\s+@\w+\b/);
+
+  // -Main mode: the only place --allow-remote=root appears; switches to archive URL, 40-hex GitHub revision regex, and .\install.ps1 -Main retry.
+  const allowRemoteMatches = [...code.matchAll(/--allow-remote=root/g)];
+  assert.equal(allowRemoteMatches.length, 1, '--allow-remote=root must appear only once (in the -Main branch)');
+  const mainIfMatch = /if\s*\(\s*\$Main\s*\)\s*\{/.exec(code);
+  assert.ok(mainIfMatch, 'install.ps1 must branch on $Main');
+  const blockStart = mainIfMatch.index + mainIfMatch[0].length;
+  let blockDepth = 1;
+  let blockEnd = blockStart;
+  for (let i = blockStart; i < code.length; i++) {
+    if (code[i] === '{') blockDepth++;
+    else if (code[i] === '}') {
+      blockDepth--;
+      if (blockDepth === 0) {
+        blockEnd = i;
+        break;
+      }
+    }
+  }
+  assert.equal(blockDepth, 0, 'unclosed if ($Main) block');
+  const mainBranch = code.slice(blockStart, blockEnd);
+  assert.match(mainBranch, /--allow-remote=root/, '-Main branch must pass --allow-remote=root');
+  assert.match(mainBranch, /\$ArchiveUrl|codeload\.github\.com\/PressWOW\/gutendocs\/tar\.gz\/refs\/heads\/main/, '-Main branch must target archive URL');
+  assert.match(mainBranch, /\+=\s*['"] \\\(github ['"][\s\S]{0,80}#\[0-9a-fA-F\]\{40\}\\\)['"]/, '-Main branch must append GitHub 40-hex SHA revision pattern onto semver');
+  assert.match(mainBranch, /\.\\install\.ps1 -Main/, '-Main branch must keep -Main in retry command');
+
+  // Post-install verification uses anchored case-sensitive regex over full stdout (not first line only) and reports full checked text.
+  assert.match(code, /\\A\(0\|\[1-9\]\[0-9\]\*\)\\\.\(0\|\[1-9\]\[0-9\]\*\)\\\.\(0\|\[1-9\]\[0-9\]\*\)/);
+  assert.match(code, /\\z/);
+  assert.match(code, /\$[A-Za-z_]\w*\.Text\s*-cmatch\s*\$\w+/, 'version check must match full stdout text against anchored regex');
+  assert.match(code, /Text\s*=\s*\$[A-Za-z_]\w*\.Text/, 'version check must return full checked stdout text for diagnostics');
   assert.match(code, /WindowsBuiltInRole\]::Administrator/);
   assert.match(code, /process\.versions\.bun/);
   assert.match(code, /\bGet-Acl\b/);

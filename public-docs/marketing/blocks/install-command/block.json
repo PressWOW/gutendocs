@@ -4,7 +4,7 @@
   "title": "Install Command",
   "category": "widgets",
   "icon": "download",
-  "description": "Synced OS-detecting install command switcher with copy action and requirements note.",
+  "description": "Universal npm install command panel with copy action and requirements note.",
   "attributes": {},
   "supports": {
     "html": false,

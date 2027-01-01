@@ -1182,6 +1182,15 @@ function matchManifestRule(file) {
       },
     };
   }
+  if (file === 'bin/release') {
+    return {
+      kind: 'ruled',
+      reason: 'Release script (bin/release)',
+      apply(selected, classified) {
+        addFastTarget(selected, classified, 'tests/cli/distribution.test.js');
+      },
+    };
+  }
   if (file.startsWith('bin/') && !INFRA_FULL_FILES.has(file)) {
     return {
       kind: 'ruled',

@@ -2,7 +2,7 @@
 # docs-prior-knowledge: None about Gutendocs.
 # docs-task: Install Gutendocs, create a starter project, make a first edit in Gutenberg, preview the site, and run a static build.
 # docs-goal: Have a working local starter project in my-docs/, see a Gutenberg edit reflected in docs/pages/index.md, view the local preview, and produce static output in dist/.
-# docs-scope: Node.js and npm prerequisites, the macOS/Linux installer command (with a link to the CLI reference for Windows and manual install), gutendocs init my-docs, opening and editing the starter page in Gutenberg with screenshots, running gutendocs check, gutendocs build, and gutendocs preview, and next-step links.
+# docs-scope: Node.js and npm prerequisites, installing the latest published release with the macOS/Linux installer or direct npm install for Windows and other platforms (with a link to the CLI reference for updating, uninstalling, and development builds), gutendocs init my-docs, opening and editing the starter page in Gutenberg with screenshots, running gutendocs check, gutendocs build, and gutendocs preview, and next-step links.
 # docs-out-of-scope: Optional gutendocs.json configuration, agent skill installation, alternative install methods, hosting details, or explaining internal file-derivation mechanics.
 title: Getting started
 order: 10
@@ -26,7 +26,7 @@ node --version
 npm --version
 ```
 
-If a version is missing or too old, install a supported Node.js release from [the Node.js downloads page](https://nodejs.org/en/download), which includes npm. You do not need Git, PHP, a database, or a WordPress installation, because Gutendocs runs a local WordPress session for editing and exports static files for publishing.
+If a version is missing or too old, install a supported Node.js release from [the Node.js downloads page](https://nodejs.org/en/download). The release includes npm. You do not need Git, PHP, a database, or a WordPress installation, because Gutendocs runs a local WordPress session for editing and exports static files for publishing.
 
 ## Install Gutendocs
 
@@ -36,13 +36,21 @@ On macOS and Linux, in `bash` or `zsh`, run the installer:
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-The command downloads and runs the installer script, which checks the prerequisites and installs Gutendocs with npm. Check the install with this command:
+The installer checks the prerequisites and installs the latest published `@presswow/gutendocs` release from npm.
+
+On Windows, or on any platform where you prefer to install directly with npm, run this command instead:
+
+```sh
+npm install -g @presswow/gutendocs
+```
+
+Check the install with this command:
 
 ```sh
 gutendocs --version
 ```
 
-The command prints the installed Gutendocs version. For Windows and manual install methods, see the [CLI reference](../reference/cli.md).
+The command prints the installed Gutendocs version. For updating, uninstalling, or installing the development `main` branch, see the [CLI reference](../reference/cli.md).
 
 ## Create a starter project
 

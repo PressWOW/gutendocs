@@ -27,6 +27,8 @@ const INSTALL_BYTES = readFileSync(INSTALL_SH);
 const SHA_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const SHA_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const ARCHIVE_URL = 'https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main';
+const PKG_SPEC = '@presswow/gutendocs@latest';
+const SCOPE_REGISTRY_ARG = '--@presswow:registry=https://registry.npmjs.org/';
 const REAL_BASH = findHostExecutable('bash');
 const REAL_SH = findHostExecutable('sh');
 
@@ -35,7 +37,7 @@ const FORBIDDEN_TOOLS = [
 ];
 const POSIX_UTILS = [
   'bash', 'sh', 'tr', 'grep', 'head', 'readlink',
-  'mkdir', 'rm', 'chmod', 'mktemp', 'ln',
+  'mkdir', 'rm', 'chmod', 'mktemp', 'ln', 'cat',
 ];
 const SPY_ENV_KEYS = [
   'npm_config_update_notifier', 'npm_config_fund',
@@ -117,18 +119,24 @@ function readSpyRecords(spyLog) {
   return records;
 }
 
-function assertGlobalSafetyInvariants(records) {
+function assertGlobalSafetyInvariants(records, { mode = 'default' } = {}) {
   const banned = new Set([...FORBIDDEN_TOOLS, 'bun']);
   for (const rec of records) {
     assert.equal(banned.has(rec.tool), false, `Forbidden tool called: ${rec.tool}`);
     if (rec.tool === 'npm') {
       const joined = rec.argv.join(' ');
-      assert.equal(/--allow-remote(?!=root\b)|--(?:allow-scripts|allow-git|omit=optional|unsafe-perm)\b/i.test(joined), false, joined);
+      const remoteBan = mode === 'main'
+        ? /--allow-remote(?!=root\b)|--(?:allow-scripts|allow-git|omit=optional|unsafe-perm)\b/i
+        : /--(?:allow-remote|allow-scripts|allow-git|omit=optional|unsafe-perm)\b/i;
+      assert.equal(remoteBan.test(joined), false, joined);
       if ((rec.argv[0] === 'config' && rec.argv[1] === 'set') || rec.argv[0] === 'set') {
         assert.equal(rec.argv.slice(1).some((a) => /^(?:allow-remote|allow-git|allow-scripts)(?:=|$)/i.test(a)), false, joined);
       }
       if (rec.argv[0] === 'install') {
-        assert.deepEqual(rec.argv, ['install', '-g', '--allow-remote=root', ARCHIVE_URL]);
+        const expectedArgv = mode === 'main'
+          ? ['install', '-g', '--allow-remote=root', ARCHIVE_URL]
+          : ['install', '-g', SCOPE_REGISTRY_ARG, PKG_SPEC];
+        assert.deepEqual(rec.argv, expectedArgv);
         assert.equal(rec.env.npm_config_update_notifier, 'false');
         assert.equal(rec.env.npm_config_fund, 'false');
       }
@@ -168,13 +176,24 @@ const STUB_HELPER_SH = [
   '      printf "partial\\n" > "$CFG_PREFIX/lib/node_modules/@presswow/gutendocs/partial.txt"',
   '      printf "simulated npm install failure\\n" >&2; exit 1',
   '    fi',
+  '    if [ "$CFG_NPM_INSTALL_MODE" = "no-launcher" ]; then',
+  '      "$CFG_POSIX_BIN/rm" -f "$CFG_PREFIX/bin/gutendocs"',
+  '      exit 0',
+  '    fi',
   '    _pkg="$CFG_PREFIX/lib/node_modules/@presswow/gutendocs"; _cli="$_pkg/src/cli"',
   '    "$CFG_POSIX_BIN/mkdir" -p "$_cli" "$CFG_PREFIX/bin"',
-  '    printf \'{"name":"@presswow/gutendocs","version":"0.0.0","bin":{"gutendocs":"src/cli/index.js"}}\\n\' > "$_pkg/package.json"',
-  '    if [ "$CFG_NPM_INSTALL_MODE" = "bad-version" ]; then',
-  '      printf \'#!/bin/sh\\nprintf "corrupt-version\\\\n"\\n\' > "$_cli/index.js"',
+  '    printf \'{"name":"@presswow/gutendocs","version":"%s","bin":{"gutendocs":"src/cli/index.js"}}\\n\' "$CFG_INSTALL_VERSION" > "$_pkg/package.json"',
+  '    if [ -n "$CFG_VERSION_OUTPUT" ]; then',
+  '      printf \'%s\' "$CFG_VERSION_OUTPUT" > "$_pkg/version-out.txt"',
+  '      printf \'#!/bin/sh\\nif [ "${1:-}" = "--version" ]; then "%s/cat" "%s/version-out.txt"; exit %s; fi\\nexit 64\\n\' "$CFG_POSIX_BIN" "$_pkg" "$CFG_VERSION_EXIT" > "$_cli/index.js"',
   '    else',
-  '      printf \'#!/bin/sh\\nif [ "${1:-}" = "--version" ]; then printf "0.0.0 (github PressWOW/gutendocs#%s)\\\\n"; exit 0; fi\\nexit 64\\n\' "$CFG_INSTALL_SHA" > "$_cli/index.js"',
+  '      _is_main=0',
+  '      for _arg in "$@"; do [ "$_arg" = "--allow-remote=root" ] && _is_main=1; done',
+  '      if [ "$_is_main" -eq 1 ]; then',
+  '        printf \'#!/bin/sh\\nif [ "${1:-}" = "--version" ]; then printf "%s (github PressWOW/gutendocs#%s)\\\\n"; exit 0; fi\\nexit 64\\n\' "$CFG_INSTALL_VERSION" "$CFG_INSTALL_SHA" > "$_cli/index.js"',
+  '      else',
+  '        printf \'#!/bin/sh\\nif [ "${1:-}" = "--version" ]; then printf "%s\\\\n"; exit 0; fi\\nexit 64\\n\' "$CFG_INSTALL_VERSION" > "$_cli/index.js"',
+  '      fi',
   '    fi',
   '    "$CFG_POSIX_BIN/chmod" 755 "$_cli/index.js"',
   '    "$CFG_POSIX_BIN/rm" -f "$CFG_PREFIX/bin/gutendocs"',
@@ -237,7 +256,10 @@ function createSandbox(options = {}) {
     nodeMode: options.nodeMode ?? 'real',
     npmVersion: options.npmVersion ?? '11.16.0',
     npmInstallMode: options.npmInstallMode ?? 'ok',
+    installVersion: options.installVersion ?? '0.9.0',
     installSha: options.installSha ?? SHA_A,
+    versionOutput: options.versionOutput ?? '',
+    versionExit: options.versionExit ?? '0',
   };
   const writeCfg = () => writeFileSync(
     cfgPath,
@@ -250,7 +272,10 @@ function createSandbox(options = {}) {
       `CFG_NPM_VERSION=${shQuote(cfg.npmVersion)}`,
       `CFG_PREFIX=${shQuote(prefix)}`,
       `CFG_NPM_INSTALL_MODE=${shQuote(cfg.npmInstallMode)}`,
+      `CFG_INSTALL_VERSION=${shQuote(cfg.installVersion)}`,
       `CFG_INSTALL_SHA=${shQuote(cfg.installSha)}`,
+      `CFG_VERSION_OUTPUT=${shQuote(cfg.versionOutput)}`,
+      `CFG_VERSION_EXIT=${shQuote(cfg.versionExit)}`,
     ].join('\n') + '\n',
     'utf8',
   );
@@ -301,11 +326,16 @@ function createSandbox(options = {}) {
   }
 
   return {
-    root, home, fakeBin, posixBin: SHARED_POSIX_BIN, prefix, shadowBin, project,
+    root, home, tmp, fakeBin, posixBin: SHARED_POSIX_BIN, prefix, shadowBin, project,
     updateConfig(patch) { Object.assign(cfg, patch); writeCfg(); },
     clearSpy() { rmSync(spyLog, { force: true }); },
-    runPiped(script = INSTALL_SOURCE, opts) { return run(['-s'], script, opts); },
-    runFile(scriptPath = INSTALL_SH, opts) { return run([scriptPath], null, opts); },
+    runPiped(script = INSTALL_SOURCE, { scriptArgs = [], ...opts } = {}) {
+      const bashArgs = scriptArgs.length > 0 ? ['-s', '--', ...scriptArgs] : ['-s'];
+      return run(bashArgs, script, opts);
+    },
+    runFile(scriptPath = INSTALL_SH, { scriptArgs = [], ...opts } = {}) {
+      return run([scriptPath, ...scriptArgs], null, opts);
+    },
     cleanup() { restoreWritableRecursive(root); rmSync(root, { recursive: true, force: true }); },
   };
 }
@@ -348,8 +378,8 @@ function stripCommentsAndSingleQuotes(source) {
   return outLines.join('\n');
 }
 
-describe('install.sh', { concurrency: 4 }, () => {
-test('install.sh hygiene, mode 0644, Bash 3.2 portability, policy bans, and no revision-pin env vars', () => {
+describe('install.sh', () => {
+test('install.sh hygiene, mode 0644, Bash 3.2 portability, policy bans, no revision-pin env vars, and real npm scoped-registry flag', () => {
   const st = lstatSync(INSTALL_SH);
   assert.equal(st.isFile(), true);
   if (process.platform !== 'win32') {
@@ -384,23 +414,43 @@ test('install.sh hygiene, mode 0644, Bash 3.2 portability, policy bans, and no r
   ]) {
     assert.equal(re.test(text), false, `disallowed construct: ${label}`);
   }
+
+  // Offline check against real host npm: --@presswow:registry=... is accepted without warnings and overrides userconfig.
+  const tmpCfgDir = mkdtempSync(path.join(os.tmpdir(), 'gd-npm-scope-flag-'));
+  try {
+    const tmpNpmrc = path.join(tmpCfgDir, 'npmrc');
+    writeFileSync(tmpNpmrc, '@presswow:registry=https://custom.invalid/\n', 'utf8');
+    const res = spawnSync(
+      'npm',
+      ['config', 'get', '@presswow:registry', `--userconfig=${tmpNpmrc}`, SCOPE_REGISTRY_ARG],
+      { encoding: 'utf8' },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), 'https://registry.npmjs.org/');
+    assert.equal(res.stderr.trim(), '');
+  } finally {
+    rmSync(tmpCfgDir, { recursive: true, force: true });
+  }
 });
 
-test('install.sh executes nothing when truncated and succeeds without trailing newline', async () => {
+test('install.sh executes nothing when truncated, succeeds without trailing newline, and rejects unknown flags', async () => {
   const mainCallIdx = INSTALL_SOURCE.lastIndexOf('main "$@"');
   const tasks = [
-    ['10%', INSTALL_SOURCE.slice(0, Math.floor(INSTALL_SOURCE.length * 0.1))],
-    ['50%', INSTALL_SOURCE.slice(0, Math.floor(INSTALL_SOURCE.length * 0.5))],
-    ['before main', INSTALL_SOURCE.slice(0, mainCallIdx)],
-    ['missing }', INSTALL_SOURCE.slice(0, INSTALL_SOURCE.lastIndexOf('}'))],
-    ['complete-no-nl', INSTALL_SOURCE.replace(/\n+$/, '')],
+    ['10%', INSTALL_SOURCE.slice(0, Math.floor(INSTALL_SOURCE.length * 0.1)), []],
+    ['50%', INSTALL_SOURCE.slice(0, Math.floor(INSTALL_SOURCE.length * 0.5)), []],
+    ['before main', INSTALL_SOURCE.slice(0, mainCallIdx), []],
+    ['missing }', INSTALL_SOURCE.slice(0, INSTALL_SOURCE.lastIndexOf('}')), []],
+    ['missing } (--main)', INSTALL_SOURCE.slice(0, INSTALL_SOURCE.lastIndexOf('}')), ['--main']],
+    ['complete-no-nl', INSTALL_SOURCE.replace(/\n+$/, ''), []],
+    ['complete-no-nl (--main)', INSTALL_SOURCE.replace(/\n+$/, ''), ['--main']],
   ];
-  await runPool(tasks, 4, ([label, script]) =>
+  await runPool(tasks, 4, ([label, script, scriptArgs]) =>
     withSandbox({}, async (sb) => {
-      const res = await sb.runPiped(script);
-      if (label === 'complete-no-nl') {
+      const mode = scriptArgs.includes('--main') ? 'main' : 'default';
+      const res = await sb.runPiped(script, { scriptArgs });
+      if (label.startsWith('complete-no-nl')) {
         assert.equal(res.status, 0, res.stderr);
-        assertGlobalSafetyInvariants(res.spy);
+        assertGlobalSafetyInvariants(res.spy, { mode });
       } else {
         assert.notEqual(res.status, 0, `${label} must fail`);
         assert.deepEqual(res.spy, [], `${label} must run zero commands`);
@@ -408,38 +458,52 @@ test('install.sh executes nothing when truncated and succeeds without trailing n
       }
     }),
   );
+
+  await runPool(
+    [['--unknown'], ['--main', '--extra'], ['extra'], ['']],
+    4,
+    (badArgs) =>
+      withSandbox({}, async (sb) => {
+        const res = await sb.runPiped(INSTALL_SOURCE, { scriptArgs: badArgs });
+        assert.equal(res.status, 2, `args ${JSON.stringify(badArgs)} must exit 2`);
+        assert.match(res.stderr, /Usage: install\.sh \[--main\]/);
+        assert.deepEqual(res.spy, [], `args ${JSON.stringify(badArgs)} must run zero commands`);
+      }),
+  );
 });
 
 test('install.sh enforces root refusal, tool prerequisites, Bun rejection, and safety invariants without git', async () => {
   const cases = [
-    ['root UID 0', { uid: '0' }, /root/i, true],
-    ['missing node', { hasNode: false }, /node\.js/i, false],
-    ['missing npm', { hasNpm: false }, /\bnpm\b/i, false],
-    ['old node', { nodeVersion: 'v24.17.9' }, /node\.js/i, false],
-    ['prerelease node', { nodeVersion: 'v26.0.0-rc.1' }, /node\.js/i, false],
-    ['old npm', { npmVersion: '11.15.9' }, /\bnpm\b/i, false],
-    ['Node 25 + npm 12', { nodeVersion: 'v25.1.0', npmVersion: '12.2.3' }, /25.*12/i, false],
-    ['Bun only', { hasNode: false, hasBun: true }, /\bbun\b/i, false],
-    ['Bun node -v', { nodeMode: 'bun-v' }, /\bbun\b/i, false],
-    ['Bun process.versions.bun', { nodeMode: 'bun-p' }, /\bbun\b/i, false],
-    ['Bun wrapper script', {}, /\bbun\b/i, false],
-    ['Bun beside real Node', { hasBun: true }, null, false],
+    ['root UID 0', { uid: '0' }, /root/i, true, []],
+    ['root UID 0 (--main)', { uid: '0' }, /bash -s -- --main/, true, ['--main']],
+    ['missing node', { hasNode: false }, /node\.js/i, false, []],
+    ['missing npm', { hasNpm: false }, /\bnpm\b/i, false, []],
+    ['old node', { nodeVersion: 'v24.17.9' }, /node\.js/i, false, []],
+    ['prerelease node', { nodeVersion: 'v26.0.0-rc.1' }, /node\.js/i, false, []],
+    ['old npm', { npmVersion: '11.15.9' }, /\bnpm\b/i, false, []],
+    ['Node 25 + npm 12', { nodeVersion: 'v25.1.0', npmVersion: '12.2.3' }, /25.*12/i, false, []],
+    ['Bun only', { hasNode: false, hasBun: true }, /\bbun\b/i, false, []],
+    ['Bun node -v', { nodeMode: 'bun-v' }, /\bbun\b/i, false, []],
+    ['Bun process.versions.bun', { nodeMode: 'bun-p' }, /\bbun\b/i, false, []],
+    ['Bun wrapper script', {}, /\bbun\b/i, false, []],
+    ['Bun beside real Node', { hasBun: true }, null, false, []],
   ];
 
-  await runPool(cases, 4, ([label, opts, pattern, rootOnly]) =>
+  await runPool(cases, 4, ([label, opts, pattern, rootOnly, scriptArgs]) =>
     withSandbox(opts, async (sb) => {
       if (label === 'Bun wrapper script') {
         writeExec(path.join(sb.fakeBin, 'node'), '#!/bin/sh\nexec "/opt/bun/bin/bun" "$@"\n');
       }
-      const res = await sb.runPiped();
+      const mode = scriptArgs.includes('--main') ? 'main' : 'default';
+      const res = await sb.runPiped(INSTALL_SOURCE, { scriptArgs });
       if (pattern === null) {
         assert.equal(res.status, 0, res.stderr);
-        assertGlobalSafetyInvariants(res.spy);
+        assertGlobalSafetyInvariants(res.spy, { mode });
         return;
       }
       assert.notEqual(res.status, 0, `${label} must fail`);
       assert.match(res.stderr, pattern, label);
-      assertGlobalSafetyInvariants(res.spy);
+      assertGlobalSafetyInvariants(res.spy, { mode });
       assert.equal(res.spy.some((r) => r.tool === 'npm' && r.argv[0] === 'install'), false, `${label} must not install`);
       if (rootOnly) assert.deepEqual(res.spy.map((r) => r.tool), ['id']);
     }),
@@ -448,9 +512,9 @@ test('install.sh enforces root refusal, tool prerequisites, Bun rejection, and s
 
 test('install.sh refuses unwritable npm prefix or bin subdir without elevation, prompts, or config edits', async () => {
   await Promise.all([
-    ['read-only prefix (piped)', '', false],
-    ['read-only prefix/bin (non-piped file)', 'bin', true],
-  ].map(([label, targetRel, useFile]) =>
+    ['read-only prefix (piped default)', '', false, []],
+    ['read-only prefix/bin (non-piped --main)', 'bin', true, ['--main']],
+  ].map(([label, targetRel, useFile, scriptArgs]) =>
     withSandbox({}, async (sb) => {
       const npmrc = path.join(sb.home, '.npmrc');
       const bashrc = path.join(sb.home, '.bashrc');
@@ -459,12 +523,20 @@ test('install.sh refuses unwritable npm prefix or bin subdir without elevation, 
       const before = [sha256File(npmrc), sha256File(bashrc)];
 
       chmodSync(targetRel ? path.join(sb.prefix, targetRel) : sb.prefix, 0o555);
-      const res = useFile ? await sb.runFile() : await sb.runPiped();
+      const res = useFile
+        ? await sb.runFile(INSTALL_SH, { scriptArgs })
+        : await sb.runPiped(INSTALL_SOURCE, { scriptArgs });
+      const mode = scriptArgs.includes('--main') ? 'main' : 'default';
       assert.notEqual(res.status, 0, label);
       assert.match(res.stderr, /not writable/i, label);
       assert.match(res.stderr, /npm config set prefix/i, label);
       assert.match(res.stderr, /export PATH=/i, label);
-      assertGlobalSafetyInvariants(res.spy);
+      if (mode === 'main') {
+        assert.match(res.stderr, /curl -fsSL https:\/\/gutendocs\.com\/install\.sh \| bash -s -- --main/, label);
+      } else {
+        assert.match(res.stderr, /curl -fsSL https:\/\/gutendocs\.com\/install\.sh \| bash\n/, label);
+      }
+      assertGlobalSafetyInvariants(res.spy, { mode });
       assert.equal(res.spy.some((r) => r.tool === 'npm' && (r.argv[0] === 'install' || r.argv[0] === 'config')), false);
       assert.deepEqual([sha256File(npmrc), sha256File(bashrc)], before);
     }),
@@ -539,49 +611,115 @@ test('install.sh protects unrelated launchers, shell shadows, and linked checkou
   ]);
 });
 
-test('install.sh runs fresh and repeat installs directly via npm and verifies fresh-shell PATH and launcher output', async () => {
+test('install.sh runs default npm and --main archive installs, verifies fresh-shell PATH, and rejects crossed or invalid version output', async () => {
   await Promise.all([
-    withSandbox({ nodeVersion: 'v24.18.0', npmVersion: '11.16.0', installSha: SHA_A }, async (sb) => {
+    // Default mode: fresh + repeat install from npmjs.org without --allow-remote.
+    withSandbox({ nodeVersion: 'v24.18.0', npmVersion: '11.16.0', installVersion: '0.9.0' }, async (sb) => {
       const first = await sb.runPiped();
       assert.equal(first.status, 0, first.stderr);
-      assertGlobalSafetyInvariants(first.spy);
+      assertGlobalSafetyInvariants(first.spy, { mode: 'default' });
       const installRec = first.spy.find((r) => r.tool === 'npm' && r.argv[0] === 'install');
       assert.ok(installRec && installRec.cwd !== sb.project, 'npm install must run from temp work dir');
-      assert.match(first.stdout, new RegExp(`0\\.0\\.0 \\(github PressWOW/gutendocs#${SHA_A}\\)`));
+      assert.match(first.stdout, /Installed Gutendocs: 0\.9\.0\n/);
       assert.match(first.stdout, /gutendocs init\b/);
 
       sb.clearSpy();
-      sb.updateConfig({ installSha: SHA_B });
+      sb.updateConfig({ installVersion: '0.9.1' });
       const repeat = await sb.runPiped();
       assert.equal(repeat.status, 0, repeat.stderr);
-      assertGlobalSafetyInvariants(repeat.spy);
-      assert.match(repeat.stdout, new RegExp(`0\\.0\\.0 \\(github PressWOW/gutendocs#${SHA_B}\\)`));
+      assertGlobalSafetyInvariants(repeat.spy, { mode: 'default' });
+      assert.match(repeat.stdout, /Installed Gutendocs: 0\.9\.1\n/);
       assert.deepEqual(readdirSync(path.join(sb.prefix, 'lib', 'node_modules', '@presswow')), ['gutendocs']);
+      assert.deepEqual(readdirSync(sb.tmp), [], 'temp work dir must be cleaned up on exit');
+
+      // Mode switching on an existing install: default -> --main -> default.
+      sb.clearSpy();
+      sb.updateConfig({ installVersion: '0.9.1', installSha: SHA_A });
+      const toMain = await sb.runPiped(INSTALL_SOURCE, { scriptArgs: ['--main'] });
+      assert.equal(toMain.status, 0, toMain.stderr);
+      assertGlobalSafetyInvariants(toMain.spy, { mode: 'main' });
+      assert.match(toMain.stdout, new RegExp(`0\\.9\\.1 \\(github PressWOW/gutendocs#${SHA_A}\\)`));
+
+      sb.clearSpy();
+      sb.updateConfig({ installVersion: '0.9.2' });
+      const backToDefault = await sb.runPiped();
+      assert.equal(backToDefault.status, 0, backToDefault.stderr);
+      assertGlobalSafetyInvariants(backToDefault.spy, { mode: 'default' });
+      assert.match(backToDefault.stdout, /Installed Gutendocs: 0\.9\.2\n/);
     }),
 
-    // Fresh-shell PATH mismatch: prefix/bin is on current PATH, but fresh bash (-ic Linux / -lc macOS) resets PATH without it.
-    withSandbox({ nodeVersion: 'v26.15.1', npmVersion: '12.2.3', installSha: SHA_B }, async (freshMismatch) => {
+    // --main mode: fresh (piped) + repeat (file) install from GitHub archive with --allow-remote=root.
+    withSandbox({ nodeVersion: 'v24.18.0', npmVersion: '11.16.0', installVersion: '0.9.0', installSha: SHA_A }, async (sb) => {
+      const first = await sb.runPiped(INSTALL_SOURCE, { scriptArgs: ['--main'] });
+      assert.equal(first.status, 0, first.stderr);
+      assertGlobalSafetyInvariants(first.spy, { mode: 'main' });
+      assert.match(first.stdout, new RegExp(`0\\.9\\.0 \\(github PressWOW/gutendocs#${SHA_A}\\)`));
+
+      sb.clearSpy();
+      sb.updateConfig({ installSha: SHA_B });
+      const repeat = await sb.runFile(INSTALL_SH, { scriptArgs: ['--main'] });
+      assert.equal(repeat.status, 0, repeat.stderr);
+      assertGlobalSafetyInvariants(repeat.spy, { mode: 'main' });
+      assert.match(repeat.stdout, new RegExp(`0\\.9\\.0 \\(github PressWOW/gutendocs#${SHA_B}\\)`));
+    }),
+
+    // Fresh install where prefix/bin is absent from current PATH prints PATH export instructions.
+    withSandbox({ includePrefixOnPath: false, installVersion: '0.9.0' }, async (offPath) => {
+      const res = await offPath.runPiped();
+      assert.equal(res.status, 0, res.stderr);
+      assertGlobalSafetyInvariants(res.spy, { mode: 'default' });
+      assert.match(res.stdout, /export PATH=".*\/prefix\/bin:\$PATH"/);
+    }),
+
+    // Fresh-shell PATH mismatch: prefix/bin is on current PATH, but fresh bash resets PATH without it.
+    withSandbox({ nodeVersion: 'v26.15.1', npmVersion: '12.2.3', installVersion: '0.9.0' }, async (freshMismatch) => {
       const resetPath = `export PATH=${shQuote(`${freshMismatch.fakeBin}:${freshMismatch.posixBin}`)}\n`;
       writeFileSync(path.join(freshMismatch.home, '.bashrc'), resetPath, 'utf8');
       writeFileSync(path.join(freshMismatch.home, '.bash_profile'), resetPath, 'utf8');
       const res = await freshMismatch.runFile();
       assert.equal(res.status, 0, res.stderr);
-      assertGlobalSafetyInvariants(res.spy);
+      assertGlobalSafetyInvariants(res.spy, { mode: 'default' });
       assert.match(res.stdout, /export PATH=".*\/prefix\/bin:\$PATH"/);
     }),
 
-    // Corrupt post-install launcher output must fail with retry guidance even when npm install exits 0.
-    withSandbox({ npmInstallMode: 'bad-version' }, async (badVer) => {
-      const res = await badVer.runPiped();
+    // Missing launcher after npm install exits 0 must fail with retry guidance.
+    withSandbox({ npmInstallMode: 'no-launcher' }, async (noLauncher) => {
+      const res = await noLauncher.runPiped();
       assert.notEqual(res.status, 0);
-      assert.match(res.stderr, /verification failed/i);
-      assert.match(res.stderr, /curl -fsSL https:\/\/gutendocs\.com\/install\.sh \| bash/);
+      assert.match(res.stderr, /launcher not found/i);
+      assert.match(res.stderr, /\| bash$/m);
+      assert.deepEqual(readdirSync(noLauncher.tmp), [], 'temp work dir must be cleaned up on verification failure');
     }),
   ]);
+
+  // Reject crossed default/--main version outputs, non-zero launcher exit, prereleases, checkouts, multiline spoofing, and corrupt output.
+  const badVersionCases = [
+    ['default rejects github archive output', [], `0.9.0 (github PressWOW/gutendocs#${SHA_A})\n`, '0', /\| bash$/m],
+    ['default rejects non-zero launcher exit even with valid semver', [], '0.9.0\n', '1', /\| bash$/m],
+    ['default rejects prerelease', [], '0.9.0-rc.1\n', '0', /\| bash$/m],
+    ['default rejects revision unknown', [], '0.0.0 (revision unknown)\n', '0', /\| bash$/m],
+    ['default rejects checkout output', [], `0.9.0 (checkout ${SHA_A})\n`, '0', /\| bash$/m],
+    ['default rejects multiline output', [], '0.9.0\nspoofed\n', '0', /\| bash$/m],
+    ['default rejects corrupt output', [], 'corrupt-version\n', '0', /\| bash$/m],
+    ['--main rejects plain semver output', ['--main'], '0.9.0\n', '0', /\| bash -s -- --main$/m, {}],
+    ['--main rejects short sha', ['--main'], `0.9.0 (github PressWOW/gutendocs#${SHA_A.slice(0, 39)})\n`, '0', /\| bash -s -- --main$/m, {}],
+    ['--main rejects non-ASCII accented hex under UTF-8 locale', ['--main'], `0.9.0 (github PressWOW/gutendocs#á${SHA_A.slice(1)})\n`, '0', /\| bash -s -- --main$/m, { LC_ALL: 'en_US.UTF-8' }],
+    ['--main rejects multiline output', ['--main'], `0.9.0 (github PressWOW/gutendocs#${SHA_A})\nspoofed\n`, '0', /\| bash -s -- --main$/m, {}],
+  ];
+  await runPool(badVersionCases, 4, ([label, scriptArgs, versionOutput, versionExit, retryRe, extraEnv = {}]) =>
+    withSandbox({ versionOutput, versionExit }, async (sb) => {
+      const mode = scriptArgs.includes('--main') ? 'main' : 'default';
+      const res = await sb.runPiped(INSTALL_SOURCE, { scriptArgs, extraEnv });
+      assert.notEqual(res.status, 0, `${label} must fail`);
+      assert.match(res.stderr, /verification failed/i, label);
+      assert.match(res.stderr, retryRe, label);
+      assertGlobalSafetyInvariants(res.spy, { mode });
+    }),
+  );
 });
 
 test('install.sh handles forced npm failure without restore, retries cleanly, and preserves user project, customized SKILL.md, and dotfiles', async () => {
-  await withSandbox({ installSha: SHA_A }, async (sb) => {
+  await withSandbox({ installVersion: '0.9.0', installSha: SHA_A }, async (sb) => {
     const files = [
       [path.join(sb.project, 'gutendocs.json'), '{"version":1,"siteTitle":"My Docs"}\n'],
       [path.join(sb.project, 'docs', 'pages', 'index.md'), '# Home\n'],
@@ -597,25 +735,31 @@ test('install.sh handles forced npm failure without restore, retries cleanly, an
 
     const initial = await sb.runPiped();
     assert.equal(initial.status, 0, initial.stderr);
-    assertGlobalSafetyInvariants(initial.spy);
+    assertGlobalSafetyInvariants(initial.spy, { mode: 'default' });
 
     sb.clearSpy();
     sb.updateConfig({ npmInstallMode: 'fail-partial' });
     const failed = await sb.runPiped();
     assert.notEqual(failed.status, 0);
     assert.match(failed.stderr, /npm install failed/i);
-    assert.match(failed.stderr, /curl -fsSL https:\/\/gutendocs\.com\/install\.sh \| bash/);
-    assertGlobalSafetyInvariants(failed.spy);
+    assert.match(failed.stderr, /curl -fsSL https:\/\/gutendocs\.com\/install\.sh \| bash$/m);
+    assertGlobalSafetyInvariants(failed.spy, { mode: 'default' });
     assert.equal(failed.spy.some((r) => r.tool === 'npm' && r.argv[0] === 'uninstall'), false, 'must not uninstall/restore');
     assert.equal(existsSync(path.join(sb.prefix, 'lib', 'node_modules', '@presswow', 'gutendocs', 'partial.txt')), true);
     assert.deepEqual(readdirSync(path.join(sb.prefix, 'lib', 'node_modules', '@presswow')), ['gutendocs']);
 
     sb.clearSpy();
-    sb.updateConfig({ npmInstallMode: 'ok', installSha: SHA_B });
+    const failedMain = await sb.runPiped(INSTALL_SOURCE, { scriptArgs: ['--main'] });
+    assert.notEqual(failedMain.status, 0);
+    assert.match(failedMain.stderr, /curl -fsSL https:\/\/gutendocs\.com\/install\.sh \| bash -s -- --main$/m);
+    assertGlobalSafetyInvariants(failedMain.spy, { mode: 'main' });
+
+    sb.clearSpy();
+    sb.updateConfig({ npmInstallMode: 'ok', installVersion: '0.9.1' });
     const retried = await sb.runPiped();
     assert.equal(retried.status, 0, retried.stderr);
-    assertGlobalSafetyInvariants(retried.spy);
-    assert.match(retried.stdout, new RegExp(`0\\.0\\.0 \\(github PressWOW/gutendocs#${SHA_B}\\)`));
+    assertGlobalSafetyInvariants(retried.spy, { mode: 'default' });
+    assert.match(retried.stdout, /Installed Gutendocs: 0\.9\.1\n/);
 
     assert.deepEqual(files.map(([f]) => sha256File(f)), hashesBefore);
   });

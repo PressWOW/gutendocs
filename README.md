@@ -31,13 +31,21 @@ On macOS and Linux, in `bash` or `zsh`, run the installer:
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-The command downloads and runs the installer script, which checks the prerequisites and installs Gutendocs with npm. Check the install with this command:
+The command downloads and runs the installer script, which checks the prerequisites and installs the latest published `@presswow/gutendocs` release from npm.
+
+On any platform, including Windows, you can install Gutendocs directly with npm:
+
+```sh
+npm install -g @presswow/gutendocs
+```
+
+Check the install with this command:
 
 ```sh
 gutendocs --version
 ```
 
-The command prints the installed Gutendocs version. For Windows and manual install methods, see the [CLI reference](https://docs.gutendocs.com/reference/cli/).
+The command prints the installed Gutendocs version. For updating, uninstalling, and installing the development `main` branch, see the [CLI reference](https://docs.gutendocs.com/reference/cli/).
 
 ## Quick start
 

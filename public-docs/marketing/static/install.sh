@@ -7,17 +7,31 @@
 main() {
   set -u
 
-  REPO_SLUG="PressWOW/gutendocs"
-  ARCHIVE_URL="https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main"
-  PKG_NAME="@presswow/gutendocs"
-  SCRIPT_URL="https://gutendocs.com/install.sh"
-  RETRY_CMD="curl -fsSL ${SCRIPT_URL} | bash"
-  NODE_MIN="24.18.0"
-  NPM_MIN="11.16.0"
-  BLOCKERS=""
+  local ARCHIVE_URL="https://codeload.github.com/PressWOW/gutendocs/tar.gz/refs/heads/main"
+  local PKG_NAME="@presswow/gutendocs"
+  local SCRIPT_URL="https://gutendocs.com/install.sh"
+  local RETRY_CMD="curl -fsSL ${SCRIPT_URL} | bash"
+  local NODE_MIN="24.18.0"
+  local NPM_MIN="11.16.0"
+  local semver_re='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+  local version_pattern="^${semver_re}"
+  local install_args=("--@presswow:registry=https://registry.npmjs.org/" "${PKG_NAME}@latest")
 
-  log_err() {
+  if [ "$#" -eq 1 ] && [ "$1" = "--main" ]; then
+    install_args=(--allow-remote=root "$ARCHIVE_URL")
+    version_pattern+=' \(github PressWOW/gutendocs#[[:xdigit:]]{40}\)'
+    RETRY_CMD+=" -s -- --main"
+  elif [ "$#" -ne 0 ]; then
+    printf 'Usage: install.sh [--main]\n' >&2
+    return 2
+  fi
+  version_pattern+='$'
+
+  local BLOCKERS="" FIRST_LINE="" PARSED_MAJOR="" PARENT_DIR="" LAST_CAND_CANON="" NODE_VERSION_OUT=""
+
+  fail() {
     printf 'Error: %s\n' "$1" >&2
+    exit 1
   }
 
   add_blocker() {
@@ -34,87 +48,54 @@ main() {
   }
 
   version_at_least() {
-    local _raw="$1" _old_ifs _seg
-    if [ "$2" = "1" ]; then
-      case "$_raw" in
-        v*) _raw="${_raw#v}" ;;
-        *) return 1 ;;
-      esac
-    fi
-    case "$_raw" in
-      ""|.*|*.|*..*|*[!0-9.]*) return 1 ;;
-    esac
-    _old_ifs="$IFS"
-    IFS='.'
-    set -- $_raw "$3" "$4" "$5"
-    IFS="$_old_ifs"
-    [ "$#" -eq 6 ] || return 1
-    for _seg in "$1" "$2" "$3"; do
-      case "$_seg" in
-        ""|*[!0-9]*|0[0-9]*) return 1 ;;
-      esac
-    done
-    PARSED_MAJOR="$1"
-    if [ "$1" -ne "$4" ]; then
-      [ "$1" -gt "$4" ]
-    elif [ "$2" -ne "$5" ]; then
-      [ "$2" -gt "$5" ]
-    else
-      [ "$3" -ge "$6" ]
-    fi
+    local re="^${2}${semver_re}\$" rest="${3#*.}"
+    [[ "$1" =~ $re ]] || return 1
+    PARSED_MAJOR="${BASH_REMATCH[1]}"
+    (( PARSED_MAJOR != ${3%%.*} ? PARSED_MAJOR > ${3%%.*} : BASH_REMATCH[2] != ${rest%.*} ? BASH_REMATCH[2] > ${rest%.*} : BASH_REMATCH[3] >= ${rest#*.} ))
   }
 
   strip_slash() {
     REPLY="$1"
-    while [ "$REPLY" != "/" ] && [ "${REPLY%/}" != "$REPLY" ]; do
+    while [[ "$REPLY" == ?*/ ]]; do
       REPLY="${REPLY%/}"
     done
   }
 
   parent_of() {
-    PARENT_DIR="${1%/*}"
-    if [ "$PARENT_DIR" = "$1" ]; then
-      PARENT_DIR="."
-    else
-      strip_slash "${PARENT_DIR:-/}"
-      PARENT_DIR="$REPLY"
-    fi
+    case "$1" in
+      */*)
+        strip_slash "${1%/*}"
+        PARENT_DIR="${REPLY:-/}"
+        ;;
+      *) PARENT_DIR="." ;;
+    esac
   }
 
   resolve_canon() {
-    local _target _depth=0 _link _suffix="" _cur _base
+    local t d=0 l s=""
     strip_slash "$1"
-    _target="$REPLY"
-    while [ -L "$_target" ] && [ "$_depth" -lt 40 ]; do
-      _link="$(readlink "$_target" 2>/dev/null || true)"
-      [ -n "$_link" ] || break
-      case "$_link" in
-        /*) _target="$_link" ;;
-        *)
-          parent_of "$_target"
-          _target="${PARENT_DIR%/}/${_link}"
-          ;;
-      esac
-      strip_slash "$_target"
-      _target="$REPLY"
-      _depth=$((_depth + 1))
+    t="$REPLY"
+    while [ -L "$t" ] && [ "$d" -lt 40 ]; do
+      l="$(readlink "$t" 2>/dev/null || true)"
+      [ -n "$l" ] || break
+      if [[ "$l" == /* ]]; then
+        t="$l"
+      else
+        parent_of "$t"
+        t="${PARENT_DIR%/}/${l}"
+      fi
+      strip_slash "$t"
+      t="$REPLY"
+      d=$((d + 1))
     done
 
-    _cur="$_target"
-    while [ ! -d "$_cur" ] && [ "$_cur" != "/" ] && [ "$_cur" != "." ]; do
-      _suffix="${_cur##*/}${_suffix:+/${_suffix}}"
-      parent_of "$_cur"
-      _cur="$PARENT_DIR"
+    while [ ! -d "$t" ] && [ "$t" != "/" ] && [ "$t" != "." ]; do
+      s="${t##*/}${s:+/${s}}"
+      parent_of "$t"
+      t="$PARENT_DIR"
     done
-
-    if [ "$_cur" = "/" ]; then
-      _base="/"
-    else
-      _base="$(cd -P "$_cur" 2>/dev/null && pwd -P || printf '%s' "$_cur")"
-      strip_slash "$_base"
-      _base="$REPLY"
-    fi
-    REPLY="${_base%/}${_suffix:+/${_suffix}}"
+    [ "$t" != "/" ] && t="$(cd -P "$t" 2>/dev/null && pwd -P || printf '%s' "$t")"
+    REPLY="${t%/}${s:+/${s}}"
     REPLY="${REPLY:-/}"
   }
 
@@ -122,169 +103,158 @@ main() {
     [ -n "$1" ] || return 1
     resolve_canon "$1"
     LAST_CAND_CANON="$REPLY"
+    [ "$LAST_CAND_CANON" = "$CANON_LAUNCHER" ] || return 1
     strip_slash "$1"
     parent_of "$REPLY"
+    [ "$PARENT_DIR" = "$BIN_DIR" ] && return 0
     resolve_canon "$PARENT_DIR"
-    [ "$LAST_CAND_CANON" = "$CANON_LAUNCHER" ] && [ "$REPLY" = "$CANON_BIN_DIR" ]
+    [ "$REPLY" = "$CANON_BIN_DIR" ]
   }
 
   check_writable_or_parent() {
-    local _cur
+    local cur stop="${2:-/}"
     strip_slash "$1"
-    _cur="$REPLY"
-    [ -n "$_cur" ] || return 1
-    while [ ! -e "$_cur" ] && [ ! -L "$_cur" ] && [ "$_cur" != "/" ]; do
-      parent_of "$_cur"
-      _cur="$PARENT_DIR"
+    cur="$REPLY"
+    [ -n "$cur" ] || return 1
+    while [ ! -e "$cur" ] && [ ! -L "$cur" ] && [ "$cur" != "/" ]; do
+      parent_of "$cur"
+      cur="$PARENT_DIR"
     done
-    [ -d "$_cur" ] && [ -w "$_cur" ] && [ -x "$_cur" ] || return 1
-    while [ "$_cur" != "/" ]; do
-      parent_of "$_cur"
-      _cur="$PARENT_DIR"
-      [ -d "$_cur" ] && [ -x "$_cur" ] || return 1
+    [ -d "$cur" ] && [ -w "$cur" ] && [ -x "$cur" ] || return 1
+    while [ "$cur" != "/" ] && [ "$cur" != "$stop" ]; do
+      parent_of "$cur"
+      cur="$PARENT_DIR"
+      [ -d "$cur" ] && [ -x "$cur" ] || return 1
     done
   }
 
   node_is_bun_shim() {
-    local _resolved _magic="" _probe
+    local resolved line="" n=0 probe
+    local bun_re='^[[:space:]]*(exec[[:space:]]+)?("([^"]*/)?bun"([[:space:]]|$)|'\''([^'\'']*/)?bun'\''([[:space:]]|$)|([^[:space:]"'\'']*/)?bun([[:space:]]|$))'
     resolve_canon "$1"
-    _resolved="$REPLY"
-    case "${_resolved##*/}" in
+    resolved="$REPLY"
+    case "${resolved##*/}" in
       [Bb][Uu][Nn]|[Bb][Uu][Nn]-*|[Bb][Uu][Nn][Xx]) return 0 ;;
     esac
-    if [ -r "$_resolved" ] && [ -f "$_resolved" ]; then
-      LC_ALL=C IFS= read -r -n 2 _magic < "$_resolved" 2>/dev/null || true
-      if [ "$_magic" = "#!" ] && head -n 15 "$_resolved" 2>/dev/null | grep -Eq '^[[:space:]]*(exec[[:space:]]+)?("([^"]*/)?bun"([[:space:]]|$)|'\''([^'\'']*/)?bun'\''([[:space:]]|$)|([^[:space:]"'\'']*/)?bun([[:space:]]|$))'; then
-        return 0
-      fi
+    if [ -r "$resolved" ] && [ -f "$resolved" ]; then
+      {
+        LC_ALL=C IFS= read -r -n 2 line || true
+        if [ "$line" = "#!" ]; then
+          while [ "$n" -lt 15 ] && { IFS= read -r line || [ -n "$line" ]; }; do
+            [[ "$line" =~ $bun_re ]] && return 0
+            n=$((n + 1))
+          done
+        fi
+      } < "$resolved" 2>/dev/null
     fi
-    _probe="$("$1" -p "process.versions && process.versions.bun ? 'bun' : process.version" 2>&1 || true)"
-    case "$_probe" in *[Bb][Uu][Nn]*) return 0 ;; esac
-    first_line "$_probe"
-    if [ -z "$FIRST_LINE" ] || [ "$FIRST_LINE" != "$_probe" ]; then
-      _probe="$("$1" -v 2>&1 || true)"
-      case "$_probe" in *[Bb][Uu][Nn]*) return 0 ;; esac
-      first_line "$_probe"
-      [ "$FIRST_LINE" != "$_probe" ] && first_line "$("$1" -v 2>/dev/null || true)"
+    probe="$("$1" -p "process.versions && process.versions.bun ? 'bun' : process.version" 2>&1 || true)"
+    case "$probe" in *[Bb][Uu][Nn]*) return 0 ;; esac
+    first_line "$probe"
+    if [ -z "$FIRST_LINE" ] || [ "$FIRST_LINE" != "$probe" ]; then
+      probe="$("$1" -v 2>&1 || true)"
+      case "$probe" in *[Bb][Uu][Nn]*) return 0 ;; esac
+      first_line "$probe"
+      [ "$FIRST_LINE" != "$probe" ] && first_line "$("$1" -v 2>/dev/null || true)"
     fi
     NODE_VERSION_OUT="$FIRST_LINE"
     return 1
   }
 
   check_existing_install() {
-    local _tk _launcher_exists=0 _cand _d _pjson _pkg_ok _compact
+    local types launcher_exists=0 cand dir pjson pjson_txt=""
+    local re_name='"name"[[:space:]]*:[[:space:]]*"@presswow/gutendocs"'
+    local re_bin='"bin"[[:space:]]*:[[:space:]]*[{][^}]*"gutendocs"[[:space:]]*:[[:space:]]*"(\./)?src/cli/index\.js"'
 
-    [ -e "$LAUNCHER_PATH" ] || [ -L "$LAUNCHER_PATH" ] && _launcher_exists=1
+    if [ -e "$LAUNCHER_PATH" ] || [ -L "$LAUNCHER_PATH" ]; then
+      launcher_exists=1
+    fi
 
-    if type -t gutendocs >/dev/null 2>&1; then
-      while IFS= read -r _tk; do
-        case "$_tk" in
-          alias|function)
-            log_err "A shell ${_tk} named 'gutendocs' shadows the CLI binary. Remove it and retry: ${RETRY_CMD}"
-            return 1
-            ;;
-        esac
-      done <<< "$(type -at gutendocs 2>/dev/null || true)"
+    types=$'\n'"$(type -at gutendocs 2>/dev/null || true)"$'\n'
+    case "$types" in
+      *$'\nalias\n'*) fail "A shell alias named 'gutendocs' shadows the CLI binary. Remove it and retry: ${RETRY_CMD}" ;;
+      *$'\nfunction\n'*) fail "A shell function named 'gutendocs' shadows the CLI binary. Remove it and retry: ${RETRY_CMD}" ;;
+    esac
 
-      while IFS= read -r _cand; do
-        [ -n "$_cand" ] || continue
-        if ! matches_launcher "$_cand" || [ "$_launcher_exists" -eq 0 ]; then
+    if [ "$types" != $'\n\n' ]; then
+      while IFS= read -r cand; do
+        [ -n "$cand" ] || continue
+        if [ "$launcher_exists" -eq 0 ] || ! matches_launcher "$cand"; then
+          if [ "$launcher_exists" -eq 0 ]; then
+            resolve_canon "$cand"
+            LAST_CAND_CANON="$REPLY"
+          fi
           parent_of "$LAST_CAND_CANON"
-          _d="$PARENT_DIR"
-          while [ "$_d" != "/" ] && [ "$_d" != "." ]; do
-            if [ -e "${_d}/.git" ] || [ -L "${_d}/.git" ]; then
-              log_err "Found a linked or checkout gutendocs at ${_cand}. Unlink it first: npm unlink -g ${PKG_NAME}"
-              return 1
+          dir="$PARENT_DIR"
+          while [ "$dir" != "/" ] && [ "$dir" != "." ]; do
+            if [ -e "${dir}/.git" ] || [ -L "${dir}/.git" ]; then
+              fail "Found a linked or checkout gutendocs at ${cand}. Unlink it first: npm unlink -g ${PKG_NAME}"
             fi
-            parent_of "$_d"
-            _d="$PARENT_DIR"
+            parent_of "$dir"
+            dir="$PARENT_DIR"
           done
-          log_err "Found a shadowing gutendocs binary at ${_cand} (expected ${LAUNCHER_PATH}). Leaving it untouched."
-          return 1
+          fail "Found a shadowing gutendocs binary at ${cand} (expected ${LAUNCHER_PATH}). Leaving it untouched."
         fi
       done <<< "$(type -aP gutendocs 2>/dev/null || true)"
     fi
 
     if [ -L "$PKG_DIR" ] || [ -e "${PKG_DIR}/.git" ] || [ -L "${PKG_DIR}/.git" ]; then
-      log_err "Existing package at ${PKG_DIR} is a linked checkout. Unlink it first: npm unlink -g ${PKG_NAME}"
-      return 1
+      fail "Existing package at ${PKG_DIR} is a linked checkout. Unlink it first: npm unlink -g ${PKG_NAME}"
     fi
 
-    if [ -e "$PKG_DIR" ] || [ -L "$PKG_DIR" ]; then
-      _pjson="${PKG_DIR}/package.json"
-      _pkg_ok=0
-      if [ -d "$PKG_DIR" ] && [ -f "$_pjson" ] && [ ! -L "$_pjson" ] && [ -f "${PKG_DIR}/src/cli/index.js" ] && [ ! -L "${PKG_DIR}/src/cli/index.js" ]; then
-        _compact="$(tr -d '\r\n' < "$_pjson" 2>/dev/null || true)"
-        if printf '%s' "$_compact" | grep -Eq '"name"[[:space:]]*:[[:space:]]*"@presswow/gutendocs"' && \
-           printf '%s' "$_compact" | grep -Eq '"bin"[[:space:]]*:[[:space:]]*\{[^}]*"gutendocs"[[:space:]]*:[[:space:]]*"(\./)?src/cli/index\.js"'; then
-          _pkg_ok=1
-        fi
+    if [ -e "$PKG_DIR" ]; then
+      pjson="${PKG_DIR}/package.json"
+      if [ -d "$PKG_DIR" ] && [ -f "$pjson" ] && [ ! -L "$pjson" ] && [ -r "$pjson" ] \
+         && [ -f "${PKG_DIR}/src/cli/index.js" ] && [ ! -L "${PKG_DIR}/src/cli/index.js" ]; then
+        pjson_txt="$(<"$pjson")"
       fi
-      if [ "$_pkg_ok" -ne 1 ]; then
-        log_err "Existing package at ${PKG_DIR} is not a verified ${PKG_NAME} install. Leaving it untouched."
-        return 1
-      fi
+      [[ "$pjson_txt" =~ $re_name && "$pjson_txt" =~ $re_bin ]] \
+        || fail "Existing package at ${PKG_DIR} is not a verified ${PKG_NAME} install. Leaving it untouched."
     fi
 
-    if [ "$_launcher_exists" -eq 1 ]; then
+    if [ "$launcher_exists" -eq 1 ]; then
       resolve_canon "${PKG_DIR}/src/cli/index.js"
-      if [ ! -L "$LAUNCHER_PATH" ] || [ "$CANON_LAUNCHER" != "$REPLY" ]; then
-        log_err "Existing launcher at ${LAUNCHER_PATH} does not link to ${PKG_DIR}/src/cli/index.js. Leaving it untouched."
-        return 1
-      fi
+      [ -L "$LAUNCHER_PATH" ] && [ "$CANON_LAUNCHER" = "$REPLY" ] \
+        || fail "Existing launcher at ${LAUNCHER_PATH} does not link to ${PKG_DIR}/src/cli/index.js. Leaving it untouched."
     fi
   }
 
   fresh_shell_has_launcher() {
-    local _sh="sh" _flag="-lc" _fb
+    local sh_bin="sh" flag="-lc" fb
     if [ "$SHELL_KIND" = "zsh" ] && command -v zsh >/dev/null 2>&1; then
-      _sh="zsh"
-      _flag="-ic"
+      sh_bin="zsh"
+      flag="-ic"
     elif [ "$SHELL_KIND" = "bash" ]; then
-      _sh="bash"
-      [ "$SHELL_RC" = "${HOME:-~}/.bashrc" ] && _flag="-ic"
+      sh_bin="bash"
+      [ "$SHELL_RC" = "${HOME:-~}/.bashrc" ] && flag="-ic"
     fi
-    _fb="$("$_sh" "$_flag" 'command -v gutendocs 2>/dev/null || true' </dev/null 2>/dev/null || true)"
-    _fb="${_fb##*$'\n'}"
-    matches_launcher "$_fb"
+    fb="$("$sh_bin" "$flag" 'command -v gutendocs 2>/dev/null || true' </dev/null 2>/dev/null || true)"
+    matches_launcher "${fb##*$'\n'}"
   }
 
   # 1. Neutral directory, refuse root, detect shell startup file.
-  cd / || {
-    log_err "Unable to enter neutral root directory."
-    return 1
-  }
-  if [ "$(id -u 2>/dev/null || printf '')" = "0" ]; then
-    log_err "Do not run this installer as root. Run as an ordinary user: ${RETRY_CMD}"
-    return 1
-  fi
+  cd / || fail "Unable to enter neutral root directory."
+  [ "$(id -u 2>/dev/null || printf '')" != "0" ] \
+    || fail "Do not run this installer as root. Run as an ordinary user: ${RETRY_CMD}"
 
-  case "${OSTYPE:-}" in
-    darwin*)
-      SHELL_KIND="zsh"
-      SHELL_RC="${HOME:-~}/.zshrc"
+  local SHELL_KIND="sh" SHELL_RC="${HOME:-~}/.profile"
+  case "${SHELL:-}:${OSTYPE:-}" in
+    */bash:darwin*)
+      SHELL_KIND="bash"
+      SHELL_RC="${HOME:-~}/.bash_profile"
       ;;
-    *)
-      SHELL_KIND="sh"
-      SHELL_RC="${HOME:-~}/.profile"
-      ;;
-  esac
-  case "${SHELL:-}" in
-    */zsh)
-      SHELL_KIND="zsh"
-      SHELL_RC="${HOME:-~}/.zshrc"
-      ;;
-    */bash)
+    */bash:*)
       SHELL_KIND="bash"
       SHELL_RC="${HOME:-~}/.bashrc"
-      case "${OSTYPE:-}" in darwin*) SHELL_RC="${HOME:-~}/.bash_profile" ;; esac
+      ;;
+    */zsh:*|*:darwin*)
+      SHELL_KIND="zsh"
+      SHELL_RC="${HOME:-~}/.zshrc"
       ;;
   esac
 
   # 2. Tool preflight (Node, npm).
+  local NODE_BIN NPM_BIN _node_maj=0 _npm_maj=0
   NODE_BIN="$(command -v node 2>/dev/null || true)"
-  NODE_VERSION_OUT=""
-  _node_maj=0
   if [ -z "$NODE_BIN" ]; then
     if command -v bun >/dev/null 2>&1; then
       add_blocker "Bun was found on PATH, but real Node.js >=${NODE_MIN} is missing. WordPress Playground and PHP-WASM require Node.js (https://nodejs.org/en/download)."
@@ -293,19 +263,18 @@ main() {
     fi
   elif node_is_bun_shim "$NODE_BIN"; then
     add_blocker "The 'node' command at ${NODE_BIN} points to Bun. WordPress Playground and PHP-WASM require real Node.js >=${NODE_MIN} (https://nodejs.org/en/download)."
-  elif version_at_least "$NODE_VERSION_OUT" 1 24 18 0; then
+  elif version_at_least "$NODE_VERSION_OUT" "v" "$NODE_MIN"; then
     _node_maj="$PARSED_MAJOR"
   else
     add_blocker "Unsupported Node.js version (${NODE_VERSION_OUT:-<empty>}). Requires stable Node.js >=${NODE_MIN} (https://nodejs.org/en/download)."
   fi
 
   NPM_BIN="$(command -v npm 2>/dev/null || true)"
-  _npm_maj=0
   if [ -z "$NPM_BIN" ]; then
     add_blocker "npm is not installed or not on PATH (requires >=${NPM_MIN})."
   else
     npm_line -v
-    if version_at_least "$FIRST_LINE" 0 11 16 0; then
+    if version_at_least "$FIRST_LINE" "" "$NPM_MIN"; then
       _npm_maj="$PARSED_MAJOR"
     else
       add_blocker "Unsupported npm version (${FIRST_LINE:-<empty>}). Requires stable npm >=${NPM_MIN}."
@@ -317,104 +286,75 @@ main() {
   fi
 
   if [ -n "$BLOCKERS" ]; then
-    log_err "Preflight failed before making any changes:"
-    printf '%s\n\nThen retry:\n  %s\n' "$BLOCKERS" "$RETRY_CMD" >&2
-    return 1
+    printf 'Error: Preflight failed before making any changes:\n%s\n\nThen retry:\n  %s\n' "$BLOCKERS" "$RETRY_CMD" >&2
+    exit 1
   fi
 
   # 3. Resolve npm prefix and verify writability without probe files.
   npm_line prefix -g
   strip_slash "$FIRST_LINE"
-  NPM_PREFIX="$REPLY"
-  if [ -z "$NPM_PREFIX" ]; then
-    log_err "Unable to read global npm prefix."
-    return 1
-  fi
-  NPM_ROOT="${NPM_PREFIX%/}/lib/node_modules"
-  BIN_DIR="${NPM_PREFIX%/}/bin"
-  SCOPE_DIR="${NPM_ROOT}/@presswow"
-  PKG_DIR="${SCOPE_DIR}/gutendocs"
-  LAUNCHER_PATH="${BIN_DIR}/gutendocs"
+  local NPM_PREFIX="$REPLY"
+  [ -n "$NPM_PREFIX" ] || fail "Unable to read global npm prefix."
+  local NPM_ROOT="${NPM_PREFIX%/}/lib/node_modules"
+  local BIN_DIR="${NPM_PREFIX%/}/bin"
+  local SCOPE_DIR="${NPM_ROOT}/@presswow"
+  local PKG_DIR="${SCOPE_DIR}/gutendocs"
+  local LAUNCHER_PATH="${BIN_DIR}/gutendocs"
 
+  local _dir _stop="/"
   for _dir in "$NPM_PREFIX" "$NPM_ROOT" "$SCOPE_DIR" "$BIN_DIR"; do
-    if ! check_writable_or_parent "$_dir"; then
-      log_err "Global npm prefix ${NPM_PREFIX} is not writable by the current user."
-      printf '\nConfigure a user-local npm prefix and retry:\n' >&2
-      printf '  1. npm config set prefix "$HOME/.local" --location=user\n' >&2
-      printf '  2. Add this line to %s:\n       export PATH="$HOME/.local/bin:$PATH"\n' "$SHELL_RC" >&2
-      printf '  3. Open a fresh terminal.\n' >&2
-      printf '  4. Retry:\n       %s\n' "$RETRY_CMD" >&2
-      return 1
+    if ! check_writable_or_parent "$_dir" "$_stop"; then
+      printf 'Error: Global npm prefix %s is not writable by the current user.\n\nConfigure a user-local npm prefix and retry:\n  1. npm config set prefix "$HOME/.local" --location=user\n  2. Add this line to %s:\n       export PATH="$HOME/.local/bin:$PATH"\n  3. Open a fresh terminal.\n  4. Retry:\n       %s\n' \
+        "$NPM_PREFIX" "$SHELL_RC" "$RETRY_CMD" >&2
+      exit 1
     fi
+    _stop="$NPM_PREFIX"
   done
 
   # 4. Destination safety check and direct npm install.
   resolve_canon "$BIN_DIR"
-  CANON_BIN_DIR="$REPLY"
+  local CANON_BIN_DIR="$REPLY" CANON_LAUNCHER
   if [ -L "$LAUNCHER_PATH" ]; then
     resolve_canon "$LAUNCHER_PATH"
     CANON_LAUNCHER="$REPLY"
   else
     CANON_LAUNCHER="${CANON_BIN_DIR%/}/gutendocs"
   fi
-  check_existing_install || return 1
+  check_existing_install
 
   WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gutendocs-install.XXXXXX" 2>/dev/null || true)"
-  if [ -z "$WORK_DIR" ] || [ ! -d "$WORK_DIR" ]; then
-    log_err "Could not create temporary work directory."
-    return 1
-  fi
+  [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ] || fail "Could not create temporary work directory."
   trap 'rm -rf "$WORK_DIR" 2>/dev/null || true' EXIT
 
-  _rc=0
+  local _rc=0
   (
     cd "$WORK_DIR" || exit 1
     npm_config_update_notifier=false \
     npm_config_fund=false \
-    exec "$NPM_BIN" install -g --allow-remote=root "$ARCHIVE_URL"
+    exec "$NPM_BIN" install -g "${install_args[@]}"
   ) || _rc=$?
-
-  if [ "$_rc" -ne 0 ]; then
-    log_err "npm install failed with exit status ${_rc}. Retry with: ${RETRY_CMD}"
-    return 1
-  fi
+  [ "$_rc" -eq 0 ] || fail "npm install failed with exit status ${_rc}. Retry with: ${RETRY_CMD}"
 
   # 5. Post-install verification.
-  if [ ! -e "$LAUNCHER_PATH" ] && [ ! -L "$LAUNCHER_PATH" ]; then
-    log_err "Expected launcher not found at ${LAUNCHER_PATH}. Retry with: ${RETRY_CMD}"
-    return 1
-  fi
+  [ -e "$LAUNCHER_PATH" ] || [ -L "$LAUNCHER_PATH" ] \
+    || fail "Expected launcher not found at ${LAUNCHER_PATH}. Retry with: ${RETRY_CMD}"
   resolve_canon "$LAUNCHER_PATH"
   CANON_LAUNCHER="$REPLY"
 
-  _ver_rc=0
-  _raw_ver="$("$LAUNCHER_PATH" --version 2>/dev/null)" || _ver_rc=$?
-  first_line "$_raw_ver"
-  _ver="$FIRST_LINE"
-  _ver_prefix="0.0.0 (github ${REPO_SLUG}#"
-  _ver_sha="${_ver#"$_ver_prefix"}"
-  _ver_sha="${_ver_sha%)}"
-  case "$_ver_sha" in
-    *[!0-9a-fA-F]*) _ver_sha="" ;;
-  esac
-  if [ "$_ver_rc" -ne 0 ] || [ "$_ver" != "${_ver_prefix}${_ver_sha})" ] || [ "${#_ver_sha}" -ne 40 ]; then
-    log_err "Installed launcher verification failed at ${LAUNCHER_PATH} (got '${_ver:-<empty>}'). Retry with: ${RETRY_CMD}"
-    return 1
-  fi
+  local _ver_rc=0 _ver
+  _ver="$("$LAUNCHER_PATH" --version 2>/dev/null)" || _ver_rc=$?
+  [ "$_ver_rc" -eq 0 ] && [[ "$_ver" =~ $version_pattern ]] \
+    || fail "Installed launcher verification failed at ${LAUNCHER_PATH} (got '${_ver:-<empty>}'). Retry with: ${RETRY_CMD}"
 
   hash -r 2>/dev/null || true
+  local _path_bin _cur_ok=0
   _path_bin="$(command -v gutendocs 2>/dev/null || true)"
-  _cur_ok=0
   if [ -n "$_path_bin" ]; then
-    if ! matches_launcher "$_path_bin"; then
-      log_err "PATH resolves 'gutendocs' to ${_path_bin} instead of ${LAUNCHER_PATH}."
-      return 1
-    fi
+    matches_launcher "$_path_bin" || fail "PATH resolves 'gutendocs' to ${_path_bin} instead of ${LAUNCHER_PATH}."
     _cur_ok=1
   fi
 
-  printf 'Installed Gutendocs: %s\n' "$_ver"
-  printf 'Launcher: %s\n' "$LAUNCHER_PATH"
+  printf 'Installed Gutendocs: %s\nLauncher: %s\n' "$_ver" "$LAUNCHER_PATH"
   if [ "$_cur_ok" -ne 1 ] || ! fresh_shell_has_launcher; then
     printf '\nAdd this line to %s and open a fresh terminal:\n  export PATH="%s:$PATH"\n' "$SHELL_RC" "$BIN_DIR"
   fi
