@@ -634,6 +634,11 @@ test('GD-66: postTypes permalink and titlePattern syntax, placeholders, and pare
         .postTypes.pages.permalink,
       '/',
     );
+    assert.equal(
+      validateConfig({ version: 1, siteTitle: 'Docs', postTypes: { posts: { permalink: '/Blog/%postname%/' } } }, { projectRoot: dir })
+        .postTypes.posts.permalink,
+      '/blog/%postname%/',
+    );
 
     const invalidFields = [
       [
@@ -644,7 +649,7 @@ test('GD-66: postTypes permalink and titlePattern syntax, placeholders, and pare
           '/blog/%postname%?a=1', '/blog/%postname%#top', '/blog/%postname%*',
           '/blog\\%postname%/', '/blog//%postname%/', '/blog/%2f/%postname%/',
           '/blog/%5c/%postname%/', '/blog/%author%/', '/blog/%%/', '/blog/%postname/',
-          '/Blog/%postname%/', '/bad_seg/%postname%/', '/../%postname%/', '/.hidden/%postname%/',
+          '/bad_seg/%postname%/', '/../%postname%/', '/.hidden/%postname%/',
         ],
       ],
       [
@@ -756,5 +761,28 @@ test('GD-33/GD-66: siteTagline and logo validate, persist minimally on first sav
     });
     assert.equal(customSaved.relativePaths.docs, 'manual');
     assert.equal(customSaved.logo, 'media/brand.svg');
+  });
+});
+
+test('GD-73: permalink normalizes uppercase literal segments while keeping config keys, postTypes folders/types, and staticFiles strict', async () => {
+  await withTempDir((dir) => {
+    const valid = validateConfig(
+      { version: 1, siteTitle: 'Docs', staticFiles: ['CNAME'], postTypes: { guides: { type: 'guide', label: 'Guides', permalink: '/Docs/API-Ref/%path%/' } } },
+      { projectRoot: dir },
+    );
+    assert.equal(valid.postTypes.guides.permalink, '/docs/api-ref/%path%/');
+    assert.deepEqual(valid.staticFiles, ['CNAME']);
+
+    for (const [raw, key] of [
+      ...['/Blog/%POSTNAME%/', '/My_Docs/%postname%/', '/My Docs/%postname%/', '/Über/%postname%/'].map((permalink) => [
+        { version: 1, siteTitle: 'Docs', postTypes: { posts: { permalink } } },
+        'postTypes.posts.permalink',
+      ]),
+      [{ version: 1, SiteTitle: 'Docs' }, 'SiteTitle'],
+      [{ version: 1, siteTitle: 'Docs', postTypes: { Guides: { type: 'guide', label: 'Guides' } } }, 'postTypes.Guides'],
+      [{ version: 1, siteTitle: 'Docs', postTypes: { guides: { type: 'Guide', label: 'Guides' } } }, 'postTypes.guides.type'],
+    ]) {
+      assert.throws(() => validateConfig(raw, { projectRoot: dir }), (err) => err instanceof ConfigError && err.key === key);
+    }
   });
 });

@@ -134,6 +134,7 @@ test('selectOverrides extracts only sparse override leaves and normalizeAliasRou
 
   assert.equal(normalizeAliasRoute('/guides/setup'), '/guides/setup/');
   assert.equal(normalizeAliasRoute('/guides/setup/'), '/guides/setup/');
+  assert.equal(normalizeAliasRoute('/MixedCase/'), '/mixedcase/');
   assert.equal(normalizeAliasRoute('/'), '/');
 
   const reserved = ['assets', 'pagefind', 'sitemap.xml', 'robots.txt', 'feed.xml', 'posts/feed.xml', 'guides/feed.xml'];
@@ -153,7 +154,6 @@ test('selectOverrides extracts only sparse override leaves and normalizeAliasRou
     '/enc%5cslash/',
     '/dot/./seg/',
     '/dot/../seg/',
-    '/MixedCase/',
     '/assets',
     '/assets/logo.png',
     '/pagefind',

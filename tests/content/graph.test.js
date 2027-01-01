@@ -1424,3 +1424,71 @@ test('validateContentGraph ignores literal HTML/links inside inline tooltips and
     },
   );
 });
+
+test('GD-73: mixed-case folder hierarchy, synthesized placeholders, case-insensitive link & alias resolution, and rendered-link checks', async () => {
+  const [{ scanProjectDocuments }, content] = await Promise.all([
+    import('../../src/content/discovery.js'),
+    import('../../src/content/index.js'),
+  ]);
+  withProject(
+    {
+      'docs/pages/Index.md':
+        '---\ntitle: Home\n---\n\n' +
+        '[Guides MD](./Guides/Index.md) [Release Upper](./Guides/Release-Notes.MD#install-step) ' +
+        '[Release Lower](./guides/release-notes.md) [Route Upper](/Guides/Release-Notes/#install-step) ' +
+        '[Alias Upper](/Old-Path/Setup/) [Site Upper](https://example.org/manual/Guides/Release-Notes/#install-step)\n',
+      'docs/pages/Guides/Index.md': '---\ntitle: Guides\n---\n\nOverview.\n',
+      'docs/pages/Guides/Release-Notes.MD': '---\ntitle: Release Notes\naliases:\n  - /Old-Path/Setup\n---\n\n## Install Step\n\nSteps.\n',
+      'docs/pages/alt.md': '---\ntitle: Alt\n---\n\nAlt parent.\n',
+      'docs/pages/Alt/Leaf.md': '---\ntitle: Alt Leaf\n---\n\nLeaf body.\n',
+      'docs/pages/Ref/Deep.md': '---\ntitle: Deep\n---\n\nDeep body.\n',
+    },
+    { siteUrl: 'https://example.org/manual/' },
+    ({ config }) => {
+      const scan = scanProjectDocuments(config, content);
+      for (const [key, route, parentKey] of [
+        ['pages/index', '/', null],
+        ['pages/guides/index', '/guides/', null],
+        ['pages/guides/release-notes', '/guides/release-notes/', 'pages/guides/index'],
+        ['pages/alt/leaf', '/alt/leaf/', 'pages/alt'],
+        ['pages/ref/deep', '/ref/deep/', 'pages/ref/index'],
+      ]) {
+        assert.equal(scan.byKey.get(key).route, route);
+        assert.equal(scan.byKey.get(key).parentKey, parentKey);
+      }
+      const synthRef = scan.byKey.get('pages/ref/index');
+      assert.ok(synthRef?.synthetic && synthRef.route === '/ref/' && synthRef.relPath === 'pages/Ref/index.md');
+
+      const graph = buildContentGraph(config);
+      const validation = validateContentGraph(graph, { config });
+      assert.equal(validation.errors.length, 0, JSON.stringify(validation.errors, null, 2));
+      assert.equal(validation.warnings.length, 1);
+      assert.equal(validation.warnings[0].code, DIAGNOSTIC_CODES.ALIAS_LINK);
+      assert.match(validation.warnings[0].message, /\/guides\/release-notes\//);
+
+      const renderedDiags = diagnoseRenderedLinks(graph, {
+        key: 'pages/index',
+        html: '<main><a href="/Guides/Release-Notes/#install-step">OK</a><a href="/Old-Path/Setup/">Alias</a><a href="/No-Such-Page/">Broken</a></main>',
+      });
+      assert.equal(renderedDiags.filter((d) => d.severity === 'error').length, 1);
+      assert.equal(renderedDiags.find((d) => d.severity === 'error').target, '/No-Such-Page/');
+      assert.equal(renderedDiags.filter((d) => d.code === DIAGNOSTIC_CODES.ALIAS_LINK).length, 1);
+    },
+  );
+
+  withProject(
+    { 'docs/guides/Logo.md': '---\ntitle: Logo\n---\nBody.\n', 'docs/manuals/Index.md': '---\ntitle: Search\n---\nBody.\n' },
+    {
+      postTypes: {
+        guides: { type: 'guide', label: 'Guides', permalink: '/Assets/%slug%/' },
+        manuals: { type: 'manual', label: 'Manuals', permalink: '/Pagefind/%slug%/' },
+      },
+    },
+    ({ config }) => {
+      const scan = scanProjectDocuments(config, content, { collectErrors: true });
+      for (const target of ['/assets/logo/', '/pagefind/']) {
+        assert.ok(scan.diagnostics.some((d) => d.code === DIAGNOSTIC_CODES.ROUTE_CONFLICT && d.target === target));
+      }
+    },
+  );
+});

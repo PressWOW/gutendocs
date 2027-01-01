@@ -91,7 +91,7 @@ function gutendocs_is_autosave_or_importing(): bool {
 }
 
 function gutendocs_compute_route_from_key( string $key ): string {
-	$parts = gutendocs_split_key( $key );
+	$parts = gutendocs_split_key( strtolower( $key ) );
 	$segs  = '' !== $parts['stem'] ? explode( '/', $parts['stem'] ) : array();
 	if ( ! empty( $segs ) && 'index' === $segs[ count( $segs ) - 1 ] ) {
 		array_pop( $segs );
@@ -105,14 +105,14 @@ function gutendocs_compute_route_from_key( string $key ): string {
 }
 
 function gutendocs_compute_sibling_key( string $current_key, string $new_slug ): string {
-	$parts = gutendocs_split_key( $current_key );
+	$parts = gutendocs_split_key( strtolower( $current_key ) );
 	if ( '' === $parts['folder'] ) {
-		return $current_key;
+		return strtolower( $current_key );
 	}
 	$segs  = explode( '/', $parts['stem'] );
 	$count = count( $segs );
 	$idx   = ( $count > 1 && 'index' === $segs[ $count - 1 ] ) ? $count - 2 : $count - 1;
-	$segs[ $idx ] = $new_slug;
+	$segs[ $idx ] = strtolower( $new_slug );
 	return $parts['folder'] . '/' . implode( '/', $segs );
 }
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { getContentTypes, getReservedOutputPaths, resolveContainedRegularFile, resolveEntryMetadata } from '../config/index.js';
 import { rewrite } from './blocks.js';
 import { createDiagnostic, DIAGNOSTIC_CODES, sortDiagnostics } from './diagnostics.js';
-import { allocateDeterministicPostIds, compareUtf8Bytes, parentDirOfStem, stemToSlug, validateStem } from './ids.js';
+import { allocateDeterministicPostIds, checkFolderCaseCollision, compareUtf8Bytes, parentDirOfStem, stemToSlug, validateStem } from './ids.js';
 import { DEFAULT_METADATA_REGISTRY, metadataLocation, selectOverrides } from './metadata.js';
 import { computePermalinkRoute } from './patterns.js';
 import { computeDocsRelativeAssetPath, normalizeReservedPaths } from './registry.js';
@@ -78,8 +78,8 @@ function collectMarkdownFiles(rootDir, currentDir = rootDir, acc = []) {
     if (entry.name.startsWith('.')) continue;
     const fullPath = path.join(currentDir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name !== 'assets') collectMarkdownFiles(rootDir, fullPath, acc);
-    } else if (entry.isFile() && entry.name.endsWith('.md')) {
+      collectMarkdownFiles(rootDir, fullPath, acc);
+    } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
       acc.push({ fullPath, relPosix: path.relative(rootDir, fullPath).split(path.sep).join('/') });
     }
   }
@@ -266,6 +266,7 @@ export function scanProjectDocuments(
   const allDocs = [];
   const routeOwners = new Map();
   const stemOwnersByFolder = new Map();
+  const folderDirsByFolder = new Map();
   const diagnostics = [];
   const assetCache = new Map();
 
@@ -353,19 +354,54 @@ export function scanProjectDocuments(
     const folderDir = path.join(config.paths.docs, ct.folder);
     const mdFiles = collectMarkdownFiles(folderDir);
     const folderStems = new Map();
+    const seenStems = new Map();
+    const folderDirs = new Map();
     stemOwnersByFolder.set(ct.folder, folderStems);
+    folderDirsByFolder.set(ct.folder, folderDirs);
 
     for (const { fullPath, relPosix } of mdFiles) {
       const relPath = `${ct.folder}/${relPosix}`;
-      const stem = relPosix.slice(0, -'.md'.length);
-      const check = validateStem(stem);
+      const rawStem = relPosix.slice(0, -3);
+      const check = validateStem(rawStem);
       if (!check.valid) {
         report(`Invalid document path "${relPath}": ${check.reason}`, {
           absPath: fullPath, relPath, code: DIAGNOSTIC_CODES.METADATA_INVALID,
-          hint: 'Rename the file/folder using lowercase ASCII letters, digits, and interior hyphens (avoid "assets/").',
+          hint: 'Rename the file/folder using ASCII letters, digits, and interior hyphens (lowercase recommended; avoid "assets/").',
         });
         continue;
       }
+
+      const folderConflict = checkFolderCaseCollision(folderDirs, rawStem.split('/'), relPath);
+      if (folderConflict) {
+        report(
+          `Case-only folder collision: "${ct.folder}/${folderConflict.rawDir}" conflicts with "${ct.folder}/${folderConflict.existing.rawDir}" (owned by "${folderConflict.existing.owner}").`,
+          {
+            absPath: fullPath,
+            relPath,
+            code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
+            target: `${ct.folder}/${folderConflict.rawDir}`,
+            hint: 'Merge or rename one of the folders so directory names do not differ only in letter case.',
+          },
+        );
+        continue;
+      }
+
+      const stem = rawStem.toLowerCase();
+      const existingRelPath = seenStems.get(stem);
+      if (existingRelPath) {
+        report(
+          `Case-only file collision: "${relPath}" conflicts with "${existingRelPath}".`,
+          {
+            absPath: fullPath,
+            relPath,
+            code: DIAGNOSTIC_CODES.ROUTE_CONFLICT,
+            target: `${ct.folder}/${stem}`,
+            hint: 'Remove or rename one of the conflicting Markdown files so names do not differ only in letter case.',
+          },
+        );
+        continue;
+      }
+      seenStems.set(stem, relPath);
 
       let buffer;
       try {
@@ -437,6 +473,7 @@ export function scanProjectDocuments(
   for (const ct of contentTypes) {
     if (!ct.hierarchical) continue;
     const folderStems = stemOwnersByFolder.get(ct.folder);
+    const folderDirs = folderDirsByFolder.get(ct.folder);
     const queue = [...folderStems.values()];
 
     for (let i = 0; i < queue.length; i += 1) {
@@ -461,8 +498,9 @@ export function scanProjectDocuments(
       }
 
       // Neither sub1/index.md nor sub1.md exists: synthesize empty sub1/index.md placeholder.
-      const synthRelPath = `${ct.folder}/${indexCandidate}.md`;
-      const synthAbsPath = path.join(config.paths.docs, ct.folder, ...parentDir.split('/'), 'index.md');
+      const actualParentDir = folderDirs?.get(parentDir)?.rawDir ?? parentDir;
+      const synthRelPath = `${ct.folder}/${actualParentDir}/index.md`;
+      const synthAbsPath = path.join(config.paths.docs, ct.folder, ...actualParentDir.split('/'), 'index.md');
       const synthRouteInfo = resolveUniqueRoute(ct, indexCandidate, null, {
         synthetic: true,
         absPath: doc.absPath,

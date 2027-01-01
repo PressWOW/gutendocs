@@ -2925,6 +2925,59 @@ test('GD-56: reconcile.php uses gutendocs_retired quarantine, native escaped adm
   assert.equal(out.ipcAfterLoad, 1);
 });
 
+test('GD-73: local-frontend.php and sync.php resolve mixed-case .MD/route/alias links to canonical lowercase URLs and lowercase keys', () => {
+  const phpScript = `
+    define('ABSPATH', '/tmp/');
+    $GLOBALS['__meta'] = array(
+      11 => array(
+        '_gutendocs_key' => 'pages/guides/release-notes',
+        '_gutendocs_route' => '/guides/release-notes/',
+        '_gutendocs_overrides' => array('aliases' => array('/Old-Path/Setup')),
+      ),
+      12 => array('_gutendocs_key' => 'posts/hello-world', '_gutendocs_route' => '/blog/2026/hello-world/'),
+    );
+    $GLOBALS['__permalinks'] = array(
+      11 => 'http://127.0.0.1:4123/guides/release-notes/',
+      12 => 'http://127.0.0.1:4123/blog/2026/hello-world/',
+    );
+    function home_url($p = '') { return 'http://127.0.0.1:4123' . $p; }
+    function get_post_meta($id, $k, $s = true) { return $GLOBALS['__meta'][(int)$id][$k] ?? ''; }
+    function get_permalink($id) { return $GLOBALS['__permalinks'][(int)$id] ?? ''; }
+    function gutendocs_active_key_to_id_map() {
+      return array('pages/guides/release-notes' => 11, 'posts/hello-world' => 12);
+    }
+
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'import.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'document-metadata.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'sync.php'))};
+    require_once ${JSON.stringify(path.join(BRIDGE_DIR, 'includes', 'local-frontend.php'))};
+
+    echo json_encode(array(
+      'mdUpper' => gutendocs_local_frontend_resolve_md_href('./Guides/Release-Notes.MD#install-step', 'pages/index'),
+      'mdLower' => gutendocs_local_frontend_resolve_md_href('./guides/release-notes.md', 'pages/index'),
+      'routeUpper' => gutendocs_local_frontend_resolve_route_href('/Guides/Release-Notes/?tab=1#install-step', '/'),
+      'aliasUpper' => gutendocs_local_frontend_resolve_route_href('/Old-Path/Setup/#install-step', '/'),
+      'sameOriginUpper' => gutendocs_local_frontend_resolve_route_href('http://127.0.0.1:4123/Blog/2026/Hello-World/', '/'),
+      'externalIgnored' => gutendocs_local_frontend_resolve_route_href('https://External.Example.com/Docs/UpperCase/', '/'),
+      'normRoute' => gutendocs_normalize_route('/Guides/Release-Notes/'),
+      'routeFromKey' => gutendocs_compute_route_from_key('pages/Guides/Index'),
+      'siblingKey' => gutendocs_compute_sibling_key('pages/Guides/Release-Notes', 'New-Slug'),
+    ));
+  `;
+  const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
+  assert.deepEqual(out, {
+    mdUpper: 'http://127.0.0.1:4123/guides/release-notes/#install-step',
+    mdLower: 'http://127.0.0.1:4123/guides/release-notes/',
+    routeUpper: '/guides/release-notes/?tab=1#install-step',
+    aliasUpper: '/guides/release-notes/#install-step',
+    sameOriginUpper: 'http://127.0.0.1:4123/blog/2026/hello-world/',
+    externalIgnored: null,
+    normRoute: '/guides/release-notes/',
+    routeFromKey: '/guides/',
+    siblingKey: 'pages/guides/new-slug',
+  });
+});
+
 test('GD-70: wp-admin cleanup hooks hide Plugins menu, admin bar user menu, welcome/update banners, dashboard widgets, and editor welcome guides', () => {
   const phpScript = `
     define('ABSPATH', '/tmp/');

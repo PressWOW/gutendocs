@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
 
 export const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const CONTENT_SLUG_RE = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
 export const FIELD_SEGMENT_RE = /^[A-Za-z][A-Za-z0-9_-]*$/;
 export const IMAGE_EXTENSIONS = Object.freeze(['.png', '.jpg', '.jpeg', '.webp', '.avif', '.gif', '.svg']);
 export const ALLOWED_STATUSES = Object.freeze(['publish', 'draft', 'private', 'pending', 'future']);
@@ -89,14 +90,14 @@ export function fail(
 }
 
 export function normalizeSlug(value, filePath = '<slug>', line = 1, column = 1) {
-  if (typeof value !== 'string' || !SLUG_RE.test(value)) {
-    fail(filePath, line, `Invalid slug "${value}". Use lowercase letters, digits and interior hyphens`, {
+  if (typeof value !== 'string' || !CONTENT_SLUG_RE.test(value)) {
+    fail(filePath, line, `Invalid slug "${value}". Use ASCII letters, digits and interior hyphens`, {
       column,
       target: typeof value === 'string' ? value : String(value),
-      fix: 'Use lowercase ASCII letters, digits, and interior hyphens only.',
+      fix: 'Use ASCII letters, digits, and interior hyphens only (lowercase recommended).',
     });
   }
-  return value;
+  return value.toLowerCase();
 }
 
 export function normalizeStem(value, filePath = '<stem>', line = 1, column = 1) {
@@ -159,7 +160,7 @@ export function normalizeAliasRoute(value, reserved = []) {
     aliasFail(`Invalid alias route "${value}": empty path segments ("//") are not allowed.`, 'Remove duplicate slashes from the alias route.');
   }
   if (/%2f|%5c/i.test(value)) {
-    aliasFail(`Invalid alias route "${value}": encoded path separators are not allowed.`, 'Use literal lowercase slug segments separated by "/".');
+    aliasFail(`Invalid alias route "${value}": encoded path separators are not allowed.`, 'Use literal slug segments separated by "/".');
   }
 
   const trimmed = value === '/' ? '' : value.replace(/^\/|\/$/g, '');
@@ -182,11 +183,11 @@ export function normalizeAliasRoute(value, reserved = []) {
     aliasFail(`Invalid alias route "${value}": collides with reserved output path "${reservedMatch}".`, `Choose an alias route that does not overlap with "${reservedMatch}".`);
   }
   for (const seg of segments) {
-    if (!SLUG_RE.test(seg)) {
-      aliasFail(`Invalid alias route "${value}": segment "${seg}" must use lowercase letters, digits, and interior hyphens.`, 'Use lowercase ASCII slug segments such as "/guides/setup/".');
+    if (!CONTENT_SLUG_RE.test(seg)) {
+      aliasFail(`Invalid alias route "${value}": segment "${seg}" must use ASCII letters, digits, and interior hyphens.`, 'Use ASCII slug segments such as "/guides/setup/" (lowercase recommended).');
     }
   }
-  return `/${segments.join('/')}/`;
+  return `/${segments.map((seg) => seg.toLowerCase()).join('/')}/`;
 }
 
 export function validateSeoText(value, fieldPath, { disallowHtml = false, allowEmpty = false } = {}) {

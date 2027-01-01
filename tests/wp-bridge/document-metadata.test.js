@@ -391,6 +391,22 @@ test('document-panel.js parses cleanly, updates overrides via editPost, and neve
     renderedStatuses.set(prov, statusText);
   }
   assert.notEqual(renderedStatuses.get('builtin'), renderedStatuses.get('postType'));
+
+  // GD-73: uppercase alias segments validate cleanly and case-only duplicate aliases alert on both rows
+  sandbox.gutendocsDocumentPanelState.metadataFields = [
+    { path: 'aliases', type: 'string[]', binding: { kind: 'override' }, panel: { group: 'redirects', control: 'route-list', label: 'Aliases' } },
+  ];
+  for (const [aliases, expectedAlerts] of [
+    [['/Old-Path/Setup'], 0],
+    [['/Old-Path/Setup', '/old-path/setup/'], 2],
+    [['/Old-Path/Setup', '/Bad_Alias/'], 1],
+  ]) {
+    editedMeta = { _gutendocs_overrides: { aliases } };
+    sandbox.gutendocsDocumentPanelState.overrides = editedMeta._gutendocs_overrides;
+    sandbox.gutendocsDocumentPanelState.effective = editedMeta._gutendocs_overrides;
+    sandbox.gutendocsDocumentPanelState.provenance = { aliases: 'entry' };
+    assert.equal(findAll(render(), (n) => n.props?.role === 'alert').length, expectedAlerts);
+  }
 });
 
 test('DocumentStore saves overrides + featuredImage, clears without deleting asset, rebases on move, and rejects invalid overrides', async () => {

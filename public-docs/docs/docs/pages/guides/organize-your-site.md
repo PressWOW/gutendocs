@@ -36,6 +36,10 @@ docs/pages/
 - A nested file such as `guides/install.md` uses `guides/index.md` as its parent. If that file is missing, Gutendocs falls back to `guides.md`. If neither file exists, Gutendocs creates an empty placeholder page with a folder-derived title in the editor, the preview, and the build, so the child page still has a parent. When you are ready to give the section its own content and title, add a real `guides/index.md`.
 - The same fallback applies at every level, so `guides/advanced/tuning.md` gets parents from `guides/advanced/index.md` (or `guides/advanced.md`, or a placeholder) and then from `guides/index.md`.
 
+Use lowercase file and folder names inside content folders such as `docs/pages/`. Lowercase keeps paths portable. Gutendocs accepts uppercase ASCII letters in Markdown file names, subfolder names, and file extensions, including mixed-case `Index.md` files and `.MD` extensions. Parent matching ignores letter case: `Guides/Setup.md` uses `Guides/Index.md` or `Guides.md` as its parent, and Gutendocs creates an empty placeholder at `/guides/` when neither file exists. Final URLs and built output paths in `dist/` are always lowercase, so `Guides/Setup.md` publishes at `/guides/setup/`.
+
+Do not create names that differ only by letter case. `About.md` next to `about.md`, or `Guides/` next to `guides/`, fails `gutendocs check` because both forms map to the same route or folder. Reserved paths fail in any letter case, so a folder named `Assets/` also fails `gutendocs check`. Folder keys for `postTypes` in `gutendocs.json` and their top-level content folders under `docs/`, such as `docs/pages/` or `docs/tutorials/`, remain lowercase slugs. Files and subfolders inside those folders accept uppercase ASCII letters.
+
 Hierarchy comes from folders only. Do not set `parent:` in frontmatter, because `gutendocs check` rejects it. To change a page's parent, move its file into the new folder. Update any relative `.md` links and media paths that pointed to the old location. If you want the old URL to keep working, add an `aliases` entry (see [Redirect a moved page with aliases](#redirect-a-moved-page-with-aliases)).
 
 Do not give two files the same route. `guides.md` and `guides/index.md` both map to `/guides/`, and `gutendocs check` reports the conflict.
@@ -98,7 +102,7 @@ To give posts dated blog URLs, set a `permalink` pattern for `posts`. This patte
 }
 ```
 
-A post with `date: 2026-05-01` in frontmatter and the file name `hello.md` gets the URL `/blog/2026/05/hello/` instead of `/posts/hello/`. The pattern must start with `/` and use lowercase slug segments (letters, digits, and hyphens). Supported placeholders are `%path%` (the folder-relative path without a trailing `index`), `%postname%` and `%slug%` (the file slug), `%folder%`, `%type%`, and the date parts `%year%`, `%month%`, `%monthnum%`, `%day%`, `%hour%`, `%minute%`, and `%second%`. If a pattern uses any date placeholder, every file in that post type needs a valid `date` in frontmatter, including parent `index.md` files in hierarchical types. A missing `date` fails `gutendocs check`.
+A post with `date: 2026-05-01` in frontmatter and the file name `hello.md` gets the URL `/blog/2026/05/hello/` instead of `/posts/hello/`. The pattern must start with `/`. Literal segments accept ASCII letters in uppercase or lowercase, digits, and single interior hyphens. Use lowercase for literal segments. Gutendocs converts the final URL and the built path in `dist/` to lowercase. Supported placeholders are `%path%` (the folder-relative path without a trailing `index`), `%postname%` and `%slug%` (the file slug), `%folder%`, `%type%`, and the date parts `%year%`, `%month%`, `%monthnum%`, `%day%`, `%hour%`, `%minute%`, and `%second%`. If a pattern uses any date placeholder, every file in that post type needs a valid `date` in frontmatter, including parent `index.md` files in hierarchical types. A missing `date` fails `gutendocs check`.
 
 ## Format page titles with titlePattern
 
@@ -150,6 +154,6 @@ aliases: [/guides/site-structure/]
 ---
 ```
 
-Each alias is a site-root-relative route with a leading and trailing `/`. On build, Gutendocs writes a portable HTML redirect from the old route to the page's current route, with no server configuration. Aliases must be unique across the whole site, must not match a live page route, and must point straight at the final page: chains and cycles fail `gutendocs check`. Only published pages emit redirects, so an alias on a draft takes effect when you publish that page.
+Each alias is a site-root-relative route with a leading and trailing `/`. Alias segments accept uppercase ASCII letters, and Gutendocs converts the final URL and the redirect output path in `dist/` to lowercase. On build, Gutendocs writes a portable HTML redirect from the old route to the page's current route, with no server configuration. Aliases must be unique across the whole site, must not match a live page route, and must point straight at the final page: chains and cycles fail `gutendocs check`. Gutendocs applies these collision checks to live routes, other aliases, and reserved paths regardless of letter case. Only published pages emit redirects, so an alias on a draft takes effect when you publish that page.
 
 Run `gutendocs check` and then `gutendocs build`. Then run `gutendocs serve` to serve `dist/` over local HTTP as described in [Build and host](./build-and-host.md), and open the old URL at the local address it prints to confirm that it redirects to the new page.

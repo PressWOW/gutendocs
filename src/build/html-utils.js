@@ -105,7 +105,7 @@ export function escapeAttr(text) {
 }
 
 export function normalizeRoute(route) {
-  const cleaned = String(route || '/').replace(/\\/g, '/').trim().replace(/^\/+|\/+$/g, '');
+  const cleaned = String(route || '/').replace(/\\/g, '/').trim().replace(/^\/+|\/+$/g, '').toLowerCase();
   return cleaned ? `/${cleaned}/` : '/';
 }
 

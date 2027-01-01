@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { runEditCommand } from '../../src/cli/commands/edit.js';
+import * as parse5 from 'parse5';
+import { findElements, getAttr, getTextContent } from '../../src/build/html-utils.js';
+import { runEditCommand, runPreviewCommand } from '../../src/cli/commands/edit.js';
 
 const SKIP_LIVE = process.env.GUTENDOCS_SKIP_LIVE_PLAYGROUND === '1';
 
@@ -46,14 +48,25 @@ async function assertWelcomeGuidesDisabled(origin, auth, keyToPostId, label) {
 }
 
 test(
-  'Live direct WP REST E2E: save write-through, conflict disk-reimport, clean refresh, Save my copy recovery, and Site Editor persistence',
-  { skip: SKIP_LIVE, timeout: 150_000 },
+  'Live direct WP REST E2E: save write-through, conflict disk-reimport, clean refresh, Save my copy recovery, mixed-case lowercase preview/edits, and Site Editor persistence',
+  { skip: SKIP_LIVE, timeout: 180_000 },
   async () => {
+    const TINY_PNG = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
     const dir = mkdtempSync(path.join(os.tmpdir(), 'gd50-live-rest-'));
     try {
-      mkdirSync(path.join(dir, 'docs', 'pages', 'virtual-section'), { recursive: true });
-      mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
-      mkdirSync(path.join(dir, 'docs', 'notes'), { recursive: true });
+      const pagesDir = path.join(dir, 'docs', 'pages');
+      const guidesDir = path.join(pagesDir, 'Guides');
+      const guidesAssetsDir = path.join(guidesDir, 'assets');
+      const virtualDir = path.join(pagesDir, 'Virtual-Section');
+      const postsDir = path.join(dir, 'docs', 'posts');
+      const handbooksRootDir = path.join(dir, 'docs', 'handbooks');
+      const handbooksDir = path.join(handbooksRootDir, 'Getting-Started');
+      for (const d of [guidesAssetsDir, path.join(pagesDir, 'Alt'), virtualDir, postsDir, path.join(dir, 'docs', 'notes'), handbooksDir]) {
+        mkdirSync(d, { recursive: true });
+      }
       writeFileSync(
         path.join(dir, 'gutendocs.json'),
         JSON.stringify(
@@ -63,8 +76,9 @@ test(
             siteTagline: 'Instant Handbook',
             postTypes: {
               pages: { titlePattern: '%title% (| %parent%) | %site-title% - %site-tagline%' },
-              posts: { permalink: '/blog/%year%/%postname%/' },
+              posts: { permalink: '/Blog/%year%/%postname%/' },
               notes: { type: 'note', label: 'Notes', hierarchical: false, titlePattern: '%date%' },
+              handbooks: { type: 'handbook', label: 'Handbooks', hierarchical: true, permalink: '/Docs/%path%/' },
             },
           },
           null,
@@ -72,38 +86,73 @@ test(
         ),
         'utf8',
       );
-      const indexPath = path.join(dir, 'docs', 'pages', 'index.md');
+      writeFileSync(path.join(guidesAssetsDir, 'Hero.png'), TINY_PNG);
+      const indexPath = path.join(pagesDir, 'Index.md');
       writeFileSync(
         indexPath,
-        '---\ncustom_owner: steffi # keep comment\ntitle: Live Home\n---\n\nInitial paragraph.\n',
+        '---\ncustom_owner: steffi # keep comment\ntitle: Live Home\n---\n\n' +
+          'Initial paragraph. Links: [Release MD](./Guides/Release-Notes.MD#install-step) | ' +
+          '[Release Lower MD](./guides/release-notes.md) | [Release Route](/Guides/Release-Notes/) | ' +
+          '[Alias Route](/Old-Path/Setup/) | [Blog Post](/Blog/2026/News/) | ' +
+          '[Handbook MD](../handbooks/getting-started/install.md) | ' +
+          '[External Upper](https://Other.Example.com/Docs/MixedCase/).\n',
         'utf8',
       );
+      const guidesIndexPath = path.join(guidesDir, 'Index.md');
+      writeFileSync(guidesIndexPath, '---\ntitle: Guides\n---\n\nGuides overview.\n', 'utf8');
+      const releasePath = path.join(guidesDir, 'Release-Notes.MD');
       writeFileSync(
-        path.join(dir, 'docs', 'pages', 'virtual-section', 'leaf.md'),
-        '---\ntitle: Leaf Page\n---\n\nLeaf body.\n',
+        releasePath,
+        '---\ncustom_note: keep-me # keep comment\ntitle: Release Notes\naliases:\n  - /Old-Path/Setup\n---\n\n## Install Step\n\nOriginal release text.\n\n![Hero Diagram](./assets/Hero.png)\n',
         'utf8',
       );
+      writeFileSync(path.join(pagesDir, 'alt.md'), '---\ntitle: Alt\n---\n\nAlt parent.\n', 'utf8');
+      writeFileSync(path.join(pagesDir, 'Alt', 'Leaf.md'), '---\ntitle: Alt Leaf\n---\n\nLeaf body.\n', 'utf8');
+      writeFileSync(path.join(virtualDir, 'Leaf.md'), '---\ntitle: Leaf Page\n---\n\nLeaf body.\n', 'utf8');
       writeFileSync(
-        path.join(dir, 'docs', 'pages', 'custom-seo.md'),
+        path.join(pagesDir, 'custom-seo.md'),
         '---\ntitle: Custom Page\nseo:\n  title: Explicit Live & SEO\n---\n\nCustom SEO body.\n',
         'utf8',
       );
-      writeFileSync(
-        path.join(dir, 'docs', 'posts', 'news.md'),
-        '---\ntitle: Live Release\ndate: 2026-05-14\n---\n\nRelease announcement.\n',
-        'utf8',
-      );
+      const postPath = path.join(postsDir, 'News.md');
+      writeFileSync(postPath, '---\ntitle: Live Release\ndate: 2026-05-14\n---\n\nRelease announcement.\n', 'utf8');
       writeFileSync(
         path.join(dir, 'docs', 'notes', 'empty-pattern.md'),
         '---\ntitle: Undated Live Note\n---\n\nEmpty resolved title body.\n',
         'utf8',
       );
+      const handbookPath = path.join(handbooksDir, 'Install.MD');
+      writeFileSync(handbookPath, '---\ntitle: Install Handbook\n---\n\nMixed-case handbook body.\n', 'utf8');
 
       const edit = await runEditCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: false });
       try {
         const origin = edit.session.playgroundOrigin;
         const postId = edit.session.keyToPostId['pages/index'];
         assert.ok(postId > 0);
+
+        // GD-73: `gutendocs preview` reuses active session cleanly and renders mixed-case links/media at canonical lowercase URLs
+        const previewReuse = await runPreviewCommand({ args: ['--no-open'], cwd: dir, stdout: { write() {} }, waitForSignal: true });
+        assert.equal(previewReuse.reused, true);
+        assert.equal(previewReuse.links.localUrl, `${origin}/`);
+
+        const initHomeHtml = await (await fetch(`${origin}/`, { redirect: 'manual' })).text();
+        const homeAst = parse5.parse(initHomeHtml);
+        const hrefByLabel = (ast, label) => {
+          const el = findElements(ast, (n) => n.tagName === 'a' && getTextContent(n).trim() === label)[0];
+          assert.ok(el, `Missing rendered link "${label}"`);
+          return getAttr(el, 'href');
+        };
+        for (const [label, expected] of [
+          ['Release MD', `${origin}/guides/release-notes/#install-step`],
+          ['Release Lower MD', `${origin}/guides/release-notes/`],
+          ['Release Route', '/guides/release-notes/'],
+          ['Alias Route', '/guides/release-notes/'],
+          ['Blog Post', '/blog/2026/news/'],
+          ['Handbook MD', `${origin}/docs/getting-started/install/`],
+          ['External Upper', 'https://Other.Example.com/Docs/MixedCase/'],
+        ]) {
+          assert.equal(hrefByLabel(homeAst, label), expected);
+        }
 
         const { cookie, nonce } = await openDirectEditorSession(origin, postId);
         const baseHeaders = { Cookie: cookie, 'X-WP-Nonce': nonce, 'Content-Type': 'application/json' };
@@ -276,10 +325,120 @@ test(
         const synthRes = await fetch(`${origin}/virtual-section/`, { redirect: 'manual' });
         assert.equal(synthRes.status, 200, 'synthesized folder placeholder must render 200 in live preview');
         assert.equal(
-          existsSync(path.join(dir, 'docs', 'pages', 'virtual-section', 'index.md')),
+          existsSync(path.join(virtualDir, 'index.md')),
           false,
           'synthesized folder placeholder must never create index.md on disk',
         );
+
+        // 6c. GD-73: mixed-case routes, rendered media + Media Library, post_parent hierarchy, in-place saves, and lowercase creates
+        const releaseId = edit.session.keyToPostId['pages/guides/release-notes'];
+        const guidesIndexId = edit.session.keyToPostId['pages/guides/index'];
+        const altId = edit.session.keyToPostId['pages/alt'];
+        const altLeafId = edit.session.keyToPostId['pages/alt/leaf'];
+        const virtualIndexId = edit.session.keyToPostId['pages/virtual-section/index'];
+        const virtualLeafId = edit.session.keyToPostId['pages/virtual-section/leaf'];
+        const newsId = edit.session.keyToPostId['posts/news'];
+        const handbookId = edit.session.keyToPostId['handbooks/getting-started/install'];
+        for (const [route, marker] of [
+          ['/guides/', /Guides overview\./],
+          ['/guides/release-notes/', /Original release text\./],
+          ['/alt/', /Alt parent\./],
+          ['/alt/leaf/', /Leaf body\./],
+          ['/docs/getting-started/install/', /Mixed-case handbook body\./],
+        ]) {
+          const r = await fetch(`${origin}${route}`, { redirect: 'manual' });
+          assert.equal(r.status, 200, `Expected 200 on ${route}`);
+          const html = await r.text();
+          assert.match(html, marker);
+          if (route === '/guides/release-notes/') {
+            const heroImg = findElements(parse5.parse(html), (n) => n.tagName === 'img' && getAttr(n, 'alt') === 'Hero Diagram')[0];
+            const imgSrc = getAttr(heroImg, 'src');
+            assert.ok(imgSrc?.includes('/wp-content/gutendocs-media/'), `Unexpected img src: ${imgSrc}`);
+            const mediaRes = await fetch(new URL(imgSrc, origin));
+            assert.equal(mediaRes.status, 200);
+            assert.deepEqual(Buffer.from(await mediaRes.arrayBuffer()), TINY_PNG);
+          }
+        }
+
+        const mediaItems = await (await fetch(`${origin}/wp-json/wp/v2/media?per_page=50`, { headers: baseHeaders })).json();
+        const heroAtt = mediaItems.find((m) => String(m.source_url || '').includes('pages/Guides/assets/Hero.png'));
+        assert.equal(heroAtt?.post, releaseId);
+
+        const fetchEdit = async (endpoint, id) => {
+          const r = await fetch(`${origin}/wp-json/wp/v2/${endpoint}/${id}?context=edit`, { headers: baseHeaders });
+          assert.equal(r.status, 200);
+          return r.json();
+        };
+        const [releaseJson, altLeafJson, virtualLeafJson] = await Promise.all([
+          fetchEdit('pages', releaseId),
+          fetchEdit('pages', altLeafId),
+          fetchEdit('pages', virtualLeafId),
+        ]);
+        assert.equal(releaseJson.parent, guidesIndexId);
+        assert.equal(releaseJson.link, `${origin}/guides/release-notes/`);
+        assert.equal(altLeafJson.parent, altId);
+        assert.equal(virtualLeafJson.parent, virtualIndexId);
+
+        for (const { endpoint, id, existing, title, replace, extra, expectedLink, file, checkDir, expectedEntries, diskRe } of [
+          {
+            endpoint: 'pages', id: releaseId, existing: releaseJson, title: 'Release Notes Revised',
+            replace: ['Original release text.', 'Edited mixed-case text.'],
+            extra: { meta: { _gutendocs_overrides: { aliases: ['/New-Alias/Path'] } } },
+            expectedLink: `${origin}/guides/release-notes/`, file: releasePath,
+            checkDir: guidesDir, expectedEntries: ['Index.md', 'Release-Notes.MD', 'assets'],
+            diskRe: [/custom_note: keep-me # keep comment/, /title: Release Notes Revised/, /Edited mixed-case text\./, /- \/new-alias\/path\//],
+          },
+          {
+            endpoint: 'pages', id: guidesIndexId, title: 'Guides',
+            replace: ['Guides overview.', 'Guides overview revised.'],
+            expectedLink: `${origin}/guides/`, file: guidesIndexPath,
+            checkDir: guidesDir, expectedEntries: ['Index.md', 'Release-Notes.MD', 'assets'],
+            diskRe: [/Guides overview revised\./],
+          },
+          {
+            endpoint: 'posts', id: newsId, title: 'Live Release',
+            replace: ['Release announcement.', 'Revised post body.'],
+            expectedLink: `${origin}/blog/2026/news/`, file: postPath,
+            checkDir: postsDir, expectedEntries: ['News.md'],
+            diskRe: [/Revised post body\./],
+          },
+          {
+            endpoint: 'handbook', id: handbookId, title: 'Install Handbook',
+            replace: ['Mixed-case handbook body.', 'Revised handbook body.'],
+            expectedLink: `${origin}/docs/getting-started/install/`, file: handbookPath,
+            checkDir: handbooksDir, expectedEntries: ['Install.MD'],
+            diskRe: [/Revised handbook body\./],
+          },
+        ]) {
+          const cur = existing ?? (await fetchEdit(endpoint, id));
+          const r = await fetch(`${origin}/wp-json/wp/v2/${endpoint}/${id}`, {
+            method: 'POST',
+            headers: { ...baseHeaders, 'X-Gutendocs-Base-Hash': cur.gutendocs.baseHash },
+            body: JSON.stringify({ title, content: cur.content.raw.replace(replace[0], replace[1]), ...extra }),
+          });
+          assert.equal(r.status, 200);
+          assert.equal((await r.json()).link, expectedLink);
+          const disk = readFileSync(file, 'utf8');
+          for (const re of diskRe) assert.match(disk, re);
+          assert.deepEqual(readdirSync(checkDir).sort(), expectedEntries);
+        }
+        assert.deepEqual(readdirSync(handbooksRootDir), ['Getting-Started']);
+
+        for (const [title, parent, expectedUrl, expectedPath] of [
+          ['Fresh Page', undefined, `${origin}/fresh-page/`, path.join(pagesDir, 'fresh-page.md')],
+          ['Fresh Child', guidesIndexId, `${origin}/guides/fresh-child/`, path.join(guidesDir, 'fresh-child.md')],
+          ['Ref Child', virtualIndexId, `${origin}/virtual-section/ref-child/`, path.join(virtualDir, 'ref-child.md')],
+        ]) {
+          const r = await fetch(`${origin}/wp-json/wp/v2/pages`, {
+            method: 'POST',
+            headers: baseHeaders,
+            body: JSON.stringify({ title, ...(parent ? { parent } : {}), status: 'publish', content: '<!-- wp:paragraph --><p>Created.</p><!-- /wp:paragraph -->' }),
+          });
+          assert.equal(r.status, 201);
+          assert.equal((await r.json()).link, expectedUrl);
+          assert.equal(existsSync(expectedPath), true);
+        }
+        assert.deepEqual(readdirSync(pagesDir).sort(), ['Alt', 'Guides', 'Index.md', 'Virtual-Section', 'alt.md', 'custom-seo.md', 'fresh-page.md']);
 
         // 7. Arch #10: Site Editor template-part save copies bundled theme into project themes/gutendocs/ and writes parts/header.html
         const partSave = await fetch(`${origin}/wp-json/wp/v2/template-parts`, {

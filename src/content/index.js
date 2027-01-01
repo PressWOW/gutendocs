@@ -134,9 +134,9 @@ export function deriveFilenameTitle(filePath) {
   if (!filePath || filePath === '<document>') return 'Untitled';
   const norm = String(filePath).replace(/\\/g, '/').replace(/\.md$/i, '');
   const base = posix.basename(norm);
-  if (base === 'index') {
+  if (base.toLowerCase() === 'index') {
     const dir = posix.basename(posix.dirname(norm));
-    if (!dir || dir === '.' || dir === '/' || dir === 'pages') return 'Home';
+    if (!dir || dir === '.' || dir === '/' || dir.toLowerCase() === 'pages') return 'Home';
     return titleCaseSegment(dir, 'Home');
   }
   return titleCaseSegment(base, 'Untitled');

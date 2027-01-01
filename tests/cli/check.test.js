@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -344,7 +345,7 @@ test('multi-file check collects all independent errors in deterministic UTF-8 or
     writeProjectFiles(dir, {
       'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Multi Error Site' }),
       'docs/pages/index.md': '---\ntitle: Home\n---\n\nValid page.\n',
-      'docs/pages/BadName.md': '---\ntitle: Bad Name\n---\n\nBody.\n',
+      'docs/pages/bad_name.md': '---\ntitle: Bad Name\n---\n\nBody.\n',
       'docs/pages/dup.md': '---\ntitle: Dup File\n---\n\nBody.\n',
       'docs/pages/dup/index.md': '---\ntitle: Dup Index\n---\n\nBody.\n',
       'docs/pages/bad-meta.md': '---\norder: "not-an-int"\n---\n\nBad metadata.\n',
@@ -394,8 +395,8 @@ test('multi-file check collects all independent errors in deterministic UTF-8 or
 
     const byCode = (code) => parsedLines.filter((d) => d.code === code);
     assert.ok(
-      byCode('metadata-invalid').some((d) => d.file === 'docs/pages/BadName.md'),
-      `Expected invalid stem diagnostic for BadName.md, got:\n${errText}`,
+      byCode('metadata-invalid').some((d) => d.file === 'docs/pages/bad_name.md'),
+      `Expected invalid stem diagnostic for bad_name.md, got:\n${errText}`,
     );
     assert.ok(
       byCode('route-conflict').some(
@@ -1298,5 +1299,121 @@ test('gutendocs check flags public links to draft, pending, private, and future 
 
     assert.equal(out.toString(), 'Checked 7 documents. 12 errors, 0 warnings.\n');
     assert.deepEqual(snapshotTree(dir), before, 'gutendocs check must not mutate disk');
+  });
+});
+
+test('GD-73: gutendocs check accepts mixed-case content/links/permalinks/aliases and rejects case-only & reserved collisions', async () => {
+  const isCaseSensitiveFs = (dir) => {
+    const probeUpper = path.join(dir, '.gd73-CaseProbe');
+    writeFileSync(probeUpper, '1');
+    const sensitive = !existsSync(path.join(dir, '.gd73-caseprobe'));
+    rmSync(probeUpper, { force: true });
+    return sensitive;
+  };
+  const md = (title, body = 'Body.') => `---\ntitle: ${title}\n---\n\n${body}\n`;
+
+  // 1. Valid mixed-case project (including CPT folder, .MD, case-mismatched links, and static/CNAME) passes without mutating disk
+  await withTempDir(async (dir) => {
+    writeProjectFiles(dir, {
+      'gutendocs.json': JSON.stringify({
+        version: 1,
+        siteTitle: 'Mixed Case Docs',
+        siteUrl: 'https://example.org/manual/',
+        staticFiles: ['CNAME'],
+        postTypes: {
+          posts: { permalink: '/Blog/%year%/%postname%/' },
+          handbooks: { type: 'handbook', label: 'Handbooks', hierarchical: true, permalink: '/Docs/%path%/' },
+        },
+      }),
+      'static/CNAME': 'docs.example.org\n',
+      'docs/pages/Index.md': md(
+        'Home',
+        '[Guides MD](./Guides/Index.md) [Release Upper MD](./Guides/Release-Notes.MD#install-step) ' +
+          '[Release Lower MD](./guides/release-notes.md) [Route Upper](/Guides/Release-Notes/) ' +
+          '[Alt Leaf](/Alt/Leaf/) [Ref Placeholder](/Ref/) [Blog Post](/Blog/2026/Hello-World/) ' +
+          '[Handbook MD](../handbooks/getting-started/install.md) [Handbook Route](/Docs/Getting-Started/Install/) ' +
+          '[Same Site Upper](https://example.org/manual/Guides/Release-Notes/) [Static CNAME](/CNAME)',
+      ),
+      'docs/pages/Guides/Index.md': md('Guides', '[Setup](./release-notes.md)'),
+      'docs/pages/Guides/Release-Notes.MD': '---\ntitle: Release Notes\naliases:\n  - /Old-Path/Setup\n---\n\n## Install Step\n\nBack [Home](../index.md).\n',
+      'docs/pages/Alt.md': md('Alt'),
+      'docs/pages/Alt/Leaf.md': md('Alt Leaf'),
+      'docs/pages/Ref/Deep.md': md('Deep'),
+      'docs/posts/Hello-World.md': '---\ntitle: Hello World\ndate: 2026-05-14\n---\n\nPost body.\n',
+      'docs/handbooks/Getting-Started/Install.MD': md('Install Handbook'),
+    });
+
+    const before = snapshotTree(dir);
+    const err = createBufferStream();
+    assert.equal(await runCli(['check'], { cwd: dir, stdout: createBufferStream(), stderr: err }), 0, err.toString());
+    assert.equal(err.toString(), '');
+    assert.deepEqual(snapshotTree(dir), before, 'gutendocs check must not mutate disk');
+  });
+
+  // 2. Collisions and invalid slugs fail cleanly (OS-safe always; same-path case-only collisions on case-sensitive FS)
+  await withTempDir(async (dir) => {
+    const caseSensitive = isCaseSensitiveFs(dir);
+    const files = {
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Collision Site' }),
+      'docs/pages/index.md': md('Home'),
+      'docs/pages/section/Index.md': md('Section Index'),
+      'docs/pages/Section.md': md('Section File'),
+      'docs/pages/Assets/page.md': md('Bad Asset Path'),
+      'docs/pages/Guides/Assets/nested.md': md('Nested Bad Asset'),
+      'docs/pages/Pagefind.md': md('Bad Pagefind'),
+      'docs/pages/Has Space.md': md('Space'),
+      'docs/pages/Über.md': md('Non-ASCII'),
+    };
+    const csPairs = [
+      ['docs/pages/About.md', 'docs/pages/about.md'],
+      ['docs/pages/Notes.md', 'docs/pages/Notes.MD'],
+      ['docs/pages/Topics/a.md', 'docs/pages/topics/b.md'],
+      ['docs/pages/Deep/Sub/a.md', 'docs/pages/Deep/sub/b.md'],
+      ['docs/posts/News.md', 'docs/posts/news.md'],
+    ];
+    if (caseSensitive) {
+      for (const [a, b] of csPairs) {
+        files[a] = md('A');
+        files[b] = md('B');
+      }
+    }
+    writeProjectFiles(dir, files);
+
+    const err = createBufferStream();
+    assert.equal(await runCli(['check'], { cwd: dir, stdout: createBufferStream(), stderr: err }), 1);
+    const lines = err.toString().trimEnd().split('\n');
+    const hasDiag = (candidates, diagCode, targetRe = null) =>
+      candidates.some((file) =>
+        lines.some((l) => l.startsWith(`${file}:`) && l.includes(`error [${diagCode}]`) && (!targetRe || targetRe.test(l))),
+      );
+
+    for (const [candidates, code, targetRe] of [
+      [['docs/pages/section/Index.md', 'docs/pages/Section.md'], 'route-conflict', /\/section\//],
+      [['docs/pages/Assets/page.md'], 'metadata-invalid'],
+      [['docs/pages/Guides/Assets/nested.md'], 'metadata-invalid'],
+      [['docs/pages/Pagefind.md'], 'route-conflict', /\/pagefind/],
+      [['docs/pages/Has Space.md'], 'metadata-invalid'],
+      [['docs/pages/Über.md'], 'metadata-invalid'],
+      ...(caseSensitive ? csPairs.map((pair) => [pair, 'route-conflict']) : []),
+    ]) {
+      assert.ok(hasDiag(candidates, code, targetRe), `Expected ${code} for ${candidates.join(' | ')} in:\n${err.toString()}`);
+    }
+  });
+
+  // 3. `gutendocs build` fails cleanly with route-conflict on a collision-only fixture
+  await withTempDir(async (dir) => {
+    const [a, b] = isCaseSensitiveFs(dir)
+      ? ['docs/pages/About.md', 'docs/pages/about.md']
+      : ['docs/pages/Section.md', 'docs/pages/section/Index.md'];
+    writeProjectFiles(dir, {
+      'gutendocs.json': JSON.stringify({ version: 1, siteTitle: 'Build Collision Site' }),
+      'docs/pages/index.md': md('Home'),
+      [a]: md('A'),
+      [b]: md('B'),
+    });
+    const buildErr = createBufferStream();
+    assert.equal(await runCli(['build'], { cwd: dir, stdout: createBufferStream(), stderr: buildErr }), 1);
+    assert.match(buildErr.toString(), /\[route-conflict\]/);
+    assert.equal(existsSync(path.join(dir, 'dist')), false);
   });
 });

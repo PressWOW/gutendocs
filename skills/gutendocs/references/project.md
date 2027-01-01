@@ -36,12 +36,14 @@ Run `gutendocs edit` to open WordPress admin Pages, `gutendocs preview` to view 
 :::
 ```
 
-- File and folder names must be lowercase slugs (`[a-z0-9]` with interior hyphens). Do not use `assets` or `pagefind` as top-level slugs, or collide with `sitemap.xml`, `robots.txt`, `feed.xml`, or `<folder>/feed.xml`.
+- Lowercase slugs (`[a-z0-9]` with single interior hyphens) are recommended for Markdown content files and subfolders inside content directories, though uppercase ASCII letters (including mixed-case `index.md` and `.md` extensions) are accepted on disk. Spaces, underscores, leading/trailing/double hyphens, and non-ASCII characters are rejected.
+- Every generated URL and built output path in `dist/` is always lowercase (including canonical links, sitemaps, RSS feeds, search entries, and redirect stubs). Relative `.md` links and internal route links resolve case-insensitively and emit canonical lowercase URLs.
+- Case-only file/folder collisions (such as `About.md` alongside `about.md`, or `Guides/a.md` alongside `guides/b.md`) and case-insensitive reserved path collisions fail `gutendocs check` and `gutendocs build`. Do not use `assets` (at any level, in any case) or top-level `pagefind`, and do not collide with `sitemap.xml`, `robots.txt`, `feed.xml`, or `<folder>/feed.xml`.
 - Place `.md` files only under `docs/pages/`, `docs/posts/`, or folders declared in `postTypes`.
 
 ## Configuration (`gutendocs.json`)
 
-Create `gutendocs.json` at the project root only when overriding defaults. `version` (`1`) and nonblank `siteTitle` are required whenever the file exists. Unknown keys (including legacy `title` and `tagline`) and duplicate keys fail validation.
+Create `gutendocs.json` at the project root only when overriding defaults. `version` (`1`) and nonblank `siteTitle` are required whenever the file exists. Keys are case-sensitive; unknown keys (including legacy `title` and `tagline`) and duplicate keys fail validation.
 
 Minimal example (selecting a theme):
 
@@ -103,7 +105,7 @@ Full example showing optional keys:
 - `wordpress`: `"latest"` (default) or an exact stable release such as `"6.8.1"`.
 - `theme`: lowercase slug for a theme in `paths.themes/` or a stock WordPress theme (default `"gutendocs"`).
 - `paths`: input dirs (`docs`, `plugins`, `themes`, `blocks`) must be relative non-overlapping dirs inside the project root; `output` also accepts external dedicated folders (such as `../site` or an absolute path) while protecting project/home/filesystem roots, `.git/`, `.gutendocs/`, and symlinks.
-- `staticFiles`: array of flat portable filenames in project-root `static/` copied to the site root on build (no dotfiles, paths, `.md`, `.php`, or secrets).
+- `staticFiles`: array of flat portable filenames in project-root `static/` copied to the site root on build with their exact filename casing preserved (such as `CNAME`; no dotfiles, paths, `.md`, `.php`, or secrets).
 - `defaults`: site-wide overrides for `seo` (`description`, `noindex`, `image` relative to `paths.docs`) and `feed` (boolean). Entry-only keys and removed `defaults.seo.title` fail validation (use `postTypes.<folder>.titlePattern` instead).
 - `sitemap` (default `true`) and `robots` (`false` or `{ "rules": [...] }` with no manual `Sitemap:` lines).
 
@@ -118,7 +120,7 @@ Full example showing optional keys:
 
 Optional per post type. When omitted, entries keep default folder URLs (`pages/` omitted, other folders kept, terminal `index.md` owns its folder route). When set, `permalink` replaces the default URL structure completely, including the folder segment, in both local preview and static build.
 
-- Must start with `/` and use lowercase slug literal segments; Gutendocs normalizes with a trailing `/`.
+- Must start with `/` and use ASCII slug literal segments (`[A-Za-z0-9]` with single interior hyphens; lowercase recommended). Gutendocs normalizes final URLs and built output paths to lowercase with a trailing `/`.
 - Placeholders: `%path%` (folder-relative path without terminal `index`), `%postname%` and `%slug%` (leaf slug without `index`), `%folder%` (content folder slug), `%type%` (WordPress post type), and date parts `%year%`, `%month%`, `%monthnum%`, `%day%`, `%hour%`, `%minute%`, `%second%` (`%month%` and `%monthnum%` are both two-digit month numbers).
 - Using any date placeholder requires a valid ISO-8601 `date` frontmatter field on every document in that post type (missing `date` fails validation, including for missing parent index pages in hierarchical types).
 
@@ -143,10 +145,11 @@ The `parent:` frontmatter key is removed and rejected if present. For hierarchic
 - A nested file `sub1/page2.md` (or `sub1/sub2/index.md`) uses `sub1/index.md` as its parent.
 - If `sub1/index.md` does not exist, Gutendocs falls back to `sub1.md`.
 - If neither `sub1/index.md` nor `sub1.md` exists, Gutendocs synthesizes an empty placeholder `sub1/index.md` (with folder-derived title) in both preview/edit and static build. This applies recursively up nested folders.
+- Folder and index matching is case-insensitive (for example `Guides/Setup.md` resolves `Guides/Index.md` or `Guides.md`, or synthesizes a placeholder at `/guides/`). Saving an existing mixed-case file in Gutenberg updates that exact file on disk without creating a lowercase duplicate, while newly created pages in Gutenberg continue to use lowercase filenames.
 
 ### Frontmatter reference
 
-Write explicit overrides only; omit defaults (`status: publish`, `order: 0`, filename-matching `title` on create). Never add `parent:`, duplicate keys, YAML tags, YAML anchors/aliases, database IDs, or `null` values.
+Write explicit overrides only; omit defaults (`status: publish`, `order: 0`, filename-matching `title` on create). Frontmatter keys are case-sensitive. Never add `parent:`, duplicate keys, YAML tags, YAML anchors/aliases, database IDs, or `null` values.
 
 - `title`: nonblank string. When omitted, inferred from the first `# H1` then filename. When set, start body headings at `##`.
 - `order`: signed integer (default `0`); siblings sort by `order`, then stem.
@@ -155,7 +158,7 @@ Write explicit overrides only; omit defaults (`status: publish`, `order: 0`, fil
 - `seo`: overrides for `seo.title` (nonblank single-line plain text; sets the complete title; omit to use `titlePattern`), `seo.description` (single-line plain text, no HTML; `""` clears an inherited `defaults.seo.description`), `seo.noindex` (boolean), and `seo.image` (relative local image in `docs/`).
 - `featuredImage`: relative path from the document to a local image inside `docs/`.
 - `feed`: boolean override for RSS feed inclusion (default `true` for `posts`, `false` elsewhere).
-- `aliases`: site-root-relative literal routes with leading and trailing `/` (for example `aliases: [/old-guide/]`); emit portable HTML redirects when published.
+- `aliases`: site-root-relative literal routes with leading and trailing `/` (for example `aliases: [/old-guide/]`). Uppercase ASCII letters in route segments are accepted and normalized to lowercase final URLs and output paths; collisions with live routes, other aliases, or reserved paths are checked case-insensitively. Emit portable HTML redirects when published.
 - Custom keys: any non-reserved top-level frontmatter key syncs bidirectionally with WordPress post meta.
 
 ## Themes and plugins

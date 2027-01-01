@@ -40,6 +40,8 @@ gutendocs build
 
 The build runs the same validation as `gutendocs check` first. If validation fails, the build stops and leaves your previous output unchanged. When validation passes, Gutendocs renders your published pages and writes the complete site to `dist/`.
 
+All page URLs and folder and file paths in `dist/` are lowercase, including canonical links, `sitemap.xml`, RSS feeds, search index entries, and redirects. This applies even when a source Markdown filename or folder contains uppercase ASCII letters, such as `Guides/Release-Notes.md`, which builds to `/guides/release-notes/`.
+
 The output contains one HTML file for each page, along with its images and other assets. It also contains the search index, and it contains `sitemap.xml`, `robots.txt`, and RSS feeds when your configuration enables them. A rebuild replaces the previous output as a whole, so a page that you removed or unpublished disappears from `dist/` on the next build. Never edit files inside `dist/`, because the next build overwrites them.
 
 You have two build options that matter for publishing:
@@ -95,7 +97,7 @@ Some hosts and services expect a file at the root of your site, such as `favicon
 }
 ```
 
-On build, Gutendocs copies each listed file unchanged to the root of `dist/`. List flat filenames only: no folders, no dotfiles, and no Markdown or PHP files. Gutendocs rejects reserved filenames such as `sitemap.xml`, `robots.txt`, `feed.xml`, `index.html`, and `404.html`, because the build generates those files or reserves those paths. If a listed file is missing from `static/`, the build stops with an error that names the file.
+On build, Gutendocs copies each listed file unchanged to the root of `dist/` and preserves its exact letter case, so `CNAME` stays `CNAME`. Built content pages do not keep source case in this way. List flat filenames only: no folders, no dotfiles, and no Markdown or PHP files. Gutendocs rejects reserved filenames such as `sitemap.xml`, `robots.txt`, `feed.xml`, `index.html`, and `404.html`, because the build generates those files or reserves those paths. If a listed file is missing from `static/`, the build stops with an error that names the file.
 
 ## Redirect moved pages
 
@@ -108,7 +110,7 @@ aliases: [/guides/publish/]
 ---
 ```
 
-The build writes a small portable HTML page at the old URL in `dist/`. That page redirects browsers to the new URL immediately and contains a `noindex` tag, so search engines drop the old URL. Because the redirect is a plain HTML file, it works on every static host without server rules. Gutendocs writes redirects for published pages only.
+The build writes a small portable HTML page at the old URL in `dist/`. The build normalizes the redirect path to lowercase, even when an `aliases` route contains uppercase ASCII letters. That page redirects browsers to the new URL immediately and contains a `noindex` tag, so search engines drop the old URL. Because the redirect is a plain HTML file, it works on every static host without server rules. Gutendocs writes redirects for published pages only.
 
 ## Deploy to a static host
 

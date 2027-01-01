@@ -992,7 +992,7 @@ function gutendocs_persist_post_save( WP_Post $post, array $options = array() ):
 		if ( $is_create && $cur_parent > 0 ) {
 			$parent_parts = gutendocs_split_key( (string) get_post_meta( $cur_parent, '_gutendocs_key', true ) );
 			if ( $parent_parts['folder'] === $folder && 'index' !== $parent_parts['stem'] ) {
-				$parent_dir = '/index' === substr( $parent_parts['stem'], -6 )
+				$parent_dir = '/index' === strtolower( substr( $parent_parts['stem'], -6 ) )
 					? substr( $parent_parts['stem'], 0, -6 )
 					: $parent_parts['stem'];
 				if ( '' !== $parent_dir ) {

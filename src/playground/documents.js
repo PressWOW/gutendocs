@@ -889,24 +889,78 @@ export class DocumentStore {
     return routeRes.ok ? routeRes.route : computeCanonicalRoute(resolved.folder, resolved.stem);
   }
 
+  _findCaseInsensitivePath(folder, stem) {
+    const segments = stem.split('/');
+    let cursor = path.join(this.config.paths.docs, folder);
+    const actualParts = [];
+    let dirExists = true;
+    let found = false;
+
+    for (let i = 0; i < segments.length; i += 1) {
+      const targetLower = segments[i];
+      const isLeaf = i === segments.length - 1;
+      let chosen = isLeaf ? `${targetLower}.md` : targetLower;
+
+      if (dirExists) {
+        const stat = lstatSync(cursor, { throwIfNoEntry: false });
+        if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+          dirExists = false;
+        } else {
+          const matches = readdirSync(cursor, { withFileTypes: true }).filter((entry) =>
+            isLeaf
+              ? (entry.isFile() || entry.isSymbolicLink()) &&
+                /\.md$/i.test(entry.name) &&
+                entry.name.slice(0, -3).toLowerCase() === targetLower
+              : (entry.isDirectory() || entry.isSymbolicLink()) &&
+                entry.name.toLowerCase() === targetLower,
+          );
+          if (matches.length > 1) {
+            const names = matches.map((m) => `"${m.name}"`).sort().join(', ');
+            throw new DocumentStoreError(`Case-only ${isLeaf ? 'file' : 'folder'} collision inside "${folder}": ${names}.`);
+          }
+          if (matches.length === 1) {
+            chosen = matches[0].name;
+            if (isLeaf) found = true;
+          } else {
+            dirExists = false;
+          }
+        }
+      }
+      actualParts.push(chosen);
+      if (!isLeaf) cursor = path.join(cursor, chosen);
+    }
+
+    return {
+      relPath: [folder, ...actualParts].join('/'),
+      absPath: path.join(this.config.paths.docs, folder, ...actualParts),
+      found,
+    };
+  }
+
   resolveKey(key, { date = null } = {}) {
     if (typeof key !== 'string' || !key.includes('/')) {
       throw new DocumentStoreError(`Invalid document key "${key}".`);
     }
     const slash = key.indexOf('/');
     const folder = key.slice(0, slash);
-    const stem = key.slice(slash + 1);
+    const rawStem = key.slice(slash + 1);
     const ct = this.typeByFolder.get(folder);
     if (!ct) throw new DocumentStoreError(`Unknown content type folder "${folder}".`);
-    const stemCheck = validateStem(stem);
-    if (!stemCheck?.valid) throw new DocumentStoreError(stemCheck?.reason || `Invalid document stem "${stem}".`);
-    const relPath = `${folder}/${stem}.md`;
-    const absPath = path.join(this.config.paths.docs, ...relPath.split('/'));
+    const stemCheck = validateStem(rawStem);
+    if (!stemCheck?.valid) throw new DocumentStoreError(stemCheck?.reason || `Invalid document stem "${rawStem}".`);
+
+    const stem = rawStem.toLowerCase();
+    const canonicalKey = `${folder}/${stem}`;
+    const cached = this.byKey.get(canonicalKey);
+    const useCached = cached && !cached.synthetic && lstatSync(cached.absPath, { throwIfNoEntry: false });
+    const disk = useCached ? null : this._findCaseInsensitivePath(folder, stem);
+    const { relPath, absPath } = useCached || (!disk.found && cached) ? cached : disk;
+
     if (!isStrictlyInside(this.config.paths.docs, absPath)) {
       throw new DocumentStoreError(`Document key "${key}" escapes docs directory.`);
     }
     const resolved = {
-      key,
+      key: canonicalKey,
       folder,
       stem,
       slug: stemToSlug(stem),
@@ -1174,7 +1228,7 @@ export class DocumentStore {
     const contained = checkContainedRegularFile(this.config.paths.docs, resolved.absPath);
     if (contained.status === 'missing') {
       if (resolved.hierarchical && resolved.stem.endsWith('/index')) {
-        const synth = this._freshByKey(resolved.folder).get(key);
+        const synth = this._freshByKey(resolved.folder).get(resolved.key);
         if (synth?.synthetic) {
           const changed = Boolean(baseHash && synth.baseHash !== baseHash);
           if (!changed && !includeDocument) {
@@ -1190,8 +1244,8 @@ export class DocumentStore {
           };
         }
       }
-      this.byKey.delete(key);
-      this.documents = this.documents.filter((d) => d.key !== key);
+      this.byKey.delete(resolved.key);
+      this.documents = this.documents.filter((d) => d.key !== resolved.key);
       this._folderStats.delete(resolved.folder);
       return { status: 'missing', retired: true, exists: false, currentHash: null, message: 'File deleted or moved on disk.' };
     }
@@ -1199,7 +1253,7 @@ export class DocumentStore {
       return { status: 'invalid', exists: true, currentHash: null, message: contained.message, diagnostics: [] };
     }
 
-    const cached = this.byKey.get(key);
+    const cached = this.byKey.get(resolved.key);
     const sig = statSignature(contained.stat);
     let currentHash;
     let settledBuffer = null;
@@ -1540,7 +1594,7 @@ export class DocumentStore {
         return { status: 'invalid', currentHash: null, message: err.message };
       }
 
-      const isMove = Boolean(newKey && newKey !== key);
+      const isMove = Boolean(newKey && String(newKey).toLowerCase() !== src.key);
       let dst = src;
       if (isMove) {
         try {
@@ -1554,7 +1608,7 @@ export class DocumentStore {
       }
 
       const buildDiskConflict = (bytes, hash, message) => {
-        const existingCached = this.byKey.get(key);
+        const existingCached = this.byKey.get(src.key);
         let liveDoc = existingCached?.baseHash === hash ? existingCached : null;
         if (!liveDoc && bytes) {
           const parsedDisk = this._parseSingleDocument(src, bytes, hash);
@@ -1572,7 +1626,7 @@ export class DocumentStore {
       };
 
       const srcPathCheck = checkNoSymlinkPath(this.config.paths.docs, src.absPath);
-      const cachedBeforeSave = this.byKey.get(key);
+      const cachedBeforeSave = this.byKey.get(src.key);
       const isMaterializingSynthetic = Boolean(
         !isMove &&
         cachedBeforeSave?.synthetic &&
@@ -1660,7 +1714,7 @@ export class DocumentStore {
         return buildDiskConflict(diskBytes, diskHash, 'This document changed on disk since you opened it.');
       }
 
-      const cached = this.byKey.get(key);
+      const cached = this.byKey.get(src.key);
       let diskParsed = cached?.baseHash === diskHash ? cached.parsedDocument : null;
       if (!diskParsed) {
         try {
@@ -1814,14 +1868,14 @@ export class DocumentStore {
       }
       const check = checkContainedRegularFile(this.config.paths.docs, src.absPath);
       if (check.status === 'missing') {
-        if (this.byKey.get(key)?.synthetic) {
+        if (this.byKey.get(src.key)?.synthetic) {
           return {
             status: 'invalid',
             currentHash: null,
             message: 'Cannot delete a synthesized folder placeholder while child pages exist in its folder.',
           };
         }
-        this.byKey.delete(key);
+        this.byKey.delete(src.key);
         return { status: 'conflict', retired: true, exists: false, currentHash: null, message: 'File was already deleted on disk.' };
       }
       const diskHash = sha256Hex(readFileSync(check.realPath));
@@ -1829,8 +1883,8 @@ export class DocumentStore {
         return { status: 'conflict', exists: true, currentHash: diskHash, message: 'File changed on disk since you opened it.' };
       }
       unlinkSync(check.realPath);
-      this.byKey.delete(key);
-      this.documents = this.documents.filter((d) => d.key !== key);
+      this.byKey.delete(src.key);
+      this.documents = this.documents.filter((d) => d.key !== src.key);
       this._folderStats.delete(src.folder);
       return { status: 'ok', currentHash: null };
     });

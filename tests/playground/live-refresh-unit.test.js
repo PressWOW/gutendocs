@@ -1102,3 +1102,115 @@ test('GD-78: collectMediaManifest and syncMedia discover all referenced assets, 
     assert.equal(afterDel.get('assets/logo.svg')?.parentKey, null);
   });
 });
+
+test('GD-73: DocumentStore preserves existing mixed-case filenames (.MD/Index/posts/CPT) on save & refresh, links media, and creates new files lowercase', async () => {
+  await withTempProject(
+    async (_dir, cfg) => {
+      const docsDir = cfg.paths.docs;
+      const pagesDir = path.join(docsDir, 'pages');
+      const guidesDir = path.join(pagesDir, 'Guides');
+      const refDir = path.join(pagesDir, 'Ref');
+      const postsDir = path.join(docsDir, 'posts');
+      const handbooksDir = path.join(docsDir, 'handbooks', 'Getting-Started');
+      for (const d of [path.join(guidesDir, 'assets'), refDir, postsDir, handbooksDir]) mkdirSync(d, { recursive: true });
+
+      const guidesIndexPath = path.join(guidesDir, 'Index.md');
+      const releasePath = path.join(guidesDir, 'Release-Notes.MD');
+      const postPath = path.join(postsDir, 'Hello-World.md');
+      const handbookPath = path.join(handbooksDir, 'Install.MD');
+      writeFileSync(path.join(pagesDir, 'Index.md'), '---\ntitle: Home\n---\n\nHome.\n');
+      writeFileSync(guidesIndexPath, '---\ntitle: Guides\n---\n\nGuides index.\n');
+      writeFileSync(releasePath, '---\ntitle: Release Notes\nfeaturedImage: ./assets/Hero.png\naliases:\n  - /Old-Path/Setup\n---\n\nInitial mixed-case body.\n');
+      writeFileSync(path.join(refDir, 'Deep.md'), '---\ntitle: Deep\n---\n\nDeep.\n');
+      writeFileSync(postPath, '---\ntitle: Hello World\ndate: 2026-05-14\n---\n\nInitial post.\n');
+      writeFileSync(handbookPath, '---\ntitle: Install Handbook\n---\n\nInitial handbook.\n');
+      writeFileSync(path.join(guidesDir, 'assets', 'Hero.png'), Buffer.from('HERO_PNG'));
+
+      const store = new DocumentStore({ config: cfg });
+      store.initialize();
+
+      const doc = store.byKey.get('pages/guides/release-notes');
+      assert.equal(doc?.relPath, 'pages/Guides/Release-Notes.MD');
+      assert.equal(doc?.route, '/guides/release-notes/');
+      assert.equal(doc?.parentKey, 'pages/guides/index');
+      assert.equal(store.byKey.get('handbooks/getting-started/install')?.route, '/docs/getting-started/install/');
+
+      const heroItem = (await store.syncMedia()).items.find((i) => i.relPath === 'pages/Guides/assets/Hero.png');
+      assert.equal(heroItem?.parentKey, 'pages/guides/release-notes');
+
+      // In-place saves preserve exact mixed-case filenames & extensions without duplicates
+      const savedHashes = new Map();
+      for (const { key, title, body, file, dir, expectedEntries, route, extra = {}, matchExtra = null } of [
+        {
+          key: 'pages/guides/release-notes', title: 'Release Notes Updated', body: 'Updated in place.',
+          file: releasePath, dir: guidesDir, expectedEntries: ['Index.md', 'Release-Notes.MD', 'assets'],
+          route: '/guides/release-notes/', extra: { hasOverrides: true, overrides: { aliases: ['/New-Alias/Path'] } },
+          matchExtra: /- \/new-alias\/path\//,
+        },
+        {
+          key: 'pages/guides/index', title: 'Guides Updated', body: 'Updated guides index.',
+          file: guidesIndexPath, dir: guidesDir, expectedEntries: ['Index.md', 'Release-Notes.MD', 'assets'],
+        },
+        {
+          key: 'posts/hello-world', title: 'Hello World', body: 'Updated post.',
+          file: postPath, dir: postsDir, expectedEntries: ['Hello-World.md'],
+        },
+        {
+          key: 'handbooks/getting-started/install', title: 'Install Handbook', body: 'Updated handbook.',
+          file: handbookPath, dir: handbooksDir, expectedEntries: ['Install.MD'], route: '/docs/getting-started/install/',
+        },
+      ]) {
+        const res = await store.save({
+          key,
+          baseHash: store.byKey.get(key).baseHash,
+          metadata: { title, status: 'publish', order: 0 },
+          postContent: `<!-- wp:paragraph --><p>${body}</p><!-- /wp:paragraph -->`,
+          ...extra,
+        });
+        assert.equal(res.status, 'ok');
+        if (route) assert.equal(res.document.route, route);
+        const disk = readFileSync(file, 'utf8');
+        assert.match(disk, new RegExp(body.replace('.', '\\.')));
+        if (matchExtra) assert.match(disk, matchExtra);
+        assert.deepEqual(readdirSync(dir).sort(), expectedEntries);
+        savedHashes.set(key, res.currentHash);
+      }
+      assert.equal(store.byKey.get('pages/guides/release-notes').relPath, 'pages/Guides/Release-Notes.MD');
+      assert.deepEqual(readdirSync(path.join(docsDir, 'handbooks')), ['Getting-Started']);
+
+      // External disk edit live-refresh detects change on mixed-case file without recreating lowercase path
+      writeFileSync(releasePath, '---\ntitle: External Agent Title\n---\n\nAgent edited body.\n');
+      const refreshed = await store.check({
+        key: 'pages/guides/release-notes',
+        baseHash: savedHashes.get('pages/guides/release-notes'),
+        includeDocumentOnChange: true,
+      });
+      assert.equal(refreshed.status, 'conflict');
+      assert.equal(refreshed.document?.metadata?.title, 'External Agent Title');
+      assert.equal(refreshed.document?.route, '/guides/release-notes/');
+
+      // New pages write lowercase filenames and reuse existing mixed-case folders (including synthesized Ref/)
+      for (const [key, title, expectedPath, parentKey] of [
+        ['pages/fresh-page', 'Fresh Page', path.join(pagesDir, 'fresh-page.md'), null],
+        ['pages/guides/child-note', 'Child Note', path.join(guidesDir, 'child-note.md'), 'pages/guides/index'],
+        ['pages/ref/extra', 'Extra Ref', path.join(refDir, 'extra.md'), 'pages/ref/index'],
+      ]) {
+        const created = await store.save({
+          key,
+          baseHash: null,
+          metadata: { title, status: 'publish', order: 0 },
+          postContent: '<!-- wp:paragraph --><p>Created.</p><!-- /wp:paragraph -->',
+        });
+        assert.equal(created.status, 'ok');
+        if (parentKey) assert.equal(created.document.parentKey, parentKey);
+        assert.equal(existsSync(expectedPath), true);
+      }
+      assert.deepEqual(readdirSync(pagesDir).sort(), ['Guides', 'Index.md', 'Ref', 'fresh-page.md']);
+
+      // Deleting via canonical lowercase key unlinks the exact mixed-case .MD file
+      assert.equal((await store.delete({ key: 'pages/guides/release-notes', baseHash: refreshed.currentHash })).status, 'ok');
+      assert.equal(existsSync(releasePath), false);
+    },
+    { postTypes: { handbooks: { type: 'handbook', label: 'Handbooks', hierarchical: true, permalink: '/Docs/%path%/' } } },
+  );
+});

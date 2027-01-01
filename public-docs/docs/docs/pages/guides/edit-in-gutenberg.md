@@ -33,6 +33,8 @@ To add an entry, follow these steps:
 - Enter a title and content.
 - Select **Save draft** or **Publish**. Gutendocs creates the new Markdown file when you save.
 
+Gutendocs gives a new page or post a lowercase filename, regardless of the capitalization in its title.
+
 WordPress calls pages and posts *post types*. Gutendocs stores pages under `docs/pages/` and posts under `docs/posts/` by default.
 
 ## Insert a block
@@ -67,6 +69,8 @@ Saving writes the editor content back to the Markdown file. It does not build th
 2. Wait until **Save** clears. Gutendocs writes the blocks that you changed and leaves the rest of the file, including its frontmatter, as it was.
 3. In the top bar, select **View Page** to check the saved page in the active theme, or in a second terminal, run `gutendocs preview` to open the local site.
 4. When you want to confirm the saved change, open the Markdown file in your text editor.
+
+If the file has a mixed-case name, such as `Release-Notes.md`, Gutendocs updates that exact file and does not create a lowercase duplicate. The page URL is lowercase, such as `/release-notes/`.
 
 A normal `gutendocs build` skips draft pages and includes published pages. When you are ready to export static HTML, run the build from [Build and host](./build-and-host.md).
 
@@ -108,7 +112,7 @@ You, a text editor, and an agent can work on the same project, but only one writ
 What Gutenberg does next depends on whether you have typed since your last save:
 
 - If you have no unsaved edits, Gutenberg replaces the open content with the new file content on its own. Keep editing and save as usual.
-- If you have unsaved edits, Gutenberg keeps your text and shows a warning at the top of the editor: "This file changed on disk while you have unsaved edits. Save your copy to keep both versions, or reload from disk."
+- If you have unsaved edits, Gutenberg keeps your text and shows a warning at the top of the editor: “This file changed on disk while you have unsaved edits. Save your copy to keep both versions, or reload from disk.”
 
 ![Gutenberg editor showing the warning that the file changed on disk while unsaved edits exist, with Save my copy and Reload from disk buttons under the message.](./assets/conflict-warning-editor.png)
 
@@ -117,7 +121,7 @@ Select one of the two buttons in the warning:
 - Select **Save my copy** to keep both versions. Gutendocs saves your unsaved edits as a separate draft file under `.gutendocs/recovery/` and then loads the version from the Markdown file into the editor. Compare the two files, merge what you want to keep into the Markdown file, and save again.
 - If the file already has the version that you want, select **Reload from disk**. This drops your unsaved edits and continues with the version in the Markdown file.
 
-If the Markdown file no longer parses as valid Gutendocs Markdown, Gutenberg shows a red banner that names the file and line, such as "Markdown file on disk is invalid", and pauses saving until someone fixes the file. If you have unsaved edits that you want to keep, in that banner, select **Save my copy** first.
+If the Markdown file no longer parses as valid Gutendocs Markdown, Gutenberg shows a red banner that names the file and line, such as “Markdown file on disk is invalid”, and pauses saving until someone fixes the file. If you have unsaved edits that you want to keep, in that banner, select **Save my copy** first.
 
 ![Gutenberg editor showing the red banner that the Markdown file is invalid, naming the file and line, with a Save my copy button under the message.](./assets/invalid-markdown-banner-editor.png)
 

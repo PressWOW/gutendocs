@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   DEFAULT_METADATA_REGISTRY,
   DEFAULT_TITLE_PATTERN,
+  deriveFilenameTitle,
   documentIdentity,
   formatTitlePattern,
   normalizeSlug,
@@ -131,7 +132,8 @@ test('home, type roots, configured paths, custom permalinks and portable segment
       }),
     /date/i,
   );
-  for (const bad of ['pages/assets/a', 'pages/pagefind', 'pages/Mixed', 'pages/../a', 'missing/a']) {
+  assert.equal(route('pages/Mixed'), '/mixed/');
+  for (const bad of ['pages/assets/a', 'pages/Assets/a', 'pages/pagefind', 'pages/Bad_Name', 'pages/../a', 'missing/a']) {
     assert.throws(() => route(bad), /docs\//);
   }
   assert.equal(normalizeSlug('abc-1'), 'abc-1');
@@ -640,4 +642,58 @@ test('changing status back to publish or order back to 0 removes those keys whil
   const docDefault = parseDocument(Buffer.from(explicitDefault), { path });
   const renamed = serializeDocument(docDefault, { metadata: { title: 'New Guide', status: 'publish', order: 0 } }).toString();
   assert.equal(renamed, explicitDefault.replace('title: Guide', 'title: New Guide'));
+});
+
+test('GD-73: mixed-case identities, case-insensitive folder hierarchy, case-only collisions, and out-of-scope slug/frontmatter boundaries', () => {
+  for (const [docPath, expectedRoute, expectedTitle, opts] of [
+    ['docs/pages/Index.MD', '/', 'Home'],
+    ['docs/pages/Guides/Index.md', '/guides/', 'Guides'],
+    ['docs/pages/Guides/Release-Notes.MD', '/guides/release-notes/', 'Release Notes'],
+    ['docs/posts/Hello-World.MD', '/blog/2026/hello-world/', 'Hello World', { postTypes: { posts: { permalink: '/Blog/%year%/%postname%/' } }, date: '2026-05-09' }],
+  ]) {
+    assert.equal(documentIdentity(docPath, opts).route, expectedRoute);
+    assert.equal(deriveFilenameTitle(docPath), expectedTitle);
+  }
+
+  const tree = validateTree([
+    parse('title: Home', 'docs/pages/Index.md'),
+    parse('title: Guides', 'docs/pages/Guides/Index.md'),
+    parse('title: Setup', 'docs/pages/Guides/Setup.MD'),
+    parse('title: Alt', 'docs/pages/alt.md'),
+    parse('title: Leaf', 'docs/pages/Alt/Leaf.md'),
+    parse('title: Deep', 'docs/pages/Ref/Deep.md'),
+  ]);
+  assert.deepEqual(
+    tree.map((i) => [`${i.folder}/${i.stem}`, i.route, i.parent]),
+    [
+      ['pages/index', '/', null],
+      ['pages/guides/index', '/guides/', null],
+      ['pages/guides/setup', '/guides/setup/', 'guides/index'],
+      ['pages/alt', '/alt/', null],
+      ['pages/alt/leaf', '/alt/leaf/', 'alt'],
+      ['pages/ref/deep', '/ref/deep/', 'ref/index'],
+    ],
+  );
+
+  for (const [a, b, re] of [
+    ['docs/pages/About.md', 'docs/pages/about.md', /Duplicate route \/about\//],
+    ['docs/pages/About.md', 'docs/pages/About.MD', /Duplicate route \/about\//],
+    ['docs/pages/Guides/a.md', 'docs/pages/guides/b.md', /Case-only folder collision/i],
+    ['docs/pages/Guides/Sub/a.md', 'docs/pages/Guides/sub/b.md', /Case-only folder collision/i],
+    ['docs/pages/guides/Index.md', 'docs/pages/Guides.md', /Duplicate route \/guides\//],
+  ]) {
+    assert.throws(() => validateTree([parse('title: A', a), parse('title: B', b)]), re);
+  }
+
+  for (const bad of [
+    'docs/pages/My Page.md', 'docs/pages/My_Page.md', 'docs/pages/Über.md',
+    'docs/pages/-Lead.md', 'docs/pages/Trail-.md', 'docs/pages/A--B.md',
+    'docs/pages/Assets/Page.md', 'docs/pages/Pagefind.md', 'docs/Pages/About.md',
+  ]) {
+    assert.throws(() => documentIdentity(bad), `Expected documentIdentity("${bad}") to throw`);
+  }
+
+  const upperFm = parseDocument(Buffer.from('---\nTitle: Custom Upper\n---\n\nBody.\n'), { path: 'docs/pages/Release-Notes.md' });
+  assert.equal(upperFm.metadata.title, 'Release Notes');
+  assert.deepEqual(upperFm.customMeta, { Title: 'Custom Upper' });
 });

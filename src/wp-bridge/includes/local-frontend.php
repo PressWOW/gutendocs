@@ -354,49 +354,52 @@ function gutendocs_local_frontend_key_to_id_map( bool $reset = false ): array {
 		$map = null;
 	}
 	if ( null === $map ) {
-		$map = function_exists( 'gutendocs_active_key_to_id_map' )
+		$raw = function_exists( 'gutendocs_active_key_to_id_map' )
 			? gutendocs_active_key_to_id_map()
 			: array();
+		$map = array_change_key_case( $raw, CASE_LOWER );
 	}
 	return $map;
 }
 
-function gutendocs_local_frontend_resolve_md_href( string $raw_href, string $source_key, ?array $key_to_id = null ): ?string {
-	$trimmed = trim( $raw_href );
-	if ( '' === $trimmed || '#' === $trimmed[0] ) {
-		return null;
-	}
+function gutendocs_local_frontend_normalize_route( string $route ): string {
+	$trimmed = trim( str_replace( '\\', '/', $route ), '/' );
+	return '' === $trimmed ? '/' : '/' . strtolower( $trimmed ) . '/';
+}
 
-	$hash_pos    = strpos( $trimmed, '#' );
-	$before_hash = false === $hash_pos ? $trimmed : substr( $trimmed, 0, $hash_pos );
-	$fragment    = false === $hash_pos ? '' : substr( $trimmed, $hash_pos );
-	if ( '' === $before_hash || '/' === $before_hash[0] ) {
-		return null;
+function gutendocs_local_frontend_route_map( bool $reset = false ): array {
+	static $map = null;
+	if ( $reset ) {
+		$map = null;
 	}
-
-	$stripped_ctrl = preg_replace( '/[\x00-\x20]+/', '', $before_hash );
-	if ( ! is_string( $stripped_ctrl ) || '' === $stripped_ctrl || '/' === $stripped_ctrl[0] || 1 === preg_match( '/^[a-z][a-z0-9+.-]*:/i', $stripped_ctrl ) ) {
-		return null;
+	if ( null !== $map ) {
+		return $map;
 	}
-
-	$query_pos = strpos( $before_hash, '?' );
-	$path_part = false === $query_pos ? $before_hash : substr( $before_hash, 0, $query_pos );
-	$decoded   = '' !== $path_part ? rawurldecode( $path_part ) : '';
-	if (
-		'' === $decoded ||
-		'/' === $decoded[0] ||
-		false !== strpos( $decoded, "\0" ) ||
-		false !== strpos( $decoded, '\\' ) ||
-		strlen( $decoded ) <= 3 ||
-		'.md' !== strtolower( substr( $decoded, -3 ) )
-	) {
-		return null;
+	$map     = array();
+	$aliases = array();
+	foreach ( gutendocs_local_frontend_key_to_id_map( $reset ) as $key => $post_id ) {
+		$pid   = (int) $post_id;
+		$route = (string) get_post_meta( $pid, '_gutendocs_route', true );
+		if ( '' === $route && function_exists( 'gutendocs_compute_route_from_key' ) ) {
+			$route = gutendocs_compute_route_from_key( (string) $key );
+		}
+		if ( '' === $route ) {
+			continue;
+		}
+		$norm         = gutendocs_local_frontend_normalize_route( $route );
+		$map[ $norm ] = $norm;
+		$overrides    = get_post_meta( $pid, '_gutendocs_overrides', true );
+		foreach ( is_array( $overrides['aliases'] ?? null ) ? $overrides['aliases'] : array() as $alias ) {
+			if ( is_string( $alias ) && '/' === ( trim( $alias )[0] ?? '' ) ) {
+				$aliases[ gutendocs_local_frontend_normalize_route( $alias ) ] = $norm;
+			}
+		}
 	}
+	return $map += $aliases;
+}
 
-	$source_norm = trim( str_replace( '\\', '/', $source_key ), '/' );
-	$slash_pos   = strrpos( $source_norm, '/' );
-	$stack       = false === $slash_pos ? array() : explode( '/', substr( $source_norm, 0, $slash_pos ) );
-	foreach ( explode( '/', $decoded ) as $segment ) {
+function gutendocs_local_frontend_resolve_segments( array $stack, string $path ): ?array {
+	foreach ( explode( '/', $path ) as $segment ) {
 		if ( '' === $segment || '.' === $segment ) {
 			continue;
 		}
@@ -409,17 +412,107 @@ function gutendocs_local_frontend_resolve_md_href( string $raw_href, string $sou
 		}
 		$stack[] = $segment;
 	}
-	if ( count( $stack ) < 2 ) {
+	return $stack;
+}
+
+function gutendocs_local_frontend_resolve_md_href( string $raw_href, string $source_key, ?array $key_to_id = null ): ?string {
+	$trimmed = trim( $raw_href );
+	if ( '' === $trimmed || '#' === $trimmed[0] ) {
 		return null;
 	}
 
-	$target_key = substr( implode( '/', $stack ), 0, -3 );
-	$map        = $key_to_id ?? gutendocs_local_frontend_key_to_id_map();
-	if ( ! isset( $map[ $target_key ] ) ) {
+	[$before_hash, $frag] = array_pad( explode( '#', $trimmed, 2 ), 2, null );
+	$fragment             = null !== $frag ? '#' . $frag : '';
+	if ( '' === $before_hash || '/' === $before_hash[0] ) {
 		return null;
 	}
-	$permalink = get_permalink( (int) $map[ $target_key ] );
+
+	$stripped_ctrl = preg_replace( '/[\x00-\x20]+/', '', $before_hash );
+	if ( ! is_string( $stripped_ctrl ) || '' === $stripped_ctrl || '/' === $stripped_ctrl[0] || 1 === preg_match( '/^[a-z][a-z0-9+.-]*:/i', $stripped_ctrl ) ) {
+		return null;
+	}
+
+	$path_part = explode( '?', $before_hash, 2 )[0];
+	$decoded   = '' !== $path_part ? rawurldecode( $path_part ) : '';
+	if (
+		'' === $decoded ||
+		'/' === $decoded[0] ||
+		str_contains( $decoded, "\0" ) ||
+		str_contains( $decoded, '\\' ) ||
+		strlen( $decoded ) <= 3 ||
+		! str_ends_with( strtolower( $decoded ), '.md' )
+	) {
+		return null;
+	}
+
+	$source_norm = trim( str_replace( '\\', '/', $source_key ), '/' );
+	$slash_pos   = strrpos( $source_norm, '/' );
+	$base        = false === $slash_pos ? array() : explode( '/', substr( $source_norm, 0, $slash_pos ) );
+	$stack       = gutendocs_local_frontend_resolve_segments( $base, $decoded );
+	if ( null === $stack || count( $stack ) < 2 ) {
+		return null;
+	}
+
+	$target_key = strtolower( substr( implode( '/', $stack ), 0, -3 ) );
+	$map        = null !== $key_to_id ? array_change_key_case( $key_to_id, CASE_LOWER ) : gutendocs_local_frontend_key_to_id_map();
+	$target_id  = $map[ $target_key ] ?? null;
+	if ( null === $target_id ) {
+		return null;
+	}
+	$permalink = get_permalink( (int) $target_id );
 	return is_string( $permalink ) && '' !== $permalink ? $permalink . $fragment : null;
+}
+
+function gutendocs_local_frontend_resolve_route_href( string $raw_href, string $source_route, ?array $route_map = null ): ?string {
+	$trimmed = trim( $raw_href );
+	if ( '' === $trimmed || '#' === $trimmed[0] || str_starts_with( $trimmed, '//' ) || 1 === preg_match( '/[\x00-\x1f]/', $trimmed ) ) {
+		return null;
+	}
+
+	$is_same_origin = false;
+	if ( 1 === preg_match( '/^https?:/i', $trimmed ) ) {
+		$home   = function_exists( 'home_url' ) ? rtrim( (string) home_url( '/' ), '/' ) : '';
+		$hp     = '' !== $home ? parse_url( $home ) : false;
+		$up     = parse_url( $trimmed );
+		$origin = static fn( array $p ): string => strtolower( ( $p['scheme'] ?? '' ) . '://' . ( $p['host'] ?? '' ) ) . ':'
+			. (int) ( $p['port'] ?? ( 'https' === strtolower( (string) ( $p['scheme'] ?? '' ) ) ? 443 : 80 ) );
+		if ( ! is_array( $hp ) || ! is_array( $up ) || $origin( $hp ) !== $origin( $up ) ) {
+			return null;
+		}
+		$is_same_origin = true;
+		$path_part      = (string) ( $up['path'] ?? '/' );
+		$suffix         = ( isset( $up['query'] ) ? '?' . $up['query'] : '' ) . ( isset( $up['fragment'] ) ? '#' . $up['fragment'] : '' );
+	} elseif ( 1 === preg_match( '/^[a-z][a-z0-9+.-]*:/i', $trimmed ) ) {
+		return null;
+	} else {
+		[$before_hash, $frag] = array_pad( explode( '#', $trimmed, 2 ), 2, null );
+		[$path_part, $query]  = array_pad( explode( '?', $before_hash, 2 ), 2, null );
+		$suffix               = ( null !== $query ? '?' . $query : '' ) . ( null !== $frag ? '#' . $frag : '' );
+	}
+
+	if ( '' === $path_part || 1 === preg_match( '/%2f|%5c/i', $path_part ) ) {
+		return null;
+	}
+	$decoded = rawurldecode( $path_part );
+	if ( '' === $decoded || str_contains( $decoded, "\0" ) || str_contains( $decoded, '\\' ) || str_ends_with( strtolower( $decoded ), '.md' ) ) {
+		return null;
+	}
+
+	$base  = '/' === $decoded[0] ? array() : array_values( array_filter( explode( '/', trim( $source_route, '/' ) ), 'strlen' ) );
+	$stack = gutendocs_local_frontend_resolve_segments( $base, ltrim( $decoded, '/' ) );
+	if ( null === $stack ) {
+		return null;
+	}
+	if ( ! empty( $stack ) && 'index.html' === strtolower( (string) end( $stack ) ) ) {
+		array_pop( $stack );
+	}
+
+	$candidate = empty( $stack ) ? '/' : '/' . strtolower( implode( '/', $stack ) ) . '/';
+	$target    = ( $route_map ?? gutendocs_local_frontend_route_map() )[ $candidate ] ?? null;
+	if ( ! is_string( $target ) ) {
+		return null;
+	}
+	return ( $is_same_origin && function_exists( 'home_url' ) ? home_url( $target ) : $target ) . $suffix;
 }
 
 function gutendocs_local_frontend_rewrite_post_content_md_links( string $block_content, array $parsed_block = array(), $block = null ): string {
@@ -448,13 +541,27 @@ function gutendocs_local_frontend_rewrite_post_content_md_links( string $block_c
 		return $block_content;
 	}
 
-	$processor = new WP_HTML_Tag_Processor( $block_content );
+	$source_route = null;
+	$processor    = new WP_HTML_Tag_Processor( $block_content );
 	while ( $processor->next_tag( 'A' ) ) {
 		$href = $processor->get_attribute( 'href' );
-		if ( ! is_string( $href ) || '' === trim( $href ) ) {
+		if ( ! is_string( $href ) ) {
+			continue;
+		}
+		$trimmed = trim( $href );
+		if ( '' === $trimmed || '#' === $trimmed[0] ) {
 			continue;
 		}
 		$rewritten = gutendocs_local_frontend_resolve_md_href( $href, $source_key );
+		if ( null === $rewritten ) {
+			if ( null === $source_route ) {
+				$stored_route = (string) get_post_meta( $post_id, '_gutendocs_route', true );
+				$source_route = '' !== $stored_route
+					? gutendocs_local_frontend_normalize_route( $stored_route )
+					: ( function_exists( 'gutendocs_compute_route_from_key' ) ? gutendocs_compute_route_from_key( $source_key ) : '/' );
+			}
+			$rewritten = gutendocs_local_frontend_resolve_route_href( $href, $source_route );
+		}
 		if ( null !== $rewritten && $rewritten !== $href ) {
 			$processor->set_attribute( 'href', $rewritten );
 		}

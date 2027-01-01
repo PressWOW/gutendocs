@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { findForbiddenArtifactReason, resolveContainedRegularFile } from '../config/index.js';
+import { findForbiddenArtifactReason, joinSiteUrl, resolveContainedRegularFile, stripSiteUrlPrefix } from '../config/index.js';
 import { scanCssReferences } from '../content/css.js';
 import { parseSrcsetCandidates } from '../content/graph.js';
 import { BuildError } from './errors.js';
@@ -462,7 +462,7 @@ export class AssetPipeline {
     this.resolvedDocAssets = new Map();
     for (const doc of documents) {
       this.docByRoute.set(normalizeRoute(doc.route), doc);
-      this.docByRelPath.set(doc.relPath, doc);
+      this.docByRelPath.set(doc.relPath.toLowerCase(), doc);
       if (doc.assets instanceof Map) {
         for (const [key, rec] of doc.assets.entries()) {
           if (rec?.absPath) this.resolvedDocAssets.set(key, rec.absPath);
@@ -473,8 +473,9 @@ export class AssetPipeline {
     this.excludedByRelPath = new Map();
     this.excludedByRoute = new Map();
     for (const doc of allDocuments) {
-      if (!this.docByRelPath.has(doc.relPath)) {
-        this.excludedByRelPath.set(doc.relPath, doc);
+      const lowerRel = doc.relPath.toLowerCase();
+      if (!this.docByRelPath.has(lowerRel)) {
+        this.excludedByRelPath.set(lowerRel, doc);
         this.excludedByRoute.set(normalizeRoute(doc.route), doc);
         if (Array.isArray(doc.metadata?.aliases)) {
           for (const alias of doc.metadata.aliases) {
@@ -831,6 +832,19 @@ export class AssetPipeline {
         allowExternal: true,
         checkBackend: false,
       });
+      if (this.config?.siteUrl && /^https?:\/\//i.test(trimmed)) {
+        let stripped = null;
+        try {
+          stripped = stripSiteUrlPrefix(this.config.siteUrl, trimmed);
+        } catch { /* leave external/malformed path untouched */ }
+        if (stripped !== null) {
+          const { pathPart: sitePath, query: siteQuery, hash: siteHash } = splitUrlParts(stripped);
+          const normSiteRoute = sitePath ? normalizeRoute(decodeSafe(sitePath)) : null;
+          if (normSiteRoute && (this.docByRoute.has(normSiteRoute) || this.aliasRoutes.has(normSiteRoute))) {
+            return `${joinSiteUrl(this.config.siteUrl, normSiteRoute)}${siteQuery}${siteHash}`;
+          }
+        }
+      }
       return trimmed;
     }
 
@@ -901,11 +915,13 @@ export class AssetPipeline {
       if (targetRel.startsWith('..')) {
         throw buildErr('validate', doc.relPath, trimmed, `Unresolved internal Markdown link "${trimmed}" in "${doc.relPath}" escapes the docs directory.`);
       }
-      if (this.docByRelPath.has(targetRel)) {
-        return relativePageHrefWithQuery(fromOutputRelPath, this.docByRelPath.get(targetRel).route, query, hash);
+      const targetRelLower = targetRel.toLowerCase();
+      const targetDoc = this.docByRelPath.get(targetRelLower);
+      if (targetDoc) {
+        return relativePageHrefWithQuery(fromOutputRelPath, targetDoc.route, query, hash);
       }
-      if (this.excludedByRelPath.has(targetRel)) {
-        const excludedDoc = this.excludedByRelPath.get(targetRel);
+      const excludedDoc = this.excludedByRelPath.get(targetRelLower);
+      if (excludedDoc) {
         throw buildErr(
           'validate',
           doc.relPath,

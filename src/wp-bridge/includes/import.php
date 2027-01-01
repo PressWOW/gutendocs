@@ -591,7 +591,7 @@ function gutendocs_folder_for_post_type( string $post_type ): ?string {
 
 function gutendocs_normalize_route( string $route ): string {
 	$trimmed = trim( str_replace( '\\', '/', $route ), '/' );
-	return '' === $trimmed ? '/' : '/' . $trimmed . '/';
+	return '' === $trimmed ? '/' : '/' . strtolower( $trimmed ) . '/';
 }
 
 function gutendocs_filter_canonical_permalink( string $permalink, $post ): string {

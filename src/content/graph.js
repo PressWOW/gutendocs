@@ -603,7 +603,7 @@ function classifyAndResolveReference({
   doc,
   raw,
   config,
-  byPath,
+  byPathLower,
   byRoute,
   aliasMap,
   reservedPaths,
@@ -720,7 +720,7 @@ function classifyAndResolveReference({
         'Link to a Markdown document inside your configured docs directory.',
       );
     }
-    const targetDoc = byPath.get(norm.relDocsPath) ?? null;
+    const targetDoc = byPathLower.get(norm.relDocsPath.toLowerCase()) ?? null;
     if (archiveQueryParam) {
       return archiveQueryIssueRef({
         kind: 'markdown',
@@ -753,8 +753,9 @@ function classifyAndResolveReference({
   }
 
   const candidateRoute = routeCheck.route;
-  const routeDoc = byRoute.get(candidateRoute.toLowerCase()) ?? null;
-  const aliasInfo = !routeDoc ? (aliasMap.get(candidateRoute) ?? null) : null;
+  const candidateRouteLower = candidateRoute.toLowerCase();
+  const routeDoc = byRoute.get(candidateRouteLower) ?? null;
+  const aliasInfo = !routeDoc ? (aliasMap.get(candidateRouteLower) ?? null) : null;
   const hasRouteMatch = Boolean(routeDoc || aliasInfo);
   const ext = path.posix.extname(decodedPath).toLowerCase();
   const looksLikeAsset =
@@ -919,16 +920,16 @@ export function buildContentGraph(
   });
   const { documents, byKey } = scanned;
   const byPath = new Map();
+  const byPathLower = new Map();
   const byRoute = new Map();
-  const byRouteExact = new Map();
   const anchors = new Map();
   const headings = new Map();
   const dynamicBlocks = new Map();
 
   for (const doc of documents) {
     byPath.set(doc.relPath, doc);
+    byPathLower.set(doc.relPath.toLowerCase(), doc);
     byRoute.set(doc.route.toLowerCase(), doc);
-    byRouteExact.set(doc.route, doc);
     const extracted = extractHeadingsFromMarkdown(doc.parsedDocument, {
       blocks: effectiveBlocks,
     });
@@ -967,7 +968,7 @@ export function buildContentGraph(
         doc,
         raw,
         config,
-        byPath,
+        byPathLower,
         byRoute,
         aliasMap,
         reservedPaths,
@@ -994,7 +995,7 @@ export function buildContentGraph(
     documents,
     byKey,
     byPath,
-    byRoute: byRouteExact,
+    byRoute,
     _byRouteLower: byRoute,
     anchors,
     headings,
@@ -1299,8 +1300,9 @@ export function diagnoseRenderedLinks(graph, { key, html, ast, allRenderedAnchor
     }
 
     const candidateRoute = routeCheck.route;
-    const routeDoc = byRouteLower.get(candidateRoute.toLowerCase()) ?? null;
-    const aliasInfo = !routeDoc ? (graph.aliasMap?.get(candidateRoute) ?? null) : null;
+    const candidateRouteLower = candidateRoute.toLowerCase();
+    const routeDoc = byRouteLower.get(candidateRouteLower) ?? null;
+    const aliasInfo = !routeDoc ? (graph.aliasMap?.get(candidateRouteLower) ?? null) : null;
     const targetDoc = routeDoc ?? (aliasInfo ? graph.byKey.get(aliasInfo.ownerKey) : null);
     if (!targetDoc) {
       pushDiag(

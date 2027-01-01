@@ -1,5 +1,5 @@
 import { computeCanonicalRoute } from './ids.js';
-import { CONTROL_CHAR_RE, hasOwn, parseFrontmatterDateToMysqlGmt, SLUG_RE, validateSeoText } from './registry.js';
+import { CONTENT_SLUG_RE, CONTROL_CHAR_RE, hasOwn, parseFrontmatterDateToMysqlGmt, validateSeoText } from './registry.js';
 
 export const DATE_PLACEHOLDERS = Object.freeze([
   '%year%',
@@ -140,15 +140,15 @@ export function validatePermalinkPattern(rawValue, fieldPath = 'permalink') {
       if (seg.startsWith('.')) {
         return fail(`Invalid "${fieldPath}" ("${rawValue}"): dot segments and hidden segments are not allowed.`);
       }
-      if (!SLUG_RE.test(seg)) {
+      if (!CONTENT_SLUG_RE.test(seg)) {
         return fail(
-          `Invalid "${fieldPath}" ("${rawValue}"): literal segments must use lowercase ASCII letters, digits, and interior hyphens.`,
+          `Invalid "${fieldPath}" ("${rawValue}"): literal segments must use ASCII letters, digits, and interior hyphens.`,
         );
       }
     }
   }
 
-  const normalized = rawValue === '/' ? '/' : `${rawValue.replace(/\/+$/, '')}/`;
+  const normalized = rawValue === '/' ? '/' : `${rawValue.toLowerCase().replace(/\/+$/, '')}/`;
   return { ok: true, value: normalized };
 }
 
@@ -170,7 +170,7 @@ export function computePermalinkRoute({ folder, wpType, stem, permalink = null, 
     }
   }
 
-  const segments = stemText.split('/');
+  const segments = stemText.toLowerCase().split('/');
   const effective = segments[segments.length - 1] === 'index' ? segments.slice(0, -1) : segments;
   const leafSlug = effective.length === 0 ? '' : effective[effective.length - 1];
   const values = {
@@ -183,7 +183,7 @@ export function computePermalinkRoute({ folder, wpType, stem, permalink = null, 
   };
 
   const expanded = permalink.replace(EXACT_TOKEN_RE, (tok) => (hasOwn(values, tok) ? values[tok] : tok));
-  const cleanSegments = expanded.split('/').filter(Boolean);
+  const cleanSegments = expanded.split('/').filter(Boolean).map((seg) => seg.toLowerCase());
   const route = cleanSegments.length === 0 ? '/' : `/${cleanSegments.join('/')}/`;
   return { ok: true, route };
 }

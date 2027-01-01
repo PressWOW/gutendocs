@@ -158,6 +158,8 @@ test('normalizeAliasRoute accepts valid literal routes and rejects all invalid /
   assert.equal(normalizeAliasRoute('/old'), '/old/');
   assert.equal(normalizeAliasRoute('/old/'), '/old/');
   assert.equal(normalizeAliasRoute('/guides/getting-started-2'), '/guides/getting-started-2/');
+  assert.equal(normalizeAliasRoute('/UpperCase/'), '/uppercase/');
+  assert.equal(normalizeAlias('/Old-Path/Setup'), '/old-path/setup/');
   assert.equal(normalizeAlias('/'), '/');
 
   const invalidCases = [
@@ -180,7 +182,6 @@ test('normalizeAliasRoute accepts valid literal routes and rejects all invalid /
     '/./old/',
     '/../old/',
     '/old/../new/',
-    '/UpperCase/',
     '/snake_case/',
     '/-leading/',
     '/trailing-/',
@@ -517,4 +518,42 @@ test('byte-preserving surgical YAML sequence patching for aliases (BOM, CRLF, co
     serializeDocument(flowMapDoc, { metadata: { aliases: ['/old/'] } }).toString(),
     '---\n{title: Install, aliases: [/old/]}\n---\nBody\n',
   );
+});
+
+test('GD-73: uppercase aliases normalize to lowercase and catch case-only duplicates, self-route, and reserved collisions', () => {
+  for (const [list, code] of [
+    [['/Assets/', '/Assets/Logo/', '/Pagefind/', '/Pagefind/Index/', '/Sitemap.xml', '/Robots.txt', '/Feed.xml'], DIAGNOSTIC_CODES.ALIAS_COLLISION],
+    [['/My Path/', '/My_Path/', '/Über/', '/-Bad/', '/Bad-/', '/A--B/'], DIAGNOSTIC_CODES.ALIAS_INVALID],
+  ]) {
+    for (const raw of list) {
+      assert.throws(() => normalizeAlias(raw), (err) => err instanceof AliasError && err.code === code, `Expected "${raw}" -> ${code}`);
+    }
+  }
+
+  const validRes = validateAliases([
+    makeDoc({ key: 'pages/guides/release-notes', route: '/guides/release-notes/', relPath: 'pages/Guides/Release-Notes.MD', aliases: ['/Old-Path/Setup', '/Legacy/Notes/'] }),
+  ]);
+  assert.equal(validRes.diagnostics.length, 0);
+  assert.deepEqual(validRes.redirects, [
+    { from: '/legacy/notes/', to: '/guides/release-notes/', status: 301 },
+    { from: '/old-path/setup/', to: '/guides/release-notes/', status: 301 },
+  ]);
+
+  assert.throws(
+    () => makeDoc({ key: 'pages/guides/setup', route: '/guides/setup/', relPath: 'pages/Guides/Setup.md', aliases: ['/Old-Path/', '/old-path/'] }),
+    /Duplicate alias route "\/old-path\/"/,
+  );
+
+  const badRes = validateAliases([
+    makeDoc({ key: 'pages/guides/setup', route: '/guides/setup/', relPath: 'pages/Guides/Setup.md', aliases: ['/Guides/Setup/', '/Shared-Old/'] }),
+    makeDoc({ key: 'pages/other', route: '/other/', relPath: 'pages/Other.md', aliases: ['/shared-old/', '/GUIDES/SETUP/'] }),
+  ]);
+  const codes = new Set(badRes.diagnostics.map((d) => `${d.code}:${d.target}`));
+  for (const expected of [
+    `${DIAGNOSTIC_CODES.ALIAS_SELF}:/guides/setup/`,
+    `${DIAGNOSTIC_CODES.ALIAS_DUPLICATE}:/shared-old/`,
+    `${DIAGNOSTIC_CODES.ALIAS_COLLISION}:/guides/setup/`,
+  ]) {
+    assert.ok(codes.has(expected), `Expected ${expected} in ${JSON.stringify([...codes])}`);
+  }
 });

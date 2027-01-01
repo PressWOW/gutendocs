@@ -2,7 +2,7 @@
 # docs-prior-knowledge: Hit an error or unexpected behavior while installing, editing, previewing, or building.
 # docs-task: Diagnose and fix a concrete problem.
 # docs-goal: Match the symptom, understand the cause, apply the fix, and confirm the fix works.
-# docs-scope: Plain-language symptom headings covering installation, port/browser issues, file changed while editing (recovery copies), Media Library delete protection and missing unreferenced files, validation errors, and static build errors.
+# docs-scope: Plain-language symptom headings covering installation and Node/npm mismatches, browser not opening or port conflicts, file changed while editing in Gutenberg (recovery copies under `.gutendocs/recovery/`), Media Library delete protection and missing unreferenced files, validation errors (invalid filenames and case-only or reserved-path collisions, broken links, remote media, `parent:` frontmatter, unknown configuration keys), and static build errors (dynamic PHP/admin links or `file://` preview issues).
 # docs-out-of-scope: Complete CLI flag tables or feature tutorials.
 title: Troubleshooting
 order: 10
@@ -88,6 +88,20 @@ After this, edit in only one place at a time. Before you or an agent edits the s
 4. In the **Pages** list, select the page again.
 
 **Confirm:** The page opens from the list, and `gutendocs check` reports no broken link for the restored file.
+
+## `gutendocs check` rejects a file or folder name, or two names differ only in letter case
+
+**Cause:** Every part of a Markdown file or folder name must use ASCII letters or digits joined by single interior hyphens. A space, an underscore, a leading hyphen, a trailing hyphen, a double hyphen, or a non-ASCII character fails validation with error code `metadata-invalid`. A segment named `assets`, in any letter case and at any level, also fails with `metadata-invalid`, because Gutendocs reserves that path for built assets. Uppercase ASCII letters are valid. A name such as `Release-Notes.md`, a mixed-case `Index.md`, or an uppercase `.MD` extension passes validation, and its URL and built path use lowercase. Use lowercase names for new files and folders.
+
+Two files or folders that differ only in letter case fail for a different reason. `About.md` next to `about.md`, and `Guides/` next to `guides/`, map to the same lowercase route or folder, so `gutendocs check` reports `route-conflict`. A top-level `Pagefind/` folder also reports `route-conflict` in any letter case, because its route collides with the reserved `pagefind` search output path.
+
+**Fix:**
+
+1. For a `metadata-invalid` error, rename the file or folder so each part uses ASCII letters or digits joined by single interior hyphens. For example, rename `Release Notes.md` or `release_notes.md` to `release-notes.md`, and rename an `Assets/` folder to a name that is not reserved.
+2. For a `route-conflict` error, keep one of the two names and rename or merge the other, or move its files into the folder that you keep. Rename a top-level `Pagefind/` folder to a name that is not reserved.
+3. Update relative `.md` links that point to a renamed file or folder. Links resolve without regard to letter case, so a link keeps working when only the letter case of the target name changes.
+
+**Confirm:** Run `gutendocs check` again. It reports no `metadata-invalid` or `route-conflict` error for the renamed files, and `gutendocs build` writes the page under a lowercase path in `dist/`.
 
 ## `gutendocs check` reports a broken link or anchor
 

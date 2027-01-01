@@ -54,7 +54,7 @@ For every key, its type, and its default, see [Frontmatter](../reference/frontma
 
 ## Write links between pages
 
-Link to another Gutendocs page with a relative path to its Markdown file. Gutendocs checks that the file you link to exists. When you preview or build the site, Gutendocs rewrites the link to the published route.
+Link to another Gutendocs page with a relative path to its Markdown file. Gutendocs checks that the file you link to exists. When you preview or build the site, Gutendocs rewrites the link to the published route. Relative `.md` links and internal route links resolve regardless of letter case, and Gutendocs writes the published link as the canonical lowercase URL.
 
 ```markdown
 Edit the same page visually with [Edit in Gutenberg](./edit-in-gutenberg.md),
@@ -69,7 +69,7 @@ To link to a heading on a page, add `#` and the heading anchor after the filenam
 See [Save your changes](./edit-in-gutenberg.md#save-your-changes).
 ```
 
-Gutendocs builds an anchor from the heading text by lowercasing it, replacing each run of characters other than letters and numbers with a hyphen, and trimming hyphens from both ends. "Save your changes" therefore becomes `save-your-changes`. If two headings on one page produce the same anchor, Gutendocs appends `-2`, then `-3`, to the later anchors. When you need a stable short anchor, rename the heading. After you change a heading that other pages link to, run `gutendocs check` to find anchors that no longer exist.
+Gutendocs builds an anchor from the heading text by lowercasing it, replacing each run of characters other than letters and numbers with a hyphen, and trimming hyphens from both ends. “Save your changes” therefore becomes `save-your-changes`. If two headings on one page produce the same anchor, Gutendocs appends `-2`, then `-3`, to the later anchors. When you need a stable short anchor, rename the heading. After you change a heading that other pages link to, run `gutendocs check` to find anchors that no longer exist.
 
 For images and other local media files, keep the file next to the page that uses it and reference it with a relative path. See [Images and media](./images-and-media.md) for placement and alt text.
 
@@ -168,7 +168,7 @@ In a Markdown file, do not use `core/block` or `core/navigation` with a `ref` at
 You can add a Markdown file from another project or a draft without an import command:
 
 1. Copy the `.md` file into `docs/pages/` for a page or `docs/posts/` for a post.
-2. When needed, rename the file to a lowercase slug: lowercase letters and numbers joined by single hyphens, such as `release-notes.md`.
+2. When you can, use a lowercase slug: lowercase ASCII letters, digits, and single interior hyphens, such as `release-notes.md`. Gutendocs recommends lowercase but does not require it. Gutendocs accepts uppercase ASCII letters in file names and subfolders, mixed-case `Index.md`, and uppercase `.MD` extensions, and every file publishes at a lowercase URL with a lowercase path in `dist/`. When a name uses spaces, underscores, leading, trailing, or double hyphens, or non-ASCII characters, causes a case-only collision such as `About.md` alongside `about.md`, or uses a reserved name such as `assets` in any letter case, rename the file or folder.
 3. Set `title` in frontmatter or start the file with one `#` heading. When the default sibling order is wrong, also add `order`.
 4. Update relative links and media paths so they resolve from the new location, and move any media files next to the page.
 5. Run `gutendocs check` and fix each reported link, anchor, asset, and frontmatter error.

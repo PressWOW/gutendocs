@@ -173,8 +173,8 @@ function renderRssXml({ title, link, description, items }) {
   return `${lines.join('\n')}\n`;
 }
 
-function buildRssItem(siteUrl, { doc, resolved }) {
-  const link = joinSiteUrl(siteUrl, doc.route);
+function buildRssItem(siteUrl, { doc, resolved, normalizedRoute }) {
+  const link = joinSiteUrl(siteUrl, normalizedRoute ?? normalizeRoute(doc.route));
   const title = resolved.effective?.title ?? doc.metadata?.title ?? '';
   const rawDescription = resolved.effective?.seo?.description;
   const description =
@@ -239,7 +239,7 @@ export function planDiscovery(config, documents) {
 
   if (siteUrl) {
     if (sitemapEnabled) {
-      const sitemapUrls = qualifying.map(({ doc }) => joinSiteUrl(siteUrl, doc.route));
+      const sitemapUrls = qualifying.map(({ normalizedRoute }) => joinSiteUrl(siteUrl, normalizedRoute));
       files.set('sitemap.xml', renderSitemapXml(sitemapUrls));
     }
 

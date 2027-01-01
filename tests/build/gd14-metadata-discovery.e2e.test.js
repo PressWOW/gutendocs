@@ -8,7 +8,7 @@ import { runCli } from '../../src/cli/index.js';
 import { loadConfig } from '../../src/config/index.js';
 import { runBuild } from '../../src/build/index.js';
 import { findElements, getAttr, getTextContent } from '../../src/build/html-utils.js';
-import { createBufferStream } from './e2e-helpers.js';
+import { createBufferStream, listFilesRecursive, queryBuiltPagefind } from './e2e-helpers.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -77,7 +77,7 @@ test(
 );
 
 test(
-  'live Playground E2E: subpath siteUrl, 3 type classes, 3-tier social cards, XML escaping, noindex, draft preview, and RSS discovery',
+  'live Playground E2E: subpath siteUrl, mixed-case inputs & always-lowercase URLs/dist, 3 type classes, 3-tier social cards, aliases, Pagefind, XML escaping, noindex, draft preview, and RSS discovery',
   { timeout: 240_000 },
   async () => {
     await withTempDir(async (dir) => {
@@ -89,10 +89,11 @@ test(
             siteTitle: 'Manual & Docs',
             siteTagline: 'Static Handbook',
             siteUrl: 'https://example.org/manual/',
+            staticFiles: ['CNAME'],
             postTypes: {
               pages: { titlePattern: '%title% (| %parent%) | %site-title% - %site-tagline%' },
-              posts: { permalink: '/blog/%year%/%postname%/' },
-              guides: { type: 'guide', label: 'Guides', hierarchical: true, permalink: '/docs/%path%/' },
+              posts: { permalink: '/Blog/%year%/%postname%/' },
+              guides: { type: 'guide', label: 'Guides', hierarchical: true, permalink: '/Docs/%path%/' },
               notes: { type: 'note', label: 'Notes', hierarchical: false, titlePattern: '%date%' },
             },
             defaults: {
@@ -105,24 +106,47 @@ test(
         ),
       );
 
-      mkdirSync(path.join(dir, 'docs', 'assets'), { recursive: true });
-      mkdirSync(path.join(dir, 'docs', 'pages', 'section', 'sub'), { recursive: true });
-      mkdirSync(path.join(dir, 'docs', 'posts'), { recursive: true });
-      mkdirSync(path.join(dir, 'docs', 'guides', 'assets'), { recursive: true });
-      mkdirSync(path.join(dir, 'docs', 'notes'), { recursive: true });
+      for (const d of [
+        ['static'],
+        ['docs', 'assets'],
+        ['docs', 'pages', 'Section', 'Sub', 'assets'],
+        ['docs', 'pages', 'Alt'],
+        ['docs', 'pages', 'Ref'],
+        ['docs', 'posts'],
+        ['docs', 'guides', 'assets'],
+        ['docs', 'notes'],
+      ]) {
+        mkdirSync(path.join(dir, ...d), { recursive: true });
+      }
 
+      writeFileSync(path.join(dir, 'static', 'CNAME'), 'docs.example.org\n');
       writeFileSync(path.join(dir, 'docs', 'assets', 'default-card.png'), TINY_PNG);
+      writeFileSync(path.join(dir, 'docs', 'pages', 'Section', 'Sub', 'assets', 'Hero.PNG'), TINY_PNG);
       writeFileSync(path.join(dir, 'docs', 'guides', 'assets', 'seo-card.png'), TINY_PNG);
       writeFileSync(path.join(dir, 'docs', 'guides', 'assets', 'feat-card.png'), TINY_PNG);
 
-      // pages: tier 3 (default card), noindex published, draft with feed: true, and multi-level nesting for titlePattern
+      // pages: mixed-case Index.md / Section/Sub/Deep.MD, fallback parent Alt.md, synthesized Ref/, noindex, and draft with feed: true
       writeFileSync(
-        path.join(dir, 'docs', 'pages', 'index.md'),
-        '---\ntitle: Home\norder: 1\n---\n\nWelcome. Read [Release Notes](../posts/news.md).\n',
+        path.join(dir, 'docs', 'pages', 'Index.md'),
+        '---\ntitle: Home\norder: 1\n---\n\n' +
+          'Welcome. Read [Release Notes](../posts/news.md), ' +
+          '[Deep MD](./Section/Sub/Deep.MD#install-step), ' +
+          '[Deep Lower MD](./section/sub/deep.md), ' +
+          '[Deep Route](/Section/Sub/Deep/), ' +
+          '[Blog Route](/Blog/2026/News/), ' +
+          '[Guide MD](../guides/tier-one.md), ' +
+          '[Site Upper](https://example.org/manual/Section/Sub/Deep/), and ' +
+          '[External Upper](https://Other.Example.com/Docs/MixedCase/).\n',
       );
-      writeFileSync(path.join(dir, 'docs', 'pages', 'section', 'index.md'), '---\ntitle: Section\n---\n\nSection overview.\n');
-      writeFileSync(path.join(dir, 'docs', 'pages', 'section', 'sub', 'index.md'), '---\ntitle: Sub\n---\n\nSub overview.\n');
-      writeFileSync(path.join(dir, 'docs', 'pages', 'section', 'sub', 'deep.md'), '---\ntitle: Deep Page\n---\n\nNested body.\n');
+      writeFileSync(path.join(dir, 'docs', 'pages', 'Section', 'Index.md'), '---\ntitle: Section\n---\n\nSection overview.\n');
+      writeFileSync(path.join(dir, 'docs', 'pages', 'Section', 'Sub', 'Index.md'), '---\ntitle: Sub\n---\n\nSub overview.\n');
+      writeFileSync(
+        path.join(dir, 'docs', 'pages', 'Section', 'Sub', 'Deep.MD'),
+        '---\ntitle: Deep Page\naliases:\n  - /Old-Path/Setup\n---\n\n## Install Step\n\nUniqueSearchTokenGD73Deep.\n\n![Hero Diagram](./assets/Hero.PNG)\n\nBack to [Alt Leaf](../../alt/leaf.md) or [Ref](/Ref/).\n',
+      );
+      writeFileSync(path.join(dir, 'docs', 'pages', 'alt.md'), '---\ntitle: Alt\n---\n\nAlt parent.\n');
+      writeFileSync(path.join(dir, 'docs', 'pages', 'Alt', 'Leaf.md'), '---\ntitle: Alt Leaf\n---\n\nLeaf body.\n');
+      writeFileSync(path.join(dir, 'docs', 'pages', 'Ref', 'Deep.md'), '---\ntitle: Deep Ref\n---\n\nUnder placeholder.\n');
       writeFileSync(
         path.join(dir, 'docs', 'pages', 'private-note.md'),
         '---\ntitle: Private\nseo:\n  title: Explicit Private SEO\n  noindex: true\nfeed: true\n---\n\nHidden from search.\n',
@@ -131,19 +155,19 @@ test(
         path.join(dir, 'docs', 'pages', 'preview-draft.md'),
         '---\ntitle: Preview Draft\nstatus: draft\nfeed: true\n---\n\nDraft preview body.\n',
       );
-      // posts: custom permalink /blog/%year%/%postname%/, XML special chars + feed opt-out
+      // posts: custom uppercase permalink /Blog/%year%/%postname%/, XML special chars + feed opt-out
       writeFileSync(
-        path.join(dir, 'docs', 'posts', 'news.md'),
-        `---\ntitle: 'AT&T <News> "2026" ''Q4'''\ndate: 2026-05-14\nseo:\n  description: 'Notes & 1 < 2 > 0 "for" ''devs'''\n---\n\nRelease info.\n`,
+        path.join(dir, 'docs', 'posts', 'News.md'),
+        `---\ntitle: 'AT&T <News> "2026" ''Q4'''\ndate: 2026-05-14\nseo:\n  description: 'Notes & 1 < 2 > 0 "for" ''devs'''\n---\n\nUniqueSearchTokenGD73Post. Release info.\n`,
       );
       writeFileSync(
         path.join(dir, 'docs', 'posts', 'muted.md'),
         '---\ntitle: Muted Post\ndate: 2026-05-15\nfeed: false\n---\n\nNo RSS.\n',
       );
-      // guides: tier 1 (seo.image), tier 2 (featuredImage), tier 3 (defaults seo.image)
+      // guides: tier 1 (seo.image, mixed-case .MD), tier 2 (featuredImage), tier 3 (defaults seo.image)
       writeFileSync(
-        path.join(dir, 'docs', 'guides', 'tier-one.md'),
-        '---\ntitle: Tier One\nfeed: true\nseo:\n  image: ./assets/seo-card.png\nfeaturedImage: ./assets/feat-card.png\n---\n\nOne.\n',
+        path.join(dir, 'docs', 'guides', 'Tier-One.MD'),
+        '---\ntitle: Tier One\nfeed: true\nseo:\n  image: ./assets/seo-card.png\nfeaturedImage: ./assets/feat-card.png\n---\n\nUniqueSearchTokenGD73Guide. One.\n',
       );
       writeFileSync(
         path.join(dir, 'docs', 'guides', 'tier-two.md'),
@@ -159,6 +183,11 @@ test(
         '---\ntitle: Undated Note\n---\n\nEmpty resolved title body.\n',
       );
 
+      // `gutendocs check` passes with 0 errors and 0 warnings on the mixed-case site
+      const checkErr = createBufferStream();
+      assert.equal(await runCli(['check'], { cwd: dir, stdout: createBufferStream(), stderr: checkErr }), 0, checkErr.toString());
+      assert.equal(checkErr.toString(), '');
+
       const cfg = loadConfig(dir);
 
       // Single live Playground pass with includeDrafts: true proves drafts render to HTML
@@ -169,6 +198,14 @@ test(
       assert.doesNotMatch(out.toString(), /No siteUrl configured/);
 
       const distDir = cfg.paths.output;
+      const allEmitted = listFilesRecursive(distDir);
+      assert.ok(allEmitted.includes('CNAME'), 'explicit staticFiles CNAME must be preserved verbatim');
+      assert.equal(readFileSync(path.join(distDir, 'CNAME'), 'utf8'), 'docs.example.org\n');
+      for (const rel of allEmitted) {
+        if (rel === 'CNAME') continue;
+        assert.equal(rel, rel.toLowerCase(), `Unexpected uppercase path in dist/: ${rel}`);
+      }
+
       assert.equal(existsSync(path.join(distDir, 'preview-draft', 'index.html')), true);
       assert.equal(existsSync(path.join(distDir, 'pages', 'feed.xml')), false);
       assert.equal(existsSync(path.join(distDir, 'feed.xml')), true);
@@ -176,22 +213,33 @@ test(
       assert.equal(existsSync(path.join(distDir, 'guides', 'feed.xml')), true);
 
       const sitemap = readFileSync(path.join(distDir, 'sitemap.xml'), 'utf8');
-      assert.doesNotMatch(sitemap, /private-note|preview-draft|127\.0\.0\.1|localhost/);
+      assert.doesNotMatch(sitemap, /private-note|preview-draft|127\.0\.0\.1|localhost|Section|Sub|Deep|Blog|News|Tier-One|Ref|Alt/);
+      assert.match(sitemap, /<loc>https:\/\/example\.org\/manual\/section\/sub\/deep\/<\/loc>/);
       assert.match(sitemap, /<loc>https:\/\/example\.org\/manual\/blog\/2026\/news\/<\/loc>/);
       assert.match(sitemap, /<loc>https:\/\/example\.org\/manual\/docs\/tier-one\/<\/loc>/);
+      assert.match(sitemap, /<loc>https:\/\/example\.org\/manual\/ref\/<\/loc>/);
 
       const globalFeed = readFileSync(path.join(distDir, 'feed.xml'), 'utf8');
-      assert.doesNotMatch(globalFeed, /private-note|preview-draft|muted|<pubDate>|<lastBuildDate>|127\.0\.0\.1|localhost/);
+      assert.doesNotMatch(globalFeed, /private-note|preview-draft|muted|<pubDate>|<lastBuildDate>|127\.0\.0\.1|localhost|\/Blog\/|News\.md/);
       assert.match(globalFeed, /<title>AT&amp;T &lt;News&gt; &quot;2026&quot; &apos;Q4&apos;<\/title>/);
       assert.match(globalFeed, /Notes &amp; 1 &lt; 2 &gt; 0 &quot;for&quot; &apos;devs&apos;/);
       assert.match(globalFeed, /<guid isPermaLink="true">https:\/\/example\.org\/manual\/blog\/2026\/news\/<\/guid>/);
+
+      const redirectStub = readFileSync(path.join(distDir, 'old-path', 'setup', 'index.html'), 'utf8');
+      assert.match(redirectStub, /content="0;url=\.\.\/\.\.\/section\/sub\/deep\/"/);
+      assert.match(redirectStub, /<link rel="canonical" href="https:\/\/example\.org\/manual\/section\/sub\/deep\/">/);
 
       assert.equal(
         readFileSync(path.join(distDir, 'robots.txt'), 'utf8'),
         'User-agent: *\nDisallow: /private/\nSitemap: https://example.org/manual/sitemap.xml\n',
       );
 
-      // Verify <head> metadata, discovery links, canonicals, titlePattern, and exported social image files
+      // Verify <head> metadata, discovery links, canonicals, og:url, titlePattern, and exported social image files
+      const hrefByLabel = (ast, label) => {
+        const el = findElements(ast, (n) => n.tagName === 'a' && getTextContent(n).trim() === label)[0];
+        assert.ok(el, `Missing link "${label}"`);
+        return getAttr(el, 'href');
+      };
       const checkPage = (relHtml, expectedType, expectedImgPrefix, expectedFeeds) => {
         const raw = readFileSync(path.join(distDir, relHtml), 'utf8');
         assert.doesNotMatch(raw, /127\.0\.0\.1|localhost|&amp;amp;/);
@@ -201,6 +249,7 @@ test(
         const canonical = getAttr(collectLinks(ast, (n) => getAttr(n, 'rel') === 'canonical')[0], 'href');
         assert.equal(meta.byProp.get('og:title'), title);
         assert.equal(meta.byName.get('twitter:title'), title);
+        assert.equal(meta.byProp.get('og:url'), canonical);
         assert.equal(meta.byProp.get('og:type'), expectedType);
         assert.equal(meta.byName.get('twitter:card'), 'summary_large_image');
         const ogImg = meta.byProp.get('og:image');
@@ -219,13 +268,33 @@ test(
       const homePage = checkPage('index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
       assert.equal(homePage.title, 'Home | Manual & Docs - Static Handbook');
       assert.equal(homePage.canonical, 'https://example.org/manual/');
-      const releaseLink = findElements(homePage.ast, (n) => n.tagName === 'a' && getTextContent(n).trim() === 'Release Notes')[0];
-      assert.ok(releaseLink, 'home page must render rewritten internal Markdown link to custom-permalink post');
-      assert.equal(getAttr(releaseLink, 'href'), 'blog/2026/news/');
+      for (const [label, expectedHref] of [
+        ['Release Notes', 'blog/2026/news/'],
+        ['Deep MD', 'section/sub/deep/#install-step'],
+        ['Deep Lower MD', 'section/sub/deep/'],
+        ['Deep Route', 'section/sub/deep/'],
+        ['Blog Route', 'blog/2026/news/'],
+        ['Guide MD', 'docs/tier-one/'],
+        ['Site Upper', 'https://example.org/manual/section/sub/deep/'],
+        ['External Upper', 'https://Other.Example.com/Docs/MixedCase/'],
+      ]) {
+        assert.equal(hrefByLabel(homePage.ast, label), expectedHref);
+      }
 
       const deepPage = checkPage('section/sub/deep/index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
       assert.equal(deepPage.title, 'Deep Page | Sub | Section | Manual & Docs - Static Handbook');
       assert.equal(deepPage.canonical, 'https://example.org/manual/section/sub/deep/');
+      assert.equal(hrefByLabel(deepPage.ast, 'Alt Leaf'), '../../../alt/leaf/');
+      assert.equal(hrefByLabel(deepPage.ast, 'Ref'), '../../../ref/');
+      const heroImg = findElements(deepPage.ast, (n) => n.tagName === 'img' && getAttr(n, 'alt') === 'Hero Diagram')[0];
+      assert.ok(heroImg, 'referenced media on mixed-case page must render');
+      assert.match(getAttr(heroImg, 'src'), /^\.\.\/\.\.\/\.\.\/assets\/hero-[a-f0-9]+\.png$/);
+
+      // Folder-based parent resolution for Alt.md fallback and synthesized Ref/
+      const altLeafPage = checkPage('alt/leaf/index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
+      assert.equal(altLeafPage.title, 'Alt Leaf | Alt | Manual & Docs - Static Handbook');
+      const refDeepPage = checkPage('ref/deep/index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
+      assert.equal(refDeepPage.title, 'Deep Ref | Ref | Manual & Docs - Static Handbook');
 
       const privatePage = checkPage('private-note/index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
       assert.equal(privatePage.title, 'Explicit Private SEO');
@@ -260,6 +329,17 @@ test(
         'https://example.org/manual/feed.xml',
       ]);
       assert.equal(emptyPatternPage.title, '');
+
+      // Pagefind search index entries resolve to canonical lowercase URLs across pages, posts, and CPTs
+      for (const [token, expectedUrl] of [
+        ['UniqueSearchTokenGD73Deep', '/section/sub/deep/'],
+        ['UniqueSearchTokenGD73Post', '/blog/2026/news/'],
+        ['UniqueSearchTokenGD73Guide', '/docs/tier-one/'],
+      ]) {
+        const { items } = await queryBuiltPagefind(distDir, token, { mountPrefix: '/' });
+        assert.equal(items.length, 1);
+        assert.equal(items[0].url, expectedUrl);
+      }
     });
   },
 );

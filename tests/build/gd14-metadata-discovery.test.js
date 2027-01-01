@@ -719,3 +719,38 @@ test('getResolvedMetadata and applyDocumentHead plumb titlePattern, seo.title ov
     assert.equal(bareScripts.length, 0, 'pages without [data-gd-theme-switcher] must not receive theme init script');
   });
 });
+
+test('GD-73: AssetPipeline rewrites case-mismatched .md with query, uppercase alias, siteUrl alias, and CNAME links', async () => {
+  await withTempDir(async (dir) => {
+    const cfg = validateConfig(
+      { version: 1, siteTitle: 'Mixed Links', siteUrl: 'https://example.org/manual/', staticFiles: ['CNAME'] },
+      { projectRoot: dir },
+    );
+    const stagingDir = path.join(dir, 'staging');
+    mkdirSync(stagingDir, { recursive: true });
+    const homeDoc = { key: 'pages/index', relPath: 'pages/Index.md', route: '/', metadata: { title: 'Home', status: 'publish' } };
+    const releaseDoc = {
+      key: 'pages/guides/release-notes',
+      relPath: 'pages/Guides/Release-Notes.MD',
+      route: '/guides/release-notes/',
+      metadata: { title: 'Release Notes', status: 'publish', aliases: ['/old-path/setup/'] },
+    };
+    const pipeline = new AssetPipeline({
+      config: cfg,
+      stagingDir,
+      playgroundOrigin: 'http://127.0.0.1:4123',
+      imageProcessor: new ResponsiveImageProcessor({ stagingDir }),
+      documents: [homeDoc, releaseDoc],
+      aliasRoutes: new Map([['/old-path/setup/', '/guides/release-notes/']]),
+    });
+
+    for (const [href, doc, fromOutputRelPath, expected] of [
+      ['./guides/release-notes.md?tab=1#install-step', homeDoc, 'index.html', 'guides/release-notes/?tab=1#install-step'],
+      ['/Old-Path/Setup/', homeDoc, 'index.html', 'old-path/setup/'],
+      ['https://example.org/manual/Old-Path/Setup/', homeDoc, 'index.html', 'https://example.org/manual/old-path/setup/'],
+      ['/CNAME', releaseDoc, 'guides/release-notes/index.html', '../../CNAME'],
+    ]) {
+      assert.equal(await pipeline.rewriteHyperlink(href, { doc, fromOutputRelPath }), expected);
+    }
+  });
+});

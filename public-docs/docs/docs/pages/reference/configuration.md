@@ -148,7 +148,7 @@ For example, the `guides` entry in the full example creates a hierarchical post 
 
 A `permalink` value in a `postTypes` entry replaces the default folder-based URL for every entry of that post type, in the local preview and in the static build. When a post type has no `permalink`, `pages` entries omit the `pages/` segment, other folders keep their folder segment, and a terminal `index.md` owns its folder route.
 
-A pattern must start with `/`, and Gutendocs adds a trailing slash when one is missing. Literal segments must use lowercase letters, digits, and interior hyphens. Whitespace, backslashes, `?`, `#`, `*`, empty segments (`//`), encoded separators (`%2F` or `%5C`), and dot segments fail validation. An unknown placeholder also fails validation.
+A pattern must start with `/`, and Gutendocs adds a trailing slash when one is missing. Literal segments accept ASCII letters (uppercase or lowercase), digits, and single interior hyphens. Use lowercase for literal segments. Gutendocs normalizes the final URLs and the built output paths in `dist/` to lowercase with a trailing slash. Whitespace, backslashes, `?`, `#`, `*`, empty segments (`//`), encoded separators (`%2F` or `%5C`), and dot segments fail validation. An unknown placeholder also fails validation.
 
 The pattern accepts the following placeholders.
 
@@ -198,7 +198,7 @@ For theme settings that use these keys, see [Customize themes](../guides/customi
 
 ## `staticFiles`
 
-`staticFiles` lists files that Gutendocs copies from `static/` at the project root to the site root on build, such as an install script that readers download from your site root.
+`staticFiles` lists files that Gutendocs copies from `static/` at the project root to the site root on build, such as an install script that readers download from your site root. Gutendocs copies each listed file to the site root with its exact filename casing preserved, such as `CNAME`. Content URLs follow a different rule and are always lowercase.
 
 Each entry must be a flat file name in `static/`, and the named file must exist there as a regular file. Entries fail validation when they contain a path separator, point at a dotfile, use spaces or a trailing dot, repeat another entry with different letter case, use a reserved output name such as `index.html`, `sitemap.xml`, `robots.txt`, `feed.xml`, `assets`, or `pagefind`, or use a forbidden extension such as `.md`, `.php`, `.pem`, or `.key`.
 
@@ -231,7 +231,9 @@ Gutendocs applies the following rules to the whole file, in addition to the rule
 - Duplicate keys fail validation. Gutendocs parses the file strictly and reports the repeated key instead of keeping the last value.
 - Unknown keys fail validation at every level: at the top level, inside `paths`, inside `robots`, inside each `postTypes` entry, and inside `defaults` and `defaults.seo`. The error names the allowed keys for that level. For example, `title` and `tagline` are unknown keys at the top level; use `siteTitle` and `siteTagline`.
 - A value with the wrong type fails validation, such as a string where a boolean or an object belongs.
-- Theme and folder slugs must match the lowercase slug form. A value with uppercase letters or other characters fails validation.
+- Keys in `gutendocs.json` are case-sensitive. A key with different casing, such as `SiteTitle`, fails validation as an unknown key.
+- `theme` slugs and `postTypes` folder keys must match the lowercase slug form. A value with uppercase letters or other characters fails validation.
+- Markdown files and subfolders inside a content folder accept uppercase ASCII letters. Gutendocs normalizes their final URLs to lowercase.
 - `permalink` and `titlePattern` appear only inside a `postTypes` entry. A top-level `permalink` or `titlePattern` key fails validation as an unknown key.
 
 Run `gutendocs check` in the project root after you edit `gutendocs.json`. The command reports each invalid key with the expected form, so you can fix the file before you edit, preview, or build the site.

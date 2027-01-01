@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
+import { CONTENT_SLUG_RE } from './registry.js';
 
 export const POST_ID_MIN = 100_000;
 export const POST_ID_RANGE = 1_000_000_000;
 export const POST_ID_MAX = POST_ID_MIN + POST_ID_RANGE - 1; // 1000099999
 
-const SEGMENT_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const RESERVED_ASSET_SEGMENTS = new Set(['assets']);
 
 /**
@@ -38,7 +38,7 @@ export function compareUtf8Bytes(a, b) {
  * @returns {number}
  */
 export function computeBasePostId(wpType, fullStem) {
-  const input = `${wpType}/${fullStem}`;
+  const input = `${wpType}/${String(fullStem).toLowerCase()}`;
   const digest = createHash('sha256').update(input, 'utf8').digest();
   const u32 = digest.readUInt32BE(0);
   return (u32 % POST_ID_RANGE) + POST_ID_MIN;
@@ -77,8 +77,8 @@ export function allocateDeterministicPostIds(items) {
 }
 
 /**
- * Validate a slash-separated stem (e.g. "index", "getting-started/install").
- * Rejects uppercase, invalid characters, empty segments, and reserved asset paths.
+ * Validate a slash-separated stem (e.g. "index", "Guides/Release-Notes").
+ * Rejects invalid characters, empty segments, and reserved asset paths in any case.
  *
  * @param {string} stem
  * @returns {{ valid: boolean, reason?: string, segments?: string[] }}
@@ -89,13 +89,13 @@ export function validateStem(stem) {
   }
   const segments = stem.split('/');
   for (const seg of segments) {
-    if (!SEGMENT_RE.test(seg)) {
+    if (!CONTENT_SLUG_RE.test(seg)) {
       return {
         valid: false,
-        reason: `Invalid slug segment "${seg}": use lowercase ASCII letters, digits, and interior hyphens.`,
+        reason: `Invalid slug segment "${seg}": use ASCII letters, digits, and interior hyphens (lowercase recommended).`,
       };
     }
-    if (RESERVED_ASSET_SEGMENTS.has(seg)) {
+    if (RESERVED_ASSET_SEGMENTS.has(seg.toLowerCase())) {
       return {
         valid: false,
         reason: `Reserved asset directory segment "${seg}" cannot be used as a document path.`,
@@ -105,10 +105,24 @@ export function validateStem(stem) {
   return { valid: true, segments };
 }
 
+/** Detect case-only folder collisions and record non-colliding directories on `folderDirs`. */
+export function checkFolderCaseCollision(folderDirs, rawParts, owner) {
+  const pending = [];
+  for (let depth = 1; depth < rawParts.length; depth += 1) {
+    const rawDir = rawParts.slice(0, depth).join('/');
+    const lowerDir = rawDir.toLowerCase();
+    const existing = folderDirs.get(lowerDir);
+    if (existing && existing.rawDir !== rawDir) return { rawDir, existing };
+    if (!existing) pending.push([lowerDir, { rawDir, owner }]);
+  }
+  for (const [key, value] of pending) folderDirs.set(key, value);
+  return null;
+}
+
 /**
- * Compute the canonical public URL route for a document.
+ * Compute the canonical lowercase public URL route for a document.
  * - `pages/index` -> `/`
- * - `pages/foo/index` -> `/foo/`
+ * - `pages/Guides/Index` -> `/guides/`
  * - `pages/foo` -> `/foo/`
  * - `posts/hello` -> `/posts/hello/`
  * - `guides/intro/index` -> `/guides/intro/`
@@ -119,18 +133,19 @@ export function validateStem(stem) {
  * @returns {string}
  */
 export function computeCanonicalRoute(folder, stem) {
-  const segments = stem.split('/');
+  const lowerFolder = String(folder ?? '').toLowerCase();
+  const segments = String(stem ?? '').toLowerCase().split('/');
   const effective =
     segments[segments.length - 1] === 'index' ? segments.slice(0, -1) : segments;
 
-  if (folder === 'pages') {
+  if (lowerFolder === 'pages') {
     return effective.length === 0 ? '/' : `/${effective.join('/')}/`;
   }
-  return effective.length === 0 ? `/${folder}/` : `/${folder}/${effective.join('/')}/`;
+  return effective.length === 0 ? `/${lowerFolder}/` : `/${lowerFolder}/${effective.join('/')}/`;
 }
 
 /**
- * Derive WordPress post_name (slug) for a document from its stem.
+ * Derive WordPress post_name (slug) for a document from its stem (always lowercase).
  * For `pages/index`, slug is `index`.
  * For `pages/getting-started/index`, slug is `getting-started`.
  * For `pages/getting-started/install`, slug is `install`.
@@ -139,7 +154,7 @@ export function computeCanonicalRoute(folder, stem) {
  * @returns {string}
  */
 export function stemToSlug(stem) {
-  const segments = stem.split('/');
+  const segments = String(stem ?? '').toLowerCase().split('/');
   if (segments.length === 1) {
     return segments[0];
   }
@@ -150,13 +165,14 @@ export function stemToSlug(stem) {
 }
 
 /**
- * Derive the parent directory prefix for a document stem, or null for root-level documents.
+ * Derive the canonical lowercase parent directory prefix for a document stem,
+ * or null for root-level documents.
  *
  * @param {string} stem
  * @returns {string | null}
  */
 export function parentDirOfStem(stem) {
-  const segments = String(stem ?? '').split('/');
+  const segments = String(stem ?? '').toLowerCase().split('/');
   const parentDirs = segments[segments.length - 1] === 'index' ? segments.slice(0, -2) : segments.slice(0, -1);
   return parentDirs.length > 0 ? parentDirs.join('/') : null;
 }
@@ -169,14 +185,15 @@ export function parentDirOfStem(stem) {
  * @returns {string}
  */
 export function computeRenamedStem(oldStem, newSlug) {
-  const segments = oldStem.split('/');
+  const segments = String(oldStem ?? '').toLowerCase().split('/');
+  const slug = String(newSlug ?? '').toLowerCase();
   if (segments[segments.length - 1] === 'index') {
     if (segments.length === 1) {
       // Root index (e.g. pages/index) keeps its own stem unless moved
-      return newSlug;
+      return slug;
     }
     // Directory index (e.g. getting-started/index -> new-slug/index)
-    return [...segments.slice(0, -2), newSlug, 'index'].join('/');
+    return [...segments.slice(0, -2), slug, 'index'].join('/');
   }
-  return [...segments.slice(0, -1), newSlug].join('/');
+  return [...segments.slice(0, -1), slug].join('/');
 }

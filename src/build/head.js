@@ -1,7 +1,7 @@
 import { joinSiteUrl, resolveMetadataAsset } from '../config/index.js';
 import { formatTitlePattern } from '../content/patterns.js';
 import { getResolvedMetadata } from './discovery.js';
-import { findElements, getAttr, getTextContent, hasAttr, removeNode, walkElementsReadOnly } from './html-utils.js';
+import { findElements, getAttr, getTextContent, hasAttr, normalizeRoute, removeNode, walkElementsReadOnly } from './html-utils.js';
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const MANAGED_OG_KEYS = new Set(['og:title', 'og:description', 'og:type', 'og:url', 'og:image']);
@@ -160,7 +160,7 @@ export async function applyDocumentHead(
   const robotsPolicy = seo.noindex ? 'noindex,follow' : 'index,follow';
   const ogType = doc?.folder === 'posts' ? 'article' : 'website';
   const siteUrl = config?.siteUrl ?? null;
-  const canonicalUrl = siteUrl ? joinSiteUrl(siteUrl, doc.route) : null;
+  const canonicalUrl = siteUrl ? joinSiteUrl(siteUrl, normalizeRoute(doc.route)) : null;
 
   let socialImageUrl = null;
   if (siteUrl && resolvedMeta?.socialImage) {

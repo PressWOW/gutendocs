@@ -38,7 +38,7 @@
     entry: __('Overridden', 'gutendocs'),
   };
 
-  const SLUG_SEGMENT_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+  const SLUG_SEGMENT_RE = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/;
   const hasOwn = (obj, key) => obj != null && Object.prototype.hasOwnProperty.call(obj, key);
 
   function cloneCleanObject(value) {
@@ -114,10 +114,10 @@
     for (const seg of segments) {
       if (seg === '.' || seg === '..') return fail('Dot segments (. or ..) are not allowed.');
       if (!SLUG_SEGMENT_RE.test(seg)) {
-        return fail('Use lowercase letters, digits, and interior hyphens in each segment.');
+        return fail('Use ASCII letters, digits, and interior hyphens in each segment.');
       }
     }
-    return { valid: true, normalized: `/${segments.join('/')}/`, error: null };
+    return { valid: true, normalized: `/${segments.map((seg) => seg.toLowerCase()).join('/')}/`, error: null };
   }
 
   function FieldHeader({ isOverridden, provenance, label, onReset }) {

@@ -62,7 +62,7 @@ A few values need more detail:
 
 - `date` has no default, but a post type whose `permalink` pattern uses a date placeholder needs a valid `date` on every file in that type. See [Organize your site](../guides/organize-your-site.md) for permalink patterns.
 - `featuredImage` must point inside your `docs` folder. Use a `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.gif`, or `.svg` file, and do not use a remote URL, an absolute path, or a query string.
-- `aliases` routes must be site-root-relative, lowercase, and unique across the site. An alias must not match a live page route, collide with a generated file such as `sitemap.xml`, form a chain or cycle, or point back to its own page. Gutendocs writes the redirect when it builds a published page, so an alias on a draft takes effect when you publish that page.
+- `aliases` routes must be site-root-relative and use ASCII letters, digits, and single interior hyphens in each segment (lowercase recommended). Gutendocs normalizes alias routes and their generated redirect paths in `dist/` to lowercase. Gutendocs checks uniqueness and collisions with live routes, other aliases, or reserved paths such as `sitemap.xml` or `assets` regardless of letter case. An alias must not form a chain or cycle, or point back to its own page. Gutendocs writes the redirect when it builds a published page, so an alias on a draft takes effect when you publish that page.
 
 ### `seo` subkeys
 
