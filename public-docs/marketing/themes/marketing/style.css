@@ -32,6 +32,7 @@ Tags: full-site-editing, one-column, dark, accessibility-ready
   --gd-space: 52px;
   --gd-font-sans: "Instrument Sans", system-ui, sans-serif;
   --gd-font-mono: ui-monospace, "Liberation Mono", monospace;
+  --gd-shadow: 0 1px 5px var(--gd-bg), 0 0 12px var(--gd-bg);
 }
 
 html {
@@ -86,9 +87,10 @@ a.skip-link.screen-reader-text:focus-visible {
   font-weight: 470;
 }
 
-.gd-nav a, .gd-footer-inner > a { color: var(--gd-text); text-decoration: none; }
-.gd-nav a:hover, .gd-footer-inner > a:hover { color: var(--gd-ice); }
-.gd-brand { display: inline-flex; align-items: center; font-size: 26px; letter-spacing: -0.055em; font-weight: 650; margin-right: auto; gap: 10px; color: var(--gd-text); }
+:is(.gd-nav, .gd-footer-inner) a { color: var(--gd-text); text-decoration: none; }
+:is(.gd-nav, .gd-footer-inner) a:hover { color: var(--gd-ice); }
+:is(.gd-nav, .gd-footer-inner) > :first-child { margin-right: auto; }
+.gd-brand { display: inline-flex; align-items: center; font-size: 26px; letter-spacing: -0.055em; font-weight: 650; gap: 10px; }
 .gd-brand-mark, .gd-brand img { width: 27px; height: 27px; flex: none; }
 
 .gd-primary,
@@ -118,10 +120,11 @@ a.skip-link.screen-reader-text:focus-visible {
 .wp-block-buttons, .gd-actions { display: flex; flex-wrap: wrap; gap: 14px; }
 .wp-block-buttons { align-items: stretch; margin-block: 22px; }
 .gd-actions { justify-content: center; margin-top: 32px; }
-.gd-footer-inner { flex-wrap: wrap; text-shadow: 0 1px 5px var(--gd-bg), 0 0 12px var(--gd-bg); }
+.gd-footer-inner { flex-wrap: wrap; row-gap: 16px; text-shadow: var(--gd-shadow); }
+.gd-footer-brand { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 16px; }
 .gd-footer-inner small { color: var(--gd-muted); font-size: 15px; }
-.gd-footer-inner small a { color: var(--gd-text); text-decoration: underline; text-underline-offset: 0.18em; }
-.gd-footer-inner small a:hover { color: var(--gd-ice); }
+.gd-footer-inner > small { width: 100%; }
+.gd-footer-inner small a { text-decoration: underline; text-underline-offset: 0.18em; }
 
 /* 3. Constrained Layout Widths & Page Sections */
 
@@ -160,13 +163,13 @@ a.skip-link.screen-reader-text:focus-visible {
   margin: 30px auto 40px;
   max-width: 62ch;
   text-wrap: balance;
-  text-shadow: 0 1px 5px var(--gd-bg), 0 0 12px var(--gd-bg);
+  text-shadow: var(--gd-shadow);
 }
 
 .gd-section { width: var(--gd-wide); max-width: var(--gd-wide); margin: 0 auto clamp(120px, 14vw, 238px); }
 .gd-section > h2 { margin: 0; }
 .gd-section > h2 + p { color: var(--gd-muted); font-size: clamp(17px, 1.4vw, 21px); line-height: 1.5; text-wrap: pretty; margin: 20px 0 0; }
-.gd-closing > h2 { margin: 0 auto; text-shadow: 0 1px 5px var(--gd-bg), 0 0 12px var(--gd-bg); }
+.gd-closing > h2 { margin: 0 auto; text-shadow: var(--gd-shadow); }
 .gd-closing .wp-block-buttons { justify-content: center; margin-top: 36px; }
 
 /* 4. Group Bento Styles & Shared Custom-Block Primitives */
@@ -484,7 +487,7 @@ span.gd-comment[data-gd-comment] { background-color: #261d19; border-bottom: 2px
 
 @media (max-width: 960px) {
   :root { --gd-gutter: 91%; }
-  .gd-nav, .gd-footer-inner { gap: 19px; }
+  .gd-nav, .gd-footer-inner { column-gap: 19px; }
   .gd-intro { min-height: auto; }
 }
 
@@ -497,7 +500,7 @@ span.gd-comment[data-gd-comment] { background-color: #261d19; border-bottom: 2px
   .wp-block-marketing-block-explorer.gd-explorer-studio,
   .wp-block-marketing-scroll-sync-split.gd-scroll-track { margin-block-start: 34px; }
   .wp-block-gutendocs-callout, .gd-explorer__render :is(.gd-explorer__callout, .group) { padding: 16px; }
-  .gd-footer-inner small { width: 100%; }
+  .gd-footer-brand { width: 100%; }
   .wp-block-image:is(.alignleft, .alignright) { float: none; width: 100%; margin: 0 0 22px; }
 }
 
@@ -515,8 +518,9 @@ span.gd-comment[data-gd-comment] { background-color: #261d19; border-bottom: 2px
   .gd-hero-lead, .gd-intro > p { margin: 23px auto 30px; font-size: 17px; }
   .gd-page-content, form.gd-form { font-size: 16px; }
   .wp-block-gutendocs-cards, .gd-explorer__cards { grid-template-columns: 100%; }
-  .gd-footer-inner { gap: 16px; }
-  .gd-footer-inner .gd-brand { width: 100%; }
+  .gd-footer-inner { column-gap: 16px; }
+  .gd-footer-brand { gap: 10px; }
+  .gd-footer-inner small { font-size: 14px; }
   .gd-closing { padding-bottom: 90px; }
 }
 
@@ -524,6 +528,7 @@ span.gd-comment[data-gd-comment] { background-color: #261d19; border-bottom: 2px
   .gd-nav { width: 94%; gap: 7px; font-size: 14px; }
   .gd-nav a.gd-start { padding: 7px 5px; }
   .gd-brand { font-size: 19px; }
+  .gd-footer-inner { font-size: 14px; column-gap: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

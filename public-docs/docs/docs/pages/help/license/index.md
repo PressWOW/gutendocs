@@ -23,7 +23,7 @@ Gutendocs is open-source software released under the MIT License. The canonical 
 
 > MIT License
 >
-> Copyright (c) 2026 Stefanie Hetjens
+> Copyright (c) 2027 Stefanie Hetjens
 >
 > Permission is hereby granted, free of charge, to any person obtaining a copy
 > of this software and associated documentation files (the "Software"), to deal

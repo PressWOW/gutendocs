@@ -465,7 +465,7 @@ function createReleaseFixture(tmp, { version = '0.8.0', files = ['src/', 'skills
   );
   writeFileSync(
     path.join(repoDir, 'LICENSE'),
-    'MIT License\n\nCopyright (c) 2026 Stefanie Hetjens\n\nPermission is hereby granted, free of charge, to any person obtaining a copy.\n',
+    'MIT License\n\nCopyright (c) 2027 Stefanie Hetjens\n\nPermission is hereby granted, free of charge, to any person obtaining a copy.\n',
     'utf8',
   );
   writeFileSync(path.join(repoDir, 'README.md'), '# Gutendocs\n', 'utf8');

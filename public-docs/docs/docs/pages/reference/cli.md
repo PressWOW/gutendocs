@@ -2,7 +2,7 @@
 # docs-prior-knowledge: Familiar with running commands in a terminal.
 # docs-task: Look up installation methods, command syntax, flags, and exit behavior.
 # docs-goal: Install, update, uninstall, or invoke any gutendocs command with the exact flags needed.
-# docs-scope: Prerequisites, install/update/uninstall instructions for macOS, Linux, and Windows (published npm releases by default, plus opt-in main development branch and contributor checkout), version output formats, and complete flag/option tables for init, edit, preview, check, build, serve, scaffold, and skill install --global.
+# docs-scope: Prerequisites, install/update/uninstall instructions leading with npm install -g @presswow/gutendocs across macOS, Linux, and Windows (plus the optional macOS/Linux installer script, opt-in main development branch, and contributor checkout), version output formats, and complete flag/option tables for init, edit, preview, check, build, serve, scaffold, and skill install --global.
 # docs-out-of-scope: First-time walkthroughs or troubleshooting errors.
 title: CLI
 order: 10
@@ -32,41 +32,29 @@ You do not need Git, PHP, a database, or a WordPress installation for a normal i
 
 ## Install, update, and uninstall
 
-Gutendocs publishes versioned releases to npm as `@presswow/gutendocs`. The installer and the direct npm command both install the latest published release by default. You need no source checkout and no Git for either method. If you want a snapshot of the development `main` branch instead of a published release, use the `main` branch method.
+Gutendocs publishes versioned releases to npm as `@presswow/gutendocs`. Install the latest published release on macOS, Linux, or Windows with this command:
 
-### macOS and Linux
+```sh
+npm install -g @presswow/gutendocs
+```
 
-In `bash` or `zsh`, run the installer:
+This command installs the latest published release from npm. You need no Git and no source checkout for this method.
+
+On Windows, install Node.js and npm first, open a fresh terminal, and then run the same command. You do not need to change the PowerShell execution policy. After the install, in the fresh terminal, run `gutendocs --version` to confirm that the command works.
+
+### Optional installer script on macOS and Linux
+
+On macOS and Linux, you can use the installer script instead. In `bash` or `zsh`, run this command:
 
 ```sh
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-The installer checks Node.js, npm, and the writable global npm prefix before it changes anything. It then installs `@presswow/gutendocs@latest` from npm and prints the installed version and the path of the installed `gutendocs` command. Run the installer as your normal user, because it refuses to run as root. If the prefix is not writable, the installer prints the steps for a user-local prefix.
-
-### Windows
-
-Install Node.js and npm manually, open a fresh terminal, and then run the direct npm command:
-
-```sh
-npm install -g @presswow/gutendocs
-```
-
-You do not need Git, and you do not need to change the PowerShell execution policy. After the install, run `gutendocs --version` in the fresh terminal to confirm that the command works.
-
-### Direct npm install on any platform
-
-You can skip the installer script and run the npm command yourself on macOS, Linux, or Windows:
-
-```sh
-npm install -g @presswow/gutendocs
-```
-
-This command installs the latest published release from npm.
+The installer checks Node.js, npm, the writable global npm prefix, and PATH before it installs `@presswow/gutendocs@latest` from npm. It then prints the installed version and the path of the installed `gutendocs` command. Run the installer as your normal user, because it refuses to run as root. If the prefix is not writable, the installer prints the steps for a user-local prefix.
 
 ### Install the development `main` branch
 
-If you want the newest snapshot of the `main` branch rather than a published release, use this method.
+If you want a snapshot of the `main` branch rather than a published release, use this method.
 
 On macOS and Linux, pass `--main` to the installer:
 
@@ -74,7 +62,7 @@ On macOS and Linux, pass `--main` to the installer:
 curl -fsSL https://gutendocs.com/install.sh | bash -s -- --main
 ```
 
-The installer supports only `--main`. An unsupported flag fails with a usage message.
+The installer supports only `--main`. If you pass an unsupported flag, the installer exits with a usage message.
 
 On any platform, you can install the `main` branch archive directly with npm:
 
@@ -113,11 +101,23 @@ The command prints one line. The format shows how you installed Gutendocs:
 
 ### Update
 
-Stop any running `gutendocs edit` or `gutendocs preview` session first. Then update with the method that matches your install:
+Stop any running `gutendocs edit` or `gutendocs preview` session first.
 
-- Published release on macOS and Linux: run `curl -fsSL https://gutendocs.com/install.sh | bash` again, or run `npm install -g @presswow/gutendocs@latest`.
-- Published release on Windows, or on any platform through npm: run `npm install -g @presswow/gutendocs@latest`. The explicit `@latest` tag makes npm upgrade to the newest published release.
-- Development `main` branch: run the installer command with `--main` again, or repeat the npm command that installs the archive from the `main` branch.
+To update a published release on macOS, Linux, or Windows, run this command:
+
+```sh
+npm install -g @presswow/gutendocs@latest
+```
+
+The explicit `@latest` tag makes npm upgrade to the newest published release.
+
+On macOS and Linux, you can re-run the installer script instead:
+
+```sh
+curl -fsSL https://gutendocs.com/install.sh | bash
+```
+
+To update a development `main` branch install, run the installer command with `--main` again, or repeat the npm command that installs the archive from the `main` branch.
 
 Updating replaces the installed program and leaves your project files untouched. It does not update the agent skill. To update the skill, run `gutendocs skill install --global`.
 

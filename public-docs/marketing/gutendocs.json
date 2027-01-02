@@ -15,8 +15,8 @@
   },
   "defaults": {
     "seo": {
-      "description": "Write Markdown or edit visually in WordPress's block editor. Synced whenever you save - and published websites run as a fast static site without WordPress.",
-      "image": "assets/editor-session.png"
+      "description": "Write local Markdown or edit visually in Gutenberg. Every save syncs both. Publish a fast static site, with no WordPress on your server.",
+      "image": "assets/social-og.png"
     },
     "feed": false
   }

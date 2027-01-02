@@ -11,33 +11,23 @@ Gutendocs keeps your documentation in local Markdown files that you and your age
 
 ## Install
 
-You need Node.js and npm as a compatible pair:
+Gutendocs requires Node.js `>=24.18.0` and npm `>=11.16.0`. You do not need Git, PHP, a database, or a WordPress installation. If you need Node.js or npm, install a supported release from [the Node.js downloads page](https://nodejs.org/en/download), which includes npm.
 
-- Node.js `>=24.18.0`
-- npm `>=11.16.0`
-
-Run these commands to check the versions on your system:
+Install Gutendocs on macOS, Linux, or Windows with npm:
 
 ```sh
-node --version
-npm --version
+npm install -g @presswow/gutendocs
 ```
 
-If a version is missing or too old, install a supported Node.js release from [the Node.js downloads page](https://nodejs.org/en/download), which includes npm. You do not need Git, PHP, a database, or a WordPress installation, because Gutendocs runs a local WordPress session for editing and exports static files for publishing.
+This command installs the latest published `@presswow/gutendocs` release from npm.
 
-On macOS and Linux, in `bash` or `zsh`, run the installer:
+On macOS and Linux, you can use the installer script instead. In `bash` or `zsh`, run this command:
 
 ```sh
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-The command downloads and runs the installer script, which checks the prerequisites and installs the latest published `@presswow/gutendocs` release from npm.
-
-On any platform, including Windows, you can install Gutendocs directly with npm:
-
-```sh
-npm install -g @presswow/gutendocs
-```
+The installer script checks the prerequisites, a writable global npm prefix, and PATH before it installs Gutendocs.
 
 Check the install with this command:
 

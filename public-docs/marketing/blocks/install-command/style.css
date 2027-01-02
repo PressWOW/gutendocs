@@ -1,8 +1,16 @@
 .wp-block-marketing-install-command.gd-install {
   width: min(100%, 620px);
-  margin: 40px auto 0;
+  margin: 32px auto 0;
   position: relative;
   text-align: center;
+}
+
+.gd-install__prompt {
+  color: var(--gd-text, #eff6fc);
+  font-weight: 600;
+  font-size: 18px;
+  line-height: 1.35;
+  margin: 0 0 12px;
 }
 
 .gd-install__command {
@@ -26,14 +34,15 @@
 .gd-install__command code { font-family: var(--gd-font-mono); color: inherit; font-size: inherit; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .gd-install__command svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.6; flex: none; }
 
+.gd-install__prompt, .gd-install__note, .gd-install__status { text-shadow: var(--gd-shadow, 0 1px 5px var(--gd-bg, #070c12), 0 0 12px var(--gd-bg, #070c12)); }
+
 .gd-install__note,
 .gd-install__status {
   display: block;
   font-size: 15px;
-  margin: 18px auto 0;
+  margin: 12px auto 0;
   color: #c0cedb;
   text-wrap: balance;
-  text-shadow: 0 1px 5px var(--gd-bg, #070c12), 0 0 12px var(--gd-bg, #070c12);
 }
 
 .gd-install__status { position: absolute; inset: 100% 0 auto; margin-top: 5px; color: var(--gd-ice, #9adfff); }
@@ -44,7 +53,8 @@
 }
 
 @media (max-width: 600px) {
-  .wp-block-marketing-install-command.gd-install { margin-top: 30px; }
+  .wp-block-marketing-install-command.gd-install { margin-top: 26px; }
+  .gd-install__prompt { font-size: 16px; }
   .gd-install__command { padding: 15px 12px; gap: 10px; }
   .gd-install__command code { font-size: clamp(12px, 3.55vw, 14px); }
 }

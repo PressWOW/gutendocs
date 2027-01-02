@@ -2,7 +2,7 @@
 # docs-prior-knowledge: None about Gutendocs.
 # docs-task: Install Gutendocs, create a starter project, make a first edit in Gutenberg, preview the site, and run a static build.
 # docs-goal: Have a working local starter project in my-docs/, see a Gutenberg edit reflected in docs/pages/index.md, view the local preview, and produce static output in dist/.
-# docs-scope: Node.js and npm prerequisites, installing the latest published release with the macOS/Linux installer or direct npm install for Windows and other platforms (with a link to the CLI reference for updating, uninstalling, and development builds), gutendocs init my-docs, opening and editing the starter page in Gutenberg with screenshots, running gutendocs check, gutendocs build, and gutendocs preview, and next-step links.
+# docs-scope: Node.js and npm prerequisites, installing the latest published release with npm install -g @presswow/gutendocs as the primary command on all platforms plus the optional macOS/Linux installer script (with a link to the CLI reference for updating, uninstalling, and development builds), gutendocs init my-docs, opening and editing the starter page in Gutenberg with screenshots, running gutendocs check, gutendocs build, and gutendocs preview, and next-step links.
 # docs-out-of-scope: Optional gutendocs.json configuration, agent skill installation, alternative install methods, hosting details, or explaining internal file-derivation mechanics.
 title: Getting started
 order: 10
@@ -30,19 +30,21 @@ If a version is missing or too old, install a supported Node.js release from [th
 
 ## Install Gutendocs
 
-On macOS and Linux, in `bash` or `zsh`, run the installer:
+On macOS, Linux, or Windows, install Gutendocs with npm:
+
+```sh
+npm install -g @presswow/gutendocs
+```
+
+This command installs the latest published `@presswow/gutendocs` release from npm.
+
+On macOS and Linux, you can use the installer script instead. In `bash` or `zsh`, run this command:
 
 ```sh
 curl -fsSL https://gutendocs.com/install.sh | bash
 ```
 
-The installer checks the prerequisites and installs the latest published `@presswow/gutendocs` release from npm.
-
-On Windows, or on any platform where you prefer to install directly with npm, run this command instead:
-
-```sh
-npm install -g @presswow/gutendocs
-```
+The installer checks the prerequisites and your `PATH` before it installs the same release.
 
 Check the install with this command:
 
@@ -73,7 +75,7 @@ gutendocs edit
 
 `gutendocs edit` starts a local WordPress session and opens the **Pages** list in your browser. If your browser does not open, copy the local URL printed in your terminal. Keep this terminal running while you edit.
 
-![WordPress Pages list for the starter project, showing the My Docs front page](pages-list-my-docs.png)
+![WordPress Pages list for the starter project, showing the My Docs home page](pages-list-my-docs.png)
 
 The Pages list shows one page, My Docs, which is the starter home page. Select the page title **My Docs** to open the page in Gutenberg.
 

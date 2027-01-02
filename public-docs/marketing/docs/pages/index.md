@@ -3,7 +3,7 @@ title: Your local Markdown, edited in Gutenberg.
 order: 0
 seo:
   title: Gutendocs - Markdown and Gutenberg for static documentation
-  description: Write Markdown or edit visually in WordPress's block editor. Synced whenever you save - and published websites run as a fast static site without WordPress.
+  description: Write local Markdown or edit visually in Gutenberg. Every save syncs both. Publish a fast static site, with no WordPress on your server.
 ---
 
 <!-- wp:group {"tagName":"section","align":"full","className":"gd-intro","layout":{"type":"default"}} -->
@@ -13,7 +13,7 @@ seo:
 <!-- /wp:heading -->
 
 <!-- wp:paragraph {"align":"center","className":"gd-hero-lead"} -->
-<p class="has-text-align-center gd-hero-lead">Write Markdown or edit visually in WordPress's block editor. Synced whenever you save - and published websites run as a fast static site without WordPress.</p>
+<p class="has-text-align-center gd-hero-lead">Write local Markdown or edit visually in Gutenberg. Every save syncs both. Publish a fast static site, with no WordPress on your server.</p>
 <!-- /wp:paragraph -->
 
 :::install-command

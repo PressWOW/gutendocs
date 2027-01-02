@@ -9,6 +9,7 @@
       h(
         'div',
         useBlockProps({ className: 'gd-install' }),
+        h('p', { className: 'gd-install__prompt' }, 'Install Gutendocs in one line:'),
         h('div', { className: 'gd-install__command', 'aria-hidden': 'true' },
           h('code', null, 'npm install -g @presswow/gutendocs'),
         ),

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Gutendocs website installer for macOS and Linux.
-# Copyright (c) 2026 Stefanie Hetjens
+# Copyright (c) 2027 Stefanie Hetjens
 # Licensed under the MIT License: https://github.com/PressWOW/gutendocs/blob/main/LICENSE
 
 {

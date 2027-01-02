@@ -271,7 +271,7 @@ async function buildTemplateVariant({ withDeploySites = false, preChecked = fals
     writeFile(
       repoDir,
       'LICENSE',
-      'MIT License\n\nCopyright (c) 2026 Stefanie Hetjens\n\nPermission is hereby granted, free of charge, to any person obtaining a copy.\n',
+      'MIT License\n\nCopyright (c) 2027 Stefanie Hetjens\n\nPermission is hereby granted, free of charge, to any person obtaining a copy.\n',
     );
     writeFile(repoDir, 'AGENTS.md', '# Agents\n');
     symlinkSync('AGENTS.md', path.join(repoDir, 'CLAUDE.md'));

@@ -392,7 +392,7 @@ function createMinimalCheckRepo(repoDir) {
   writeFileSync(path.join(repoDir, '.paseo', 'engineers.json'), '{}\n', 'utf8');
   writeFileSync(
     path.join(repoDir, 'LICENSE'),
-    'MIT License\n\nCopyright (c) 2026 Stefanie Hetjens\n\nPermission is hereby granted, free of charge, to any person obtaining a copy.\n',
+    'MIT License\n\nCopyright (c) 2027 Stefanie Hetjens\n\nPermission is hereby granted, free of charge, to any person obtaining a copy.\n',
     'utf8',
   );
   writeFileSync(path.join(repoDir, 'README.md'), '# Demo\n', 'utf8');
