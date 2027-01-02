@@ -11,7 +11,7 @@ seo:
 feed: false
 ---
 
-## Unreleased
+## 0.9.0 - 2027-01-02
 
 - Gutendocs is published as versioned releases on npm (`@presswow/gutendocs`). On macOS and Linux, `curl -fsSL https://gutendocs.com/install.sh | bash` installs the latest published release. On any platform, including Windows, you can install Gutendocs directly with `npm install -g @presswow/gutendocs`, with no `--allow-remote=root` flag, and update it with the installer or `npm install -g @presswow/gutendocs@latest`. To install the development `main` branch instead, run `curl -fsSL https://gutendocs.com/install.sh | bash -s -- --main`.
 - You can create, edit, reuse, and save synced and unsynced user patterns in Gutenberg, the Site Editor, and Markdown without detaching them. Gutendocs stores patterns on demand as non-public Markdown files under `docs/patterns/`, with subfolders supported, so patterns get no public URL and stay out of `dist/`, sitemaps, feeds, search, and page lists. Reference a pattern with a relative `.md` path in Markdown or with a `patterns/*.md` path from the docs root in theme templates and parts. Pattern overrides still apply, and relative links and assets inside a pattern keep working, resolved from the pattern file's own location.
