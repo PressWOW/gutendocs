@@ -239,7 +239,7 @@ const INTERNAL_ONLY_PREFIXES = Object.freeze([
   'design/',
   'docs/',
   'documentation/',
-  '.paseo/',
+  '.paseo-factory/',
   '.agents/',
   '.claude/',
   '.cursor/',
@@ -693,7 +693,7 @@ export function detectChangedFiles({ repoRoot, base, extraBases = [], execGit } 
 
 /**
  * Check two-sided merge escalation: if primary side AND any extra side both modify
- * at least one path outside `internal-docs/` and `.paseo/`, escalate to FULL.
+ * at least one path outside `internal-docs/` and `.paseo-factory/`, escalate to FULL.
  */
 export function evaluateTwoSidedMerge(sideAFiles, extraFileSets = []) {
   const sideANonInternal = sideAFiles.filter((p) => !isMergeInternalPath(p));

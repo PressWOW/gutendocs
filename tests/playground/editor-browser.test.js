@@ -1554,6 +1554,108 @@ test('Browser journey: inline tooltips & comments in Gutenberg, View, preview, b
           hasReset: false,
           provenance: 'builtin',
         });
+
+        // GD-79: Gutendocs panel shows Navigation > Navigation title, saves navTitle to frontmatter, keeps admin Pages list on title, and resets cleanly
+        const readNavTitleControl = () =>
+          page.evaluate(() => {
+            const panel = document.querySelector('.gutendocs-document-panel');
+            const headings = Array.from(panel?.querySelectorAll('h3, h4, strong, .gutendocs-document-panel__group-title') || [])
+              .map((el) => el.textContent.trim())
+              .filter(Boolean);
+            const label = Array.from(panel?.querySelectorAll('label') || []).find((l) => l.textContent.trim() === 'Navigation title');
+            const input = label?.htmlFor
+              ? document.getElementById(label.htmlFor)
+              : label?.closest('.components-base-control')?.querySelector('input');
+            const fieldWrap = input?.closest('.components-base-control')?.parentElement;
+            return {
+              hasNavigationHeading: headings.includes('Navigation') || Boolean(panel?.textContent?.includes('Navigation')),
+              value: input?.value ?? null,
+              placeholder: input?.placeholder ?? null,
+              hasReset: Boolean(fieldWrap?.querySelector('button[aria-label*="Navigation title"]')),
+              provenance: window.gutendocsDocumentPanelState?.provenance?.navTitle ?? null,
+            };
+          });
+        assert.deepEqual(await readNavTitleControl(), {
+          hasNavigationHeading: true,
+          value: '',
+          placeholder: 'Tooltip Demo',
+          hasReset: false,
+          provenance: 'builtin',
+        });
+
+        const hashBeforeNavSet = await page.evaluate(() => window.gutendocsEditorSync.getState().baseHash);
+        await page.evaluate(() => {
+          const panel = document.querySelector('.gutendocs-document-panel');
+          const label = Array.from(panel.querySelectorAll('label')).find((l) => l.textContent.trim() === 'Navigation title');
+          const input = label?.htmlFor
+            ? document.getElementById(label.htmlFor)
+            : label?.closest('.components-base-control')?.querySelector('input');
+          input.focus();
+        });
+        await page.raw.send('Input.insertText', { text: 'Short Home' });
+        await page.waitFor(
+          'Navigation title value & Reset button visible',
+          `(() => {
+            const panel = document.querySelector('.gutendocs-document-panel');
+            const label = Array.from(panel?.querySelectorAll('label') || []).find((l) => l.textContent.trim() === 'Navigation title');
+            const input = label?.htmlFor ? document.getElementById(label.htmlFor) : label?.closest('.components-base-control')?.querySelector('input');
+            const wrap = input?.closest('.components-base-control')?.parentElement;
+            return input?.value === 'Short Home' && Boolean(wrap?.querySelector('button[aria-label*="Navigation title"]'));
+          })()`,
+          5_000,
+        );
+        await clickVisibleElement(page, /^(Save|Update)$/i, { label: 'Save navTitle' });
+        await page.waitFor(
+          'navTitle saved',
+          `window.gutendocsEditorSync.getState().baseHash !== ${JSON.stringify(hashBeforeNavSet)} && !window.wp.data.select('core/editor').isSavingPost() && !window.wp.data.select('core/editor').isEditedPostDirty()`,
+          30_000,
+        );
+        const indexMdPath = path.join(env.projectDir, 'docs', 'pages', 'index.md');
+        const diskWithNav = readFileSync(indexMdPath, 'utf8');
+        assert.match(diskWithNav, /^navTitle: Short Home$/m, diskWithNav);
+
+        // Admin Pages list still displays page title (not navTitle)
+        const pagesTab = await env.newPage();
+        try {
+          await pagesTab.navigate(env.pagesUrl);
+          await pagesTab.waitFor('Pages list ready', `Boolean(document.querySelector('#the-list a.row-title'))`, 20_000);
+          const rowTitles = await pagesTab.evaluate(() =>
+            Array.from(document.querySelectorAll('#the-list a.row-title')).map((a) => a.textContent.trim()),
+          );
+          assert.ok(rowTitles.includes('Tooltip Demo'), `admin Pages list must keep title "Tooltip Demo", got ${JSON.stringify(rowTitles)}`);
+          assert.equal(rowTitles.includes('Short Home'), false, 'admin Pages list must not display navTitle');
+        } finally {
+          await pagesTab.close();
+        }
+
+        // Clicking Reset removes navTitle from Markdown frontmatter on save
+        const hashBeforeNavReset = await page.evaluate(() => window.gutendocsEditorSync.getState().baseHash);
+        await page.evaluate(() => {
+          const panel = document.querySelector('.gutendocs-document-panel');
+          const label = Array.from(panel.querySelectorAll('label')).find((l) => l.textContent.trim() === 'Navigation title');
+          const input = label?.htmlFor
+            ? document.getElementById(label.htmlFor)
+            : label?.closest('.components-base-control')?.querySelector('input');
+          input?.closest('.components-base-control')?.parentElement?.querySelector('button[aria-label*="Navigation title"]')?.click();
+        });
+        await page.waitFor(
+          'Navigation title cleared after Reset',
+          `(() => {
+            const panel = document.querySelector('.gutendocs-document-panel');
+            const label = Array.from(panel?.querySelectorAll('label') || []).find((l) => l.textContent.trim() === 'Navigation title');
+            const input = label?.htmlFor ? document.getElementById(label.htmlFor) : label?.closest('.components-base-control')?.querySelector('input');
+            const wrap = input?.closest('.components-base-control')?.parentElement;
+            return input?.value === '' && !wrap?.querySelector('button[aria-label*="Navigation title"]');
+          })()`,
+          5_000,
+        );
+        await clickVisibleElement(page, /^(Save|Update)$/i, { label: 'Save after navTitle Reset' });
+        await page.waitFor(
+          'navTitle reset saved',
+          `window.gutendocsEditorSync.getState().baseHash !== ${JSON.stringify(hashBeforeNavReset)} && !window.wp.data.select('core/editor').isSavingPost() && !window.wp.data.select('core/editor').isEditedPostDirty()`,
+          30_000,
+        );
+        assert.doesNotMatch(readFileSync(indexMdPath, 'utf8'), /^navTitle:/m);
       });
 
       await t.test('WordPress View & gutendocs preview: conditional assets, tooltips, comments, and inner tooltip priority', async () => {

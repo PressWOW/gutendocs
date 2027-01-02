@@ -211,7 +211,7 @@ test('ToC preserves unique heading IDs, deduplicates collisions, and omits empty
 test('orderNavigationByType computes per-type hierarchical depth-first pre-order, roots missing parents, and keeps nonhierarchical types flat', () => {
   const docs = [
     { key: 'pages/root-b', wpType: 'page', hierarchical: true, parentKey: null, postId: 2, metadata: { title: 'Gamma', order: 0 } },
-    { key: 'pages/root-a', wpType: 'page', hierarchical: true, parentKey: null, postId: 1, metadata: { title: 'Alpha', order: 0 } },
+    { key: 'pages/root-a', wpType: 'page', hierarchical: true, parentKey: null, postId: 1, metadata: { title: 'Alpha', navTitle: 'Zzz First', order: 0 } },
     { key: 'pages/root-mid', wpType: 'page', hierarchical: true, parentKey: null, postId: 3, metadata: { title: 'beta', order: 0 } },
     { key: 'pages/orphan', wpType: 'page', hierarchical: true, parentKey: 'pages/draft-excluded', postId: 4, metadata: { title: 'Orphan', order: 10 } },
     { key: 'pages/orphan-child', wpType: 'page', hierarchical: true, parentKey: 'pages/orphan', postId: 5, metadata: { title: 'Orphan Child', order: 0 } },

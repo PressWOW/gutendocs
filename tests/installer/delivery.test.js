@@ -376,7 +376,7 @@ function createStaticInstallerHandler(filesByPath, overrides = {}, methodLog = n
 function createMinimalCheckRepo(repoDir) {
   mkdirSync(path.join(repoDir, 'bin'), { recursive: true });
   mkdirSync(path.join(repoDir, '.githooks'), { recursive: true });
-  mkdirSync(path.join(repoDir, '.paseo'), { recursive: true });
+  mkdirSync(path.join(repoDir, '.paseo-factory'), { recursive: true });
   mkdirSync(path.join(repoDir, 'src', 'cli'), { recursive: true });
   mkdirSync(path.join(repoDir, 'src', 'wp-bridge'), { recursive: true });
   mkdirSync(path.join(repoDir, 'skills', 'gutendocs'), { recursive: true });
@@ -389,7 +389,7 @@ function createMinimalCheckRepo(repoDir) {
   writeFileSync(path.join(repoDir, 'AGENTS.md'), '# Agents\n', 'utf8');
   symlinkSync('AGENTS.md', path.join(repoDir, 'CLAUDE.md'));
   writeFileSync(path.join(repoDir, 'paseo.json'), '{}\n', 'utf8');
-  writeFileSync(path.join(repoDir, '.paseo', 'engineers.json'), '{}\n', 'utf8');
+  writeFileSync(path.join(repoDir, '.paseo-factory', 'config.json'), '{}\n', 'utf8');
   writeFileSync(
     path.join(repoDir, 'LICENSE'),
     'MIT License\n\nCopyright (c) 2027 Stefanie Hetjens\n\nPermission is hereby granted, free of charge, to any person obtaining a copy.\n',

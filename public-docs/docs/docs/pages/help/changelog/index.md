@@ -11,6 +11,10 @@ seo:
 feed: false
 ---
 
+## Unreleased
+
+- You can set a shorter label for automatic navigation menus with the optional `navTitle` frontmatter key or the **Navigation title** control in the **Gutendocs** document settings panel in Gutenberg. When you set `navTitle`, Gutendocs shows that label in `core/page-list` blocks, classic page lists, and `sidebar` and `prev-next` theme slots in local preview and static builds. The page heading, `<title>` and SEO titles, search results, RSS feeds, and sibling sort order keep using `title`. Omit `navTitle` to fall back to `title`. In Gutenberg, clear **Navigation title** or select **Reset**, then save. Gutendocs rejects blank or invalid `navTitle` values, `defaults.navTitle` in `gutendocs.json`, and `navTitle` on non-public pattern entries.
+
 ## 0.9.0 - 2027-01-02
 
 - Gutendocs is published as versioned releases on npm (`@presswow/gutendocs`). On macOS and Linux, `curl -fsSL https://gutendocs.com/install.sh | bash` installs the latest published release. On any platform, including Windows, you can install Gutendocs directly with `npm install -g @presswow/gutendocs`, with no `--allow-remote=root` flag, and update it with the installer or `npm install -g @presswow/gutendocs@latest`. To install the development `main` branch instead, run `curl -fsSL https://gutendocs.com/install.sh | bash -s -- --main`.

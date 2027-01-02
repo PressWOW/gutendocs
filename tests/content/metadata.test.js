@@ -487,7 +487,7 @@ test('date frontmatter field validates ISO-8601 dates/datetimes, converts to UTC
 test('customMeta extracts arbitrary top-level YAML keys and patches add/update/delete byte-preservingly while keeping comments and untouched keys', () => {
   assert.deepEqual(
     [...RESERVED_FRONTMATTER_KEYS].sort(),
-    ['aliases', 'date', 'featuredImage', 'feed', 'footnotes', 'order', 'parent', 'seo', 'status', 'title'],
+    ['aliases', 'date', 'featuredImage', 'feed', 'footnotes', 'navTitle', 'order', 'parent', 'seo', 'status', 'title'],
   );
 
   const source = [

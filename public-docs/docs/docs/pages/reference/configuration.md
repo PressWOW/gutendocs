@@ -192,7 +192,7 @@ The pattern is single-line plain text. HTML tags, control characters, and unknow
 | `%minute%` | Two-digit minute from the entry `date`. |
 | `%second%` | Two-digit second from the entry `date`. |
 
-Wrap `%parent%` in parentheses to repeat that part once for each ancestor, nearest parent first, as in `"%title% (| %parent%) | %site-title%"`. The root `index.md` never counts as a parent, and Gutendocs omits the whole group for an entry without parents. Parenthesised text without `%parent%` stays literal text. Write `\(` and `\)` for literal parentheses inside a group, because a nested unescaped `(` inside a group and an unclosed `(` fail validation.
+Both `%title%` and `%parent%` use the `title` of each entry rather than `navTitle`. Wrap `%parent%` in parentheses to repeat that part once for each ancestor, nearest parent first, as in `"%title% (| %parent%) | %site-title%"`. The root `index.md` never counts as a parent, and Gutendocs omits the whole group for an entry without parents. Parenthesised text without `%parent%` stays literal text. Write `\(` and `\)` for literal parentheses inside a group, because a nested unescaped `(` inside a group and an unclosed `(` fail validation.
 
 Date placeholders in a `titlePattern` use the entry `date`. For an entry without a valid `date`, those placeholders expand to empty text. Gutendocs collapses extra whitespace and trims the resolved pattern. When the resolved pattern is empty, the title stays empty (`""`), and Gutendocs does not fall back to the page title or `siteTitle`.
 
@@ -215,7 +215,9 @@ The `defaults` object sets site-wide values that an entry can override in its fr
 | `defaults.seo.image` | string | Relative path to a local image inside `paths.docs`, with the same rules as `logo`. |
 | `defaults.feed` | boolean | Set to `false` to exclude entries from RSS feeds unless an entry sets `feed: true`. |
 
-Gutendocs rejects entries in `defaults` that belong to a single entry, such as `title`, `order`, `status`, `featuredImage`, and `aliases`. Set those fields in frontmatter instead. Unknown keys inside `defaults` and inside `defaults.seo` also fail validation.
+Gutendocs rejects keys in `defaults` that belong to a single entry, such as `title`, `navTitle`, `order`, `status`, `featuredImage`, and `aliases`. Set those keys in frontmatter instead. Unknown keys inside `defaults` and inside `defaults.seo` also fail validation.
+
+For the full list of frontmatter keys, see [Frontmatter](./frontmatter.md).
 
 ## `sitemap` and `robots`
 

@@ -200,6 +200,12 @@ describe('classic-php theme compatibility', () => {
       classicDir = mkdtempSync(path.join(os.tmpdir(), 'gd34-classic-shared-'));
       writeConfig(classicDir, { theme: 'classic-php' });
       await writeDocsFixture(classicDir, { includePosts: true, includeFeaturedImage: true });
+      const guideMdPath = path.join(classicDir, 'docs', 'pages', 'guide.md');
+      writeFileSync(
+        guideMdPath,
+        readFileSync(guideMdPath, 'utf8').replace(/^title: Guide$/m, 'title: Guide\nnavTitle: Short Guide'),
+        'utf8',
+      );
       writeClassicPhpTheme(classicDir, 'classic-php', BASE_CLASSIC_MODE);
       classicConfig = loadConfig(classicDir);
     }
@@ -311,6 +317,22 @@ describe('classic-php theme compatibility', () => {
           readFileSync(path.join(dir, 'docs', 'pages', 'index.md'), 'utf8'),
           /Home Classic Saved/,
         );
+
+        // GD-79: live local preview classic wp_list_pages() and wp_page_menu() show navTitle while keeping <h1> on title
+        const liveHomeAst = parse5.parse(await (await fetch(`${origin}/`, { headers: { Cookie: formatCookieHeader(cookieJar) } })).text());
+        const liveListLabels = findElements(
+          findElements(liveHomeAst, (n) => n.tagName === 'nav' && (getAttr(n, 'class') || '').includes('classic-pages-nav'))[0],
+          (n) => n.tagName === 'a',
+        ).map((a) => getTextContent(a).trim());
+        assert.ok(liveListLabels.includes('Short Guide'), `live wp_list_pages expected "Short Guide", got ${JSON.stringify(liveListLabels)}`);
+        assert.ok(liveListLabels.includes('Home Classic Saved'), `live wp_list_pages fallback expected "Home Classic Saved", got ${JSON.stringify(liveListLabels)}`);
+        const liveMenuLabels = findElements(
+          findElements(liveHomeAst, (n) => n.tagName === 'div' && (getAttr(n, 'class') || '').split(/\s+/).includes('menu'))[0],
+          (n) => n.tagName === 'a',
+        ).map((a) => getTextContent(a).trim());
+        assert.ok(liveMenuLabels.includes('Short Guide'), `live wp_page_menu expected "Short Guide", got ${JSON.stringify(liveMenuLabels)}`);
+        const liveGuideAst = parse5.parse(await (await fetch(`${origin}/guide/`, { headers: { Cookie: formatCookieHeader(cookieJar) } })).text());
+        assert.equal(getTextContent(findElements(liveGuideAst, (n) => n.tagName === 'h1')[0]).trim(), 'Guide');
       } finally {
         if (session) await session.stop().catch(() => {});
       }
@@ -395,6 +417,18 @@ describe('classic-php theme compatibility', () => {
       assert.match(getAttr(heroImg, 'srcset') || '', /960w/);
 
       const guideAst = parse5.parse(guideHtml);
+      const builtClassicListLabels = findElements(
+        findElements(homeAst, (n) => n.tagName === 'nav' && (getAttr(n, 'class') || '').includes('classic-pages-nav'))[0],
+        (n) => n.tagName === 'a',
+      ).map((a) => getTextContent(a).trim());
+      assert.ok(builtClassicListLabels.includes('Short Guide'));
+      assert.ok(builtClassicListLabels.includes('Home Classic Saved'));
+      const builtPageMenuLabels = findElements(
+        findElements(homeAst, (n) => n.tagName === 'div' && (getAttr(n, 'class') || '').split(/\s+/).includes('menu'))[0],
+        (n) => n.tagName === 'a',
+      ).map((a) => getTextContent(a).trim());
+      assert.ok(builtPageMenuLabels.includes('Short Guide'));
+      assert.equal(getTextContent(findElements(guideAst, (n) => n.tagName === 'h1')[0]).trim(), 'Guide');
       assert.ok(
         findElements(homeAst, (n) => n.tagName === 'a' && getAttr(n, 'href') === 'guide/').length >= 1,
       );
@@ -436,6 +470,20 @@ describe('classic-php theme compatibility', () => {
       assertPopulatedGutendocsSlots(pass2Guide, ['sidebar', 'toc', 'prev-next', 'search'], {
         expectTocAnchor: '#setup-2',
       });
+      // GD-79: built data-gutendocs="sidebar" and "prev-next" use navTitle while keeping toggle button untouched
+      const pass2Home = parse5.parse(readFileSync(path.join(distDir, 'index.html'), 'utf8'));
+      const pass2SidebarLabels = findElements(
+        findElements(pass2Home, (n) => getAttr(n, 'data-gutendocs') === 'sidebar')[0],
+        (n) => n.tagName === 'a',
+      ).map((a) => getTextContent(a).trim());
+      assert.deepEqual(pass2SidebarLabels, ['Home Classic Saved', 'Short Guide']);
+      const pass2Next = findElements(
+        findElements(pass2Home, (n) => getAttr(n, 'data-gutendocs') === 'prev-next')[0],
+        (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'next',
+      )[0];
+      assert.equal(getTextContent(pass2Next).trim(), 'Short Guide');
+      const pass2Toggle = findElements(pass2Home, (n) => getAttr(n, 'data-gutendocs-toggle') === 'sidebar')[0];
+      assert.equal(getTextContent(pass2Toggle).trim(), 'Menu');
       const classicClient = assertHtmlAssetLink(pass2Guide, distDir, path.join(distDir, 'guide'), {
         tag: 'script',
         attr: 'src',

@@ -49,7 +49,7 @@ export const RESERVED_WP_POST_TYPES = new Set([
 ]);
 
 const DEFAULT_ROBOTS_RULES = Object.freeze(['User-agent: *', 'Allow: /']);
-const ENTRY_ONLY_FIELDS = new Set(['title', 'order', 'status', 'featuredImage', 'aliases']);
+const ENTRY_ONLY_FIELDS = new Set(['title', 'navTitle', 'order', 'status', 'featuredImage', 'aliases']);
 const ALLOWED_SEO_LAYER_KEYS = new Set(['description', 'noindex', 'image']);
 const ALLOWED_LAYER_KEYS = new Set(['seo', 'feed']);
 
@@ -1570,6 +1570,10 @@ export function resolveEntryMetadata(
               siteTagline: config?.siteTagline ?? '',
               date: authored.date ?? null,
             });
+    } else if (field.path === 'navTitle') {
+      hasInherited = true;
+      inheritedSource = 'builtin';
+      inheritedValue = entryTitle ?? '';
     } else {
       const fromDefaults = field.scopes.includes('defaults') ? getNestedLeaf(defaultsLayer, field.path) : null;
       if (fromDefaults?.found && fromDefaults.value !== undefined) {

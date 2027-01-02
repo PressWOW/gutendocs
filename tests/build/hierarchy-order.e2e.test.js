@@ -12,7 +12,7 @@ import path from 'node:path';
 import test from 'node:test';
 import * as parse5 from 'parse5';
 import { runBuild } from '../../src/build/index.js';
-import { findElements, getAttr } from '../../src/build/html-utils.js';
+import { findElements, getAttr, getTextContent } from '../../src/build/html-utils.js';
 import { loadConfig } from '../../src/config/index.js';
 import {
   assertPrevNextChain,
@@ -50,7 +50,7 @@ test(
       writeFileSync(path.join(pagesDir, 'getting-started', 'index.md'), '---\ntitle: Getting Started\norder: 10\n---\nStart.\n', 'utf8');
       writeFileSync(path.join(installDir, 'index.md'), '---\ntitle: Installation\norder: 0\n---\nInstall.\n', 'utf8');
       writeFileSync(path.join(installDir, 'deep-config.md'), '---\ntitle: Deep Config\norder: 0\n---\nConfig.\n', 'utf8');
-      writeFileSync(path.join(pagesDir, 'getting-started', 'a-step.md'), '---\ntitle: Alpha Step\norder: 5\n---\nAlpha.\n', 'utf8');
+      writeFileSync(path.join(pagesDir, 'getting-started', 'a-step.md'), '---\ntitle: Alpha Step\nnavTitle: Zulu Step\norder: 5\n---\nAlpha.\n', 'utf8');
       writeFileSync(path.join(pagesDir, 'getting-started', 'b-step.md'), '---\ntitle: beta step\norder: 5\n---\nBeta.\n', 'utf8');
       // <dir>.md sibling fallback (guides.md parents guides/child.md when guides/index.md is absent)
       writeFileSync(path.join(pagesDir, 'guides.md'), '---\ntitle: Guides\norder: 20\n---\nGuides overview.\n', 'utf8');
@@ -95,6 +95,15 @@ test(
       });
       const sidebarRelPaths = flattenTree(sidebarTree, (item) => item.relPath).filter(Boolean);
       assert.deepEqual(sidebarRelPaths, expectedOrder);
+      // GD-79: navTitle changes menu & prev-next labels without changing sibling sort order or <h1>
+      const labelByRel = new Map(flattenTree(sidebarTree).map((item) => [item.relPath, item.label]));
+      assert.equal(labelByRel.get('getting-started/a-step/index.html'), 'Zulu Step');
+      assert.equal(labelByRel.get('getting-started/b-step/index.html'), 'beta step');
+      const aStepHtml = readFileSync(path.join(distDir, 'getting-started', 'a-step', 'index.html'), 'utf8');
+      assert.match(aStepHtml, /<h1[^>]*>Alpha Step<\/h1>/);
+      const bStepAst = parse5.parse(readFileSync(path.join(distDir, 'getting-started', 'b-step', 'index.html'), 'utf8'));
+      const bPrev = findElements(bStepAst, (n) => n.tagName === 'a' && getAttr(n, 'rel') === 'prev')[0];
+      assert.equal(getTextContent(bPrev).trim(), 'Zulu Step');
 
       // Verify exact nesting for nested folders, <dir>.md fallback, and synthesized placeholder
       const autoSectionNode = sidebarTree.find((item) => item.relPath === 'auto-section/index.html');

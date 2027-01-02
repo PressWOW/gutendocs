@@ -436,6 +436,7 @@ test('npm pack --dry-run enforces entrypoints, GD-50 runtime files, and leak bou
   const forbiddenPrefixes = [
     'internal-docs/',
     '.paseo/',
+    '.paseo-factory/',
     'AGENTS.md',
     'CLAUDE.md',
     'paseo.json',

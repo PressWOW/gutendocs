@@ -51,6 +51,7 @@ import {
   computeDocsRelativeAssetPath,
   isPlainObject,
   parseFrontmatterDateToMysqlGmt,
+  validateSeoText,
 } from '../content/registry.js';
 import { inferDirectoryParentStem, planReorder } from './page-ordering.js';
 
@@ -1248,10 +1249,12 @@ export class DocumentStore {
   }
 
   _parseSingleDocument(resolved, buffer, currentHash, { keepFolderStats = false, mtimeMs = null } = {}) {
+    const ct = this.typeByFolder.get(resolved.folder);
     let parsed;
     try {
       parsed = content.parseDocument(buffer, {
         path: resolved.absPath,
+        isPublic: ct?.public !== false,
         collectDiagnostics: true,
         ...this.parseOptions,
       });
@@ -1274,7 +1277,6 @@ export class DocumentStore {
       return { error: diags[0]?.message || 'Markdown file has validation errors on disk.', diagnostics: diags };
     }
 
-    const ct = this.typeByFolder.get(resolved.folder);
     let route = null;
     if (ct?.public !== false) {
       const routeRes = computePermalinkRoute({
@@ -1479,6 +1481,11 @@ export class DocumentStore {
       if (v === undefined) continue;
       if (!allowedTop.has(k) && k !== 'seo') return `Unknown override field "${k}".`;
       if (v === null) return `Override field "${k}" cannot be null.`;
+      if (k === 'navTitle') {
+        if (dst.public === false) return 'Non-public documents do not support "navTitle".';
+        const check = validateSeoText(v, 'navTitle', { disallowHtml: true, allowEmpty: false });
+        if (!check.ok) return check.message;
+      }
       if (k === 'seo') {
         if (!isPlainObject(v)) return 'Override "seo" must be an object.';
         for (const [sk, sv] of Object.entries(v)) {
@@ -1828,7 +1835,7 @@ export class DocumentStore {
       let diskParsed = cached?.baseHash === diskHash ? cached.parsedDocument : null;
       if (!diskParsed) {
         try {
-          diskParsed = content.parseDocument(diskBytes, { path: src.absPath, ...this.parseOptions });
+          diskParsed = content.parseDocument(diskBytes, { path: src.absPath, isPublic: src.public !== false, ...this.parseOptions });
         } catch (err) {
           return { status: 'invalid', currentHash: diskHash, message: err?.message || 'Markdown file on disk has syntax errors.' };
         }

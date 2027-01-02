@@ -441,7 +441,7 @@ export function scanProjectDocuments(
       let parsed;
       try {
         parsed = contentAdapter.parseDocument(buffer, {
-          path: fullPath, ...(collectErrors ? { collectDiagnostics: true } : {}), ...parseOptions,
+          path: fullPath, isPublic: ct.public !== false, ...(collectErrors ? { collectDiagnostics: true } : {}), ...parseOptions,
         });
       } catch (err) {
         const line = Number.isInteger(err?.line) && err.line >= 1 ? err.line : 1;

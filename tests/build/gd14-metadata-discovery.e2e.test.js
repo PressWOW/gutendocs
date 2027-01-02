@@ -8,7 +8,7 @@ import { runCli } from '../../src/cli/index.js';
 import { loadConfig } from '../../src/config/index.js';
 import { runBuild } from '../../src/build/index.js';
 import { findElements, getAttr, getTextContent } from '../../src/build/html-utils.js';
-import { createBufferStream, listFilesRecursive, queryBuiltPagefind } from './e2e-helpers.js';
+import { createBufferStream, flattenTree, listFilesRecursive, parsePageListTree, queryBuiltPagefind } from './e2e-helpers.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -128,7 +128,7 @@ test(
       // pages: mixed-case Index.md / Section/Sub/Deep.MD, fallback parent Alt.md, synthesized Ref/, noindex, and draft with feed: true
       writeFileSync(
         path.join(dir, 'docs', 'pages', 'Index.md'),
-        '---\ntitle: Home\norder: 1\n---\n\n' +
+        '---\ntitle: Home\nnavTitle: Nav Home\norder: 1\n---\n\n' +
           'Welcome. Read [Release Notes](../posts/news.md), ' +
           '[Deep MD](./Section/Sub/Deep.MD#install-step), ' +
           '[Deep Lower MD](./section/sub/deep.md), ' +
@@ -138,11 +138,11 @@ test(
           '[Site Upper](https://example.org/manual/Section/Sub/Deep/), and ' +
           '[External Upper](https://Other.Example.com/Docs/MixedCase/).\n',
       );
-      writeFileSync(path.join(dir, 'docs', 'pages', 'Section', 'Index.md'), '---\ntitle: Section\n---\n\nSection overview.\n');
+      writeFileSync(path.join(dir, 'docs', 'pages', 'Section', 'Index.md'), '---\ntitle: Section\nnavTitle: Nav Section\n---\n\nSection overview.\n');
       writeFileSync(path.join(dir, 'docs', 'pages', 'Section', 'Sub', 'Index.md'), '---\ntitle: Sub\n---\n\nSub overview.\n');
       writeFileSync(
         path.join(dir, 'docs', 'pages', 'Section', 'Sub', 'Deep.MD'),
-        '---\ntitle: Deep Page\naliases:\n  - /Old-Path/Setup\n---\n\n## Install Step\n\nUniqueSearchTokenGD73Deep.\n\n![Hero Diagram](./assets/Hero.PNG)\n\nBack to [Alt Leaf](../../alt/leaf.md) or [Ref](/Ref/).\n',
+        '---\ntitle: Deep Page\nnavTitle: Nav Deep\naliases:\n  - /Old-Path/Setup\n---\n\n## Install Step\n\nUniqueSearchTokenGD73Deep.\n\n![Hero Diagram](./assets/Hero.PNG)\n\nBack to [Alt Leaf](../../alt/leaf.md) or [Ref](/Ref/).\n',
       );
       writeFileSync(path.join(dir, 'docs', 'pages', 'alt.md'), '---\ntitle: Alt\n---\n\nAlt parent.\n');
       writeFileSync(path.join(dir, 'docs', 'pages', 'Alt', 'Leaf.md'), '---\ntitle: Alt Leaf\n---\n\nLeaf body.\n');
@@ -167,7 +167,7 @@ test(
       // guides: tier 1 (seo.image, mixed-case .MD), tier 2 (featuredImage), tier 3 (defaults seo.image)
       writeFileSync(
         path.join(dir, 'docs', 'guides', 'Tier-One.MD'),
-        '---\ntitle: Tier One\nfeed: true\nseo:\n  image: ./assets/seo-card.png\nfeaturedImage: ./assets/feat-card.png\n---\n\nUniqueSearchTokenGD73Guide. One.\n',
+        '---\ntitle: Tier One\nnavTitle: Nav Tier One\nfeed: true\nseo:\n  image: ./assets/seo-card.png\nfeaturedImage: ./assets/feat-card.png\n---\n\nUniqueSearchTokenGD73Guide. One.\n',
       );
       writeFileSync(
         path.join(dir, 'docs', 'guides', 'tier-two.md'),
@@ -220,8 +220,12 @@ test(
       assert.match(sitemap, /<loc>https:\/\/example\.org\/manual\/ref\/<\/loc>/);
 
       const globalFeed = readFileSync(path.join(distDir, 'feed.xml'), 'utf8');
-      assert.doesNotMatch(globalFeed, /private-note|preview-draft|muted|<pubDate>|<lastBuildDate>|127\.0\.0\.1|localhost|\/Blog\/|News\.md/);
+      assert.doesNotMatch(globalFeed, /private-note|preview-draft|muted|<pubDate>|<lastBuildDate>|127\.0\.0\.1|localhost|\/Blog\/|News\.md|Nav Tier One/);
+      assert.match(globalFeed, /<title>Tier One<\/title>/);
       assert.match(globalFeed, /<title>AT&amp;T &lt;News&gt; &quot;2026&quot; &apos;Q4&apos;<\/title>/);
+      const guidesFeed = readFileSync(path.join(distDir, 'guides', 'feed.xml'), 'utf8');
+      assert.match(guidesFeed, /<title>Tier One<\/title>/);
+      assert.doesNotMatch(guidesFeed, /Nav Tier One/);
       assert.match(globalFeed, /Notes &amp; 1 &lt; 2 &gt; 0 &quot;for&quot; &apos;devs&apos;/);
       assert.match(globalFeed, /<guid isPermaLink="true">https:\/\/example\.org\/manual\/blog\/2026\/news\/<\/guid>/);
 
@@ -268,6 +272,18 @@ test(
       const homePage = checkPage('index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
       assert.equal(homePage.title, 'Home | Manual & Docs - Static Handbook');
       assert.equal(homePage.canonical, 'https://example.org/manual/');
+      assert.equal(getTextContent(findElements(homePage.ast, (n) => n.tagName === 'h1')[0]).trim(), 'Home');
+      const sidebarLabels = new Map(
+        flattenTree(parsePageListTree(homePage.ast, { distDir, fromOutputRelPath: 'index.html' })).map((n) => [n.relPath, n.label]),
+      );
+      assert.equal(sidebarLabels.get('index.html'), 'Nav Home');
+      assert.equal(sidebarLabels.get('section/index.html'), 'Nav Section');
+      assert.equal(sidebarLabels.get('section/sub/index.html'), 'Sub');
+      assert.equal(sidebarLabels.get('section/sub/deep/index.html'), 'Nav Deep');
+      const subAst = parse5.parse(readFileSync(path.join(distDir, 'section', 'sub', 'index.html'), 'utf8'));
+      const subPrevNext = findElements(subAst, (n) => n.tagName === 'nav' && getAttr(n, 'data-gutendocs') === 'prev-next')[0];
+      assert.equal(getTextContent(findElements(subPrevNext, (n) => getAttr(n, 'rel') === 'prev')[0]).trim(), 'Nav Section');
+      assert.equal(getTextContent(findElements(subPrevNext, (n) => getAttr(n, 'rel') === 'next')[0]).trim(), 'Nav Deep');
       for (const [label, expectedHref] of [
         ['Release Notes', 'blog/2026/news/'],
         ['Deep MD', 'section/sub/deep/#install-step'],
@@ -283,6 +299,7 @@ test(
 
       const deepPage = checkPage('section/sub/deep/index.html', 'website', 'default-card', ['https://example.org/manual/feed.xml']);
       assert.equal(deepPage.title, 'Deep Page | Sub | Section | Manual & Docs - Static Handbook');
+      assert.equal(getTextContent(findElements(deepPage.ast, (n) => n.tagName === 'h1')[0]).trim(), 'Deep Page');
       assert.equal(deepPage.canonical, 'https://example.org/manual/section/sub/deep/');
       assert.equal(hrefByLabel(deepPage.ast, 'Alt Leaf'), '../../../alt/leaf/');
       assert.equal(hrefByLabel(deepPage.ast, 'Ref'), '../../../ref/');
@@ -330,15 +347,18 @@ test(
       ]);
       assert.equal(emptyPatternPage.title, '');
 
-      // Pagefind search index entries resolve to canonical lowercase URLs across pages, posts, and CPTs
-      for (const [token, expectedUrl] of [
-        ['UniqueSearchTokenGD73Deep', '/section/sub/deep/'],
-        ['UniqueSearchTokenGD73Post', '/blog/2026/news/'],
-        ['UniqueSearchTokenGD73Guide', '/docs/tier-one/'],
+      // Pagefind search index entries resolve to canonical lowercase URLs and keep title (not navTitle)
+      for (const [token, expectedUrl, expectedMetaTitle] of [
+        ['UniqueSearchTokenGD73Deep', '/section/sub/deep/', 'Deep Page'],
+        ['UniqueSearchTokenGD73Post', '/blog/2026/news/', null],
+        ['UniqueSearchTokenGD73Guide', '/docs/tier-one/', 'Tier One'],
       ]) {
         const { items } = await queryBuiltPagefind(distDir, token, { mountPrefix: '/' });
         assert.equal(items.length, 1);
         assert.equal(items[0].url, expectedUrl);
+        if (expectedMetaTitle) {
+          assert.equal(items[0].meta?.title, expectedMetaTitle);
+        }
       }
     });
   },

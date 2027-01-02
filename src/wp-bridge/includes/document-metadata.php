@@ -14,6 +14,7 @@ function gutendocs_register_document_metadata_hooks(): void {
 	add_action( 'init', 'gutendocs_register_footnotes_post_meta', 101 );
 	add_filter( 'wp_get_attachment_url', 'gutendocs_filter_staged_attachment_url', 20, 2 );
 	add_filter( 'attachment_link', 'gutendocs_filter_staged_attachment_url', 20, 2 );
+	add_filter( 'get_pages', 'gutendocs_apply_nav_titles_to_pages', 20, 1 );
 	if ( function_exists( 'gutendocs_register_runtime_block_guards' ) ) {
 		gutendocs_register_runtime_block_guards();
 	}
@@ -454,6 +455,9 @@ function gutendocs_get_confirmed_snapshot( int $post_id ): array {
 			$inherited_val = null !== $pat_title_meta
 				? $pat_title_meta
 				: trim( (string) preg_replace( '/\s+/', ' ', $entry_title . ' | ' . $site_title ) );
+		} elseif ( 'navTitle' === $path ) {
+			$inherited_src = 'builtin';
+			$inherited_val = $entry_title;
 		} else {
 			$inherited_val = in_array( 'defaults', $scopes, true ) ? gutendocs_nested_get( $defaults, $path ) : null;
 			$inherited_src = null !== $inherited_val ? 'defaults' : 'builtin';
@@ -528,12 +532,49 @@ function gutendocs_apply_post_modified_gmt( int $post_id, ?string $modified_gmt 
 	}
 }
 
+function gutendocs_get_nav_title( int $post_id ): ?string {
+	$overrides = $post_id > 0 ? get_post_meta( $post_id, '_gutendocs_overrides', true ) : null;
+	$nav_title = is_array( $overrides ) ? ( $overrides['navTitle'] ?? null ) : null;
+	return is_string( $nav_title ) && '' !== trim( $nav_title ) ? $nav_title : null;
+}
+
+function gutendocs_apply_nav_titles_to_pages( $pages ) {
+	if (
+		is_admin() ||
+		( defined( 'REST_REQUEST' ) && REST_REQUEST ) ||
+		( function_exists( 'gutendocs_is_importing' ) && gutendocs_is_importing() ) ||
+		! is_array( $pages ) ||
+		empty( $pages )
+	) {
+		return $pages;
+	}
+	$ids = array();
+	foreach ( $pages as $page ) {
+		if ( $page instanceof WP_Post && (int) $page->ID > 0 ) {
+			$ids[] = (int) $page->ID;
+		}
+	}
+	if ( ! empty( $ids ) && function_exists( 'update_meta_cache' ) ) {
+		update_meta_cache( 'post', $ids );
+	}
+	foreach ( $pages as $key => $page ) {
+		$nav_title = $page instanceof WP_Post ? gutendocs_get_nav_title( (int) $page->ID ) : null;
+		if ( null !== $nav_title ) {
+			$copy             = clone $page;
+			$copy->post_title = $nav_title;
+			$pages[ $key ]    = $copy;
+		}
+	}
+	return $pages;
+}
+
 function gutendocs_is_blocked_custom_meta_key( string $key ): bool {
 	if ( '' === $key || '' === trim( $key ) ) {
 		return true;
 	}
 	static $reserved = array(
 		'title'         => true,
+		'navTitle'      => true,
 		'order'         => true,
 		'status'        => true,
 		'parent'        => true,

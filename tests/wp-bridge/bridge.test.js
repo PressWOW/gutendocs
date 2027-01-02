@@ -1953,6 +1953,7 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
       12 => new WP_Post(array('ID' => 12, 'post_type' => 'page', 'post_title' => 'Future Page', 'menu_order' => 2, 'post_parent' => 0, 'post_status' => 'future')),
       20 => new WP_Post(array('ID' => 20, 'post_type' => 'post', 'post_title' => 'Private Post', 'post_status' => 'private')),
       30 => new WP_Post(array('ID' => 30, 'post_type' => 'guide', 'post_title' => 'Pending Guide', 'post_status' => 'pending')),
+      40 => new WP_Post(array('ID' => 40, 'post_type' => 'wp_block', 'post_title' => 'Synced Pattern', 'post_status' => 'publish')),
     );
     $GLOBALS['__meta'] = array(
       10 => array('_gutendocs_key' => 'pages/index', '_gutendocs_route' => '/'),
@@ -1960,6 +1961,7 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
       12 => array('_gutendocs_key' => 'pages/future-page', '_gutendocs_route' => '/future-page/'),
       20 => array('_gutendocs_key' => 'posts/private-post', '_gutendocs_route' => '/posts/private-post/'),
       30 => array('_gutendocs_key' => 'guides/pending-guide', '_gutendocs_route' => '/guides/pending-guide/'),
+      40 => array('_gutendocs_key' => 'patterns/synced', '_gutendocs_route' => ''),
     );
     $GLOBALS['wpdb'] = new class {
       public function prepare($query, ...$args) {
@@ -2007,7 +2009,11 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
     function esc_html($s) { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
     function esc_attr($s) { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
     function gutendocs_managed_singular_document_title() { return $GLOBALS['__doc_title'] ?? null; }
-    function get_pages($args) { return array($GLOBALS['__posts'][12], $GLOBALS['__posts'][10], $GLOBALS['__posts'][11]); }
+    function get_pages($args) {
+      $pt = $args['post_type'] ?? 'page';
+      if ($pt === 'page') return array($GLOBALS['__posts'][12], $GLOBALS['__posts'][10], $GLOBALS['__posts'][11]);
+      return array_values(array_filter($GLOBALS['__posts'], static fn($p) => $p->post_type === $pt));
+    }
     function gutendocs_active_key_to_id_map() {
       return array(
         'pages/index' => 10,
@@ -2141,6 +2147,23 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
       $socialTitleMeta[$label] = ob_get_clean();
     }
 
+    // 11. GD-79: local-frontend.php sidebar & prev-next use navTitle, preserve title order, skip data-gutendocs-toggle="sidebar", and skip non-public types
+    $GLOBALS['__meta'][10]['_gutendocs_overrides'] = array('navTitle' => 'Zzz Start & Home');
+    $GLOBALS['__meta'][12]['_gutendocs_overrides'] = array('navTitle' => 'Next Short');
+    $GLOBALS['__meta'][30]['_gutendocs_overrides'] = array('navTitle' => 'Short Guide');
+    $GLOBALS['__is_singular'] = true;
+    $GLOBALS['__singular_type'] = 'page';
+    $GLOBALS['__queried_id'] = 11;
+    $navSidebarPage = gutendocs_local_frontend_filter_html_block('<nav data-gutendocs="sidebar"></nav>');
+    $navPrevNextPage = gutendocs_local_frontend_filter_html_block('<nav data-gutendocs="prev-next"></nav>');
+    $navToggleUnchanged = gutendocs_local_frontend_filter_html_block('<button type="button" data-gutendocs-toggle="sidebar" aria-controls="gd-sidebar">Menu</button>');
+    $GLOBALS['__singular_type'] = 'guide';
+    $GLOBALS['__queried_id'] = 30;
+    $navSidebarGuide = gutendocs_local_frontend_filter_html_block('<nav data-gutendocs="sidebar"></nav>');
+    $GLOBALS['__singular_type'] = 'wp_block';
+    $GLOBALS['__queried_id'] = 40;
+    $navSidebarNonPublic = gutendocs_local_frontend_filter_html_block('<nav data-gutendocs="sidebar"></nav>');
+
     echo json_encode(array(
       'handledSearch' => $handledSearch,
       'handledNormal' => $handledNormal,
@@ -2169,6 +2192,11 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
       'themeInitGutendocs' => $themeInitGutendocs,
       'themeInitOther' => $themeInitOther,
       'socialTitleMeta' => $socialTitleMeta,
+      'navSidebarPage' => $navSidebarPage,
+      'navPrevNextPage' => $navPrevNextPage,
+      'navToggleUnchanged' => $navToggleUnchanged,
+      'navSidebarGuide' => $navSidebarGuide,
+      'navSidebarNonPublic' => $navSidebarNonPublic,
     ));
   `;
   const out = JSON.parse(execFileSync('php', ['-r', phpScript], { encoding: 'utf8' }));
@@ -2205,6 +2233,23 @@ test('GD-45: local-frontend.php handles search reconcile/query/headings, scoped 
     out.prevNextMid,
     '<nav class="gd-prev-next" data-gutendocs="prev-next"><a rel="prev" href="http://127.0.0.1:4123/">Home</a><a rel="next" href="http://127.0.0.1:4123/future-page/">Future Page</a></nav>',
   );
+  assert.equal(
+    out.navSidebarPage,
+    '<nav data-gutendocs="sidebar"><ul><li><a href="http://127.0.0.1:4123/">Zzz Start &amp; Home</a></li><li><a href="http://127.0.0.1:4123/draft-page/" aria-current="page">Draft Page</a></li><li><a href="http://127.0.0.1:4123/future-page/">Next Short</a></li></ul></nav>',
+  );
+  assert.equal(
+    out.navPrevNextPage,
+    '<nav data-gutendocs="prev-next"><a rel="prev" href="http://127.0.0.1:4123/">Zzz Start &amp; Home</a><a rel="next" href="http://127.0.0.1:4123/future-page/">Next Short</a></nav>',
+  );
+  assert.equal(
+    out.navToggleUnchanged,
+    '<button type="button" data-gutendocs-toggle="sidebar" aria-controls="gd-sidebar">Menu</button>',
+  );
+  assert.equal(
+    out.navSidebarGuide,
+    '<nav data-gutendocs="sidebar"><ul><li><a href="http://127.0.0.1:4123/guides/pending-guide/" aria-current="page">Short Guide</a></li></ul></nav>',
+  );
+  assert.equal(out.navSidebarNonPublic, '<nav data-gutendocs="sidebar"></nav>');
 
   assert.equal(
     out.searchHeadingWithQuery,

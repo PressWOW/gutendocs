@@ -32,6 +32,7 @@ const EXPECTED_PLACEHOLDER = '$Format:%H$\n';
 const FORBIDDEN_ROOTS = [
   'internal-docs',
   '.paseo',
+  '.paseo-factory',
   'AGENTS.md',
   'CLAUDE.md',
   'paseo.json',

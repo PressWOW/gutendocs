@@ -118,9 +118,10 @@ export function orderNavigationByType(documents) {
 }
 
 function renderCompatNavSlots(orderedDocs, currentDoc, fromOutputRelPath) {
+  const navLabel = (entry) => entry.metadata?.navTitle || entry.metadata?.title || entry.route;
   const items = orderedDocs.map((entry) => {
     const href = relativePageHref(fromOutputRelPath, entry.route);
-    const title = entry.metadata?.title || entry.route;
+    const title = navLabel(entry);
     const current = entry.key === currentDoc.key ? ' aria-current="page"' : '';
     return `<li><a href="${escapeAttr(href)}"${current}>${escapeHtml(title)}</a></li>`;
   });
@@ -128,11 +129,11 @@ function renderCompatNavSlots(orderedDocs, currentDoc, fromOutputRelPath) {
   const neighbors = [];
   if (idx > 0) {
     const prev = orderedDocs[idx - 1];
-    neighbors.push(`<a rel="prev" href="${escapeAttr(relativePageHref(fromOutputRelPath, prev.route))}">${escapeHtml(prev.metadata?.title || prev.route)}</a>`);
+    neighbors.push(`<a rel="prev" href="${escapeAttr(relativePageHref(fromOutputRelPath, prev.route))}">${escapeHtml(navLabel(prev))}</a>`);
   }
   if (idx >= 0 && idx < orderedDocs.length - 1) {
     const next = orderedDocs[idx + 1];
-    neighbors.push(`<a rel="next" href="${escapeAttr(relativePageHref(fromOutputRelPath, next.route))}">${escapeHtml(next.metadata?.title || next.route)}</a>`);
+    neighbors.push(`<a rel="next" href="${escapeAttr(relativePageHref(fromOutputRelPath, next.route))}">${escapeHtml(navLabel(next))}</a>`);
   }
   return { sidebar: items.length > 0 ? `<ul>${items.join('')}</ul>` : '', prevNext: neighbors.join('') };
 }

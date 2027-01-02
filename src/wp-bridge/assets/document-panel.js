@@ -26,6 +26,7 @@
   const { TextControl, TextareaControl, SelectControl, Button, BaseControl } = wp.components;
 
   const GROUP_ORDER = [
+    { id: 'navigation', label: __('Navigation', 'gutendocs') },
     { id: 'seo', label: __('SEO', 'gutendocs') },
     { id: 'publishing', label: __('Publishing', 'gutendocs') },
     { id: 'redirects', label: __('Redirects', 'gutendocs') },
@@ -274,11 +275,13 @@
 
     const editorData = useSelect((select) => {
       const editor = select('core/editor');
-      if (!editor) return { currentPost: null, editedMeta: {} };
+      if (!editor) return { currentPost: null, editedMeta: {}, editedTitle: '' };
       const rawMeta = editor.getEditedPostAttribute?.('meta') ?? {};
+      const rawTitle = editor.getEditedPostAttribute?.('title');
       return {
         currentPost: editor.getCurrentPost?.() ?? null,
         editedMeta: isObj(rawMeta) ? rawMeta : {},
+        editedTitle: typeof rawTitle === 'string' ? rawTitle : '',
       };
     }, []);
 
@@ -344,6 +347,7 @@
       }
 
       const inheritedStr = inheritedLookup.found && typeof inheritedLookup.value === 'string' ? inheritedLookup.value : '';
+      const placeholderStr = field.path === 'navTitle' && editorData.editedTitle !== '' ? editorData.editedTitle : inheritedStr;
       const onStringChange = (val) =>
         String(val).trim() === '' ? handleReset() : updateOverrides(setAtPath(overrides, field.path, val));
 
@@ -352,7 +356,7 @@
         inputEl = el(TextControl, {
           label,
           value: isOverridden ? String(overrideLookup.value) : '',
-          placeholder: inheritedStr,
+          placeholder: placeholderStr,
           __nextHasNoMarginBottom: true,
           onChange: onStringChange,
         });

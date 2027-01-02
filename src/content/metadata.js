@@ -229,16 +229,16 @@ function validateRegisteredFields(input, filePath, locations, registry) {
       continue;
     }
 
-    if (fieldPath === 'seo.title' || fieldPath === 'seo.description') {
+    if (fieldPath === 'navTitle' || fieldPath === 'seo.title' || fieldPath === 'seo.description') {
       const isDescription = fieldPath === 'seo.description';
       const check = validateSeoText(value, fieldPath, {
-        disallowHtml: isDescription,
+        disallowHtml: fieldPath !== 'seo.title',
         allowEmpty: isDescription,
       });
       if (!check.ok) {
         const fix =
           !isDescription && typeof value === 'string' && value.trim().length === 0
-            ? 'Provide a nonblank string for seo.title, or omit seo.title to use titlePattern.'
+            ? `Provide a nonblank string for ${fieldPath}, or omit ${fieldPath} to use ${fieldPath === 'navTitle' ? 'title' : 'titlePattern'}.`
             : check.fix;
         pushErr(loc, fieldPath, check.message, { fix });
       } else {
@@ -463,7 +463,7 @@ function fatalHeader(diagnostics, { end = 0, insert = 0, registry, hasFrontmatte
   };
 }
 
-export function frontmatter(source, filePath, { registry = DEFAULT_METADATA_REGISTRY, collectDiagnostics = false } = {}) {
+export function frontmatter(source, filePath, { registry = DEFAULT_METADATA_REGISTRY, collectDiagnostics = false, isPublic = true } = {}) {
   const opening = /^\uFEFF?---\r?\n/.exec(source);
   if (!opening) {
     return {
@@ -777,10 +777,24 @@ export function frontmatter(source, filePath, { registry = DEFAULT_METADATA_REGI
   const validationInput = structuredClone(rawInput);
   for (const k of structuralKeys) if (registry.has(k)) deleteNestedLeaf(validationInput, k);
   const { metadata, authored: validAuthored, diagnostics: fieldDiagnostics } = validateRegisteredFields(validationInput, filePath, locations, registry);
-  const allDiagnostics = dedupeDiagnostics([
+  let allDiagnostics = dedupeDiagnostics([
     ...structuralDiagnostics,
     ...fieldDiagnostics.filter((d) => !(d.key && structuralKeys.has(d.key))),
   ]);
+  if (!isPublic && (hasOwn(rawInput, 'navTitle') || hasOwn(fields, 'navTitle'))) {
+    const loc = lookupLocation(locations, 'navTitle');
+    allDiagnostics = [
+      ...allDiagnostics.filter((d) => d.key !== 'navTitle'),
+      createDiagnostic({
+        code: 'metadata-invalid', file: filePath, line: loc.line, column: loc.column,
+        key: 'navTitle', target: 'navTitle',
+        message: 'Non-public documents do not support "navTitle".',
+        fix: 'Remove "navTitle" from frontmatter; navigation titles apply only to public documents.',
+      }),
+    ];
+    delete metadata.navTitle;
+    delete validAuthored.navTitle;
+  }
 
   if (!collectDiagnostics && allDiagnostics.length > 0) {
     const first = allDiagnostics[0];

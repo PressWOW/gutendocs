@@ -544,3 +544,130 @@ test('footnotes built-in field validates JSON shape, preserves raw formatting/ex
   assert.throws(() => parse('title: Bad\nfootnotes:\n  - id: a'), SyntaxError);
   assert.throws(() => parse('title: Bad\nfootnotes: null'), SyntaxError);
 });
+
+test('GD-79: navTitle parses, round-trips byte-preservingly, rejects invalid values, and rejects non-public patterns', async () => {
+  const field = DEFAULT_METADATA_REGISTRY.get('navTitle');
+  assert.deepEqual(
+    { path: field?.path, type: field?.type, scopes: field?.scopes, binding: field?.binding, panel: field?.panel },
+    {
+      path: 'navTitle',
+      type: 'string',
+      scopes: ['entry'],
+      binding: { kind: 'override', key: 'navTitle' },
+      panel: { group: 'navigation', control: 'text', label: 'Navigation title' },
+    },
+  );
+  assert.deepEqual(selectOverrides({ title: 'Long Page Title', navTitle: 'Short' }), { navTitle: 'Short' });
+
+  // Byte-preserving add, edit, and remove (preserving BOM, CRLF, comments, unknown keys, quoting, and body bytes)
+  const source = [
+    '\uFEFF---',
+    '# Top note',
+    'owner: docs-team # untouched',
+    "title: 'Gutendocs documentation'",
+    '---',
+    '',
+    'Body **untouched**.',
+    '',
+  ].join('\r\n');
+  const baseDoc = parseDocument(Buffer.from(source), { path: 'docs/pages/index.md' });
+  assert.equal(Object.hasOwn(baseDoc.metadata, 'navTitle'), false);
+  assert.strictEqual(serializeDocument(baseDoc), baseDoc.buffer);
+
+  const addedBuf = serializeDocument(baseDoc, { metadata: { navTitle: 'Home' } });
+  const addedText = addedBuf.toString();
+  assert.ok(addedText.startsWith('\uFEFF---\r\n# Top note\r\nowner: docs-team # untouched\r\ntitle: \'Gutendocs documentation\'\r\n'));
+  assert.ok(addedText.includes('navTitle: Home\r\n---\r\n\r\nBody **untouched**.\r\n'));
+  assert.ok(!addedText.replaceAll('\r\n', '').includes('\n'));
+
+  const addedDoc = parseDocument(addedBuf, { path: 'docs/pages/index.md' });
+  assert.equal(addedDoc.metadata.navTitle, 'Home');
+  assert.equal(addedDoc.authored.navTitle, 'Home');
+  assert.equal(Object.hasOwn(addedDoc.customMeta, 'navTitle'), false);
+  assert.strictEqual(serializeDocument(addedDoc), addedDoc.buffer);
+
+  const editedBuf = serializeDocument(addedDoc, { metadata: { navTitle: 'Start Here' } });
+  assert.equal(editedBuf.toString(), addedText.replace('navTitle: Home', 'navTitle: Start Here'));
+
+  const editedDoc = parseDocument(editedBuf, { path: 'docs/pages/index.md' });
+  const removedBuf = serializeDocument(editedDoc, { metadata: { navTitle: undefined } });
+  assert.equal(removedBuf.toString(), source);
+
+  // Invalid navTitle values rejected on parse (throw + collectDiagnostics) and on serializeDocument
+  const invalidYamlCases = [
+    'title: Doc\nnavTitle: ""',
+    'title: Doc\nnavTitle: "   "',
+    'title: Doc\nnavTitle: null',
+    'title: Doc\nnavTitle: 123',
+    'title: Doc\nnavTitle: true',
+    'title: Doc\nnavTitle:\n  - Home',
+    'title: Doc\nnavTitle: "Line 1\\nLine 2"',
+    'title: Doc\nnavTitle: "Bad\\u0007Char"',
+    'title: Doc\nnavTitle: "<b>Home</b>"',
+    'title: Doc\nnavTitle: "<script>alert(1)</script>"',
+  ];
+  for (const yaml of invalidYamlCases) {
+    assert.throws(
+      () => parse(yaml),
+      (err) => err instanceof SyntaxError && err.code === 'metadata-invalid' && err.diagnostics?.[0]?.key === 'navTitle',
+      `Expected navTitle parse rejection for:\n${yaml}`,
+    );
+    const collected = parseDocument(Buffer.from(`---\n${yaml}\n---\nBody\n`), {
+      path: 'docs/pages/a.md',
+      collectDiagnostics: true,
+    });
+    assert.ok(
+      collected.diagnostics.some((d) => d.code === 'metadata-invalid' && d.key === 'navTitle'),
+      `Expected metadata-invalid diagnostic for:\n${yaml}`,
+    );
+  }
+  for (const badVal of ['', '   ', null, 42, true, ['Home'], 'Line 1\nLine 2', 'Bad\u0007Char', '<b>Home</b>']) {
+    assert.throws(
+      () => serializeDocument(baseDoc, { metadata: { navTitle: badVal } }),
+      SyntaxError,
+      `Expected serializeDocument rejection for navTitle=${JSON.stringify(badVal)}`,
+    );
+  }
+
+  // Non-public documents (docs/patterns/*.md) reject navTitle cleanly
+  const patSrc = Buffer.from('---\ntitle: CTA\nnavTitle: Short CTA\n---\n\nBody.\n');
+  assert.throws(
+    () => parseDocument(patSrc, { path: 'docs/patterns/cta.md', isPublic: false }),
+    (err) =>
+      err instanceof SyntaxError &&
+      err.code === 'metadata-invalid' &&
+      err.diagnostics?.[0]?.key === 'navTitle' &&
+      /Non-public documents do not support "navTitle"/i.test(err.message),
+  );
+  const patCollected = parseDocument(patSrc, {
+    path: 'docs/patterns/cta.md',
+    isPublic: false,
+    collectDiagnostics: true,
+  });
+  assert.equal(patCollected.diagnostics.length, 1);
+  assert.equal(patCollected.diagnostics[0].code, 'metadata-invalid');
+  assert.equal(patCollected.diagnostics[0].key, 'navTitle');
+  assert.equal(Object.hasOwn(patCollected.metadata, 'navTitle'), false);
+
+  // Project-level check rejects navTitle on docs/patterns/*.md
+  const { runProjectCheck } = await import('../../src/content/check.js');
+  await withTempDir(async (dir) => {
+    mkdirSync(path.join(dir, 'docs', 'pages'), { recursive: true });
+    mkdirSync(path.join(dir, 'docs', 'patterns'), { recursive: true });
+    writeFileSync(path.join(dir, 'docs', 'pages', 'index.md'), '---\ntitle: Home\nnavTitle: Start\n---\n\nHi.\n');
+    writeFileSync(path.join(dir, 'docs', 'patterns', 'cta.md'), '---\ntitle: CTA\nnavTitle: Bad\n---\n\nHi.\n');
+    const cfg = validateConfig({ version: 1, siteTitle: 'Docs' }, { projectRoot: dir });
+    const res = await runProjectCheck({ config: cfg });
+    assert.equal(res.ok, false);
+    assert.ok(
+      res.diagnostics.some(
+        (d) =>
+          d.code === 'metadata-invalid' &&
+          (d.key === 'navTitle' || d.target === 'navTitle') &&
+          d.file === 'docs/patterns/cta.md' &&
+          d.line === 3 &&
+          /Non-public documents do not support "navTitle"/i.test(d.message),
+      ),
+    );
+  });
+});

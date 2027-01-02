@@ -90,7 +90,7 @@ test(
       const indexPath = path.join(pagesDir, 'Index.md');
       writeFileSync(
         indexPath,
-        '---\ncustom_owner: steffi # keep comment\ntitle: Live Home\n---\n\n' +
+        '---\ncustom_owner: steffi # keep comment\ntitle: Live Home\nnavTitle: Live Nav Home\n---\n\n' +
           'Initial paragraph. Links: [Release MD](./Guides/Release-Notes.MD#install-step) | ' +
           '[Release Lower MD](./guides/release-notes.md) | [Release Route](/Guides/Release-Notes/) | ' +
           '[Alias Route](/Old-Path/Setup/) | [Blog Post](/Blog/2026/News/) | ' +
@@ -99,7 +99,7 @@ test(
         'utf8',
       );
       const guidesIndexPath = path.join(guidesDir, 'Index.md');
-      writeFileSync(guidesIndexPath, '---\ntitle: Guides\n---\n\nGuides overview.\n', 'utf8');
+      writeFileSync(guidesIndexPath, '---\ntitle: Guides\nnavTitle: Nav Guides\n---\n\nGuides overview.\n', 'utf8');
       const releasePath = path.join(guidesDir, 'Release-Notes.MD');
       writeFileSync(
         releasePath,
@@ -111,7 +111,7 @@ test(
       writeFileSync(path.join(virtualDir, 'Leaf.md'), '---\ntitle: Leaf Page\n---\n\nLeaf body.\n', 'utf8');
       writeFileSync(
         path.join(pagesDir, 'custom-seo.md'),
-        '---\ntitle: Custom Page\nseo:\n  title: Explicit Live & SEO\n---\n\nCustom SEO body.\n',
+        '---\ntitle: Custom Page\nseo:\n  title: Explicit Live & SEO\n---\n\nCustom SEO body.\n\n<!-- wp:html -->\n<nav class="gd79-live-slot" data-gutendocs="sidebar"></nav>\n<!-- /wp:html -->\n',
         'utf8',
       );
       const postPath = path.join(postsDir, 'News.md');
@@ -154,6 +154,30 @@ test(
           assert.equal(hrefByLabel(homeAst, label), expected);
         }
 
+        // GD-79: live preview bundled theme core/page-list sidebar + prev-next + data-gutendocs="sidebar" use navTitle while <h1> and titlePattern (%parent%) keep title
+        assert.equal(getTextContent(findElements(homeAst, (n) => n.tagName === 'h1')[0]).trim(), 'Live Home');
+        const liveSidebar = findElements(homeAst, (n) => getAttr(n, 'id') === 'gd-sidebar')[0];
+        const liveSidebarLabels = findElements(liveSidebar, (n) => n.tagName === 'a').map((a) => getTextContent(a).trim());
+        assert.ok(liveSidebarLabels.includes('Live Nav Home'), `expected navTitle "Live Nav Home" in live sidebar: ${JSON.stringify(liveSidebarLabels)}`);
+        assert.ok(liveSidebarLabels.includes('Nav Guides'), `expected navTitle "Nav Guides" in live sidebar: ${JSON.stringify(liveSidebarLabels)}`);
+        assert.ok(liveSidebarLabels.includes('Release Notes'), `expected fallback title "Release Notes" in live sidebar: ${JSON.stringify(liveSidebarLabels)}`);
+        assert.equal(liveSidebarLabels.includes('Live Home'), false);
+
+        const releaseLiveHtml = await (await fetch(`${origin}/guides/release-notes/`, { redirect: 'manual' })).text();
+        assert.ok(releaseLiveHtml.includes('<title>Release Notes | Guides | Live Preview Docs - Instant Handbook</title>'));
+        const releasePrevNext = findElements(parse5.parse(releaseLiveHtml), (n) => n.tagName === 'nav' && getAttr(n, 'data-gutendocs') === 'prev-next')[0];
+        assert.equal(getTextContent(findElements(releasePrevNext, (n) => getAttr(n, 'rel') === 'prev')[0]).trim(), 'Nav Guides');
+
+        const liveCustomSidebarHtml = await (await fetch(`${origin}/custom-seo/`, { redirect: 'manual' })).text();
+        const liveCustomSlot = findElements(
+          parse5.parse(liveCustomSidebarHtml),
+          (n) => n.tagName === 'nav' && getAttr(n, 'data-gutendocs') === 'sidebar',
+        )[0];
+        const liveSlotLabels = findElements(liveCustomSlot, (n) => n.tagName === 'a').map((a) => getTextContent(a).trim());
+        assert.ok(liveSlotLabels.includes('Live Nav Home'));
+        assert.ok(liveSlotLabels.includes('Nav Guides'));
+        assert.ok(liveSlotLabels.includes('Custom Page'));
+
         const { cookie, nonce } = await openDirectEditorSession(origin, postId);
         const baseHeaders = { Cookie: cookie, 'X-WP-Nonce': nonce, 'Content-Type': 'application/json' };
 
@@ -179,6 +203,9 @@ test(
           inherited: 'Live Home | Live Preview Docs - Instant Handbook',
           provenance: 'postType',
         });
+        assert.equal(page1.gutendocs.effective.navTitle, 'Live Nav Home');
+        assert.equal(page1.gutendocs.inherited.navTitle, 'Live Home');
+        assert.equal(page1.gutendocs.provenance.navTitle, 'entry');
 
         const newsEdit = await (await fetch(`${origin}/wp-json/wp/v2/posts/${edit.session.keyToPostId['posts/news']}?context=edit`, { headers: baseHeaders })).json();
         assertSeoSnapshot(newsEdit, {
@@ -194,6 +221,9 @@ test(
           inherited: 'Custom Page | Live Preview Docs - Instant Handbook',
           provenance: 'entry',
         });
+        assert.equal(customSeoEdit.gutendocs.effective.navTitle, 'Custom Page');
+        assert.equal(customSeoEdit.gutendocs.inherited.navTitle, 'Custom Page');
+        assert.equal(customSeoEdit.gutendocs.provenance.navTitle, 'builtin');
 
         // 2. Save via WP REST -> writes through to Markdown preserving unrelated YAML & comment
         const saveRes = await fetch(`${origin}/wp-json/wp/v2/pages/${postId}`, {
@@ -314,12 +344,16 @@ test(
         assert.equal(emptyPatRes.status, 200);
         assertPreviewTitles(await emptyPatRes.text(), '');
 
-        // Non-singular search view does not emit singular social title meta tags
-        const searchRes = await fetch(`${origin}/?s=Live`, { redirect: 'manual' });
+        // Non-singular search view does not emit singular social title meta tags and displays title (not navTitle)
+        const searchRes = await fetch(`${origin}/?s=Guides`, { redirect: 'manual' });
         assert.equal(searchRes.status, 200);
         const searchHtml = await searchRes.text();
         assert.doesNotMatch(searchHtml, /<meta property="og:title"/);
         assert.doesNotMatch(searchHtml, /<meta name="twitter:title"/);
+        const searchMain = findElements(parse5.parse(searchHtml), (n) => n.tagName === 'main')[0];
+        const searchResultLinks = findElements(searchMain, (n) => n.tagName === 'a').map((a) => getTextContent(a).trim());
+        assert.ok(searchResultLinks.includes('Guides'), `search results must show title "Guides", got ${JSON.stringify(searchResultLinks)}`);
+        assert.equal(searchResultLinks.includes('Nav Guides'), false, 'search results must not replace title with navTitle');
 
         assert.ok(edit.session.keyToPostId['pages/virtual-section/index'] > 0, 'synthesized folder placeholder must be imported');
         const synthRes = await fetch(`${origin}/virtual-section/`, { redirect: 'manual' });

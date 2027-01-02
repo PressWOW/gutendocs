@@ -180,10 +180,10 @@ function patchH1HeadingSource(source, node, newTitle, eol) {
 }
 
 export function parseDocument(buffer, options = {}) {
-  const { path = '<document>', resolveAssetUrl, registry = DEFAULT_METADATA_REGISTRY, collectDiagnostics = false } = options;
+  const { path = '<document>', resolveAssetUrl, registry = DEFAULT_METADATA_REGISTRY, collectDiagnostics = false, isPublic = true } = options;
   if (!Buffer.isBuffer(buffer) || !isUtf8(buffer)) fail(path, 1, 'Expected a UTF-8 Buffer');
   const source = buffer.toString();
-  const header = frontmatter(source, path, { registry, collectDiagnostics });
+  const header = frontmatter(source, path, { registry, collectDiagnostics, isPublic });
   const ctx = context(source, path, createDirectiveRegistry(options.directives), options.fencedCode);
   const urls = new Map();
   if (resolveAssetUrl) {

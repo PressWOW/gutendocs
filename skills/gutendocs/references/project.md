@@ -106,7 +106,7 @@ Full example showing optional keys:
 - `theme`: lowercase slug for a theme in `paths.themes/` or a stock WordPress theme (default `"gutendocs"`).
 - `paths`: input dirs (`docs`, `plugins`, `themes`, `blocks`) must be relative non-overlapping dirs inside the project root; `output` also accepts external dedicated folders (such as `../site` or an absolute path) while protecting project/home/filesystem roots, `.git/`, `.gutendocs/`, and symlinks.
 - `staticFiles`: array of flat portable filenames in project-root `static/` copied to the site root on build with their exact filename casing preserved (such as `CNAME`; no dotfiles, paths, `.md`, `.php`, or secrets).
-- `defaults`: site-wide overrides for `seo` (`description`, `noindex`, `image` relative to `paths.docs`) and `feed` (boolean). Entry-only keys and removed `defaults.seo.title` fail validation (use `postTypes.<folder>.titlePattern` instead).
+- `defaults`: site-wide overrides for `seo` (`description`, `noindex`, `image` relative to `paths.docs`) and `feed` (boolean). Entry-only keys (including `navTitle`) and removed `defaults.seo.title` fail validation (use `postTypes.<folder>.titlePattern` instead).
 - `sitemap` (default `true`) and `robots` (`false` or `{ "rules": [...] }` with no manual `Sitemap:` lines).
 
 ## Post types, `permalink`, and `titlePattern`
@@ -153,7 +153,8 @@ The `parent:` frontmatter key is removed and rejected if present. For hierarchic
 Write explicit overrides only; omit defaults (`status: publish`, `order: 0`, filename-matching `title` on create). Frontmatter keys are case-sensitive. Never add `parent:`, duplicate keys, YAML tags, YAML anchors/aliases, database IDs, or `null` values.
 
 - `title`: nonblank string. When omitted, inferred from the first `# H1` then filename. When set, start body headings at `##`.
-- `order`: signed integer (default `0`); siblings sort by `order`, then stem.
+- `navTitle`: optional entry-only navigation label for public documents (nonblank single-line plain text; no HTML tags, newlines, or control characters). Omit it to use `title` (blank strings and `null` fail validation; in Gutenberg, clearing **Navigation title** or clicking **Reset** removes it). Replaces `title` in automatic menus (`core/page-list`, classic `wp_list_pages()`/`wp_page_menu()`, and `data-gutendocs="sidebar"` / `data-gutendocs="prev-next"` slots) in preview and build, while keeping `title` for the page `<h1>`, `<title>`/`og:title`/`twitter:title`/`titlePattern`, search, RSS feeds, admin lists, sibling sort order, and manual `core/navigation-link` / `core/navigation-submenu` labels.
+- `order`: signed integer (default `0`); siblings sort by `order`, then `title` (never `navTitle`).
 - `status`: `publish` (default), `draft`, `private`, `pending`, or `future`.
 - `date`: ISO-8601 date or timestamp synced with WordPress `post_date` (required when the post type's `permalink` uses date placeholders).
 - `seo`: overrides for `seo.title` (nonblank single-line plain text; sets the complete title; omit to use `titlePattern`), `seo.description` (single-line plain text, no HTML; `""` clears an inherited `defaults.seo.description`), `seo.noindex` (boolean), and `seo.image` (relative local image in `docs/`).
@@ -161,7 +162,7 @@ Write explicit overrides only; omit defaults (`status: publish`, `order: 0`, fil
 - `feed`: boolean override for RSS feed inclusion (default `true` for `posts`, `false` elsewhere).
 - `aliases`: site-root-relative literal routes with leading and trailing `/` (for example `aliases: [/old-guide/]`). Uppercase ASCII letters in route segments are accepted and normalized to lowercase final URLs and output paths; collisions with live routes, other aliases, or reserved paths are checked case-insensitively. Emit portable HTML redirects when published.
 - Custom keys: any non-reserved top-level frontmatter key syncs bidirectionally with WordPress post meta (for example `wp_pattern_sync_status: unsynced` on user-created unsynced patterns under `docs/patterns/`).
-- Non-public patterns (`docs/patterns/*.md`): have no SEO, `aliases`, or `featuredImage` sidebar settings in Gutenberg and never emit public pages or redirects.
+- Non-public patterns (`docs/patterns/*.md`): reject `navTitle` on validation, have no `navTitle`, SEO, `aliases`, or `featuredImage` sidebar settings in Gutenberg, and never emit public pages or redirects.
 
 ## Themes and plugins
 

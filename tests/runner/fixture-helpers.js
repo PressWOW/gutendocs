@@ -276,7 +276,7 @@ async function buildTemplateVariant({ withDeploySites = false, preChecked = fals
     writeFile(repoDir, 'AGENTS.md', '# Agents\n');
     symlinkSync('AGENTS.md', path.join(repoDir, 'CLAUDE.md'));
     writeFile(repoDir, 'paseo.json', '{}\n');
-    writeFile(repoDir, '.paseo/engineers.json', '{}\n');
+    writeFile(repoDir, '.paseo-factory/config.json', '{}\n');
     writeFile(repoDir, 'internal-docs/notes.md', 'initial\n');
     writeFile(repoDir, 'src/wp-bridge/gutendocs-bridge.php', '<?php\n');
     writeFile(repoDir, 'src/content/sample.js', 'export const v = 1;\n');

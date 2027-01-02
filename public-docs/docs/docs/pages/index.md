@@ -5,6 +5,7 @@
 # docs-scope: Plain explanation of what Gutendocs is, a short overview of the local-files-to-static-site workflow, and routed links to the four main documentation sections.
 # docs-out-of-scope: Installation commands, tutorials, exhaustive feature lists, or marketing slogans.
 title: Gutendocs documentation
+navTitle: Home
 seo:
   description: What Gutendocs is, how local Markdown files, Gutenberg, and static HTML output fit together, and where to start in the documentation.
 ---

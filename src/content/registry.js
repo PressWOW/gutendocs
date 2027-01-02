@@ -461,6 +461,13 @@ export function validateFootnotes(value) {
 
 const BUILTIN_METADATA_FIELDS = Object.freeze([
   { path: 'title', type: 'string', scopes: ['entry'], binding: { kind: 'native', key: 'title' } },
+  {
+    path: 'navTitle',
+    type: 'string',
+    scopes: ['entry'],
+    binding: { kind: 'override', key: 'navTitle' },
+    panel: { group: 'navigation', control: 'text', label: 'Navigation title' },
+  },
   { path: 'order', type: 'integer', scopes: ['entry'], defaultValue: 0, binding: { kind: 'native', key: 'menu_order' } },
   {
     path: 'status',

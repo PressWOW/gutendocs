@@ -1196,6 +1196,14 @@ function gutendocs_projected_post_matches(
 	) {
 		return false;
 	}
+	if ( array_key_exists( 'overrides', $doc ) && function_exists( 'gutendocs_sanitize_overrides_meta' ) ) {
+		$is_public_doc      = ! array_key_exists( 'public', $doc ) || false !== $doc['public'];
+		$expected_overrides = $is_public_doc ? gutendocs_sanitize_overrides_meta( $doc['overrides'] ) : array();
+		$actual_overrides   = gutendocs_sanitize_overrides_meta( get_post_meta( $post->ID, '_gutendocs_overrides', true ) );
+		if ( $actual_overrides !== $expected_overrides ) {
+			return false;
+		}
+	}
 	if ( 'future' === $post_status && function_exists( 'gutendocs_post_has_future_date' ) && ! gutendocs_post_has_future_date( $post ) ) {
 		return false;
 	}

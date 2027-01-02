@@ -340,7 +340,7 @@ Forbidden extensions (`.php`, `.md`, `.pem`, `.key`) and dotfiles are rejected; 
 
 ### Navigation blocks (`core/navigation`)
 
-- `core/navigation` blocks are saved inline in Markdown files, synced patterns, and Site Editor templates/parts, with no `"ref"` attribute on disk and no `docs/navigation/` folder. Keep automatic site/docs navigation on-the-fly with `core/page-list`.
+- `core/navigation` blocks are saved inline in Markdown files, synced patterns, and Site Editor templates/parts, with no `"ref"` attribute on disk and no `docs/navigation/` folder. Keep automatic site/docs navigation on-the-fly with `core/page-list` (pages with frontmatter `navTitle` use that label in `core/page-list`, while manual `core/navigation-link` and `core/navigation-submenu` blocks keep their authored `label`).
 - For internal page/post links (`core/navigation-link` and `core/navigation-submenu`), store the target as a relative `.md` path in `url` and omit numeric database `id` attributes. Gutendocs restores WordPress link-picker metadata and active-page `aria-current="page"` automatically in `edit`, `preview`, and `build`:
 
 ```markdown

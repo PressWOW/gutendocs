@@ -249,7 +249,8 @@ test('selectTests manifest rules isolate internal, public, CLI, deploy, theme, b
     'design/homepage/mockup.html',
     'docs/architecture.md',
     'documentation/notes.txt',
-    '.paseo/engineers/test-architect/memory.md',
+    '.paseo-factory/config.json',
+    '.paseo-factory/workers/test-architect/memory.md',
     '.agents/skills/demo/SKILL.md',
     '.claude/settings.json',
     '.cursor/rules/style.mdc',
@@ -1204,7 +1205,7 @@ test('changed split test runs itself and deletions/renames/combined diffs behave
 
 test('bin/merge two-sided non-internal escalation works in unit API and real git repo ranges', async () => {
   assert.equal(
-    evaluateTwoSidedMerge(['src/cli/help.js'], [['internal-docs/a.md', '.paseo/engineers/po/memory.md']]).escalateToFull,
+    evaluateTwoSidedMerge(['src/cli/help.js'], [['internal-docs/a.md', '.paseo-factory/workers/po/memory.md']]).escalateToFull,
     false,
   );
   assert.equal(

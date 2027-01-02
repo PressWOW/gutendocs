@@ -180,6 +180,7 @@ test(
         [
           '---',
           'title: Home',
+          'navTitle: Home Short',
           'order: 1',
           '---',
           '',
@@ -227,7 +228,7 @@ test(
 
       writeFileSync(
         path.join(projectA, 'docs', 'pages', 'target.md'),
-        '---\ntitle: Target\norder: 3\n---\n\n## Details\n\nTarget page content.\n',
+        '---\ntitle: Target\nnavTitle: Target Short\norder: 3\n---\n\n## Details\n\nTarget page content.\n',
         'utf8',
       );
       writeFileSync(
@@ -347,9 +348,13 @@ test(
         assert.equal(getAttr(patNavHome, 'aria-current') ?? null, expected.homeCurrent, `${relHtml}: Pat Nav Home aria-current`);
         assert.equal(getAttr(patNavDeep, 'aria-current') ?? null, expected.deepCurrent, `${relHtml}: Pat Nav Deep aria-current`);
 
-        // Sidebar core/page-list AND prev/next must exist and never list any pattern
+        // Sidebar core/page-list AND prev/next must exist, show navTitle (falling back to title), and never list any pattern
         const sidebar = findElements(ast, (n) => getAttr(n, 'id') === 'gd-sidebar')[0];
         assert.ok(sidebar, `${relHtml}: expected #gd-sidebar`);
+        const sidebarLinkLabels = findElements(sidebar, (n) => n.tagName === 'a').map((a) => getTextContent(a).trim());
+        assert.ok(sidebarLinkLabels.includes('Home Short'), `${relHtml}: expected navTitle "Home Short" in sidebar`);
+        assert.ok(sidebarLinkLabels.includes('Target Short'), `${relHtml}: expected navTitle "Target Short" in sidebar`);
+        assert.ok(sidebarLinkLabels.includes('Deep Page'), `${relHtml}: expected fallback title "Deep Page" in sidebar`);
         assert.doesNotMatch(getTextContent(sidebar), /Site Banner|Template Footer|Shared Nav|My CTA|Nested Note|Unsynced Starter/);
         const prevNext = findElements(ast, (n) => n.tagName === 'nav' && getAttr(n, 'data-gutendocs') === 'prev-next')[0];
         assert.ok(prevNext, `${relHtml}: expected prev-next navigation`);

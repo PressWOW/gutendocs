@@ -373,7 +373,7 @@ test('config hierarchy validates defaults, sitemap, and robots while rejecting u
       [{ version: 1, siteTitle: 'D', robots: { rules: null } }, 'config-invalid'],
       [{ version: 1, siteTitle: 'D', deploy: null }, 'config-invalid'],
       // Entry-only fields out of scope in defaults
-      ...['featuredImage', 'aliases', 'title', 'order', 'status', 'parent'].map((field) => [
+      ...['featuredImage', 'aliases', 'title', 'navTitle', 'order', 'status', 'parent'].map((field) => [
         { version: 1, siteTitle: 'D', defaults: { [field]: 'x' } },
         'config-invalid',
       ]),
@@ -470,6 +470,9 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
     );
     const barePage = resolveEntryMetadata(bareCfg, 'pages', { title: 'Home' }, { entryPath: 'pages/index.md' });
     assert.deepEqual(barePage.authored, { title: 'Home' });
+    assert.equal(barePage.effective.navTitle, 'Home');
+    assert.equal(barePage.inherited.navTitle, 'Home');
+    assert.equal(barePage.provenance.navTitle, 'builtin');
     assert.equal(barePage.effective.seo.title, 'Home | Bare');
     assert.equal(barePage.inherited.seo.title, 'Home | Bare');
     assert.equal(barePage.provenance['seo.title'], 'builtin');
@@ -596,9 +599,12 @@ test('resolveEntryMetadata inherits leaf-by-leaf from two levels (defaults -> en
     const entryWins = resolveEntryMetadata(
       patternedCfg,
       'guides',
-      { title: 'Install', seo: { title: 'Custom SEO' } },
+      { title: 'Install', navTitle: 'Setup', seo: { title: 'Custom SEO' } },
       { entryPath: 'guides/install.md', formattedTitle: 'Install | Guides | Handbook' },
     );
+    assert.equal(entryWins.effective.navTitle, 'Setup');
+    assert.equal(entryWins.inherited.navTitle, 'Install');
+    assert.equal(entryWins.provenance.navTitle, 'entry');
     assert.equal(entryWins.effective.seo.title, 'Custom SEO');
     assert.equal(entryWins.provenance['seo.title'], 'entry');
     assert.equal(entryWins.inherited.seo.title, 'Install | Guides | Handbook');

@@ -1,13 +1,13 @@
 ---
 # docs-prior-knowledge: Has a working project with at least one page.
-# docs-task: Structure sections, control navigation order, add blog posts or custom post types, and customize URLs and page titles.
-# docs-goal: Build multi-level documentation trees with folders, sort sibling pages, configure pages, posts, and custom postTypes, set custom permalink and titlePattern rules, and publish redirect aliases.
-# docs-scope: Folder-based parent hierarchy, order sorting, brief WordPress orientation to post types (including built-in pages, posts, and non-public patterns), configuring pages, posts, patterns, and custom postTypes in gutendocs.json, permalink and titlePattern examples, draft and private statuses, and aliases redirects.
+# docs-task: Structure sections, control navigation order and menu labels, add blog posts or custom post types, and customize URLs and page titles.
+# docs-goal: Build multi-level documentation trees with folders, sort sibling pages, set shorter automatic menu labels with navTitle, configure pages, posts, and custom postTypes, set custom permalink and titlePattern rules, and publish redirect aliases.
+# docs-scope: Folder-based parent hierarchy, order sorting, setting shorter labels for automatic navigation menus with navTitle (and Navigation title in Gutenberg), brief WordPress orientation to post types (including built-in pages, posts, and non-public patterns), configuring pages, posts, patterns, and custom postTypes in gutendocs.json, permalink and titlePattern examples, draft and private statuses, and aliases redirects.
 # docs-out-of-scope: Exhaustive gutendocs.json and frontmatter schemas (link to Reference).
 title: Organize your site
 order: 40
 seo:
-  description: Structure sections with folders, set navigation order, add posts and custom post types, customize URLs and page titles with permalink and titlePattern, and redirect moved pages with aliases.
+  description: Structure sections with folders, set navigation order and menu labels, add posts and custom post types, customize URLs and page titles with permalink and titlePattern, and redirect moved pages with aliases.
 ---
 
 A page's folder sets its place in the site tree, and the `order` value in its frontmatter sets its place among the pages in the same folder. You build the tree by moving Markdown files, and you use `gutendocs.json` only when you need posts, a custom post type, or different URLs and page titles.
@@ -56,6 +56,29 @@ order: 10
 ```
 
 Use gaps such as `10`, `20`, and `30` so you can insert a page later without renumbering the whole section. The order applies inside one folder (or one flat post type), and the bundled theme uses it for the sidebar order. The `order` value does not affect pages under different parents.
+
+## Set a shorter navigation label with navTitle
+
+When a page's `title` is too long for a menu, add `navTitle` to frontmatter. This example shows `Home` in menus and keeps `Gutendocs documentation` as the page heading and `<title>`. Replace both values with your own:
+
+```yaml
+---
+title: Gutendocs documentation
+navTitle: Home
+---
+```
+
+Gutendocs uses `navTitle` in local preview and the static build for automatic page lists: the bundled theme sidebar, classic WordPress page lists, and the `sidebar` and `prev-next` theme slots.
+
+If you omit `navTitle`, menus fall back to `title`. Gutendocs still uses `title` for the page heading, `<title>` and `titlePattern`, search results, RSS feeds, and sibling sort order (which sorts by `order`, then `title`). Labels that you enter manually in a Navigation block also stay unchanged, because `navTitle` replaces only automatically generated labels.
+
+You can also edit `navTitle` in Gutenberg:
+
+1. In the right sidebar, open the **Gutendocs** document settings panel.
+2. Under **Navigation**, enter a shorter label in **Navigation title**. To return to `title`, clear the field or select **Reset**.
+3. Select **Save**. Gutendocs updates or removes `navTitle` in frontmatter.
+
+For full validation rules, see [Frontmatter](../reference/frontmatter.md).
 
 ## Add posts or a custom post type
 

@@ -55,11 +55,19 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
     $GLOBALS['__thumbnails'] = array();
     $GLOBALS['__attachments'] = array();
     $GLOBALS['__get_posts_calls'] = 0;
+    $GLOBALS['__is_admin'] = false;
+    $GLOBALS['__is_importing'] = false;
+    $GLOBALS['__meta_cache_calls'] = array();
 
     class WP_Post {
       public $ID;
       public $post_type;
       public $post_title;
+      public $post_name = '';
+      public $post_content = '';
+      public $post_status = 'publish';
+      public $menu_order = 0;
+      public $post_parent = 0;
       public function __construct($id, $type, $title = 'Install') { $this->ID = $id; $this->post_type = $type; $this->post_title = $title; }
     }
     class WP_REST_Request {
@@ -74,6 +82,10 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
     function gutendocs_bridge_url($p = '') { return 'http://127.0.0.1:4321/wp-content/mu-plugins/gutendocs-bridge/' . ltrim($p, '/'); }
     function add_action() {}
     function add_filter() {}
+    function is_admin() { return !empty($GLOBALS['__is_admin']); }
+    function gutendocs_is_importing() { return !empty($GLOBALS['__is_importing']); }
+    function gutendocs_normalize_post_status($s) { return (string) $s; }
+    function update_meta_cache($type, $ids) { $GLOBALS['__meta_cache_calls'][] = array($type, array_values($ids)); }
     function wp_json_encode($v) { return json_encode($v); }
     function home_url($p = '') { return 'http://127.0.0.1:4321' . $p; }
     function sanitize_text_field($s) { return trim((string) $s); }
@@ -151,6 +163,35 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
     $emptyPatternSnapshot = gutendocs_get_confirmed_snapshot(43);
     $GLOBALS['__current_post'] = new WP_Post(42, 'guide');
     gutendocs_apply_document_metadata_projection(42, $doc);
+    // GD-79: navTitle snapshot inheritance + override, blocked custom meta key, projected post match, and get_pages clone/guard behavior
+    $docWithNav = $doc;
+    $docWithNav['wpType'] = 'guide';
+    $docWithNav['slug'] = 'install';
+    $docWithNav['overrides'] = array('navTitle' => 'Quick Install', 'seo' => array('title' => 'T'), 'aliases' => array());
+    gutendocs_apply_document_metadata_projection(42, $docWithNav);
+    $navOverrideSnapshot = gutendocs_get_confirmed_snapshot(42);
+    $postForMatch = new WP_Post(42, 'guide', 'Install');
+    $postForMatch->post_name = 'install';
+    $projectedNavMatchesSame = gutendocs_projected_post_matches($postForMatch, $docWithNav, 0);
+    $docWithDiffNav = $docWithNav;
+    $docWithDiffNav['overrides']['navTitle'] = 'Changed Install';
+    $projectedNavMatchesDiff = gutendocs_projected_post_matches($postForMatch, $docWithDiffNav, 0);
+    gutendocs_apply_document_metadata_projection(42, $doc);
+
+    $p1 = new WP_Post(101, 'page', 'Alpha Page');
+    $p2 = new WP_Post(102, 'page', 'Beta Page');
+    $p3 = new WP_Post(103, 'page', 'Gamma Page');
+    $GLOBALS['__post_meta'][101]['_gutendocs_overrides'] = array('navTitle' => 'Zzz Short');
+    $GLOBALS['__post_meta'][103]['_gutendocs_overrides'] = array('navTitle' => '   ');
+    $navFront = gutendocs_apply_nav_titles_to_pages(array($p1, $p2, $p3));
+    $GLOBALS['__is_admin'] = true;
+    $navAdmin = gutendocs_apply_nav_titles_to_pages(array($p1, $p2, $p3));
+    $GLOBALS['__is_admin'] = false;
+    $GLOBALS['__is_importing'] = true;
+    $navImporting = gutendocs_apply_nav_titles_to_pages(array($p1, $p2, $p3));
+    $GLOBALS['__is_importing'] = false;
+    define('REST_REQUEST', true);
+    $navRest = gutendocs_apply_nav_titles_to_pages(array($p1, $p2, $p3));
 
     // Memoized override descriptors invalidate cleanly when config changes
     $listPathsBefore = gutendocs_override_list_paths();
@@ -217,6 +258,24 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
       'fallbackSnapshot' => $fallbackSnapshot,
       'postTypeSnapshot' => $postTypeSnapshot,
       'emptyPatternSnapshot' => $emptyPatternSnapshot,
+      'navOverrideSnapshot' => $navOverrideSnapshot,
+      'navBlockedCustomMeta' => gutendocs_is_blocked_custom_meta_key('navTitle'),
+      'projectedNavMatchesSame' => $projectedNavMatchesSame,
+      'projectedNavMatchesDiff' => $projectedNavMatchesDiff,
+      'navPagesFront' => array(
+        'ids' => array_map(static fn($p) => $p->ID, $navFront),
+        'titles' => array_map(static fn($p) => $p->post_title, $navFront),
+        'p1OrigTitle' => $p1->post_title,
+        'p1Cloned' => $navFront[0] !== $p1,
+        'p2SameObj' => $navFront[1] === $p2,
+        'p3SameObj' => $navFront[2] === $p3,
+        'metaCacheCalls' => $GLOBALS['__meta_cache_calls'],
+      ),
+      'navPagesSkipped' => array(
+        'adminSame' => $navAdmin[0] === $p1 && $navAdmin[0]->post_title === 'Alpha Page',
+        'importingSame' => $navImporting[0] === $p1 && $navImporting[0]->post_title === 'Alpha Page',
+        'restSame' => $navRest[0] === $p1 && $navRest[0]->post_title === 'Alpha Page',
+      ),
       'parityIdentical' => $metaAfterFirst === $metaAfterRefresh,
       'listPathsBefore' => $listPathsBefore,
       'listPathsAfter' => $listPathsAfter,
@@ -260,6 +319,25 @@ test('PHP bridge registers supports, builds strict REST schema, isolates edit vs
   assert.equal(res.computedSnapshot.effective.seo.title, 'T');
   assert.equal(res.computedSnapshot.inherited.seo.title, 'Install | Bridge Docs');
   assert.equal(res.computedSnapshot.provenance['seo.title'], 'entry');
+  assert.equal(res.computedSnapshot.inherited.navTitle, 'Install');
+  assert.equal(res.computedSnapshot.effective.navTitle, 'Install');
+  assert.equal(res.computedSnapshot.provenance.navTitle, 'builtin');
+  assert.equal(res.navOverrideSnapshot.inherited.navTitle, 'Install');
+  assert.equal(res.navOverrideSnapshot.effective.navTitle, 'Quick Install');
+  assert.equal(res.navOverrideSnapshot.provenance.navTitle, 'entry');
+  assert.equal(res.navBlockedCustomMeta, true);
+  assert.equal(res.projectedNavMatchesSame, true);
+  assert.equal(res.projectedNavMatchesDiff, false);
+  assert.deepEqual(res.navPagesFront, {
+    ids: [101, 102, 103],
+    titles: ['Zzz Short', 'Beta Page', 'Gamma Page'],
+    p1OrigTitle: 'Alpha Page',
+    p1Cloned: true,
+    p2SameObj: true,
+    p3SameObj: true,
+    metaCacheCalls: [['post', [101, 102, 103]]],
+  });
+  assert.deepEqual(res.navPagesSkipped, { adminSame: true, importingSame: true, restSame: true });
   assert.equal(res.computedSnapshot.featuredImage, 'guides/assets/hero.png');
   assert.equal(res.fallbackSnapshot.effective.seo.title, 'Install | Bridge Docs');
   assert.equal(res.fallbackSnapshot.inherited.seo.title, 'Install | Bridge Docs');
@@ -306,6 +384,7 @@ test('document-panel.js parses cleanly, updates overrides via editPost, and neve
   const editCalls = [];
   let saveCalls = 0;
   let editedMeta = { _gutendocs_overrides: { seo: { title: 'Initial SEO Title' } } };
+  let editedTitle = 'Doc Title';
   const h = (type, props = null, ...children) =>
     typeof type === 'function'
       ? type({ ...(props ?? {}), children: children.flat() })
@@ -335,7 +414,7 @@ test('document-panel.js parses cleanly, updates overrides via editPost, and neve
       editor: { PluginDocumentSettingPanel: 'PluginDocumentSettingPanel' },
       plugins: { registerPlugin: (name, def) => registered.set(name, def) },
       data: {
-        useSelect: (fn) => fn((s) => (s === 'core/editor' ? { getCurrentPost: () => ({}), getEditedPostAttribute: (a) => (a === 'meta' ? editedMeta : 'Doc Title') } : null)),
+        useSelect: (fn) => fn((s) => (s === 'core/editor' ? { getCurrentPost: () => ({}), getEditedPostAttribute: (a) => (a === 'meta' ? editedMeta : editedTitle) } : null)),
         useDispatch: () => ({
           editPost: (patch) => { editCalls.push(patch); if (patch.meta) editedMeta = patch.meta; },
           savePost: () => { saveCalls += 1; },
@@ -391,6 +470,32 @@ test('document-panel.js parses cleanly, updates overrides via editPost, and neve
     renderedStatuses.set(prov, statusText);
   }
   assert.notEqual(renderedStatuses.get('builtin'), renderedStatuses.get('postType'));
+
+  // GD-79: Navigation > Navigation title control appears before SEO, tracks live editedTitle as placeholder, and resets cleanly
+  editedTitle = 'Live Edited Title';
+  sandbox.gutendocsDocumentPanelState.metadataFields = [
+    { path: 'navTitle', binding: { kind: 'override' }, panel: { group: 'navigation', control: 'text', label: 'Navigation title' } },
+    { path: 'seo.title', binding: { kind: 'override' }, panel: { group: 'seo', control: 'text', label: 'SEO title' } },
+  ];
+  editedMeta = { _gutendocs_overrides: {} };
+  sandbox.gutendocsDocumentPanelState.overrides = {};
+  sandbox.gutendocsDocumentPanelState.inherited = { navTitle: 'Saved Title', seo: { title: 'Saved Title | Site Docs' } };
+  sandbox.gutendocsDocumentPanelState.effective = { navTitle: 'Saved Title', seo: { title: 'Saved Title | Site Docs' } };
+  sandbox.gutendocsDocumentPanelState.provenance = { navTitle: 'builtin', 'seo.title': 'builtin' };
+  const navTree = render();
+  const groupHeadings = collectText(navTree).filter((t) => t === 'Navigation' || t === 'SEO');
+  assert.deepEqual(groupHeadings, ['Navigation', 'SEO']);
+  const findNavTitleControl = (root) =>
+    findAll(root, (n) => n.type === 'TextControl' && n.props.label === 'Navigation title')[0];
+  assert.equal(findNavTitleControl(navTree).props.value, '');
+  assert.equal(findNavTitleControl(navTree).props.placeholder, 'Live Edited Title');
+  editedTitle = '';
+  assert.equal(findNavTitleControl(render()).props.placeholder, 'Saved Title');
+  findNavTitleControl(render()).props.onChange('Short Nav');
+  assert.deepEqual(JSON.parse(JSON.stringify(editCalls.at(-1)?.meta?._gutendocs_overrides)), { navTitle: 'Short Nav' });
+  findAll(render(), (n) => n.type === 'Button' && typeof n.props.onClick === 'function')[0].props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(editCalls.at(-1)?.meta?._gutendocs_overrides)), {});
+  assert.equal(saveCalls, 0);
 
   // GD-73: uppercase alias segments validate cleanly and case-only duplicate aliases alert on both rows
   sandbox.gutendocsDocumentPanelState.metadataFields = [
@@ -453,7 +558,7 @@ test('DocumentStore saves overrides + featuredImage, clears without deleting ass
       metadata: { title: 'Install CLI', status: 'publish', order: 0 },
       postContent: '<!-- wp:paragraph -->\n<p>Updated body.</p>\n<!-- /wp:paragraph -->',
       hasOverrides: true,
-      overrides: { seo: { title: 'CLI Setup', noindex: false, image: './assets/seo.png' }, feed: false, aliases: ['/guides/setup'] },
+      overrides: { navTitle: 'CLI', seo: { title: 'CLI Setup', noindex: false, image: './assets/seo.png' }, feed: false, aliases: ['/guides/setup'] },
       hasFeaturedImage: true,
       featuredImage: 'guides/assets/hero.png',
     });
@@ -461,6 +566,7 @@ test('DocumentStore saves overrides + featuredImage, clears without deleting ass
     const afterSaveText = readFileSync(installPath, 'utf8');
     assert.ok(afterSaveText.startsWith('\uFEFF---\r\n'));
     assert.ok(afterSaveText.includes('owner: docs-team # keep unknown\r\n'));
+    assert.ok(afterSaveText.includes('navTitle: CLI\r\n'));
     assert.ok(afterSaveText.includes('featuredImage: ./assets/hero.png\r\n'));
     assert.ok(afterSaveText.includes('  - /guides/setup/\r\n'));
 
@@ -499,6 +605,12 @@ test('DocumentStore saves overrides + featuredImage, clears without deleting ass
     const movedHash = moved.currentHash;
     for (const bad of [
       { unknownKey: 'x' },
+      { navTitle: '' },
+      { navTitle: '   ' },
+      { navTitle: null },
+      { navTitle: 123 },
+      { navTitle: 'Line 1\nLine 2' },
+      { navTitle: '<b>Short</b>' },
       { seo: { extra: 'x' } },
       { seo: { title: null } },
       { seo: { title: '' } },
@@ -1148,5 +1260,17 @@ test('GD-71: wp_block omits SEO/thumbnail sidebar supports, syncs wp_pattern_syn
     const patDisk = readFileSync(path.join(dir, 'docs', 'patterns', 'new-unsynced.md'), 'utf8');
     assert.match(patDisk, /^wp_pattern_sync_status:\s*unsynced$/m);
     assert.match(patDisk, /Reusable starter\./);
+
+    // Non-public patterns reject navTitle override on save
+    const badPatNav = await store.save({
+      key: 'patterns/new-unsynced',
+      baseHash: createPat.currentHash,
+      metadata: { title: 'New Unsynced', status: 'publish' },
+      postContent: '<!-- wp:paragraph -->\n<p>Reusable starter.</p>\n<!-- /wp:paragraph -->',
+      hasOverrides: true,
+      overrides: { navTitle: 'Disallowed' },
+    });
+    assert.equal(badPatNav.status, 'invalid');
+    assert.match(badPatNav.message, /Non-public documents do not support "navTitle"/i);
   });
 });

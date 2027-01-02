@@ -1,8 +1,8 @@
 ---
 # docs-prior-knowledge: Completed Getting started or has an existing Gutendocs project.
 # docs-task: Edit pages and posts visually in Gutenberg and save changes safely back to Markdown.
-# docs-goal: Open WordPress admin, insert and configure blocks, reuse synced patterns and navigation blocks, use inline tooltips and review comments in the editor, save updates back to the Markdown file, and handle file-change warnings when another editor or agent modified the file.
-# docs-scope: Starting gutendocs edit, opening the Pages and Posts lists, brief orientation to the Gutenberg block inserter and Block settings sidebar with screenshots, saving changes, creating and editing synced patterns (docs/patterns/) and navigation blocks without detaching, inline :tooltip and :comment editor controls, and conflict recovery.
+# docs-goal: Open WordPress admin, insert and configure blocks, edit page-level settings in the Gutendocs document settings panel, reuse synced patterns and navigation blocks, use inline tooltips and review comments in the editor, save updates back to the Markdown file, and handle file-change warnings when another editor or agent modified the file.
+# docs-scope: Starting gutendocs edit, opening the Pages and Posts lists, brief orientation to the Gutenberg block inserter and Block settings sidebar with screenshots, editing page-level settings in the Gutendocs document settings panel (including Navigation title, SEO, publishing, and redirects), saving changes, creating and editing synced patterns (docs/patterns/) and navigation blocks without detaching, inline :tooltip and :comment editor controls, and conflict recovery.
 # docs-out-of-scope: Exhaustive block option lists (link to Reference > Blocks), Markdown-only authoring, or Site Editor theme design.
 title: Edit in Gutenberg
 order: 10
@@ -29,9 +29,9 @@ If you prefer to edit the file directly, use [Write in Markdown](./write-in-mark
 
 To add an entry, follow these steps:
 
-- Select **Pages** > **Add Page** or **Posts** > **Add Post**.
-- Enter a title and content.
-- Select **Save draft** or **Publish**. Gutendocs creates the new Markdown file when you save.
+1. Select **Pages** > **Add Page** or **Posts** > **Add Post**.
+2. Enter a title and content.
+3. Select **Save draft** or **Publish**. Gutendocs creates the new Markdown file when you save.
 
 Gutendocs gives a new page or post a lowercase filename, regardless of the capitalization in its title.
 
@@ -41,7 +41,7 @@ WordPress calls pages and posts *post types*. Gutendocs stores pages under `docs
 
 The block inserter lists every block that you can add at the cursor. It groups core WordPress blocks with the built-in Gutendocs documentation blocks, such as **Callout**, **Tabs**, **Steps**, **Card**, and **Cards**, and with any custom blocks in your project.
 
-1. In the top bar, select `+`, or on an empty block, select `+`. You can also type `/` on an empty line and start typing a block name.
+1. In the top bar, select **+**, or on an empty block, select **+**. You can also type `/` on an empty line and start typing a block name.
 2. In **Search**, enter a block name, or browse a group such as **Design**.
 3. Select the block. Gutenberg inserts it at the cursor.
 4. Enter the content for the block, or select it again later to change its settings.
@@ -61,12 +61,27 @@ Select a block to work on it. Two control areas appear for the selected block, a
 
 Change a setting, check the block in the editor canvas, and then save. For the full list of settings for a block, see [Blocks](../reference/blocks/index.md). To change the look of the whole site instead of one block, see [Customize themes](./customize-themes.md).
 
+## Edit page settings in the Gutendocs panel
+
+The **Gutendocs** panel in the document settings sidebar contains page-level settings for public post types, such as pages and posts. Gutendocs stores changes from this panel in the frontmatter of the Markdown file.
+
+1. In the right sidebar, select the **Page** or **Post** tab.
+2. Open the **Gutendocs** panel.
+3. Change any field to override its inherited value.
+4. In the upper right, select **Save**. Gutendocs writes your overrides to frontmatter.
+
+Until you override a setting, text fields stay empty and show their inherited value as placeholder text. To remove an override, clear the field or select **Reset**, and then save. Gutendocs removes that key from frontmatter, and the field returns to its inherited value.
+
+When a page needs a shorter label in automatic navigation menus, use the **Navigation title** field. Leaving it empty shows the page `title` as placeholder text and displays that title in menus. Entering a shorter label saves `navTitle` in frontmatter for automatic menus, and keeps `title` for the page heading, `<title>`, and sibling sort order.
+
+The panel also includes SEO metadata, RSS feed inclusion, and redirect aliases for old routes. For every frontmatter field and its default, see [Frontmatter](../reference/frontmatter.md). For menu order and automatic navigation labels across a site, see [Organize your site](./organize-your-site.md).
+
 ## Save your changes
 
 Saving writes the editor content back to the Markdown file. It does not build the static site and it does not change `dist/`.
 
 1. In the upper right, select **Save**. You can also press `Ctrl+S` on Windows and Linux, or `Cmd+S` on macOS.
-2. Wait until **Save** clears. Gutendocs writes the blocks that you changed and leaves the rest of the file, including its frontmatter, as it was.
+2. Wait until **Save** clears. Gutendocs writes the blocks and page settings that you changed and leaves the untouched parts of the file as they were.
 3. In the top bar, select **View Page** to check the saved page in the active theme, or in a second terminal, run `gutendocs preview` to open the local site.
 4. When you want to confirm the saved change, open the Markdown file in your text editor.
 
@@ -95,7 +110,7 @@ To insert a pattern, open the block inserter, search for the pattern name, and s
 
 To edit the shared content, select the pattern on any page that uses it and edit its blocks inline, or open the pattern in the Site Editor. If your site uses a block theme, in WordPress admin, select **Appearance** > **Editor** > **Patterns**, open the pattern, edit its blocks, and select **Save**. After you edit a pattern inline on a page, select **Save** to apply the change wherever the pattern appears.
 
-Pattern files have no public page of their own. They get no public URL, no search entry, and no SEO, alias, or featured-image settings in the sidebar.
+Pattern files have no public page of their own. They do not get a public URL or a search entry, and the sidebar omits navigation title, SEO, alias, and featured-image settings.
 
 ### Insert and edit a Navigation block
 
